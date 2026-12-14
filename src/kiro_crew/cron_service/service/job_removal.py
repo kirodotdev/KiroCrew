@@ -3,7 +3,8 @@
 Every removal runs under one store lock, kills the removed jobs' secret grants,
 releases the jobs they own, deletes their run history and is audited after the
 lock; a one-shot that ran is queued by :meth:`~kiro_crew.cron.CronService.defer_removal`
-and removed by the next timer tick's drain.
+before its run's claim goes, and removed by its result merge or the next timer tick's
+drain, whichever takes the store lock first.
 
 Each function here is a :class:`~kiro_crew.cron.CronService` member: the class binds
 it by name, so it reads and writes the service's own state on the instance, and a
@@ -29,6 +30,7 @@ from kiro_crew.cron_service.store import CronStoreUnreadable
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.model import CronSchedule
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
 logger = logging.getLogger("kiro_crew.cron")
@@ -186,16 +188,26 @@ def _audit_refused_removal(self: CronService, job_id: str, *, actor: str, source
         logger.warning("SEL audit for cron removal failed (job %s)", job_id, exc_info=True)
 
 
-def defer_removal(self: CronService, job_id: str) -> None:
+def defer_removal(self: CronService, job_id: str, fired: CronSchedule | None = None) -> None:
     """Queue a one-shot job for removal on the next timer tick.
 
-    Called on the event loop when an immediate :meth:`remove_job_async` for
-    a completed ``delete_after_run`` / Done job raised :class:`CronStoreBusy`
-    (the store lock stayed contended past the timeout). There is otherwise
-    no caller to retry a fire-and-forget removal, so without this the
-    finished job would linger ENABLED with its recurring schedule and
-    re-fire on the next tick — duplicate execution and a duplicate
-    user-visible notification.
+    With *fired*, the schedule that fired, it queues a consumed ``delete_after_run``
+    one-shot: the run finalizer (``_run_job_isolated``) calls it on the event loop
+    before it releases the run's claim, and the result merge, under the store lock,
+    for a consume it could not save. The merge that deletes the row first waits for
+    the store lock (and may give up with :class:`CronStoreBusy`), and until a removal
+    lands the finished job is still ENABLED on disk, so a tick that locks first would
+    fire it again — duplicate execution and a duplicate user-visible notification.
+    The consume is the fired schedule's: the drain keeps a row another writer gave a
+    new one since.
+
+    Without *fired* it queues a script's ``Done()``: the gateway calls it on the
+    event loop when an immediate :meth:`remove_job_async` could not reach the store
+    (busy, unreadable or not yet migrated), as nothing retries that fire-and-forget
+    removal. It is the script's own request whatever the schedule, so its entry has
+    no schedule (``None``), replaces a consume's, and is never replaced by one: it
+    outranks a consume queued before or after it, one that lands while a drain runs
+    included.
 
     Two-layer guarantee:
 
@@ -211,6 +223,11 @@ def defer_removal(self: CronService, job_id: str) -> None:
 
     Idempotent and cheap; safe to call for an id already queued.
     """
+    # A queued Done() is an entry of its own, not an absence: a drain claims the
+    # queue before it reads these entries, so a consume that lands in between
+    # finds the id in neither set and would read as the first request for it.
+    if fired is None or self._fired_schedules.get(job_id, fired) is not None:
+        self._fired_schedules[job_id] = fired
     for job in self._jobs:
         if job.id == job_id:
             job.enabled = False
@@ -265,14 +282,17 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
     # the completed one-shot would re-fire and re-notify.
     pending, self._pending_removals = self._pending_removals, set()
     # A one-shot's queued ``delete_after_run`` consume belongs to the schedule that
-    # fired (``_fired_schedules``, written where the consume is queued), as in the
-    # result merge: a row another writer made recurring since keeps it, enabled as
-    # the store says rather than as ``defer_removal`` left it. A Done() removal
-    # queues no schedule: it is the script's own request.
+    # fired (``_fired_schedules``, written by ``defer_removal``), as in the result
+    # merge: a row another writer made recurring since keeps it, enabled as the
+    # store says rather than as ``defer_removal`` left it. A Done() removal's entry
+    # is ``None``: it is the script's own request.
     for job in self._jobs:
         fired = self._fired_schedules.get(job.id) if job.id in pending else None
         if fired is not None and job.schedule != fired:
             pending.discard(job.id)
+            # Only a drain deletes an entry. A Done() the event loop queued since
+            # the read loses its entry here, but its id is in the fresh queue, and
+            # a queued id with no entry is removed whatever its schedule.
             del self._fired_schedules[job.id]
             job.enabled = not (job.user_paused or job.auto_paused)
     present = {j.id for j in self._jobs}

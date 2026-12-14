@@ -8,6 +8,7 @@ A DM turn opens its crew log at the allocation, citing a recycled predecessor.
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any
 from unittest import mock
 
@@ -122,6 +123,24 @@ class TestDispatcherOriginMirroring:
         sess.batched_writes.clear()
         await d.handle_message(self._msg("!unlink"))
         assert sess.batched_writes and all(sess.batched_writes)
+
+    @pytest.mark.asyncio
+    async def test_link_and_unlink_write_the_session_map_off_the_loop(self) -> None:
+        # On the loop the whole-map write skips its rename retry, so a
+        # short Windows hold on session_map.json would lose the change on disk.
+        d, _cli, sess = _dispatcher({"u1"})
+        wrote_on: list[int] = []
+        original = sess.set_mirror_opt_out
+
+        def _recording(key: str, value: bool) -> None:
+            wrote_on.append(threading.get_ident())
+            original(key, value)
+
+        sess.set_mirror_opt_out = _recording  # type: ignore[method-assign]
+        await d.handle_message(self._msg("!link"))
+        await d.handle_message(self._msg("!unlink"))
+        assert len(wrote_on) == 2
+        assert threading.get_ident() not in wrote_on
 
     @pytest.mark.asyncio
     async def test_a_refused_link_persists_nothing(self) -> None:

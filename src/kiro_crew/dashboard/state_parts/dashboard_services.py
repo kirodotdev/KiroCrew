@@ -456,10 +456,11 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     linked_key = getattr(slot, "linked_session_key", "") or ""
     linked = is_channel_session_key(linked_key) or bool(getattr(slot, "_slack_channel", ""))
     # The opener's provenance (``_turn_channel_origin``) holds for the whole turn,
-    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing.
+    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing
+    # and the origin of a workflow run whose end the turn reads.
     from_channel = channel_origin or any(
         getattr(slot, name, False) is True
-        for name in ("_turn_channel_origin", "_turn_channel_narrowed")
+        for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
     )
     return not (from_channel or linked)
 
@@ -481,6 +482,7 @@ async def request_approval(
     aws_first_use: str = "",
     soft_confirm: str = "",
     soft_confirm_why: str = "",
+    deny_override: dict[str, str] | None = None,
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
@@ -488,7 +490,7 @@ async def request_approval(
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
     see ``ApprovalCoordinator.request``, which also reads *person_only*,
-    *aws_first_use*, *soft_confirm* and *soft_confirm_why*.
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why* and *deny_override*.
     """
     return await _approvals_for(self).request(
         self,
@@ -508,6 +510,7 @@ async def request_approval(
         aws_first_use=aws_first_use,
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
+        deny_override=deny_override,
     )
 
 

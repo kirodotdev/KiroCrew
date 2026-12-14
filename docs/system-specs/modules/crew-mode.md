@@ -5839,7 +5839,8 @@ different prompt sources. The work protocol both need (brief first, the plan as
 the first `progress` report unless the seed's budget is 15m or less and the item
 opens no pull request, a false premise as `question`, a `budget:` overrun as
 `progress` (`question` only when a decision is needed), the statuses and `reason`, which reports wake the conductor and `progress` before
-parking, `done` as a claim staged from named files only, the `summary` bar, `decision` as the one instruction
+parking, a needed conductor reply as a report and a turn end, never a `wait`,
+`sleep` or file poll that holds back the reply, `done` as a claim staged from named files only, the `summary` bar, `decision` as the one instruction
 field, dependent calls in a later step) is written once, in
 `agent_parts/spec_prompts.py` `_LEDGER_WORKER_RULES`: `_WORKER_SYSTEM_PROMPT` is
 assembled from it (`_WORKER_PROMPT_SECTIONS`) and `worker.principles` names each
@@ -6078,10 +6079,8 @@ things here and leaves every other git step to the worker's prompt
    except one still locked as unprepared that provably holds nothing (step 1).
    A slug another live crew still derives keeps them all, as it keeps the
    goal check-ins.
-   A shared one with ignored files or a repository that configures a checkout
-   filter is kept and logged, and so is anything git does not register;
-   `git worktree remove` refuses the rest itself. A worker's own worktree, under
-   `workers/`, is removed only when
+   Each one, the Bot's shared worktree and a worker's own one under `workers/`
+   alike, is removed only when
    `crewmate_worktree_disposable.is_provably_disposable` proves it loses nothing,
    every git read forced with `-c` overrides
    (`status.showUntrackedFiles=all`, `core.untrackedCache=false`,
@@ -6102,10 +6101,15 @@ things here and leaves every other git step to the worker's prompt
    --absolute-git-dir`, removed with it) holds only entries known to be safe
    once `status` is clean (`HEAD`, `ORIG_HEAD`, `index`, `commondir`, `gitdir`,
    `COMMIT_EDITMSG`, `FETCH_HEAD`, `config.worktree`, `logs/HEAD`,
-   `info/sparse-checkout`, and `refs/` and `logs/refs/`, which the commit check
+   `info/sparse-checkout`, `AUTO_MERGE` while it names `HEAD`'s tree, as git
+   2.47.3 leaves it after a finished rebase, cherry-pick or `pull --rebase` (the
+   next commit removes it; naming anything else, such as the tree a popped stash
+   merged in, it keeps the worktree), `REBASE_HEAD`, which a rebase that stopped and went
+   on leaves and the commit check reads, and `refs/` and `logs/refs/`, which the commit check
    reads, except a `.lock` there: a ref write git did not finish, which no ref
    read lists), measured on git 2.50.1 from a fresh worktree and a commit, checkout,
-   fetch, pull, reset, gc and sparse checkout: anything else (a paused `am`,
+   fetch, pull, reset, gc and sparse checkout, and on git 2.47.3 from a rebase,
+   cherry-pick and `pull --rebase`: anything else (a paused `am`,
    rebase, merge, cherry-pick, revert or bisect, or a file a later git adds) keeps
    it and the logged reason names the entry, it has no settings of its own
    (`config.worktree`, which the removal deletes, holds nothing beyond what
@@ -6123,20 +6127,26 @@ things here and leaves every other git step to the worker's prompt
    staged at a
    commit other than `HEAD`'s, read before any `status` so no submodule's own
    commands run (an empty folder, as `git worktree add` leaves every submodule,
-   holds nothing; one that cannot be read keeps it), no commit is reached only
+   holds nothing; one that cannot be read keeps it), no commit, tag, tree or blob is reached only
    by the worktree's own `HEAD` reflog or its per-worktree refs (`refs/worktree/`,
    `refs/bisect/`, `refs/rewritten/`) and their reflogs, both endpoints of every
    entry (the old one read from the reflog files, so a commit an expired entry made
    is still seen through the checkout that moved away from it), or its own
-   `ORIG_HEAD` or any line of its `FETCH_HEAD`, all read from its own git folder
+   `ORIG_HEAD` or `REBASE_HEAD` or any line of its `FETCH_HEAD`, all read from its own git folder
    without following a link (`crewmate_worktree_history.history_commits`: a link
    there, a file it cannot read whole, a name in one that is not a full 40 or 64
    character object name, or refs not stored as files keep it; a git
    older than 2.45 echoes `rev-parse --show-ref-format` back and knows only
    files, so that echo reads as files), which go with it (branches, tags and
-   stashes are shared and stay), `status` opens every folder (it only warns
-   about one it cannot read), `status` shows nothing at all (untracked and ignored files
-   included, never entering a submodule), and no tracked file flagged
+   stashes are shared and stay; `rev-list` reads those names offline, so it
+   fetches nothing from a partial clone's remote; it reads them first for commits
+   alone, then, only once every commit stays, with `--objects`, where a tag
+   fetched by name keeps it even while a branch holds the commit it tags, as does
+   a tag `fetch --tags` refused to move, and a tree or blob keeps it unless a
+   shared ref holds it through tags and trees alone),
+   `status` opens every folder (it only warns about one it cannot read),
+   `status` shows nothing at all (untracked and ignored files included, never
+   entering a submodule), and no tracked file flagged
    assume-unchanged or skip-worktree is edited or deleted (both hidden from
    `status`). An ignored file keeps it whatever
    ignores it (`.gitignore`, `info/exclude`, `core.excludesFile`): a `.env` or a
@@ -6168,7 +6178,8 @@ things here and leaves every other git step to the worker's prompt
    from its wait through the worktree lookup to taking the project
    (`scope_worker_turn`); and each start that reads the slot's project ahead of
    a turn holds it while it reads it (`settle_worker_project`: the eager spawn
-   and resume prefetch, a thread reply, a side chat). Such a start keeps
+   and resume prefetch, a thread reply, a side chat, a Kiro Workflows launch).
+   Such a start keeps
    running after it reads, and a close cancels only the slot's own turn, so the
    cleanup, once it holds the key, first asks off the loop whether the worker
    has a folder of its own worktrees (`_worker_has_own_folder`): one that is
@@ -7849,12 +7860,12 @@ are not drawn, and every prompt is the one `main` sends.
 | Piece | Where | Rule |
 |---|---|---|
 | Guidance file | `~/.kiro/crew/workers/<name>.md`, `<workspace root>/.kiro/crew/workers/<name>.md` | Frontmatter `name` (the file's stem, lower-case words joined by hyphens) and `description`, then a body. Every other key is ignored and listed as ignored. A project file replaces a global one of the same name. Read through `safe_read_file_bytes_nolink` inside its folder, at most 32 KiB: a link or a file outside the folder is `unreadable`. Decoded as UTF-8 with one leading byte-order mark dropped, as the steering listing does; a conductor rules file is read the same way. |
-| Chat choice | `ConductorRecord.worker_guidance` (`{allowed, default}`) | Written only by the owner's `PUT /api/crew-board/guidance` (cookie auth, owner gate), which opens the ledger the way a first goal does when there is none. Never written to a file. Rides no crew-log entry; a rebuild keeps the cache's. A child conductor is held to its parent's list, narrowed by its own (`effective_settings`). |
-| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` with `agent_kind` omitted or `template`), `guidance_not_allowed`, `guidance_unresolved` (no usable file). Omitted takes the chat's default, for a stock worker template only. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). |
+| Offered files | `worker_guidance.offered` | Every usable file of both layers, by name, for every conductor chat: there is no per-chat list and no default. A child conductor is offered its own workspace's files. A `ConductorRecord.worker_guidance` (`{allowed, default}`) an older build stored is kept as stored (a header write and a rebuild keep it) and read by nothing. |
+| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` with `agent_kind` omitted or `template`), `guidance_unresolved` (no usable file has the name). Omitted: the item runs with none. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). |
 | Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
 | Conductor rules | `~/.kiro/crew/conductor.md`, then `<workspace root>/.kiro/crew/conductor.md` | Appended after a shipped conductor's (`CONDUCTOR_TEMPLATES`) whole contract in `_resolve_agent_prompt`, each under `## Conductor rules (from <path>)`. |
-| Conductor note | `context_assembly/turn.interactive_guidance` | The usable allowed files' names, layers, paths and descriptions, given while one of them is usable or a default is set. Its last line says what a stock worker item that omits guidance gets, as the dispatch decides it: the default, none, or, when the default has no usable file, a refusal naming the file's error code (or that no file has the name) and the way out (pass `guidance=<name>` from the list when it has a usable file; tell the person). A turn whose read disagrees with the dispatch's (a file or the chat's choice changed between them) gets no note. |
-| Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat (allowed list and default), and each Board item's guidance name with its path on hover. Its Conductor rules section always lists both `conductor.md` places from `rules_layers` (the route's `rule_layers`), each with who it reaches (global: every chat on a built-in conductor, `CONDUCTOR_TEMPLATES`; workspace: those of that workspace) and its state: `found` (read), `unusable` (there but not read), `missing`, or `no_workspace`. The Settings row links `src/kiro_crew/docs/conductor-rules-and-worker-guidance.md`. |
+| Conductor note | `context_assembly/turn.interactive_guidance` | One `- <name>: <description>` row per offered file (at most 50 per layer, as listed), after how to pick: one file per stock worker item whose description fits its work, none when nothing fits. No note when no file is usable. |
+| Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat: a read-only list of every file with its layer, name and description as the note shows them, a line on how the conductor picks, which workspace file hides a global one, and each broken file with its error; and each Board item's guidance name with its path on hover. Its Conductor rules section always lists both `conductor.md` places from `rules_layers` (the route's `rule_layers`), each with who it reaches (global: every chat on a built-in conductor, `CONDUCTOR_TEMPLATES`; workspace: those of that workspace) and its state: `found` (read), `unusable` (there but not read), `missing`, or `no_workspace`. The Settings row links `src/kiro_crew/docs/conductor-rules-and-worker-guidance.md`. |
 
 A guidance or rules file is text only. It never grants a tool, an MCP server, a
 skill, a model, an approval, a sandbox tier or a memory change; the heading

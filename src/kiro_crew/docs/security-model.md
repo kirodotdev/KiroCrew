@@ -140,6 +140,9 @@ ordinary calls but leaves these cards for you until you pick Trust again. A per-
 reverse shell. A live YOLO answers those too, the same way as every other rule
 with a card. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
 no card; neither does a chat on any other harness.
+Neither grant answers the card, or the question below, on a turn that reads the
+end of a workflow run a messaging channel started, or one whose start was not
+recorded: there the card waits for your click.
 
 The same two grants also answer an MCP server's confirm-only question (one that
 only asks "Approve?", with nothing to fill in) with no card, when it belongs to a

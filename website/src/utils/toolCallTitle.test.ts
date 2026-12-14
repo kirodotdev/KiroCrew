@@ -246,6 +246,69 @@ describe('a bundle of short options reads as the options written apart (mirror o
   })
 })
 
+describe('a pattern option in one word reads like the two-word spelling (mirror of test_tool_call_title_attached_pattern.py)', () => {
+  const title = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } }).title
+  it.each([
+    ['grep -rn -eTODO src', 'grep -rn -e TODO src'],
+    ['grep -rn --regexp=TODO src', 'grep -rn --regexp TODO src'],
+    ['grep -rn -eTODO -eFIXME src', 'grep -rn -e TODO -e FIXME src'],
+    ['egrep -rn -eTODO src', 'egrep -rn -e TODO src'],
+    ['git grep -n -eTODO -- src', 'git grep -n -e TODO -- src'],
+    ['rg -n -eTODO src', 'rg -n -e TODO src'],
+    ['rg -n --regexp=TODO src', 'rg -n --regexp TODO src'],
+    ['rg -nA 2 -eTODO src', 'rg -n -A 2 -e TODO src'],
+  ])('%s is %s', (attached, apart) => {
+    expect([title(attached), title(apart)]).toEqual(["Search 'TODO' in src", "Search 'TODO' in src"])
+  })
+  it.each([
+    // The value of an option passes through whole, even when it looks like one.
+    ['grep -r -e -eTODO src', "Search '-eTODO' in src"],
+    ['grep -r --regexp -eTODO src', "Search '-eTODO' in src"],
+    ['grep -rn -- -eTODO src', "Search '-eTODO' in src"],
+    // The first letter that takes a value owns the rest of the word.
+    ['grep -rnA1 -e TODO src', "Search 'TODO' in src"],
+    ['grep -rnm1e TODO src', "Search 'TODO' in src"],
+    ['grep -rnm1eTODO src', "Search 'src'"],
+    ['rg -rneTODO src', "Search 'src'"],
+    // A word that does not start with the option is not read for one: what the
+    // letters before an `e` are is the tool's to say, not this reader's.
+    ['rg -fqueries.txt -e TODO src', "Search 'TODO' in src"],
+    ['rg -n -fqueries.txt src', "Search 'src'"],
+    ['grep -rneTODO src', "Search 'src'"],
+    ['rg -ineTODO src', "Search 'src'"],
+    // An attached pattern that looks like an option is still the pattern: `rg
+    // --files` lists files, a pattern spelled `--files` is not that option.
+    ['grep -rn -e-v src', "Search '-v' in src"],
+    ['grep -rn --regexp=--files src', "Search '--files' in src"],
+    ['rg -n -e-v src', "Search '-v' in src"],
+    ['rg -n -e--files src', "Search '--files' in src"],
+    ['rg -n --regexp=--files src', "Search '--files' in src"],
+    // An option with nothing after it is the two-word spelling, and a longer option
+    // that only starts with the same letters is another option.
+    ['grep -rne TODO src', "Search 'TODO' in src"],
+    ['grep --regexp TODO src', "Search 'TODO' in src"],
+    ['grep -rn --regexp= TODO src', "Search 'TODO' in src"],
+    // An operand that holds an `e` is not an option.
+    ['grep -rn TODO service', "Search 'TODO' in service"],
+    ['rg -n TODO service', "Search 'TODO' in service"],
+    ["grep -rn --exclude-dir=build TODO src", "Search 'TODO' in src"],
+    ["grep -rn '--include=*.py' TODO src", "Search 'TODO' in src"],
+    ['rg --files-with-matches TODO src', "Search 'TODO' in src"],
+    ["rg -n '--glob=*.py' TODO src", "Search 'TODO' in src"],
+    // A listing reader has no pattern option: the word is a flag.
+    ['ls -eTODO src', 'List files in src'],
+    ['du -eTODO src', 'List files in src'],
+    ['tree -eTODO src', 'List files in src'],
+    ['ls -leTODO src', 'List files in src'],
+    // With only the pattern there is no folder to name.
+    ['grep -rn -eTODO', "Search 'TODO'"],
+    ['rg -n -eTODO', "Search 'TODO'"],
+    ['git grep -n -eTODO', "Search 'TODO'"],
+  ])('%s is read as %s', (command, want) => {
+    expect(title(command)).toBe(want)
+  })
+})
+
 describe('tokenizeShell', () => {
   it('splits words, connectors and newlines', () => {
     expect(tokenizeShell('ls -la && cat a\ngrep x | wc')).toEqual([

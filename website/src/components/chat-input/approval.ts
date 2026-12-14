@@ -421,9 +421,16 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       fail(noPendingApprovalError())
       return
     }
-    // A security-rule override is slot-scoped and owner-only on the server,
-    // bound to the card row it was clicked on (`request_mid`): there is no
-    // one-shot fallback for it, so with no slot or no native row it is not sent.
+    // A sub-agent's override card is a coordinator request: its decide route
+    // takes the override, from the owner alone, bound to the record's instance.
+    if (isDenyOverride && approvalTarget.origin === 'coordinator') {
+      if (decision === 'deny_override_once') api.decideApproval(approvalTarget, 'deny_override_once', responseId).then(finish).catch(fail)
+      else api.decideApproval(approvalTarget, 'deny_override_session', responseId).then(finish).catch(fail)
+      return
+    }
+    // A chat's own override is slot-scoped and owner-only on the server, bound
+    // to the card row it was clicked on (`request_mid`): there is no one-shot
+    // fallback for it, so with no slot it is not sent.
     if (isDenyOverride && (!activeSlot || approvalTarget.origin !== 'native')) {
       setApprovalSubmitting(false)
       return

@@ -3,7 +3,9 @@
 With ``faiss`` installed, a V1 write refuses a paraphrase of a live episode, or merges a
 longer one into it, by searching the in-memory FAISS index. A restore, an edit, a model swap,
 a rollback or another connection's commit drops that index or leaves it stale, and nothing in
-a long-lived store rebuilt it. FAISS is replaced by an exact inner-product stand-in (numpy).
+a long-lived store rebuilt it. A forgotten or replaced episode keeps its vector in the index
+until the next rebuild, so the dedup also has to read past any number of those that sit
+nearer than the live episode. FAISS is replaced by an exact inner-product stand-in (numpy).
 """
 
 from __future__ import annotations
@@ -207,6 +209,51 @@ def test_an_index_without_a_stamp_keeps_the_dedup(store, monkeypatch) -> None:
     outcome = store.write_episodic_outcome(PARAPHRASE, embedding=NEAR_FIRST)
 
     assert (outcome, _live(store)) == (DUPLICATE, [FIRST])
+
+
+def _forget_nearer_phrasings(store: VectorMemoryStore, count: int) -> None:
+    # Each phrasing is written, then forgotten from the Memory page: its vector stays in
+    # the index at [1, 0], nearer to the restatements below than FIRST at NEAR_FIRST is.
+    for n in range(count):
+        text = f"Old note {n}: the auth service suite ran and passed"
+        assert store.write_episodic_outcome(text, embedding=[1.0, 0.0]) is WRITTEN
+        assert store.delete_episodic(_id_of(store, text))
+
+
+@pytest.mark.parametrize("count", [5, 12], ids=["five", "twelve"])
+def test_forgotten_phrasings_nearer_than_the_live_episode_do_not_hide_it(store, count) -> None:
+    _forget_nearer_phrasings(store, count)
+    assert store.write_episodic_outcome(FIRST, embedding=NEAR_FIRST) is WRITTEN
+    assert store._faiss_index.ntotal == count + 1
+
+    outcome = store.write_episodic_outcome(PARAPHRASE, embedding=[1.0, 0.0])
+
+    assert (outcome, _live(store)) == (DUPLICATE, [FIRST])
+
+
+def test_rewrites_that_replaced_each_other_do_not_hide_the_last_one(store) -> None:
+    # Each rewrite is over 1.2 times longer than the one before, so it replaces it and
+    # leaves the replaced row's vector behind: five of them, nearer than the last.
+    texts = [
+        f"Rewrite {n}: the auth service suite passed" + ", noted again" * (2**n - 1)
+        for n in range(6)
+    ]
+    for n, text in enumerate(texts):
+        vector = NEAR_FIRST if n == len(texts) - 1 else [1.0, 0.0]
+        assert store.write_episodic_outcome(text, embedding=vector) is WRITTEN
+    assert (_live(store), store._faiss_index.ntotal) == ([texts[-1]], 6)
+
+    outcome = store.write_episodic_outcome("The auth suite passed again", embedding=[1.0, 0.0])
+
+    assert (outcome, _live(store)) == (DUPLICATE, [texts[-1]])
+
+
+def test_an_episode_only_forgotten_ones_resemble_is_written(store) -> None:
+    _forget_nearer_phrasings(store, 5)
+
+    assert store.write_episodic_outcome(FIRST, embedding=[1.0, 0.0]) is WRITTEN
+    assert store.write_episodic_outcome(OTHER, embedding=[0.0, 1.0]) is WRITTEN
+    assert _live(store) == sorted([FIRST, OTHER])
 
 
 def test_the_dedup_holds_while_the_index_was_never_dropped(store) -> None:

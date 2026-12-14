@@ -31,7 +31,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 import pytest
-from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
+from hook_root_helpers import (  # noqa: F401
+    admitted_tmp_path_fixture,
+    hook_plant_root_fixture,
+    no_git_bash_fixture,
+)
 
 import kiro_crew.config.paths as paths_mod
 from kiro_crew import agent, agent_state, crewmate_prompts
@@ -530,7 +534,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew-ledger-conductor.json": "ad8c3ceae6a640bc1dac9ef8b548d17c0f4d4a93199c87da66fb56fb606dc11b",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
             "kirocrew-mate-conductor.json": "27d585eec4e4d6af8e291dd1d8e6424fe971b425f6f59e5dfc48ae704559eaa7",
-            "kirocrew-mate-worker.json": "a27f29feb4aaab030eca587dffe9ec13c8f6ab756c88d61a6839da3a6081e4e4",
+            "kirocrew-mate-worker.json": "b61f80f83c38e2ce49a7684181ce3252060a2c622501650a37da6c0220d88b41",
             "kirocrew-pipeline-conductor.json": "d0dc4f0a70e6fdea710823da3595075b386e68a39f8b3d74fde6b1eed5b4e58b",
             "kirocrew-research.json": "3dd954206ffa4dcdf8e66d60530398a287de4199680301b5044f945b31a2ca44",
             "kirocrew-security-conductor.json": "92f0065a6dfd2526c7b2ab8a895a7c3f6cd9ae5386f6a1165c8fcbb084f30551",
@@ -554,7 +558,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew-ledger-conductor.json": "ad8c3ceae6a640bc1dac9ef8b548d17c0f4d4a93199c87da66fb56fb606dc11b",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
             "kirocrew-mate-conductor.json": "27d585eec4e4d6af8e291dd1d8e6424fe971b425f6f59e5dfc48ae704559eaa7",
-            "kirocrew-mate-worker.json": "a27f29feb4aaab030eca587dffe9ec13c8f6ab756c88d61a6839da3a6081e4e4",
+            "kirocrew-mate-worker.json": "b61f80f83c38e2ce49a7684181ce3252060a2c622501650a37da6c0220d88b41",
             "kirocrew-pipeline-conductor.json": "d0dc4f0a70e6fdea710823da3595075b386e68a39f8b3d74fde6b1eed5b4e58b",
             "kirocrew-research.json": "3dd954206ffa4dcdf8e66d60530398a287de4199680301b5044f945b31a2ca44",
             "kirocrew-security-conductor.json": "92f0065a6dfd2526c7b2ab8a895a7c3f6cd9ae5386f6a1165c8fcbb084f30551",
@@ -578,7 +582,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew-ledger-conductor.json": "a8e88f1407b7210c942ab1f14cb7d66b3b09f89d4528109364856a9e5acfdc8c",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
             "kirocrew-mate-conductor.json": "0d601324cac870ac679092c28b7bb8b7cbd04797a33130cb299265e256f84f28",
-            "kirocrew-mate-worker.json": "66bb6f82eaa3bb980e72ada506c175c855ef20f6b1d01278fb2b36c7fb3b884f",
+            "kirocrew-mate-worker.json": "ef29b2cefb1de5fafe4a80bacc76f101fca7b39c96a227c45af233990aa2d06a",
             "kirocrew-pipeline-conductor.json": "f711e57033713c5045927c0dd4438d973f0f49ee041f75e9bb92784f0b3a7303",
             "kirocrew-research.json": "d4ffdd4f5f4da16c397574c3b32542c8d13344a35c5f5af9c1ef413ab398dac2",
             "kirocrew-security-conductor.json": "08ba0921cc29e640ed97685a53994ffc0a13664727c17da66d0a7a9e8cf421e9",
@@ -604,7 +608,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew-ledger-conductor.json": "a8e88f1407b7210c942ab1f14cb7d66b3b09f89d4528109364856a9e5acfdc8c",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
             "kirocrew-mate-conductor.json": "4c47768652f9244963b73d7465fa08ffeda8e8ce35431da4545906009a296af2",
-            "kirocrew-mate-worker.json": "d4285ffabcbc11bb9796885ef9307cc35e821a44b4f41381272e8b59296d7342",
+            "kirocrew-mate-worker.json": "a7da60c8494062f91aaf9f8a2937490bf619a939fa514b4389b4495b97604b45",
             "kirocrew-pipeline-conductor.json": "f711e57033713c5045927c0dd4438d973f0f49ee041f75e9bb92784f0b3a7303",
             "kirocrew-research.json": "2164681efac61d047b467101c1ad2e29baf71e325b09661841aac9f90fc89f62",
             "kirocrew-security-conductor.json": "08ba0921cc29e640ed97685a53994ffc0a13664727c17da66d0a7a9e8cf421e9",
@@ -628,7 +632,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew-ledger-conductor.json": "121dca3b665571e1cc6e2078715502403baf6cb757e323d84a2806e189332ce0",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
             "kirocrew-mate-conductor.json": "486e9c6f32f9b1011487a45983cccb9cd47b7642fddfe3e59ad8928ab3fc0631",
-            "kirocrew-mate-worker.json": "ed617f38221d1ccf7108958a12d2ce6c19fc4a8bc5d3fff9fac1b6300fd64e23",
+            "kirocrew-mate-worker.json": "f67cae7ecbcca43d3a95c36ea4f896ff6c1b48de212ed8f111e087d153299825",
             "kirocrew-pipeline-conductor.json": "d0dc4f0a70e6fdea710823da3595075b386e68a39f8b3d74fde6b1eed5b4e58b",
             "kirocrew-research.json": "4634ebe96321ddac989e1ecfd70986829ca0946e2e7143eb397b91e9a592b769",
             "kirocrew-security-conductor.json": "92f0065a6dfd2526c7b2ab8a895a7c3f6cd9ae5386f6a1165c8fcbb084f30551",
@@ -652,7 +656,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew-ledger-conductor.json": "bd33e28980df5428bc2ee5d9ab0a2073471103270ee8108fee9eb343db1a7033",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
             "kirocrew-mate-conductor.json": "f7dfba2bb68ef8a7e5590aa501c494f5c85987aa098bcba9c871a55f4fb109cc",
-            "kirocrew-mate-worker.json": "9653e316b98c70796044a2af53516174aab34afcb7f0d4ef1f9571062ee38cf0",
+            "kirocrew-mate-worker.json": "5f813548c55571e4cc38eedc934ff5f73aefbf8566bbe420e9516449e4da30f7",
             "kirocrew-pipeline-conductor.json": "e1cd40be339f2ebb7acf897cbed06cd7c52d68e8d70e20344ad05fe60a913c84",
             "kirocrew-research.json": "9861d54d369bd70211ab7753280dea66c388038bedadadc8969567df877efb94",
             "kirocrew-security-conductor.json": "c6f3eab7fdfbe5ebe296154657b8d049a7748f248643854550fefc6c6eb54fc1",
@@ -676,7 +680,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew-ledger-conductor.json": "a52b8fdbea67337386229d7ffc70490006a12572dad860a7c4aa95d1d4f944ff",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
             "kirocrew-mate-conductor.json": "2bbb782c87ea346090556bbf5fed3abda1c1be23148f0140ea970b180295e969",
-            "kirocrew-mate-worker.json": "e4c301d414482a5d686c7e5d0432e8111e648e2750680f4c3e7728dba757211e",
+            "kirocrew-mate-worker.json": "6200ba62e718a64a700762799315822bf7bf2c8d2f47340b76d8080d86fa34d8",
             "kirocrew-pipeline-conductor.json": "7ff830c43ac7bb3614ae8199abc869f5276ec797a5b10570441a2238ee3098e1",
             "kirocrew-research.json": "94d717179e489a77db57bc390f03845583163e511ac3d29609f6ff0c2b86e855",
             "kirocrew-security-conductor.json": "de5189446dd757b4ec5e911ac22e9259f58125d842840c0d0f4c883723ebdba0",
@@ -700,7 +704,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew-ledger-conductor.json": "c4884f6dff8ff7ffa4310a429d70fa686aa8cba588d7f456ff62a542159e2325",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
             "kirocrew-mate-conductor.json": "c4a9da44bac7d0fd2deaf8c43068ed3e2bc063ac7c6f1c136280523e991ca6c9",
-            "kirocrew-mate-worker.json": "493d44613442ba3e048831abbb47f214481b303af9294ed8857459db3141fd27",
+            "kirocrew-mate-worker.json": "153d0bc26ceec7e47de42ecb5970007673307b25912152421f32c5059da3d934",
             "kirocrew-pipeline-conductor.json": "39a6406bd9dc54ed1f9763316d1c0ac42e075e07bcae22372ba5a8efef2f54d4",
             "kirocrew-research.json": "7fac6930c96c20ddf6b037456e6e5f7d0177c601f04348abcddfbc63187ce0fa",
             "kirocrew-security-conductor.json": "99f01f3536ce1cbae11b8d4072607f6c3514df0ed1ba789f85b78639034a14a8",

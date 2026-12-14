@@ -421,10 +421,27 @@ the slug for the visit and treats that grant as unconfirmed: the card shows
 saved sign-in no longer works) in place of the indeterminate hedge, under the
 `mint_failure_grant_unproven` reason line. The attempt's chat-banner fence stays
 too: a banner from before the attempt cannot say Connected or Waiting, unless it
-completes only after the failure (a new consent in chat). A later mint for that
-card that reports `granted` clears it. A
-reload or a remount forgets it, and the card is back on the artifact verdict:
-the known limit above.
+completes only after the failure (a new consent in chat). Only proof ends the
+fence, in one of three ways: this tab's own later mint reports `granted`; a
+chat consent completes after the failure; or a status answer whose read started
+after the failure carries `mintGranted` (the provider's mint row is `granted`
+and is not an unclaimed premint). The status feed is the record every tab
+shares, so a Connect that ends `granted` in another tab, a chat Connect card or
+a KAS sign-in ends the fence in this tab too. The page numbers its status reads
+and records the count when it sets the fence, because a cached or older answer
+can carry a `mintGranted` from before the failure; an answer the page rewrote
+itself has no read number and proves nothing. The number is kept beside the
+answer the query hands back, through the status query's own structural-sharing
+function, since that object is often not the one the fetch returned. When the fence ends this way the
+card reads as if there had been no fence (no forced `not-verified`, no
+`grant_unproven_help` line, no grant hedge), and the attempt's failure line goes
+too while it is still the card's line. An answer that only stops reporting
+`mintFailure` is no proof: a Cancel of a later Connect, an OAuth app change or a
+gateway restart removes the failed row while the disproved files stay on disk.
+A sign-in outside any Connect (kiro-cli) writes no mint row, so that card stays
+`not-verified` until a later Connect succeeds or the page reloads. A
+reload or a remount forgets the fence, and the card is back on the artifact
+verdict: the known limit above.
 
 ### Boot path
 

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import timezone
 from typing import TYPE_CHECKING
 
+from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_v2
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE, stop_if_abandoned
@@ -313,10 +314,12 @@ def search_episodic(
                     break
                 hits.append((id_map[int(idx)], float(dist)))
             hit_ids = [mem_id for mem_id, _ in hits]
-            blocked = store._ineligible_ids(
-                [record_meta.record_id_for("episode", mem_id) for mem_id in hit_ids]
-            )
             rows_by_id = store._get_episodic_batch(hit_ids)
+            held = [(row, record_meta.record_id_for("episode", i)) for i, row in rows_by_id.items()]
+            blocked = store._ineligible_ids(
+                [record_meta.record_id_for("episode", mem_id) for mem_id in hit_ids],
+                recall_filters.held_stamps("episode", held),
+            )
             for mem_id, cosine_sim in hits:
                 if record_meta.record_id_for("episode", mem_id) in blocked:
                     continue
@@ -906,7 +909,11 @@ def rank_from_scoring_set(
     surviving_ids = [
         record_meta.record_identity_or_none("episode", scoring.ids[int(i)]) for i in surviving
     ]
-    blocked = store._ineligible_ids([rid for rid in surviving_ids if rid is not None])
+    written = None
+    if recall_filters.timed_filters() is not None:  # the set dates every row it ranks
+        held = zip(surviving_ids, scoring.created_ts[surviving].tolist())
+        written = {r: vm.datetime.fromtimestamp(t, timezone.utc) for r, t in held if r is not None}
+    blocked = store._ineligible_ids([rid for rid in surviving_ids if rid is not None], written)
     if blocked:
         surviving = surviving[
             vm.np.fromiter(

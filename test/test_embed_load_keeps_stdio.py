@@ -342,6 +342,7 @@ def test_the_quiet_block_leaves_the_streams_and_their_descriptors_alone(binding)
 #: long-lived process is neither: it is how the ready line was lost. Add a row
 #: only for one of those two cases; otherwise silence the writer itself.
 _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
+    "_bootstrap.py": (2, "a stream whose writes fail anyway: it discards nothing; then exit 141"),
     "_process_group_supervisor.py": (1, "a forked child, before it execs ps"),
     "_vendor/llama_cpp/_utils.py": (
         8,

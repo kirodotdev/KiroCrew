@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from path_identity import lists_worktree
 from taskrunner_helpers import _make_mock_sessions
 
 from conftest import requires_git
@@ -68,8 +69,9 @@ async def _retry(runner: TaskRunner, execute: object) -> None:
             await runner._tasks[started]
 
 
-async def _worktrees(run: TaskRun) -> str:
-    return await git_coord._git(run.repo_root, "worktree", "list", "--porcelain")
+async def _has_worktree(run: TaskRun) -> bool:
+    listing = await git_coord._git(run.repo_root, "worktree", "list", "--porcelain")
+    return lists_worktree(listing, run.worktree_path)
 
 
 @requires_git
@@ -79,7 +81,7 @@ async def test_a_retried_run_removes_its_worktree_and_consolidates_history(
     tmp_path: Path, outcome: StepStatus
 ) -> None:
     runner, run = await _failed_run_in_a_worktree(tmp_path)
-    assert run.worktree_path in await _worktrees(run)
+    assert await _has_worktree(run)
 
     async def _end(self: TaskRunner, run: TaskRun, _key: str) -> None:
         run.tasks[0].status = outcome
@@ -90,7 +92,7 @@ async def test_a_retried_run_removes_its_worktree_and_consolidates_history(
 
     assert run.status == ("completed" if outcome is StepStatus.PASSED else "failed")
     assert not Path(run.worktree_path).exists()
-    assert run.worktree_path not in await _worktrees(run)
+    assert not await _has_worktree(run)
     # The branch stays: a later retry re-creates the worktree from it.
     assert run.branch_name in await git_coord._git(run.repo_root, "branch", "--list")
     runner._consolidator.maybe_consolidate.assert_called_once()

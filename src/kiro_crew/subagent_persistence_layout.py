@@ -101,6 +101,8 @@ class _CleanupIdentitySweepReader:
         self._subagents_root_resolved = subagents_root.resolve()
         self._records_root = subagents_root.parent / "trust" / _CLEANUP_IDENTITIES_TRUST_DIR
         self._shared_locked = False
+        self._reads: dict[str, tuple[object, list[dict[str, object]] | None]] = {}
+        self.ended: dict[str, list[tuple[str, bool | None]]] = {}  # each ended run's sessions
 
     def agent_dir(self, agent_id: str) -> Path:
         """:func:`_agent_dir` against this sweep's registry root."""
@@ -120,6 +122,15 @@ class _CleanupIdentitySweepReader:
         _lock_down_cleanup_dir(path.parent)
         _lock_down_cleanup_file(path)
         return _parse_cleanup_identities_file(path)
+
+    def read_once(self, agent_id: str, evidence: object) -> list[dict[str, object]]:
+        """:meth:`read`, once per *evidence* (the caller's sample): later calls answer as it did."""
+        if self._reads.get(agent_id, (None,))[0] != evidence:
+            self._reads[agent_id] = (evidence, None)
+            self._reads[agent_id] = (evidence, self.read(agent_id))
+        if (records := self._reads[agent_id][1]) is None:
+            raise ValueError(f"cleanup record of {agent_id} unreadable this sweep")
+        return records
 
 
 def write_run_worktree_record(agent_id: str, path: str, base: str) -> None:

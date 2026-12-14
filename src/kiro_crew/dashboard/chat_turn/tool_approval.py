@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, open_construct_at_end
+from kiro_crew.dashboard.crew_api_unattended import gate_fails_closed
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_META_KEY,
     DenyOverrideOffer,
@@ -21,13 +22,6 @@ from kiro_crew.dashboard.deny_override import (
     slot_deny_waivers,
 )
 from kiro_crew.dashboard.grant_answers import note_grant_approved_call, override_answered_by
-from kiro_crew.dashboard.state import DENY_CAUSE_POLICY
-from kiro_crew.deny_guidance import (
-    DENY_CLASS_AWS_CREDENTIAL,
-    DENY_CLASS_SSO_CREDENTIAL,
-    classify_deny,
-    resolve_credential_tool_hint,
-)
 from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
@@ -208,28 +202,6 @@ def _spec_withheld_hooks_notice(agent: str, *, user_hooks_run: bool) -> str:
     if user_hooks_run:
         return f"{lead} The hooks in your user-level spec for agent {agent} still run."
     return f"{lead} To run a hook you trust, add it to your user-level spec for agent {agent}."
-
-
-#: Deny classes a credential-vending MCP server can actually resolve. Only these
-#: justify the capability-manager lookup: the hint is appended for them alone, so
-#: probing on any other refusal would spend a subprocess to produce a string
-#: nothing reads.
-_CREDENTIAL_HINT_CLASSES = frozenset({DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL})
-
-
-async def _credential_tool_hint_for(reason: str, cause: str, subject: str = "") -> str:
-    """The host's credential-vendor hint, when *reason* is a refusal it can answer.
-
-    Gated on the class rather than resolved unconditionally because the lookup
-    shells out to the edition's package manager. A refusal is already a bad moment
-    to add latency to, and for every non-credential class the result would be
-    discarded by :func:`build_refusal_steer_notice` anyway.
-    """
-    if cause != DENY_CAUSE_POLICY:
-        return ""
-    if classify_deny(reason, subject) not in _CREDENTIAL_HINT_CLASSES:
-        return ""
-    return await resolve_credential_tool_hint()
 
 
 def _slot_is_trusted(slot: Any) -> bool:
@@ -853,9 +825,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # event.title may be an LLM-authored description that hides
         # a dangerous command (see HookManager.on_tool_call).
         # A monitor wake (the loop's own delivered turn, set only by the
-        # dispatch) runs with nobody watching: a governance check that cannot
-        # be evaluated refuses the call instead of allowing it.
-        with unattended_turn(bool(turn._directive_self_wake)):
+        # dispatch) and an App's Crew API turn that may run a listed tool run
+        # with nobody watching: a governance check that cannot be evaluated
+        # refuses the call.
+        with unattended_turn(await gate_fails_closed(turn)):
             tool_result = await run_in_tool_gate_pool(
                 state.context_builder.hooks.on_tool_call,
                 event.title,
@@ -1210,6 +1183,16 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True
         await _lesson_triggers_advise(turn, event)
+        # An installed App's turn that holds ``turns.unattended`` runs a listed call.
+        from kiro_crew.dashboard.crew_api_unattended import approve_listed_call
+
+        _unattended = await approve_listed_call(
+            turn, event, bool(_held) or bool(_web_ask), _deny_waiver_kwargs(turn)
+        )
+        if _unattended:
+            if _unattended == "approved":
+                _wt_note_approved(turn, event)
+            return _Flow.CONTINUE
         # Hooks passed — fall through to patterns/trust-reads/trust/yolo/interactive
     # Native crew auto-approve: when a native subagent (crew pipeline)
     # is active and the session is configured to auto-approve subagent
@@ -1835,7 +1818,7 @@ async def _rejudge_overridden_call(
         # No gate to judge it again: the first refusal stands.
         return offer.reason
     # A monitor wake runs with nobody watching, as the first judgement did.
-    with unattended_turn(bool(turn._directive_self_wake)):
+    with unattended_turn(await gate_fails_closed(turn)):
         result = await run_in_tool_gate_pool(
             builder.hooks.on_tool_call,
             event.title,

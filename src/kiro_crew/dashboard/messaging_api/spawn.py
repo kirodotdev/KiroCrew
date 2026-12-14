@@ -936,7 +936,8 @@ async def api_spawn(request: web.Request) -> web.Response:
     _follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.set(
         arrived_follows and bool(parent_session) and parent_session == caller_session
     )
-    with admitted_scope(child_admission), deny_override.spawn_follows_reset(_follows):
+    _state = deny_override.SPAWN_DASHBOARD_STATE.set(state)
+    with admitted_scope(child_admission), deny_override.spawn_follows_reset(_follows, _state):
         info = await _spawn_on_loop(
             state,
             task,

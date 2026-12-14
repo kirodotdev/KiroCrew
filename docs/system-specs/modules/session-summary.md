@@ -29,13 +29,14 @@ to pay for, so the whole subsystem is inert until `session_summary.enabled`.
 
 Summaries live in `~/.kiro/crew/sessions/.intents/<safe_key>.json`, keyed by the
 session's **transcript** key, with the payload shape below plus the `sig` and
-`gen` fields that together identify the content it describes, and the
-`transcript_created_at` field that names the transcript it was cut from.
+`gen` fields that together identify the content it describes, the
+`transcript_created_at` field that names the transcript it was cut from, and the
+`archive` field that names the archive segments its read began with.
 
 ```json
 {"sig": 1760000000.5, "gen": 3, "generated_at": 1760000123.1, "user_turns": 7,
  "last_activity": "2026-08-10T10:00:00+00:00",
- "transcript_created_at": "2026-08-10T09:00:00+00:00",
+ "transcript_created_at": "2026-08-10T09:00:00+00:00", "archive": [],
  "intents": [ … ], "constraints": [ … ]}
 ```
 
@@ -49,6 +50,16 @@ A missing identity on either side compares as `""`, so a `null` payload is not
 served to a recreated chat after its first save either. A sidecar without the
 field keeps the `sig` + `gen` contract alone.
 
+`archive` is `intent_archive_term`: the names of the `rotate` archive segments of the
+transcript's chain (`rotated_segment_paths`, less those whose header names another
+reason, rows a rewind or Regenerate discarded and no summary reads), listed before the
+rows are read. A rotated chat's summary is cut from those segments' rows too, and
+archive retention removes a segment without moving the live file's mtime or the
+generation, so a payload whose list differs from the segments on disk now reads as
+stale. An empty list, or a sidecar without the field, adds nothing to the check: a
+rotation of the key moves its generation, and a removal cannot change a list that is
+already empty.
+
 Three properties of this arrangement are load-bearing:
 
 **The transcript is never rewritten.** A summary write touches only the sidecar.
@@ -61,7 +72,8 @@ pins that writing and reading a summary leaves the transcript's bytes and mtime
 untouched.
 
 **Identity is `sig` + `gen`, plus `transcript_created_at` for the intent
-sidecar, and freshness requires `sig` and `gen` to match.** A payload with
+sidecar, and freshness requires `sig` and `gen` to match (and, for an intent
+payload cut from archived rows, `archive`).** A payload with
 another `transcript_created_at` is not stale but absent: a recreated chat
 restarts at generation 0 and can share the mtime tick. `sig` is the session
 file's mtime: any real append advances it, so it catches the ordinary case for
@@ -148,7 +160,8 @@ mtime while advancing the generation, so reading it at write time
 would stamp the NEW content's identity onto the OLD summary and bless it as
 fresh — and with the mtime preserved, nothing downstream could ever catch it.
 `set_cached_intent_summary` refuses a payload whose generation moved, exactly as
-it refuses one whose mtime moved; `set_cached_summary` records the snapshot, so
+it refuses one whose mtime moved, and one whose `archive` list moved since the
+pass listed it before the read; `set_cached_summary` records the snapshot, so
 the entry it writes is already invalid on the next read. This mirrors
 `mark_consolidated`, which likewise takes the generation its caller snapshotted
 rather than sampling it after the slow call.
@@ -278,7 +291,7 @@ indistinguishable from one that is broken.
 | `disabled` | The flag is off — the common case, and it costs nothing |
 | `in_flight` | A pass for this slot is already running. The marker is taken **before the first await**, so two concurrent callers cannot both reach the model call — on-demand generation made that reachable from two clients at once. A turn-end pass skipped this way is owed, not dropped: the running pass read the transcript before that turn landed, so when it ends it runs that pass as the turn would have (`slot._summary_pass_owed`, in memory only): the config is read again and every gate applies. A Generate click whose model call a turn ends inside answers after that pass |
 | `running` | A turn is in flight (`slot.running`). Consulted directly rather than inferred from the stop reason, because the marker is cleared at turn start: an empty `_last_stop_reason` means BOTH "idle session restored in a later process" and "streaming right now". **Holds under `force`** |
-| `memory_mode` | Incognito or temporary: no derived artifact from this conversation (mirrors `history.INCOGNITO_MEMORY_MODES` — the transcript is kept for the user's own History, and a summary is exactly the kind of model-produced artifact the mode withholds). Checked on the live slot AND on the on-disk line (`ConversationLog.derive_messages_chained` validates the line and reads the rows under one lock hold, failing closed on an unreadable line), because the rows come from disk and the file can be stricter than the slot that kept it in memory. The panel read applies the same two gates while holding the transcript lock across its `.intents` sidecar read, so a summary cached before a same-key restricted recreation is not served. The sidecar is retained rather than deleted: a later persistent holder may legitimately reuse it if its transcript signature still matches and the transcript is the one it was cut from. |
+| `memory_mode` | Incognito or temporary: no derived artifact from this conversation (mirrors `history.INCOGNITO_MEMORY_MODES` — the transcript is kept for the user's own History, and a summary is exactly the kind of model-produced artifact the mode withholds). Checked on the live slot AND on the on-disk line (`ConversationLog.derive_messages_chained_full_with_keys` validates the line and reads the rows under one lock hold, failing closed on an unreadable line), because the rows come from disk and the file can be stricter than the slot that kept it in memory. The panel read applies the same two gates while holding the transcript lock across its `.intents` sidecar read, so a summary cached before a same-key restricted recreation is not served. The sidecar is retained rather than deleted: a later persistent holder may legitimately reuse it if its transcript signature still matches and the transcript is the one it was cut from. |
 | `stop_reason:<r>` | The turn did not cleanly end |
 | `too_few_turns` | Below `min_user_turns` |
 | `cadence` | Fewer than `regenerate_after_turns` since the last pass |
@@ -297,12 +310,18 @@ finished" and skips as `stop_reason:missing`.
 keeps only the most recent 500 messages in memory (`chat_persistence` caps the
 restore), so summarizing the in-memory tail of a long session would regenerate
 from a truncated view and overwrite the sidecar — earlier intents would silently
-vanish from the panel. The generator reads `derive_messages_chained()` off the event
-loop; the cheap slot-level gates (disabled, unclean stop) run first so the common
-skip cases cost no disk IO, and `extract_turns` plus `render_bounded_input` bound
-what the model reads.
+vanish from the panel. The generator reads `derive_messages_chained_full_with_keys()`
+and runs `extract_turns` off the event loop, each chain member's size-rotated archive
+head first: past the rotation size the live file keeps only its newest lines, and that
+tail alone would drop the first turns the same way. The cheap slot-level gates
+(disabled, unclean stop) run first so the common skip cases cost no disk IO, the
+cadence counts the live rows' user turns (`derive_messages_chained()`, as the turn
+mark does) so a pass it skips reads no archive, and `extract_turns` plus
+`render_bounded_input` bound what the model reads. A summary of archived turns alone
+leaves a mark of 0, the value of no mark; the cadence tells the two apart by that
+summary's sidecar (an `archive` list, cut in the current generation).
 
-**An unchanged transcript costs nothing.** Before any model call the pass checks
+**An unchanged transcript costs no model call.** Before any model call the pass checks
 the sidecar; a valid signature means the stored summary is already exactly right.
 This is what makes the summary stable rather than a live feed — a property of the
 cache, not something the UI has to enforce.
@@ -462,7 +481,29 @@ gated read: a pass skipped for `memory_mode` is answered `409 summary_unavailabl
 never with a `.intents` sidecar the key wrote in an earlier persistent life.
 
 `generate_state` on the GET tells the panel which affordance to offer:
-`ready` / `too_few_turns` / `unavailable`. It is decided server-side so the frontend
+`ready` / `too_few_turns` / `unavailable`. `too_few_turns` is claimed only when the
+whole session holds fewer user turns than the minimum, with one exception named
+below: the slot's in-memory window has no older live rows, and for a chat with
+archived rows, which a restored window does not hold, the count is the generator's:
+its transcript read through the derivation seam, joined with the window's rows it
+does not hold yet as slot detail joins them (`_append_unflushed_tail`, the window
+taken on the loop after the read; the generator's flush writes those rows before
+its read), and with the window's rows that were not below the save's boundary
+(`_disk_window_len`) before the read and that this join did not keep, since it can
+take one for another writer's row with the same text and the save still writes it,
+so rows an open window kept through the rotation, a chained window's earlier
+members and rows a crashed rotation left in both files count once and a steer
+superseded across the archive seam is hidden (off the loop, from the archive cache
+slot detail reads, and only for a window that would otherwise claim too few). While
+a rewind or regeneration waits for its save, the transcript still holds the rows
+that save drops, and a save or a rewind under way during the read can leave a row
+in both lists, so the count can run high and the POST's count decides. The one
+exception runs low: a row the join takes for another writer's row is missed when it
+sits below a boundary that a mid-stream flush left ahead of the window. On that
+read, a line the seam withholds answers `unavailable`, as the slot's own incognito
+mode does, and a transcript it could not lock, or an archive that cannot be read,
+answers `ready` and leaves the decision to the POST; a window that holds
+the minimum answers `ready` with no read. It is decided server-side so the frontend
 never re-implements the turn threshold, and it is **optional** in the payload so a
 dashboard talking to an older gateway degrades to the read-only behaviour instead of
 rendering a button the backend cannot serve. A turn in flight is deliberately NOT one
@@ -473,7 +514,8 @@ button; the server stays authoritative via the `summary_turn_running` 409.
 
 **Publishing requires the session to be quiescent, checked on both sides.** The
 signature comparison in `set_cached_intent_summary` covers DISK (any append moves the
-mtime and the write is refused). It cannot see MEMORY: a turn that starts during the
+mtime, a `rotate` segment added to or removed from the archive since the pass listed it
+moves `archive`, and the write is refused). It cannot see MEMORY: a turn that starts during the
 model call and has not reached the 5s flush leaves the mtime untouched, so the write
 would be accepted and broadcast a summary omitting that turn as *current*. So
 `running` and `_dirty` are re-read immediately before the write. Together the three

@@ -225,6 +225,7 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
+        ("POST", "/v1/crew/bots/{bot_id}/wake"),
         ("GET", "/v1/crew/chats"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
@@ -304,8 +305,8 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         # The row admits it, and no route serves an app: refused, and the row says why.
         (
             "POST",
-            "/v1/crew/bots/{bot_id}/wake",
-            "bots:wake",
+            "/v1/files",
+            "responses:write",
             "owner_only",
             "owner_only:no-app-route",
             crew_api_auth.APP_CREDENTIAL_REFUSED,

@@ -426,14 +426,29 @@ def _project_settings_restrictions(path: Path) -> list[tuple[str, str]] | None:
 def _project_settings_restrictions_for(
     client: ClaudeAcpClient, path: Path
 ) -> list[tuple[str, str]] | None:
-    """:func:`_project_settings_restrictions`, less the session's own credential and
-    write-protected asks when *path* is another open Crew session's seed: there they
-    are Crew's rules, not the project's, so the command-line budget may leave them out."""
+    """:func:`_project_settings_restrictions`, less Crew's own rules when *path* is
+    another open Crew session's seed: there they are Crew's, not the project's.
+
+    The session's own credential and write-protected asks go, so the command-line
+    budget may leave them out. A crewmate worker also drops the seed's deny rules:
+    in a verified Crew seed they are the other agent's spec limits (a Bot chat's
+    conductor exclusions), and the worker's own limits already ride in its
+    payload. Every other agent carries a sibling seed's denies.
+    """
     found = _project_settings_restrictions(path)
-    own = _own_claude_file_asks(client)
-    if not found or not own or not client._foreign_settings_is_crew_seed(path):
+    if not found:
         return found
-    return [(kind, rule) for kind, rule in found if kind != "ask" or rule not in own]
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    own = _own_claude_file_asks(client)
+    worker = getattr(client, "_agent", None) == MATE_WORKER_AGENT
+    if not (own or worker) or not client._foreign_settings_is_crew_seed(path):
+        return found
+    return [
+        (kind, rule)
+        for kind, rule in found
+        if not (kind == "ask" and rule in own) and not (kind == "deny" and worker)
+    ]
 
 
 def _exclude_foreign_local_settings(

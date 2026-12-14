@@ -1,15 +1,14 @@
 import { useId, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Info, Settings2 } from 'lucide-react'
 
 import { api } from '../../api/client'
-import type { WorkerGuidanceRulesLayer, WorkerGuidanceState, WorkItemGuidance } from '../../api/crewBoard'
+import type { WorkerGuidanceRulesLayer, WorkItemGuidance } from '../../api/crewBoard'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { guidanceDirs } from '../../lib/workerGuidance'
 import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../../utils/previewFlags'
-import SimpleSelect from '../SimpleSelect'
 import ErrorNotice from '../ErrorNotice'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 
@@ -20,9 +19,9 @@ export function workerGuidanceQueryKey(conductor: string): readonly unknown[] {
 
 /**
  * The conductor Board's Status worker guidance chip (rfc-conductor-worker-profiles.md
- * v0): which guidance files this chat's conductor may hand a worker, and the one
- * an item gets when the conductor names none. The list is read-only: the files
- * are edited by hand. Renders nothing while the `conductor_worker_guidance`
+ * v0): every guidance file this chat's conductor may hand a worker, with the
+ * name and description its turn note shows (`worker_guidance.conductor_note`),
+ * and how it picks. The list is read-only: the files are edited by hand. Renders nothing while the `conductor_worker_guidance`
  * preview is off. *onOpenSteering*, when given, opens this chat's own
  * "Steering in this chat" list (the side panel's Context breakdown tab).
  */
@@ -97,25 +96,13 @@ function unusableText(code: string, stem: string): string {
 
 function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string; onOpenSteering?: () => void }) {
   const [open, setOpen] = useState(false)
-  const qc = useQueryClient()
   const titleId = useId()
   const contentRef = useRef<HTMLDivElement>(null)
-  const key = workerGuidanceQueryKey(conductor)
-  const read = useQuery({ queryKey: key, queryFn: () => api.workerGuidance(conductor) })
-  const write = useMutation({
-    mutationFn: (next: { allowed: string[]; fallback: string }) => api.setWorkerGuidance(conductor, next.allowed, next.fallback),
-    onMutate: async () => { await qc.cancelQueries({ queryKey: key }) },
-    onSuccess: (data: WorkerGuidanceState) => qc.setQueryData(key, data),
-  })
+  const read = useQuery({ queryKey: workerGuidanceQueryKey(conductor), queryFn: () => api.workerGuidance(conductor) })
   const data = read.data
-  const allowed = data?.allowed ?? []
-  const fallback = data?.default ?? ''
-  const missing = allowed.filter(name => !data?.files.some(file => file.name === name))
-  const toggle = (name: string, checked: boolean) => {
-    const next = checked ? [...allowed, name] : allowed.filter(n => n !== name)
-    write.mutate({ allowed: next, fallback: next.includes(fallback) ? fallback : '' })
-  }
-  const label = i18nT('components.workerGuidance.chip', { n: fmtNumber(allowed.length) })
+  // The count the conductor is offered: every usable file (`worker_guidance.offered`).
+  const usable = data?.files.filter(file => !file.error).length ?? 0
+  const label = i18nT('components.workerGuidance.chip', { n: fmtNumber(usable) })
   return (
     // Files are edited by hand while the dashboard is open, so every opening reads them again.
     <Popover open={open} onOpenChange={next => { setOpen(next); if (next) void read.refetch() }}>
@@ -143,9 +130,8 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
         data-testid="worker-guidance-popover"
         ref={contentRef}
         tabIndex={-1}
-        // Focus the panel itself, not its first control: while the opening read
-        // runs every box is off, so focus would jump to a link at the bottom.
-        // Tab then walks the controls in order.
+        // Focus the panel itself, not its first control: the only controls are
+        // links near the bottom, and focus there would scroll the list away.
         onOpenAutoFocus={e => { e.preventDefault(); contentRef.current?.focus({ preventScroll: true }) }}
         className="w-[380px] max-w-[90vw] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
       >
@@ -154,74 +140,40 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
             right where the options are. */}
         <p id={titleId} className="text-[12.5px] font-medium text-text-strong">{i18nT('components.workerGuidance.title')}</p>
         <p className="mt-1 text-muted leading-snug">{i18nT('components.workerGuidance.intro_access')}</p>
-        {/* Nothing to lose on hand-off: every tick is saved as it is made. */}
         {read.isError && <ErrorNotice variant="inline" message={i18nT('components.workerGuidance.load_failed')} askAgent testId="worker-guidance-load-error" />}
         {data && data.files.length === 0 && (
           <p className="mt-2 text-muted" data-testid="worker-guidance-empty">{i18nT('components.workerGuidance.no_files', guidanceDirs)}</p>
         )}
-        {data && (data.files.length > 0 || missing.length > 0) && (
-          <ul className="mt-2 flex flex-col gap-1.5 list-none p-0 m-0">
-            {data.files.map(file => {
-              const usable = !file.error
-              return (
-                <li key={file.name} className="flex flex-col">
-                  <label className={`flex items-center gap-2 ${usable ? 'cursor-pointer' : 'opacity-60'}`}>
-                    <input
-                      type="checkbox"
-                      className="rounded"
-                      aria-label={file.name}
-                      checked={allowed.includes(file.name)}
-                      disabled={(!usable && !allowed.includes(file.name)) || write.isPending || read.isFetching}
-                      onChange={e => toggle(file.name, e.target.checked)}
-                    />
+        {data && data.files.length > 0 && (
+          <>
+            {/* How the conductor uses the list below; the board label is where its pick shows. */}
+            <p className="mt-2 mb-0 text-text leading-snug" data-testid="worker-guidance-how">{i18nT('components.workerGuidance.how_picks')}</p>
+            <p className="mt-1 mb-0 text-muted leading-snug">{i18nT('components.workerGuidance.board_label')}</p>
+            <ul className="mt-2 flex flex-col gap-2 list-none p-0 m-0">
+              {data.files.map(file => (
+                <li key={file.name} className="flex flex-col" data-testid={`worker-guidance-file-${file.name}`} data-layer={file.layer}>
+                  <span className={`flex flex-wrap items-baseline gap-x-2 ${file.error ? 'opacity-60' : ''}`}>
                     <span className="font-medium text-text">{file.name}</span>
                     <span className="text-muted">
-                      {file.layer === 'project' ? i18nT('components.workerGuidance.layer_project') : i18nT('components.workerGuidance.layer_global')}
+                      {file.layer === 'project' ? i18nT('components.workerGuidance.layer_workspace') : i18nT('components.workerGuidance.layer_global')}
                     </span>
-                  </label>
-                  <span className="pl-6 text-muted break-all">{file.path}</span>
-                  {file.description && <span className="pl-6 text-text">{file.description}</span>}
+                  </span>
+                  {/* The description exactly as the conductor's turn note carries it. */}
+                  {file.description && <span className="text-text">{file.description}</span>}
+                  <span className="text-muted break-all">{file.path}</span>
+                  {file.hides && (
+                    <span className="text-muted" data-testid={`worker-guidance-hides-${file.name}`}>{i18nT('components.workerGuidance.hides_global')}</span>
+                  )}
                   {file.error === 'unreadable'
                     ? <ErrorNotice variant="inline" message={unusableText(file.error, file.name)} askAgent testId={`worker-guidance-file-error-${file.name}`} />
-                    : file.error && <span className="pl-6 text-danger-text">{unusableText(file.error, file.name)}</span>}
+                    : file.error && <span className="text-danger-text">{unusableText(file.error, file.name)}</span>}
                   {file.ignored_keys.length > 0 && (
-                    <span className="pl-6 text-muted">{i18nT('components.workerGuidance.ignored', { keys: file.ignored_keys.join(', ') })}</span>
+                    <span className="text-muted">{i18nT('components.workerGuidance.ignored', { keys: file.ignored_keys.join(', ') })}</span>
                   )}
                 </li>
-              )
-            })}
-            {missing.map(name => (
-              <li key={name} className="flex flex-col">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="rounded"
-                    aria-label={name}
-                    checked
-                    disabled={write.isPending || read.isFetching}
-                    onChange={e => toggle(name, e.target.checked)}
-                  />
-                  <span className="font-medium text-text">{name}</span>
-                </label>
-                <span className="pl-6 text-muted">{i18nT('components.workerGuidance.missing')}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {/* Always shown, so ticking a file never moves the rows under the
-            pointer; only an allowed file can be chosen, so with none it is off. */}
-        {data && (
-          <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-muted" aria-hidden="true">{i18nT('components.workerGuidance.default_when_none')}</span>
-            <SimpleSelect
-              aria-label={i18nT('components.workerGuidance.default_when_none')}
-              options={allowed}
-              clearLabel={i18nT('components.workerGuidance.default_none')}
-              value={fallback}
-              disabled={allowed.length === 0 || write.isPending || read.isFetching}
-              onChange={value => write.mutate({ allowed, fallback: value })}
-            />
-          </div>
+              ))}
+            </ul>
+          </>
         )}
         {data && (
           <div className="mt-3">
@@ -253,7 +205,6 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
             </p>
           </div>
         )}
-        {write.isError && <ErrorNotice variant="inline" message={i18nT('components.workerGuidance.save_failed')} askAgent testId="worker-guidance-save-error" />}
         {data && data.omitted > 0 && (
           <p className="mt-2 text-muted" data-testid="worker-guidance-omitted">{i18nT('components.workerGuidance.omitted', { n: fmtNumber(data.omitted) })}</p>
         )}

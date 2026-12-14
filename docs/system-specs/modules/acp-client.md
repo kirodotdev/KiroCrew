@@ -6648,13 +6648,14 @@ length of a turn. On a parked queue the reader loop calls
 between the check and the frame landing, so a turn that begins sees the queue
 only after both: a new
 `config_option_update` removes the unread one before it,
-and a new `_kiro/mcp/status` removes the nearest unread status before it when
+a new `_kiro/tools/didChange`, sent right after each status, removes the nearest unread one
+before it, and a new `_kiro/mcp/status` removes the nearest unread status before it when
 the two agree on everything except each server's `tools`, `prompts`, `resources`
 and `resourceTemplates`. A nearest status that differs is a state the reader
 must still pass through, so it and everything older stay. The search stops at
 the first frame of any other kind, so no frame moves past another. Only the pre-turn drain reads a parked queue, and
 it feeds status frames to the sign-in tracker, which reads only the fields the
-comparison keeps, and absorbs no options; the MCP report already folded each
+comparison keeps, and absorbs no options and no tools snapshot; the MCP report already folded each
 frame on arrival. So an idle session's queue stays bounded however long it
 idles, and a turn or a start, which count frames by queue length, never sees a
 frame leave.
@@ -7553,7 +7554,61 @@ only when `_proven_death_cause` matches a registration-throttle line, the
 unavailable` signature (each of the last two adds its `kirocrew doctor` hint, and
 the first wins when both appear);
 otherwise the redacted last stderr line goes to DEBUG, and the card keeps its
-separate `stderr_tail` field. The reader's empty-read EOF branch composes that
+separate `stderr_tail` field. The cause and the DEBUG line are quoted from
+`stderr_tail.join_redacting_wrapped`, as are the throttle cause the shared runtime
+publishes (`shown_stderr_line`) and `AcpClient`'s `_registration_throttle_line` and
+`_sandbox_init_failure` detail:
+a secret the child wrapped across lines has a break inside it, which the joined
+redaction cannot see. So the original lines are read with the breaks removed, in
+bounded character windows (`_WRAP_WINDOW_CHARS`, sized above the longest token of
+a format with a length limit, a signed web token of about 16,000 characters; a
+longer run of a format without one is read only inside its windows): around each
+break (also from the start of the line it ends, where a run of whole lines can
+start, so a secret on such a line has a window starting on it), and as every run
+of whole lines that fits one, since text glued onto either end of a secret can
+hide it. The windows are counted in characters as each reading
+of the credential redaction shows them (as written, without default-ignorable
+characters, and past control codes as each of its readers takes them), which also
+bounds the cost, so a secret decorated character by character still fits one; a
+reading that removes nothing is not read again. A run of whole lines neither starts
+nor ends at a line start inside a code that joins the two lines in that reading
+(either part of it, read alone, shows text). Each window is read as that
+redaction reads its reading: as written by its plan, past control codes and
+default-ignorable characters and with its exemptions, and in any other reading by
+its rule table alone, so a window finds only what that redaction would mask in the
+window's own text, and a span found in a reading is mapped back onto the lines as
+that redaction maps it. A
+secret the text before a
+break already shows whole, up to characters one of that redaction's readings of
+control codes reads past in that line, read from its start (each also reads past
+default-ignorable characters), is not read past that break (the next line's first
+word may only be glued on), and is redacted as the joined text is. That whole
+secret counts only when a window that finds it starts on a line no earlier than
+every window that finds the wrapped one: a bare label line reads the half key
+after it as a whole value. The masks are
+written in one rewrite with the credential redaction of the newline-joined text,
+in every reading it applies (control codes, default-ignorable characters), so a
+mask that covers part of a secret it finds grows to that whole secret and no cut
+leaves an unrecognisable tail. Every other
+detected secret that crosses or starts at a break is masked in each line it
+touches. No mask covers a break except a secret the redaction of the
+newline-joined text masks whole (a PEM block), so a signature after the secret
+keeps its own line, and two separate secrets never merge their lines' evidence.
+Each reader still classifies the text it classified without the join (the
+client's throttle reader the lines as written, the others the newline-joined
+lines redacted) and publishes from the join's text: the sandbox reader its whole
+tail, the others the matched line at the same position (`stderr_tail.shown_line`),
+or `STDERR_WITHHELD` when the two texts' line counts differ. Pinned by
+`test_exit_reason_quotes_no_half_of_a_key_wrapped_over_two_lines`,
+`test_exit_reason_keeps_a_throttle_cause_after_a_bare_label`,
+`test_shown_stderr_line_quotes_no_half_of_a_key_wrapped_over_two_lines`,
+`test_client_reader_quotes_no_half_of_a_key_wrapped_over_two_lines`,
+`test_a_throttle_after_a_bare_label_is_classified_by_both_transports`,
+`test_a_key_wrapped_over_two_lines_is_redacted_in_the_shown_tail`,
+`test_a_refusal_after_a_bare_label_is_still_corroborated` and the
+`join_redacting_wrapped` and `shown_line` tests in
+`test/test_acp_stderr_tail_redaction.py`.
+The reader's empty-read EOF branch composes that
 reason only after waiting for the exit under `_KILL_REAP_TIMEOUT`, because EOF
 usually lands before the reap and the reason is the text every pending request
 fails with. A status still unread when the wait ends reads `rc=<not reaped>`,
