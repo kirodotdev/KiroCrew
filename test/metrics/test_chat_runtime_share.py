@@ -23,6 +23,7 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from session_handle_helpers import bare_session_handle
 
 import kiro_crew.runtime_ownership as ro
+import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew.metrics import chat_runtime_share as crs
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -79,10 +80,10 @@ def _leases(runtime: Any, n: int, *, key: Any = "share-key") -> None:
 
     async def take():
         for i in range(n):
-            await ro.RUNTIME_OWNERSHIP.acquire(key, f"dashboard:chat-{i}-1", spawn, cap=10)
+            await ro.table().acquire(key, f"dashboard:chat-{i}-1", spawn, cap=10)
 
     # Leases placed over time, not as one start burst (``START_BURST``).
-    with patch.object(ro, "START_BURST", n + 1):
+    with patch.object(rof, "START_BURST", n + 1):
         asyncio.run(take())
 
 
@@ -565,9 +566,9 @@ async def test_a_turn_counts_its_start_delay_and_how_it_ended(
         return runtime
 
     # Leases placed over time, not as one start burst (``START_BURST``).
-    with patch.object(ro, "START_BURST", leases + 1):
+    with patch.object(rof, "START_BURST", leases + 1):
         for i in range(leases):
-            await ro.RUNTIME_OWNERSHIP.acquire("key-a", f"dashboard:chat-{i}-1", spawn, cap=10)
+            await ro.table().acquire("key-a", f"dashboard:chat-{i}-1", spawn, cap=10)
     handle = AcpSessionHandle("sA", queue, runtime, session_key=session_key)
     # Through the facade: it mirrors the patch onto every session_handle owner.
     with patch.object(handle_facade, "time", clock):

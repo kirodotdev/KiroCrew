@@ -132,8 +132,8 @@ async def _bind_child_of(runtime, chat: str, child_id: str):
 
 async def _lease(chat: str, spawn: AsyncMock) -> str:
     """One chat's lease on the shared process, its start already done."""
-    got = await ro.RUNTIME_OWNERSHIP.acquire("k", chat, spawn, cap=8)
-    ro.RUNTIME_OWNERSHIP.mark_started(got.lease)
+    got = await ro.table().acquire("k", chat, spawn, cap=8)
+    ro.table().mark_started(got.lease)
     return got.lease
 
 
@@ -162,17 +162,17 @@ async def test_one_chat_leaving_spares_the_other_chats_running_child() -> None:
     spawn = AsyncMock(return_value=runtime)
     lease_a = await _lease(CHATS[0], spawn)
     lease_b = await _lease(CHATS[1], spawn)
-    assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 2
+    assert ro.table().leases_on_runtime(runtime) == 2
     info_b, _ = await _bind_child_of(runtime, CHATS[1], "child-b")
 
     # Chat A leaves: chat B still holds the process, so nothing ends.
-    assert await ro.RUNTIME_OWNERSHIP.release(lease_a) is None
+    assert await ro.table().release(lease_a) is None
     await runtime.kill(reason="chat a left")
     assert runtime.is_alive() and not runtime.kills
 
     # Chat B leaves too while its child is mid-flight: the last lease hands the
     # process back, and the child's hold refuses the kill.
-    assert await ro.RUNTIME_OWNERSHIP.release(lease_b) is runtime
+    assert await ro.table().release(lease_b) is runtime
     await runtime.kill(reason="chat b left")
     assert runtime.is_alive() and not runtime.kills, "a running child lost its process"
 
@@ -206,7 +206,7 @@ async def _two_chats_with_a_child_each(pid: int):
 
 async def _chat_a_leaves(sessions, lease_a: str) -> None:
     """Chat A ends: its lease goes and the ending reset runs its parent end."""
-    assert await ro.RUNTIME_OWNERSHIP.release(lease_a) is None, "B still holds the process"
+    assert await ro.table().release(lease_a) is None, "B still holds the process"
     await sessions.reset(CHATS[0], ends_conversation=True)
     # The parent end's background work (a cancel past its bound, the session close
     # behind it) is drained here so the assertions read where it ends.
@@ -219,7 +219,7 @@ def _assert_a_ended_by_session_only(runtime, handle_a, info_b, handle_b) -> None
     assert handle_a.closes == [True], "A's child keeps its session on the shared process"
     assert handle_b.closes == [] and not info_b.done, "B's child is not touched"
     assert runtime.is_alive() and not runtime.kills, "the process B holds was killed"
-    assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 1, "B still holds its lease"
+    assert ro.table().leases_on_runtime(runtime) == 1, "B still holds its lease"
     assert ro.RUNTIME_TENANCY.claims_on(runtime) == 1, "only B's child holds the process"
 
 
@@ -282,7 +282,7 @@ async def test_a_child_that_ignores_its_cancel_past_the_bound_leaves_the_shared_
 
     manager.cancel = _ignores  # type: ignore[method-assign]
     reset = asyncio.ensure_future(sessions.reset(CHATS[0], ends_conversation=True))
-    assert await ro.RUNTIME_OWNERSHIP.release(lease_a) is None
+    assert await ro.table().release(lease_a) is None
     await asyncio.wait_for(reset, timeout=30)
     closes = [t for t in sessions._background_tasks if "close_live_shared" in repr(t)]
     if closes:
@@ -308,7 +308,7 @@ async def test_a_child_leaving_never_ends_the_process_under_the_chats() -> None:
     await info._shared_provider.shutdown()
 
     assert runtime.is_alive() and not runtime.kills
-    assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 2
+    assert ro.table().leases_on_runtime(runtime) == 2
     assert ro.RUNTIME_TENANCY.claims_on(runtime) == 0
 
 
@@ -337,7 +337,7 @@ async def test_the_fallback_beside_a_reap_still_in_flight_closes_once_and_spares
 
     handle_a.destroy = _held_destroy  # type: ignore[method-assign]
     reset = asyncio.ensure_future(sessions.reset(CHATS[0], ends_conversation=True))
-    assert await ro.RUNTIME_OWNERSHIP.release(lease_a) is None
+    assert await ro.table().release(lease_a) is None
     await asyncio.wait_for(entered.wait(), timeout=30)  # flake-ok: a hang bound, not a barrier
     await asyncio.wait_for(reset, timeout=30)  # flake-ok: a hang bound, not a barrier
     assert info_a._reap_started, "the reap is in flight while the fallback runs"

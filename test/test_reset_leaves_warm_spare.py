@@ -67,7 +67,7 @@ class _Runtime:
 def _table() -> Iterator[None]:
     ro._reset_for_tests()
     yield
-    for entry in list(ro.RUNTIME_OWNERSHIP._entries):
+    for entry in list(ro.table()._entries):
         if entry.spare_timer is not None:
             entry.spare_timer.cancel()
     ro._reset_for_tests()
@@ -77,7 +77,7 @@ async def _placed(runtime: _Runtime, key: str = "dashboard:chat-1-1") -> ro.Acqu
     async def spawn() -> _Runtime:
         return runtime
 
-    return await ro.RUNTIME_OWNERSHIP.acquire("k", key, spawn, cap=16)
+    return await ro.table().acquire("k", key, spawn, cap=16)
 
 
 # ── The survivor check and the gate ──
@@ -87,8 +87,8 @@ async def _placed(runtime: _Runtime, key: str = "dashboard:chat-1-1") -> ro.Acqu
 async def test_the_reset_survivor_check_counts_a_kept_spare_as_held():
     rt = _Runtime()
     acq = await _placed(rt)
-    assert await ro.RUNTIME_OWNERSHIP.release(acq.lease, keep_spare=True) is None
-    assert [e.runtime for e in runtime_spare._spares(ro.RUNTIME_OWNERSHIP)] == [rt]
+    assert await ro.table().release(acq.lease, keep_spare=True) is None
+    assert [e.runtime for e in runtime_spare._spares(ro.table())] == [rt]
     assert _pid_is_still_held(rt.pid) is True
 
 
@@ -96,7 +96,7 @@ async def test_the_reset_survivor_check_counts_a_kept_spare_as_held():
 async def test_a_dead_spare_is_not_held():
     rt = _Runtime()
     acq = await _placed(rt)
-    await ro.RUNTIME_OWNERSHIP.release(acq.lease, keep_spare=True)
+    await ro.table().release(acq.lease, keep_spare=True)
     rt.alive = False
     assert _pid_is_still_held(rt.pid) is False
 
@@ -105,7 +105,7 @@ async def test_a_dead_spare_is_not_held():
 async def test_the_kill_gate_refuses_a_kept_spare_from_outside_the_table():
     rt = _Runtime()
     acq = await _placed(rt)
-    await ro.RUNTIME_OWNERSHIP.release(acq.lease, keep_spare=True)
+    await ro.table().release(acq.lease, keep_spare=True)
     assert ro.authorize_runtime_kill(rt.pid, reason="leaked provider teardown", caller="t") is False
     assert ro.authorize_runtime_kill(rt, reason="provider shutdown", caller="t") is False
 
@@ -115,23 +115,23 @@ async def test_the_idle_timer_ends_the_spare_through_runtime_kill(monkeypatch):
     monkeypatch.setattr(runtime_spare, "SPARE_IDLE_SECS", 0.0)
     rt = _Runtime()
     acq = await _placed(rt)
-    await ro.RUNTIME_OWNERSHIP.release(acq.lease, keep_spare=True)
+    await ro.table().release(acq.lease, keep_spare=True)
 
     await finished(rt.killed.wait(), "the spare's idle kill")
     assert rt.kills == [True], "the table's own kill must pass the gate"
-    assert ro.RUNTIME_OWNERSHIP._entries == []
+    assert ro.table()._entries == []
 
 
 @pytest.mark.asyncio
 async def test_a_joiner_claims_the_spare_and_holds_it_by_its_lease():
     rt = _Runtime()
     first = await _placed(rt)
-    await ro.RUNTIME_OWNERSHIP.release(first.lease, keep_spare=True)
+    await ro.table().release(first.lease, keep_spare=True)
     second = await _placed(rt, "dashboard:chat-2-1")
     assert second.runtime is rt and second.joined
-    assert runtime_spare._spares(ro.RUNTIME_OWNERSHIP) == []
+    assert runtime_spare._spares(ro.table()) == []
     assert _pid_is_still_held(rt.pid) is True
-    assert await ro.RUNTIME_OWNERSHIP.release(second.lease) is rt
+    assert await ro.table().release(second.lease) is rt
     assert _pid_is_still_held(rt.pid) is False
 
 
@@ -159,7 +159,7 @@ def _provider(rt: _Runtime, *, shared: bool, keep_spare: bool) -> AsyncMock:
         if provider.before_release is not None:
             await provider.before_release()
         if provider.lease is not None:
-            last = await ro.RUNTIME_OWNERSHIP.release(provider.lease, keep_spare=keep_spare)
+            last = await ro.table().release(provider.lease, keep_spare=keep_spare)
             provider.lease = None
             if last is not None:
                 await last.kill(expected=True, reason="provider shutdown (last shared session)")
@@ -215,14 +215,14 @@ async def _next_turn_runtime(old: _Runtime) -> object:
     async def spawn() -> _Runtime:
         return fresh
 
-    acq = await ro.RUNTIME_OWNERSHIP.acquire("k", _KEY, spawn, cap=16)
+    acq = await ro.table().acquire("k", _KEY, spawn, cap=16)
     return acq.runtime
 
 
 async def _assert_engine_ended(rt: _Runtime, kills: _Kills) -> None:
     assert rt.kills == [True], "the release did not end the engine by its own kill"
     assert not kills.sigkilled(rt.pid), "the reset SIGKILLed the engine"
-    assert runtime_spare._spares(ro.RUNTIME_OWNERSHIP) == [], "the engine was kept as a spare"
+    assert runtime_spare._spares(ro.table()) == [], "the engine was kept as a spare"
     assert await _next_turn_runtime(rt) is not rt, "the chat's next turn rejoined the old engine"
 
 
@@ -345,7 +345,7 @@ async def test_a_close_of_the_last_chat_keeps_the_spare():
         assert await mgr.remove(_KEY) is not False
     assert rt.kills == []
     assert not kills.sigkilled(rt.pid)
-    assert [e.runtime for e in runtime_spare._spares(ro.RUNTIME_OWNERSHIP)] == [rt]
+    assert [e.runtime for e in runtime_spare._spares(ro.table())] == [rt]
 
 
 @pytest.mark.asyncio
@@ -359,9 +359,9 @@ async def test_a_reset_on_an_engine_with_another_holder_leaves_it_alone():
     assert rt.kills == [] and rt.alive
     assert not kills.sigkilled(rt.pid)
     kills.sweep.assert_not_called()
-    entry = next(e for e in ro.RUNTIME_OWNERSHIP._entries if e.runtime is rt)
+    entry = next(e for e in ro.table()._entries if e.runtime is rt)
     assert not entry.closed, "an engine with another holder was closed to joins"
-    await ro.RUNTIME_OWNERSHIP.release(other.lease)
+    await ro.table().release(other.lease)
 
 
 @pytest.mark.asyncio
@@ -374,13 +374,13 @@ async def test_the_other_holder_leaving_during_the_reset_leaves_a_spare_not_a_si
     other = await _placed(rt, "dashboard:chat-2-1")
 
     async def other_leaves() -> None:
-        await ro.RUNTIME_OWNERSHIP.release(other.lease, keep_spare=True)
+        await ro.table().release(other.lease, keep_spare=True)
 
     mgr._sessions[_KEY].provider.before_release = other_leaves
     kills = _Kills(rt)
     with kills.patches():
         assert await mgr.reset(_KEY) is True
-    assert [e.runtime for e in runtime_spare._spares(ro.RUNTIME_OWNERSHIP)] == [rt]
+    assert [e.runtime for e in runtime_spare._spares(ro.table())] == [rt]
     assert not kills.sigkilled(rt.pid), "the reset SIGKILLed the spare the race kept"
     kills.sweep.assert_not_called()
 
@@ -418,6 +418,6 @@ async def test_a_harness_other_than_kas_keeps_no_spare_and_its_force_kill():
     kills = _Kills(rt)
     with kills.patches():
         assert await mgr.reset(_KEY) is True
-    assert runtime_spare._spares(ro.RUNTIME_OWNERSHIP) == []
+    assert runtime_spare._spares(ro.table()) == []
     assert kills.sigkilled(rt.pid)
     kills.sweep.assert_called_once()
