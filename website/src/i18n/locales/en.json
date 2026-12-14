@@ -1972,6 +1972,10 @@
         "approve_session_leads_to": "{{button}}: the request above runs now. Later requests of the same kind run without asking until this session ends.",
         "reject_leads_to": "Reject once: this call does not run, and the agent is told. It can ask again or try another way.",
         "reject_request_leads_to": "Reject: the request does not run, and what asked for it is told it was refused."
+      },
+      "cronScriptOfferBar": {
+        "convert": "Convert",
+        "not_for_this_job": "Not for this job"
       }
     },
     "onboardingChapterShell": {

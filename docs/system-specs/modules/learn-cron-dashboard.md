@@ -831,6 +831,8 @@ The downstream `_is_restricted_session` check can still reject the call with HTT
 | `run_residue.py` | pruning the per-run transcripts of `persistent_session: false` jobs (`prune_stale_run_transcripts`) |
 | `turn_hooks.py` | a cron turn's agent spec hooks on a backend whose harness never runs them (`CronTurnHooks`) |
 | `grant_resurface.py` | filing a pending re-approval request when a script job's grant pin goes stale (`resurface_stale_grant`) |
+| `repeat_runs.py` | the one rule that says a job's recent runs repeat: the window, the floor, the no-op phrases, `fold_runs` and `repeated_runs` (see "Script job offer") |
+| `script_offer.py` | which job may be offered a script job (`offer_eligible`) and the check after an agent run (`offer_after_run`) |
 | `service/` | the `CronService` members the class binds by name, one module per responsibility (below) |
 
 **Service members.** `cron_service/service/` holds the service's behaviour, one owner per responsibility; each imports only modules outside the subpackage:
@@ -2096,6 +2098,95 @@ A job carries an optional `header` (`str | None`, default `None`): the caption i
 Unchanged: the dashboard notification title (web-UI text stays without emoji, [2026-11-18 decision](../../decisions/2026-11-18-emoji-are-replaced-only-in-the-web-ui.md), and a title cannot be empty), the failure and interrupt messages (`cron_failure.py`), the duplicate-suppression bell note and reminders (`notify_only`). The store writes the key only when it is not `None` (`job_record`) and reads it with `_guard_opt_str`, so `""` survives a save and a store with no caption keeps its bytes; `apply_job_update` assigns it uncoerced. The string cap is `_CRON_STRING_FIELD_CAPS`' general one.
 
 **Surfaces.** `kirocrew cron add --header TEXT` or `--no-header` (`""`; an empty `--header` keeps the default), and `kirocrew cron update JOB_ID --header TEXT`, `--no-header`, or `--header=` (back to `None`); the two flags are mutually exclusive. `kirocrew cron list` prints `caption: <text>` or `caption: none` when it is set. The kwarg rides in the `add_job` call only when set. The MCP `cron_add`/`cron_update` tools and the Schedule form neither show nor set it, and their updates leave it as it is.
+
+### Script job offer (`cron_service/script_offer.py`)
+
+An agent job whose runs keep giving the same answer is offered, once, a move to a
+script job, which runs its check with no model turn and so costs no credits per run.
+The offer never changes the job.
+
+- **The rule.** `cron_service/repeat_runs.py` owns it, and `cron_list` with
+  `json=true` reads its runs through the same fold for the cron-cost-optimize skill.
+  The window is the job's last `RUN_WINDOW` (40) history rows. A held row and a
+  paused Bot's `success` skip row are left out; a failure counts only as a failure.
+  The runs repeat when at least `MIN_RUNS` (5) succeeded and either every one
+  gave the same non-blank stored answer once digits become `#` and case and spaces
+  are folded (`normalize_summary`), or at least `NOOP_SHARE` (80%) of them found
+  nothing to do (`NOOP_RE`); a zero count matches only when zero starts its own
+  word, so `10 new`, `120 found` and `Nonzero new` are real work. An all-blank
+  window is not evidence that the runs gave one answer. `repeated_runs` answers
+  how many repeated: all of them, or the
+  ones that found nothing to do. No model reads the runs. The skill's
+  scan script applies the same verdict itself (`Evidence.says_idle`), and
+  `test_cron_repeat_runs.py` pins its constants and its answers to this rule.
+- **When it is checked.** `run_execution._run_job_isolated` calls `offer_after_run`
+  only after a run's history append returns true, for a run whose status is
+  `success` and that was not skipped (`run_skipped`), with the store's copy of the
+  job, so a pause made while the run went shows. A quiet run writes no row and is not
+  checked. A paused Bot's skip lands a `success` row whose summary is
+  `bot_pause.PAUSED_SKIP`, though nothing ran, so `fold_runs` leaves those rows out
+  for both the offer and `cron_list` readers, and only the runs that ran count.
+- **Which jobs.** `offer_eligible`: no `script`, no `command`, not `notify_only`, not
+  a one-shot (`at` schedule or `delete_after_run`), `enabled`, not `auto_paused`,
+  not `silent`, and owned by a dashboard chat (`session_key` `dashboard:<slot>`).
+  The alert passes the job's stored execution capture to the runtime's
+  `_job_owning_app` resolver, which checks its `created_by` `app:<name>` tag, the
+  capture's `app`, `released_app_origin` and the live maker session. A legacy job
+  has no stored capture, so its tag, released origin and live maker session are its
+  only available app ownership sources. A job no chat owns is out of every chat's
+  reach, and only a dashboard chat has a composer for the offer to open.
+- **Once.** `CronHistoryStore.claim_script_offer_sync` first creates the empty
+  pending marker `cron-history/script-offer-pending/<job id>` with `O_EXCL`, then
+  creates `cron-history/<job id>.script-offer` the same way. The record is the
+  once gate: pending and settled offers both have one, and `delete_job_history`
+  removes the record and marker with the job's runs. A failed create offers
+  nothing and removes the marker this claim created. Two runs that qualify at
+  once therefore offer once. Each lifecycle removal of the marker or record uses
+  `platform_compat.remove_with_retry` to retry a Windows sharing violation for
+  about three seconds. When the alert stores the keyed
+  `cron-script-offer:<job id>` note, or an app owns the job, the marker is settled
+  and the record stays. When the note is not stored, both files are released so a
+  later qualifying run can retry. A raise, cancellation or stop leaves both files
+  pending rather than risking a second note.
+- **Reconcile.** After the dashboard listener binds, `cron_script_offer_note.arm`
+  starts one tracked task without reading the bell log. The task checks for a
+  pending marker in a worker thread. Only when one exists does it read the
+  loop-owned bell log, count keyed `system` notes on `system.cron`, and reconcile
+  every pending marker in a worker thread before arming new offers. A marker whose
+  matching note is there is settled, while one with no stored note releases its
+  record and marker. A stop between the claim and note write therefore frees
+  the offer on the next start; a stop after the note write keeps the record, so a
+  decline still sticks. A reconcile failure leaves the files claimed and logs the
+  failure, which fails closed without delaying readiness.
+- **The alert.** `set_script_offer_alert(cb)` takes a coroutine `cb(job, repeated,
+  runs, same_answer)` that returns True when the keyed note is stored or the
+  runtime's `_job_owning_app` resolver names an app, and False when the note is not
+  stored. An app-owned job keeps the record and gets no note. The alert passes the
+  job's stored execution capture, so the capture's `app` counts as ownership.
+  `same_answer` is the fold's `same_every_run`: True when every run has the same
+  non-blank stored answer, False when the no-op share fired, even when every run
+  only looks like it found nothing to do. The note describes that branch as a
+  signal to review the results rather than a factual claim about each run. Its
+  counts are of successful runs, because failed runs are left out of the fold.
+  The cron service is created before the dashboard state. After the dashboard
+  listener binds, `service_boot._init_dashboard` calls
+  `cron_script_offer_note.arm` beside `set_refresh_callback`; its tracked task
+  reconciles pending offers before setting the callback. While the callback is
+  unset nothing is offered or recorded, so a gateway with no dashboard spends no
+  job's one offer. The callback posts the note
+  (`notifications/cron_script_offer_note.py`, see
+  [app-notifications](app-notifications.md#script-job-offer-note)). A failure there is
+  logged and never fails the run.
+
+`test_cron_script_offer.py` drives it through the gateway's `_init_cron` and real
+runs: one offer at the fifth repeating run, with its counts and no change to the job;
+a refused fifth history append with no note or offer record followed by one offer after
+the next append succeeds; one that says "5 of its last 5 successful runs look like they
+found nothing to do" for runs that match the no-op signal in different words; none after
+more runs, an edit or a restart;
+none for answers that differ, a failed run, a job paused while it ran, or a gateway
+with no dashboard; and the eligibility table, the race on the claim and the record's
+removal.
 
 ### Code-Based Script Execution (`cron_script.py`)
 
@@ -8501,7 +8592,7 @@ For the default kirocrew agent, kiro-cli ACP loads MCP servers from the global c
 - `cron_trigger`: on-demand execution of a specific job by ID. Returns a text line (`... - executing now.`, or an `Error:` line); `{ok, name}` is the response of the REST `POST /api/crons/{id}/run`. Non-blocking (fires via `create_task`). The tool's POST names the calling session: its strictly resolved key and the signed per-session token (`mcp_core_parts.gateway.session_identity_headers`) ride beside `X-Internal-Secret`, as they do on the JSON mode's per-job history read, so the gateway attributes both to that session. The CLI path sends neither.
 - `cron_list`: returns a compact one-line-per-job summary by default — id, name, status, schedule, next-run, kind (`script`/`command`/`agent`), optional `agent` / `channel` / `last=<status>` / `err=<preview>` / `result=<preview>` extras, message preview (<=80 chars), last_error preview (<=200 chars, on one line, its start and its end kept around a `...` cut, since a refusal names its rule at the end), last_result preview (<=120 chars). Full bodies are intentionally omitted so the response stays under ~30 KB for 50-job registries (the LLM tool-call budget would otherwise drop calls on large registries — `_render_cron_list_compact` in `mcp_cron_list_render.py`). Callers opt back into the legacy multi-line format with `verbose: true` (regression-safe — byte-identical to the pre-change shape, including the `[kind]` tag and `last error` / `last result` lines), or pass `ids: ["<job_id>", ...]` to drill into specific jobs and receive full bodies for matches only (`ids` takes precedence over `verbose`). Both modes go through `redact_credentials` / `redact_exfiltration_urls` on every user-supplied string. Sanitize-then-truncate ordering is enforced for the message, last_error, and last_result previews so a credential straddling the truncation boundary cannot leak as a partial fragment. Schema: `validation.CRON_LIST_SCHEMA` enforces `_JOB_ID_RE` on `ids` items (max 200) and rejects non-bool `verbose`. In compact output a job whose run is executing (past any jitter wait) carries ` [running since HH:MM UTC]` on its first line, read from its live `cron-running/` marker (`cron_inflight.running_since_by_job`, which `kirocrew cron list` and the channel `cron list` read too); an identified call renders in the gateway (`POST /api/crons/tools`), where the markers are readable. The verbose shape carries no note. In compact output an enabled job whose cron matches no calendar date reads `never runs` in place of `active`, with a `never runs:` line in place of `Next run` (see "A cron expression that matches no calendar date" above); the verbose shape is unchanged for it.
 - `cron_list` third mode, `json: true` (`_render_cron_list_json` in `mcp_cron_list_render.py`): a machine-readable payload for a program rather than a reader, and it takes precedence over BOTH `verbose` and the verbose shape `ids` implies. Per job it carries `id`, `name`, `mode`, `enabled`, `schedule`, `never_runs` (the same test `GET /api/crons` rows carry: the cron matches no calendar date), `every_secs`, `minimal_context`, `persistent_session`, `hide_in_chat`, a `message` preview bounded by `_JSON_MESSAGE_LEN` (400), a `message_truncated` flag, `history`, and `folder` (the job's Schedule-page folder as `{id, name}` read from `load_cron_folders()`, `name` null when the id names no stored folder, or `null` when ungrouped). The flag exists because a consumer classifies the PROMPT, so a reason to rule out a cheaper mode could sit past the cut — saying the text was cut is what lets the consumer refuse to judge instead of judging on half a prompt. Payload level: `scanned`, `truncated`, `history_available`, and `history_unavailable_reason` when a read failed.
-  - History semantics: `history` is per-job COUNTS (`runs`, `failures`, `distinct_summaries`, `noop_runs`, `same_every_run`), folded by `_fold_runs`. It is `None` — never an empty tally — for a job whose history could not be read, because a job with unknown history has NOT been shown to be idle and a consumer must be able to tell those two apart. On a partial read the jobs that WERE fetched keep their counts and only the unfetched ones are `None`. `cron-history` is bind-masked from every sandboxed agent shell (`sandbox._CREW_HIDDEN_LEAVES`), so the read happens gateway-side over loopback with `X-Internal-Secret` (`resolve_serving_port` + `read_local_secret`, the same path `cron_trigger` uses), and counts rather than run text are what cross that boundary: a count cannot carry a credential.
+  - History semantics: `history` is per-job COUNTS (`runs`, `failures`, `distinct_summaries`, `noop_runs`, `same_every_run`), folded by `_fold_runs`, which leaves out a paused Bot's skip rows. It is `None` — never an empty tally — for a job whose history could not be read, because a job with unknown history has NOT been shown to be idle and a consumer must be able to tell those two apart. On a partial read the jobs that WERE fetched keep their counts and only the unfetched ones are `None`. `cron-history` is bind-masked from every sandboxed agent shell (`sandbox._CREW_HIDDEN_LEAVES`), so the read happens gateway-side over loopback with `X-Internal-Secret` (`resolve_serving_port` + `read_local_secret`, the same path `cron_trigger` uses), and counts rather than run text are what cross that boundary: a count cannot carry a credential.
   - Bounds: `_JSON_MAX_JOBS` (100) caps the job count, and `_JSON_BYTE_BUDGET` (88,000) caps the payload by MEASURED serialized size, assembled incrementally so a record can be shed without re-serializing. The byte bound is not redundant with the count bound: `json.dumps` escapes a non-ASCII character to a six-character `\uXXXX`, so 100 jobs with 400-character CJK prompts serialize to ~296,800 characters against `MAX_RESPONSE_LEN` (100,000) — and `sanitize_response` truncates with a blind tail slice that appends its notice OUTSIDE the JSON grammar, so an over-budget payload would not parse at all. At least one record is always kept, so a single oversize job is reported rather than silently dropped. `truncated` is true when either bound dropped a job.
 
 - Auto-inject: when `persistent_session=True` (and `hide_in_chat=False`), cron results are auto-injected into a linked dashboard chat slot (`cron-{job_id}`) unless an app-owned slot holds that key (then the binder stands down and injects nothing), and that slot is filed into the job's `chat_folder_id` when it is minted — see **Run Filing into a Chat Folder** above. The slot is auto-created on first delivery for persistent crons — no user action required. Dashboard notifications include `meta.slot` for frontend "Go to Chat" navigation. For dedup-suppressed and silent runs, injection only occurs if the slot already exists (avoids creating slots for suppressed output). When `hide_in_chat=True`, all three injection call sites are skipped, so no slot is created and the notification CTA shows "View last result" (no-slot branch) instead.

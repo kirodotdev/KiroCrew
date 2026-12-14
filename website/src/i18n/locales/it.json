@@ -4592,6 +4592,11 @@
         "repeated_failures_body": "Alcune chiamate a strumenti dell’agente sono fallite più volte questa settimana. Apri questo avviso per vederle e trasformarne una in lezione.",
         "low_battery_title": "Host a batteria",
         "low_battery_body": "Resta il {{n}}%. Collega alla corrente il computer che esegue {{productName}} per far continuare i suoi agenti.",
+        "cron_script_offer_title": "Convertire «{{name}}» in un job di script?",
+        "cron_script_offer_same_body": "Le ultime {{runs}} esecuzioni riuscite hanno dato la stessa risposta, a parte i numeri. Un job di script esegue il controllo senza un turno del modello, quindi le sue esecuzioni non costano crediti e riattiva la sua chat solo quando cambia qualcosa.",
+        "cron_script_offer_same_bot_body": "Le ultime {{runs}} esecuzioni riuscite hanno dato la stessa risposta, a parte i numeri. Un job di script esegue il controllo senza un turno del modello, quindi le sue esecuzioni non costano crediti e riattiva {{bot}} solo quando cambia qualcosa.",
+        "cron_script_offer_noop_body": "{{repeated}} delle ultime {{runs}} esecuzioni riuscite sembrano non aver trovato nulla da fare. Un job di script esegue il controllo senza un turno del modello, quindi le sue esecuzioni non costano crediti e riattiva la sua chat solo quando cambia qualcosa.",
+        "cron_script_offer_noop_bot_body": "{{repeated}} delle ultime {{runs}} esecuzioni riuscite sembrano non aver trovato nulla da fare. Un job di script esegue il controllo senza un turno del modello, quindi le sue esecuzioni non costano crediti e riattiva {{bot}} solo quando cambia qualcosa.",
         "mcp_share_paused_title": "Un server MCP condiviso è in pausa",
         "mcp_share_paused_body": "In pausa: {{names}}. Rivedi i server condivisi e approva l’aggiornamento per condividerlo di nuovo.",
         "mcp_share_paused_link": "Rivedi i server condivisi",
@@ -4768,6 +4773,10 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Impossibile caricare i dati del Bot, quindi il nome e l'avatar di chi l'ha inviata non sono mostrati.",
         "retry": "Riprova"
+      },
+      "cronScriptOfferBar": {
+        "convert": "Converti",
+        "not_for_this_job": "Non per questo job"
       },
       "notificationCard": {
         "from_app": "Da {{name}}"

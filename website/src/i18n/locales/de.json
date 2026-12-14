@@ -4520,6 +4520,11 @@
         "repeated_failures_body": "Einige Tool-Aufrufe des Agenten sind diese Woche immer wieder fehlgeschlagen. Öffne diesen Hinweis, um sie zu sehen und einen davon in eine Lektion zu verwandeln.",
         "low_battery_title": "Host läuft auf Akku",
         "low_battery_body": "Noch {{n}}%. Schließ den Computer, auf dem {{productName}} läuft, an den Strom an, damit seine Agenten weiterlaufen.",
+        "cron_script_offer_title": "„{{name}}“ in einen Skript-Job umwandeln?",
+        "cron_script_offer_same_body": "Die letzten {{runs}} erfolgreichen Ausführungen ergaben bis auf die Zahlen dieselbe Antwort. Ein Skript-Job führt die Prüfung ohne Modellzug aus. Daher kosten seine Ausführungen keine Credits, und er weckt seinen Chat nur, wenn sich etwas ändert.",
+        "cron_script_offer_same_bot_body": "Die letzten {{runs}} erfolgreichen Ausführungen ergaben bis auf die Zahlen dieselbe Antwort. Ein Skript-Job führt die Prüfung ohne Modellzug aus. Daher kosten seine Ausführungen keine Credits, und er weckt {{bot}} nur, wenn sich etwas ändert.",
+        "cron_script_offer_noop_body": "{{repeated}} der letzten {{runs}} erfolgreichen Ausführungen sehen so aus, als hätten sie nichts zu tun gefunden. Ein Skript-Job führt die Prüfung ohne Modellzug aus. Daher kosten seine Ausführungen keine Credits, und er weckt seinen Chat nur, wenn sich etwas ändert.",
+        "cron_script_offer_noop_bot_body": "{{repeated}} der letzten {{runs}} erfolgreichen Ausführungen sehen so aus, als hätten sie nichts zu tun gefunden. Ein Skript-Job führt die Prüfung ohne Modellzug aus. Daher kosten seine Ausführungen keine Credits, und er weckt {{bot}} nur, wenn sich etwas ändert.",
         "mcp_share_paused_title": "Ein geteilter MCP-Server ist pausiert",
         "mcp_share_paused_body": "Pausiert: {{names}}. Prüfe die geteilten Server und gib das Update frei, um wieder zu teilen.",
         "mcp_share_paused_link": "Geteilte Server prüfen",
@@ -4689,6 +4694,10 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Bot-Details konnten nicht geladen werden, daher werden Name und Avatar des Absenders nicht angezeigt.",
         "retry": "Erneut versuchen"
+      },
+      "cronScriptOfferBar": {
+        "convert": "Umwandeln",
+        "not_for_this_job": "Nicht für diesen Job"
       },
       "notificationCard": {
         "from_app": "Von {{name}}"

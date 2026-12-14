@@ -79,3 +79,24 @@ async def test_a_later_note_without_a_result_does_not_replace_the_last_result(tm
     shown = await _view_last_result(state)
 
     assert shown == ["Digest for Tuesday"], f"View last result opened {shown!r}"
+
+
+@pytest.mark.asyncio
+async def test_a_script_offer_is_not_a_deleted_jobs_last_result(tmp_path):
+    state = real_dashboard_state(tmp_path)
+    state.notify(
+        "cron",
+        "Make a script job?",
+        "Convert opens the owning chat.",
+        meta={"job_id": JOB, "script_offer": {"slot": "owner"}},
+    )
+    app = web.Application()
+    app["state"] = state
+    app.router.add_post("/api/crons/{job_id}/to-chat", api_cron_to_chat)
+
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(f"/api/crons/{JOB}/to-chat")
+        assert resp.status == 404
+        assert (await resp.json())["error"] == "job not found"
+
+    assert state.get_slot(f"cron-{JOB}") is None

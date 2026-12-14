@@ -4592,6 +4592,11 @@
         "repeated_failures_body": "Algumas chamadas de ferramentas do agente falharam várias vezes nesta semana. Abra este aviso para vê-las e transformar uma em lição.",
         "low_battery_title": "Host na bateria",
         "low_battery_body": "Restam {{n}}%. Ligue na tomada o computador que executa o {{productName}} para manter os agentes dele funcionando.",
+        "cron_script_offer_title": "Converter \"{{name}}\" em tarefa de script?",
+        "cron_script_offer_same_body": "As últimas {{runs}} execuções bem-sucedidas deram a mesma resposta, exceto pelos números. Uma tarefa de script faz a verificação sem um turno do modelo, então as execuções não gastam créditos e ela só desperta o chat quando algo muda.",
+        "cron_script_offer_same_bot_body": "As últimas {{runs}} execuções bem-sucedidas deram a mesma resposta, exceto pelos números. Uma tarefa de script faz a verificação sem um turno do modelo, então as execuções não gastam créditos e ela só desperta {{bot}} quando algo muda.",
+        "cron_script_offer_noop_body": "{{repeated}} das últimas {{runs}} execuções bem-sucedidas parecem não ter encontrado nada para fazer. Uma tarefa de script faz a verificação sem um turno do modelo, então as execuções não gastam créditos e ela só desperta o chat quando algo muda.",
+        "cron_script_offer_noop_bot_body": "{{repeated}} das últimas {{runs}} execuções bem-sucedidas parecem não ter encontrado nada para fazer. Uma tarefa de script faz a verificação sem um turno do modelo, então as execuções não gastam créditos e ela só desperta {{bot}} quando algo muda.",
         "mcp_share_paused_title": "Um servidor MCP compartilhado está pausado",
         "mcp_share_paused_body": "Pausado: {{names}}. Revise os servidores compartilhados e aprove a atualização para compartilhar de novo.",
         "mcp_share_paused_link": "Revisar servidores compartilhados",
@@ -4768,6 +4773,10 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Não foi possível carregar os dados do Bot, então o nome e o avatar de quem enviou não aparecem.",
         "retry": "Tentar de novo"
+      },
+      "cronScriptOfferBar": {
+        "convert": "Converter",
+        "not_for_this_job": "Não para esta tarefa"
       },
       "notificationCard": {
         "from_app": "De {{name}}"

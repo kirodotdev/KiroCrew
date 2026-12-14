@@ -21,6 +21,8 @@ import { CrewmateNoteFace, CrewmateNoteName, CrewmateRosterError, noteMember } f
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { isGatewayConnected, sendErrorToChat, subscribeGatewayConnected } from '../../utils/errorReport'
 import { buildNotificationPrompt, isCutCronResult, wholeCronResult } from './notificationHandoff.prompt'
+import CronScriptOfferBar from './CronScriptOfferBar'
+import { scriptOfferOf } from './cronScriptOffer'
 import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
 import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPlace'
 
@@ -191,6 +193,12 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   const directSlot = n.slot ? slots.find(s => s.key === n.slot) : null
   const { title, body } = noteText(n)
   const memberPage = memberThreadPage(n.slot, directSlot, member, slots)
+  // A script job offer names the chat that owns its job, not the note's `slot`.
+  const scriptOffer = scriptOfferOf(n)
+  const offerSlot = scriptOffer ? slots.find(s => s.key === scriptOffer.slot) ?? null : null
+  const offerMemberPage = scriptOffer
+    ? memberThreadPage(scriptOffer.slot, offerSlot, scriptOffer.bot ? { name: scriptOffer.bot } : null, slots)
+    : null
   const installedApps = useLoadedInstalledApps()
   const appPage = hiddenChatAppPage(directSlot, installedApps)
 
@@ -255,7 +263,8 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
         {n.kind === 'cron' && n.job_id && n.slot && (
           <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => { dispatch(switchSlot({ key: n.slot!, announceOnMissing: true, gesture: true })); navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.go_to_chat')}</button>
         )}
-        {n.kind === 'cron' && n.job_id && !n.slot && (<>
+        {/* Not on a script job offer: it holds no run result to view. */}
+        {n.kind === 'cron' && n.job_id && !n.slot && !scriptOffer && (<>
           {/* The switch is deliberately NOT awaited into this notice. The
               sentence invites a retry, and `/to-chat` is not idempotent -- it
               mints a fresh task-review slot and spawns another agent told to edit
@@ -305,7 +314,8 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
 
         {/* Approvals are excluded: Approve / Reject below already are the response. */}
         {/* Nor on a cron refusal note: the job's own dialog is where it is answered. */}
-        {n.kind !== 'approval' && !String(n.i18n?.id ?? '').startsWith('cron_deny_refused') && gatewayConnected && (
+        {/* Nor on a script job offer: its own bar below holds its two answers. */}
+        {n.kind !== 'approval' && !String(n.i18n?.id ?? '').startsWith('cron_deny_refused') && !scriptOffer && gatewayConnected && (
           <>
             <div className="flex gap-3 mt-4">
               <button type="button" className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" data-testid="notif-fix-with-crew" onClick={fixWithCrew}><Sparkles className="lucide-inline" aria-hidden="true" /> {i18nT('components.notifications.notificationDetailPanel.fix_with_crew')}</button>
@@ -401,7 +411,11 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
             </div>
           )
         })()}
-        {n.kind === 'cron' && n.job_id && (
+        {scriptOffer && (
+          <CronScriptOfferBar key={n.ts} n={n} offer={scriptOffer} memberPage={offerMemberPage} leave={leave} navigate={navigate} onClose={onClose} />
+        )}
+        {/* An offer carries no job result, so it has nothing to acknowledge. */}
+        {n.kind === 'cron' && n.job_id && !scriptOffer && (
           <CronAckBar key={n.ts} notification={n} onDone={onClose} />
         )}
         {n.kind === 'taskrunner' && n.task_id && (

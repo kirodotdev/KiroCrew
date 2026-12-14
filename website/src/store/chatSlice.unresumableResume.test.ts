@@ -99,6 +99,25 @@ describe('unresumableResume — shared post-resolve check (#5925)', () => {
     })
   })
 
+  it('an aborted resume clears its pending entry without recording a failure', async () => {
+    let settle: (value: unknown) => void = () => {}
+    resumeChatSlotMock.mockImplementation(() => new Promise(resolve => { settle = resolve }))
+    const store = makeStore()
+
+    const resuming = store.dispatch(resumeFromHistory({ key: 'gone', title: 'Gone' }))
+    expect(Object.keys(store.getState().chat.pendingResumes ?? {})).toHaveLength(1)
+
+    resuming.abort()
+    settle({ ok: true, key: 'gone', mode: 'orchestrator', messages: [] })
+    const action = await resuming
+
+    expect(resumeFromHistory.rejected.match(action)).toBe(true)
+    if (!resumeFromHistory.rejected.match(action)) throw new Error('resume was not aborted')
+    expect(action.meta.aborted).toBe(true)
+    expect(store.getState().chat.pendingResumes).toEqual({})
+    expect(store.getState().chat.unresumableResume).toBeNull()
+  })
+
   it('clears a previous notice as soon as the next resume starts', async () => {
     resumeChatSlotMock.mockResolvedValue({ ok: true, key: 'dashboard_ops', mode: 'dashboard', messages: [] })
     const store = makeStore()

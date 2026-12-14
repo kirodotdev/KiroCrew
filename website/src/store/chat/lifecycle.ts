@@ -924,6 +924,9 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       }
       if (state.pendingResumes) delete state.pendingResumes[action.meta.requestId]
       if (state.lastOwnTabOpen?.requestId === action.meta.requestId) state.lastOwnTabOpen = null
+      // A caller that aborted its own resume, such as a closing script offer bar,
+      // gets no failure notice.
+      if (action.meta.aborted) return
       if (action.meta.requestId !== state.lastResumeRequestId) return
       state.unresumableResume = {
         key: action.meta.arg.key,

@@ -5867,6 +5867,11 @@
         "repeated_failures_body": "Bazı ajan araç çağrıları bu hafta tekrar tekrar başarısız oldu. Bunları görmek ve birini derse dönüştürmek için bu notu açın.",
         "low_battery_title": "Ana makine pilde",
         "low_battery_body": "%{{n}} kaldı. Ajanlarının çalışmaya devam etmesi için {{productName}} çalıştıran bilgisayarı prize takın.",
+        "cron_script_offer_title": "“{{name}}” görevi betik görevine dönüştürülsün mü?",
+        "cron_script_offer_same_body": "Son {{runs}} başarılı çalıştırma, sayılar dışında aynı yanıtı verdi. Betik görevi kontrolü model turu olmadan yapar; bu nedenle çalıştırmaları kredi harcamaz ve yalnızca bir şey değiştiğinde sohbetini uyandırır.",
+        "cron_script_offer_same_bot_body": "Son {{runs}} başarılı çalıştırma, sayılar dışında aynı yanıtı verdi. Betik görevi kontrolü model turu olmadan yapar; bu nedenle çalıştırmaları kredi harcamaz ve yalnızca bir şey değiştiğinde {{bot}} için uyarı gönderir.",
+        "cron_script_offer_noop_body": "Son {{runs}} başarılı çalıştırmanın {{repeated}} tanesi yapacak bir şey bulamamış görünüyor. Betik görevi kontrolü model turu olmadan yapar; bu nedenle çalıştırmaları kredi harcamaz ve yalnızca bir şey değiştiğinde sohbetini uyandırır.",
+        "cron_script_offer_noop_bot_body": "Son {{runs}} başarılı çalıştırmanın {{repeated}} tanesi yapacak bir şey bulamamış görünüyor. Betik görevi kontrolü model turu olmadan yapar; bu nedenle çalıştırmaları kredi harcamaz ve yalnızca bir şey değiştiğinde {{bot}} için uyarı gönderir.",
         "repeated_failures_title": "Araç hataları tekrarlanıyor",
         "resource_wake_budget_paused_title": "Kaynak aboneliği duraklatıldı",
         "skill_set_aside_body": "Yerleşik “{{name}}” becerisiyle eşleşmediği için bu adı yerleşik sürüm aldı. Kopyanız {{path}} konumuna taşındı ve artık yüklenmiyor. Yeniden kullanmak için bu klasörü, baştaki nokta olmadan, hiçbir yerleşik becerinin kullanmadığı bir adla yeniden adlandırın.",
@@ -5907,6 +5912,10 @@
         "cron_deny_refused_body_about": "{{rule}} kuralı reddetti: {{command}}. Bu kural hakkında: {{about}}. Bu kurala bir görev için izin verilemez.",
         "cron_deny_allow_once_action": "Bir kez izin ver ve yeniden çalıştır",
         "cron_deny_review_action": "Görevde incele"
+      },
+      "cronScriptOfferBar": {
+        "convert": "Dönüştür",
+        "not_for_this_job": "Bu görev için değil"
       },
       "notificationCard": {
         "from_app": "{{name}} tarafından"
