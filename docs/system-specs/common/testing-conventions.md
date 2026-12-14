@@ -5856,7 +5856,8 @@ A path in a tool's output is a path too: `git worktree list`, plain or `--porcel
 `not in` passes without checking anything. Ask `lists_worktree(porcelain, path)`
 from `test/path_identity.py`, which compares each `worktree` line with `same_path`
 (`test/test_taskrunner_retry_worktree.py`). For other git output, compare each
-printed path with `same_path`, or look up `path.as_posix()`.
+printed path with `same_path` (`path.as_posix()` matches only while the drive letter's
+case agrees).
 `test/test_path_text_in_git_output_ratchet.py` fails on an `in` / `not in` whose
 left side spells a path (`str(p)`, `os.fspath(p)`, `p / "x"`, an f-string of one,
 or a name such as `dest`) and whose right side is git's text: a git helper's

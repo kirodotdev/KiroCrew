@@ -89,6 +89,8 @@ _PATH_WRAPS = frozenset(
 )
 #: Constructors whose result is a path whatever they are given.
 _PATH_TYPES = frozenset({"Path", "PurePath", "PureWindowsPath", "WindowsPath"})
+#: `os` / `os.path` calls that return a path whatever they are given.
+_PATH_RESULTS = frozenset({"fspath", "abspath", "realpath", "normpath"})
 _PATH_METHODS = frozenset({"resolve", "absolute", "joinpath", "with_name", "with_suffix", "lower"})
 #: Parts of a path git cannot reshape: its last component, or a spelling git prints.
 _PATH_SAFE_ATTRS = frozenset({"name", "stem", "suffix"})
@@ -131,7 +133,7 @@ def _pathish(node: ast.AST, paths: frozenset[str] = frozenset()) -> bool:
         return _identifier(node.attr)
     if isinstance(node, ast.Call):
         name = _call_name(node)
-        if name in _PATH_TYPES:
+        if name in _PATH_TYPES or name in _PATH_RESULTS:
             return True
         if name in _PATH_WRAPS:
             return any(_pathish(arg, paths) for arg in node.args)
@@ -139,7 +141,8 @@ def _pathish(node: ast.AST, paths: frozenset[str] = frozenset()) -> bool:
             return _pathish(node.func.value, paths)
         return name not in _GIT_CALLS and _identifier(name)  # ``_dest(repo, run)``
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        return _pathish(node.left, paths)
+        joined = isinstance(node.right, ast.Constant) and isinstance(node.right.value, str)
+        return joined or _pathish(node.left, paths)  # `base / "x"` is a path
     if isinstance(node, ast.JoinedStr):
         return any(
             isinstance(part, ast.FormattedValue) and _pathish(part.value, paths)
@@ -308,7 +311,7 @@ def _git_helpers(scopes: list[_Facts], lines: list[str]) -> frozenset[str]:
     ]
     helpers: frozenset[str] = frozenset()
     while True:
-        found = set()
+        found: set[str] = set()
         for facts in returning:
             if not _may_read_git(lines, facts, helpers):
                 continue
@@ -535,14 +538,18 @@ def test_x(tmp_path):
 
 def test_a_name_bound_to_a_path_is_a_path() -> None:
     bound = """
-def test_x(tmp_path, q: Path):
+def test_x(tmp_path, q: Path, s):
     p = Path(tmp_path, "x")
     assert str(p) not in _git(tmp_path, "worktree", "list")
     assert os.fspath(q / "y") in _git(tmp_path, "worktree", "list")
+    assert os.fspath(s) in _git(tmp_path, "worktree", "list")
+    assert str(s / "z") in _git(tmp_path, "worktree", "list")
 """
     assert offenders_in(bound, "t.py") == [
         "t.py:4: str(p) not in _git(tmp_path, 'worktree', 'list')",
         "t.py:5: os.fspath(q / 'y') in _git(tmp_path, 'worktree', 'list')",
+        "t.py:6: os.fspath(s) in _git(tmp_path, 'worktree', 'list')",
+        "t.py:7: str(s / 'z') in _git(tmp_path, 'worktree', 'list')",
     ]
 
 
