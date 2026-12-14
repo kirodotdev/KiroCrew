@@ -252,7 +252,7 @@ def _start_off(monkeypatch, *, up: bool):
                 AsyncMock(return_value=share),
             ),
             patch(
-                "kiro_crew.providers.acp_runtime_start.AcpSessionProvider",
+                "kiro_crew.providers.acp.AcpSessionProvider",
                 side_effect=_SessionUp,
             ),
         ):

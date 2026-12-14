@@ -276,7 +276,7 @@ def test_off_a_handoff_reads_the_tree_with_mains_call(monkeypatch):
 
     calls = _tree_parent_calls(monkeypatch, session_handoff)
     monkeypatch.setattr(emit, "enabled", lambda: True)
-    monkeypatch.setattr(session_handoff, "_live_sid_of", lambda _state, key: f"sid-{key}")
+    monkeypatch.setattr(sc, "_live_sid_of", lambda _state, key: f"sid-{key}")
     moved = asyncio.run(
         session_handoff._move_tree_edge(object(), SimpleNamespace(key="chat-w"), "chat-to")
     )
