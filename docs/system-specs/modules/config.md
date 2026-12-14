@@ -3869,7 +3869,11 @@ Consequences, and they are the point:
   take it live. One deliberate exception: the Remote Control guard's section-wide
   `"tunnel"` applier (`remote_control/guard.py`) reads `tunnel.relay_enabled`, which
   stays `restart=True` because turning it on needs a restart, and acts on its off
-  edge live by stopping the relay; it never starts one.
+  edge live by stopping the relay; it never starts one. It also keeps the relay
+  settings config names, so `GET /api/remote-control` reports `restart_needed`
+  while a relay that is not connected runs on `tunnel.relay_lease_*` values that
+  config has since changed to ones the relay's settings check passes, or whose
+  start those values refused once the saved ones pass.
 - **Review checklist for a new field.** An unmarked field is a UI-visible
   promise ("this applied live"), and nothing mechanical ties that promise to
   code. So a PR that adds a config field must name, in its description, one of:

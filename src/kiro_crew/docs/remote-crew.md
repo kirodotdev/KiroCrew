@@ -568,10 +568,12 @@ kirocrew config set tunnel.relay_lease_credential secret://<name>
 kirocrew config set tunnel.relay_lease_token_type API_KEY
 ```
 
-Without the token type the lease service takes the key for a person's sign-in and
-refuses it; the Tunnel tile then names `tunnel.relay_lease_token_type`. A running
-Kiro Crew picks up either setting only after a restart, and `kirocrew config set`
-says so.
+Without the token type the Crew does not host by default. Turned on with
+`kirocrew remote-control on`, it sends the key, and the lease service takes it for
+a person's sign-in and refuses it; the Tunnel tile and the Remote Control card in
+**Settings → Remote Crew** then name `tunnel.relay_lease_token_type`. A running
+Kiro Crew picks up either setting only after a restart: `kirocrew config set` says
+so, and the card offers the restart.
 
 The key names no Region, so the Crew leases from us-east-1. A Crew registered
 outside us-east-1 needs one more line, naming its Region (`eu-central-1` or
