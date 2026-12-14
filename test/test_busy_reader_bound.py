@@ -19,6 +19,9 @@ from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import transport_framing as tf
 from kiro_crew.testing.wait import await_until
 
+#: The busy bound lives with the probe, in the fabric module.
+_BUSY_CAP = "kiro_crew.acp.fabric_runtime_wire._BUSY_READER_BOUND_SECS"
+
 _BOUND = 0.02
 
 
@@ -93,7 +96,7 @@ async def test_a_reader_that_stopped_working_is_still_gone():
 
 @pytest.mark.asyncio
 async def test_busy_forever_is_still_bounded(monkeypatch):
-    monkeypatch.setattr(tf, "_BUSY_READER_BOUND_SECS", _BOUND * 3)  # flake-ok: a cap, not a wait
+    monkeypatch.setattr(_BUSY_CAP, _BOUND * 3)  # flake-ok: a cap, not a wait
     stdin = _flat_stdin(drain_after=None)
     ok = await await_until(
         asyncio.ensure_future(
@@ -217,7 +220,7 @@ async def test_writers_waiting_on_a_slow_walk_hold_no_thread_and_walk_once(monke
         return 100
 
     monkeypatch.setattr(runtime_wire, "_tree_cpu", tree_cpu)
-    monkeypatch.setattr(tf, "_BUSY_READER_BOUND_SECS", 30.0)  # flake-ok: a cap, not a wait
+    monkeypatch.setattr(_BUSY_CAP, 30.0)  # flake-ok: a cap, not a wait
     runtime = _runtime()
     asked = asyncio.Event()
     asks = [0]
@@ -413,7 +416,7 @@ async def test_a_write_that_lands_while_the_probe_reads_is_not_a_stall():
 
 @pytest.mark.asyncio
 async def test_a_probe_that_never_answers_is_held_to_the_busy_bound(monkeypatch):
-    monkeypatch.setattr(tf, "_BUSY_READER_BOUND_SECS", _BOUND * 3)  # flake-ok: a cap, not a wait
+    monkeypatch.setattr(_BUSY_CAP, _BOUND * 3)  # flake-ok: a cap, not a wait
     stdin = _flat_stdin(drain_after=None)
     never = asyncio.Event()
 

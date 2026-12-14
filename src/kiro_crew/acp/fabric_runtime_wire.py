@@ -10,15 +10,86 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from typing import TYPE_CHECKING, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
 
 
+# The longest a reader that reads nothing but is still burning CPU keeps a wait
+# alive (the writer's ``busy`` probe). A shared KAS engine starting dozens of
+# sessions at once runs its event loop flat out and reads no stdin for tens of
+# seconds; at the plain 5 s bound that busy engine was declared dead and took
+# every session on it down (100 chats: 39 errors, 2 of 4 engines lost). A
+# reader that is busy this long without reading a byte is treated as gone.
+_BUSY_READER_BOUND_SECS = 120.0
+
+
 #: How long one reading of an engine's tree CPU, counted from when its walk STARTED
 #: reading the tree, serves every writer waiting on it.
 _TREE_CPU_SAMPLE_SECS = 1.0
+
+
+async def await_busy_reader(
+    task: asyncio.Future[Any],
+    stdin: asyncio.StreamWriter,
+    last: int | None,
+    *,
+    bound_secs: float,
+    busy: Callable[[], Awaitable[bool]],
+) -> bool:
+    """``transport_framing.await_under_no_progress_bound``'s window loop with a *busy* probe.
+
+    *busy* is awaited at a window whose level did not move: True (the reader's process
+    used CPU since the last ask) continues the wait, up to :data:`_BUSY_READER_BOUND_SECS`
+    from the wait's start, so a reader too busy to read is not taken for a gone one.
+    *last* is the level the caller read before it started *task*. The rest is the
+    caller's loop: the same windows, floor and return values.
+    """
+    from kiro_crew.acp.transport_framing import (  # noqa: PLC0415
+        _RESPONSE_WRITE_MIN_PROGRESS_BYTES,
+        _pending_write_bytes,
+    )
+
+    started = time.monotonic()
+    try:
+        while True:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=bound_secs)
+            except asyncio.TimeoutError:
+                if task.done():
+                    task.result()  # completed as the window closed; re-raise its error
+                    return True
+                now = _pending_write_bytes(stdin)
+                if now is not None and last is not None:
+                    if now > last or last - now >= _RESPONSE_WRITE_MIN_PROGRESS_BYTES:
+                        last = now  # the level moved: activity, measure again from here
+                        continue
+                left = _BUSY_READER_BOUND_SECS - (time.monotonic() - started)
+                if left > 0:
+                    # The probe walks /proc off the loop itself, so a writer waiting
+                    # on another writer's walk holds no worker thread. It races the
+                    # operation under what is left of the busy bound: a write that
+                    # lands while the probe reads is a completed write, not a stall.
+                    probe = asyncio.ensure_future(busy())
+                    try:
+                        await asyncio.wait(
+                            {task, probe}, timeout=left, return_when=asyncio.FIRST_COMPLETED
+                        )
+                    finally:
+                        if not probe.done():
+                            probe.cancel()  # the walk it awaits is shielded
+                    if task.done():
+                        task.result()
+                        return True
+                    if probe.done() and not probe.cancelled() and probe.result():
+                        continue  # reading nothing, but working: not gone yet
+                task.cancel()
+                return False
+            return True
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 def _now() -> float:
@@ -30,7 +101,7 @@ def _reader_busy_probe(runtime: AcpRuntime) -> Callable[[], Awaitable[bool]] | N
 
     One shared engine serves every session on it, so declaring it dead for a
     window in which it read nothing ends all of them. A tree still burning CPU
-    is busy, not gone (``transport_framing._BUSY_READER_BOUND_SECS`` bounds how
+    is busy, not gone (:data:`_BUSY_READER_BOUND_SECS` bounds how
     long that holds). The TREE, because the runtime's own pid is often a sandbox
     launcher whose engine is a child. Read only once a window has gone flat: the
     first ask takes the baseline and answers busy, so a dead reader is found one

@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import enum
 import json
-import time
 from typing import IO, Any, Awaitable, Callable
 
 # The proactor check lives in a neutral leaf, because the dashboard's WebSocket hub
@@ -236,13 +235,6 @@ _RESPONSE_WRITE_MIN_PROGRESS_BYTES = 4096
 # (test-pinned). Platform-limited, like the Windows watchdog: a dead reader is
 # detected in 15 minutes there instead of 5 seconds.
 _RESPONSE_WRITE_UNOBSERVABLE_BOUND_SECS = 900.0
-# The longest a reader that reads nothing but is still burning CPU keeps a wait
-# alive (the writer's ``busy`` probe). A shared KAS engine starting dozens of
-# sessions at once runs its event loop flat out and reads no stdin for tens of
-# seconds; at the plain 5 s bound that busy engine was declared dead and took
-# every session on it down (100 chats: 39 errors, 2 of 4 engines lost). A
-# reader that is busy this long without reading a byte is treated as gone.
-_BUSY_READER_BOUND_SECS = 120.0
 
 
 def _level_is_progress_signal(transport: object) -> bool:
@@ -286,11 +278,6 @@ async def await_under_no_progress_bound(
     busy: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Await ``aw`` while the writer behind ``stdin`` keeps showing activity.
-
-    *busy*, when given, is awaited at a window whose level did not move: True (the
-    reader's process used CPU since the last ask) continues the wait, up to
-    :data:`_BUSY_READER_BOUND_SECS` in total, so a reader too busy to read is not
-    taken for a gone one.
 
     Returns ``True`` when ``aw`` completed (its exception, if any, propagates).
     Returns ``False`` -- after cancelling ``aw`` -- when the transport's write
@@ -344,8 +331,11 @@ async def await_under_no_progress_bound(
             return False
         return True
     task = asyncio.ensure_future(aw)
+    if busy is not None:
+        from kiro_crew.acp.fabric_runtime_wire import await_busy_reader  # noqa: PLC0415
+
+        return await await_busy_reader(task, stdin, last, bound_secs=bound_secs, busy=busy)
     window = bound_secs
-    started = time.monotonic()
     try:
         while True:
             try:
@@ -359,25 +349,6 @@ async def await_under_no_progress_bound(
                     if now > last or last - now >= _RESPONSE_WRITE_MIN_PROGRESS_BYTES:
                         last = now  # the level moved: activity, measure again from here
                         continue
-                left = _BUSY_READER_BOUND_SECS - (time.monotonic() - started)
-                if busy is not None and left > 0:
-                    # The probe walks /proc off the loop itself, so a writer waiting
-                    # on another writer's walk holds no worker thread. It races the
-                    # operation under what is left of the busy bound: a write that
-                    # lands while the probe reads is a completed write, not a stall.
-                    probe = asyncio.ensure_future(busy())
-                    try:
-                        await asyncio.wait(
-                            {task, probe}, timeout=left, return_when=asyncio.FIRST_COMPLETED
-                        )
-                    finally:
-                        if not probe.done():
-                            probe.cancel()  # the walk it awaits is shielded
-                    if task.done():
-                        task.result()
-                        return True
-                    if probe.done() and not probe.cancelled() and probe.result():
-                        continue  # reading nothing, but working: not gone yet
                 task.cancel()
                 return False
             return True
