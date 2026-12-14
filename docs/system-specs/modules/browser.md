@@ -1967,7 +1967,7 @@ own session key) is the only browser module that reaches the decision seam, and 
 imports `kiro_crew.decisions` inside functions only and names no provider: every
 request goes through `decisions.gate.decide` and the provider registry
 (`docs/system-specs/modules/decisions.md`, section 15, owns the point, its scopes
-and its gates). Three uses:
+and its gates). Three uses, and a fourth on `reflex` ("Judged loops and site notes" below):
 
 | Use | Ops | Request | Used when | Otherwise |
 |---|---|---|---|---|
@@ -2096,6 +2096,29 @@ operation-plus-target heads follow browser-use/jev-ultrafast (MIT); the pipeline
 clock, supersession and held early answers follow hosseintoussi/jev-flappy-bird
 (MIT). Neither is a dependency; see `NOTICE`. Tests:
 `test/test_browser_reflex.py`, `test/test_browser_reflex_realtime.py`.
+
+#### Judged loops and site notes (`browser.task_judge`)
+
+Off by default (`browser.task_judge`), and with it on still only where the point is
+armed: with either closed nothing below sends a request, reads a page or touches a
+file. `browser_harness/judge.py` owns it; its one request is built and sent by
+`decide.judge_run`, so `decide.py` stays the only browser module that reaches the
+seam. It follows browser-use's run judge (browser-use/browser-use, MIT): its verdict,
+failure reason, bot-block and prompt-injection labels and its five gotchas; neither
+its prompt nor its code is used.
+
+| Part | What happens |
+|---|---|
+| When | once, after a `reflex` loop ended with its summary, unless it ended `redirect_refused` or `user_in_control`, under the URL gate and the takeover check again; a `not_available` loop is not judged |
+| Request | one, `extra.kind = "judge"` with the stop and the step count: Nouls `success`, `bot_block`, `told_how_to_answer` about the final page, Choice `failure` over `element_missing`, `error_shown`, `not_found`, `sign_in_required`, `bot_block`, `no_progress`, `other` and `none` (with their criteria), and one `lesson_<i>` Noul per step for the last 12 steps. State: the goal, the final title and outline, the page's visible text as the loop's `observe` reads it (the outline names controls and headings only), cut to 4,000 characters with the rest scanned by the gate and never sent, the stop word, the steps (`s<i>`: the move's label cut to 160 characters `-> ok`, `no_change` or the refusal code), and the notes earlier runs kept. With the loop's image scope the masked final frame goes along, under every frame rule above. The page words ride the fenced state; the questions name them by key |
+| Verdict | code, from the answers: `told_how_to_answer` above 0.3 is `unsure` and keeps no note, with `injection: true` above 0.7; else `bot_block` above 0.7 is `bot_block`; else `success` above 0.7 is `success` unless the loop stopped `stuck`, `off_path` or `risk`; else `success` below 0.3 is `failure` with the Choice's reason when its p is at least 0.6 (otherwise `other`); else `unsure`. The result gains `judge` `{verdict, failure_reason, bot_block, injection, notes, kept, by}`; nothing else in it changes |
+| Notes | at most 5 per site: the fixed line for a `bot_block`, `sign_in_required` or `not_found` ending, then the steps whose lesson Noul is above 0.7 and that ran on the final page's site (each step records the site the page was on), highest first, each as `<label> ran`, `<label> ran, but the page did not change` or `<label> was refused (<code>)`, where the label is the move's own with the element named by `reflex_space.note_words` (`Move.note`): a control that holds a value (a field, a dropdown, anything with a value or the `type` op) by its role alone, since its accessible name can fall back to what it holds, and any other element by its role and name. Never model text (the model answers only typed questions) and never the goal. Each line goes through `change_report.clean` (control characters, the credential and exfiltration-URL redactor, split tokens), then loses field values, e-mail addresses, links, runs of six or more digits, token-like strings of 24 or more characters and element refs, and is cut to 120 characters |
+| Store | one JSON file per memory store and site (`host` or `host:port`, the file named by the first 32 hex of the SHA-256 of the store name and the host) under `<home>/browser-harness-ipc/site-notes/`, inside the hidden IPC leaf, so no sandboxed process reads or writes it; owner-only, written atomically under one lock, newest first, deduplicated, at most 5 notes and 200 sites (the oldest file dropped first), a file over 16 KB or a link read as no notes |
+| Memory mode and store | the op route resolves the calling chat's memory mode and memory store (`judge.notes_scope`, through `resolve_session_memory_mode` and the session's recorded store binding): an Incognito chat keeps no note (`kept: 0`), a Temporary chat neither reads nor keeps one, notes are kept per store (a chat bound to a named store reads and writes only that store's notes), and a mode or store that cannot be read counts as Temporary. The verdict is given in every mode |
+| Recall | a `reflex` loop on a site with notes carries them in each request's state (`earlier_runs_on_this_site`) while the page is still on that site, and the judge request too, only while the keystone's recalled-memory scope `memory_text` is granted (notes are retained text): such a request names `memory_text` as a request scope, so the gate checks it again on the send, and without it the notes stay out of the state and the loop runs as before; a `navigate` that succeeded carries them as `site_notes` `{notes, about}`, inside the post-op bound (6 s, shared with the step check), so it never adds to the route budget. Off, unarmed, or past the bound: the result is today's |
+| Bounds | the whole judge, page reads included, 6 s (`budgets.DECISION_POST_OP_S`); the request waits 500 ms (800 ms with a frame), or the loop's own longer wait for a slow provider, clamped by the gate. Past the bound, a refusal, an unclear answer or any failure of the judge, the loop's result is today's and no note is kept; a notes file that cannot be written gives `kept: 0` and keeps the verdict |
+
+Tests: `test/test_browser_judge.py`.
 
 ### Capability model
 
@@ -2368,7 +2391,7 @@ all owner-only and refusing the internal secret; writes go through
 anchors by label, so a `key:browser.choice` link lands on the Which browser
 picker only. Every string is in the i18n catalog (`pages.settings.browserPanel.*`).
 
-The config section is `browser`: `choice`, `isolation`, `report_changes`,
+The config section is `browser`: `choice`, `isolation`, `report_changes`, `task_judge`,
 `local_network_access`,
 `live.enabled`, `live.quality`, `live.max_fps`, `live.mask_passwords`,
 `credentials.enabled`, `credentials.domains`, `recording.enabled`,
