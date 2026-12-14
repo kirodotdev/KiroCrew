@@ -1230,12 +1230,17 @@ def _memory_verb(args: argparse.Namespace) -> None:
             if not path.is_file():
                 print(f"File not found: {import_file}", file=sys.stderr)
                 sys.exit(1)
+            from kiro_crew.cli_config import _wide_encoding_reason
+            from kiro_crew.user_json import loads_user_json
+
             try:
-                loaded = json.loads(safe_read_file(str(path)))
+                loaded = loads_user_json(safe_read_file(str(path)))
             except (OSError, ValueError) as exc:
                 # OSError as well as ValueError: `safe_read_file` re-raises a
                 # PermissionError or a mid-read truncation unchanged.
-                print(f"Error: {import_file} could not be read as JSON: {exc}", file=sys.stderr)
+                wide = _wide_encoding_reason(exc)
+                detail = f": {wide}" if wide else f" could not be read as JSON: {exc}"
+                print(f"Error: {import_file}{detail}", file=sys.stderr)
                 sys.exit(1)
             if not isinstance(loaded, dict):
                 # `import_memory` reads `data.get(...)`, so a top-level list or scalar
