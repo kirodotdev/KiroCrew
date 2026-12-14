@@ -14,7 +14,8 @@ def _skips_only(count: int) -> dict:
     }
 
 
-def test_off_the_read_forwards_mains_five_filters_only():
+def test_off_the_read_forwards_mains_five_filters_only(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     query = mcp_work._read_query({"events": 2, "summary": True, "limit": 5, "after": "a"})
     assert query == {"events": 2}
 
@@ -25,7 +26,8 @@ def test_on_the_read_forwards_the_fabrics_three_filters_too():
     assert query == {"events": 2, "summary": "true", "limit": 5, "after": "a"}
 
 
-def test_off_skip_reasons_are_never_trimmed():
+def test_off_skip_reasons_are_never_trimmed(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     doc = _skips_only(50)
     mcp_work._fit_answers(doc, budget=2_000)
     assert len(doc["skipped"]) == 50 and "skipped_omitted" not in doc

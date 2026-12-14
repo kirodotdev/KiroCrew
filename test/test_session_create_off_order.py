@@ -93,6 +93,7 @@ def _fork_order(tmp_path, monkeypatch) -> list[str]:
 def test_off_a_create_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
     # Unload the fabric module (another test in this worker may have loaded it), so
     # that a create which imports it, either spelling, puts it back.
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import session_control_parts
 
     monkeypatch.delitem(sys.modules, _FABRIC, raising=False)
@@ -102,6 +103,7 @@ def test_off_a_create_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
 
 
 def test_off_a_fork_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert _fork_order(tmp_path, monkeypatch) == ["birth", "edge"]
 
 
@@ -121,6 +123,7 @@ def test_on_a_fork_writes_its_edge_first(tmp_path, monkeypatch):
 
 def test_off_a_cancel_during_a_forks_birth_save_cancels_it(tmp_path, monkeypatch):
     """Main's fork birth save is a plain await: a cancel of the request cancels it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     caller = _caller(state)
     _agent_resolves(monkeypatch, "default")

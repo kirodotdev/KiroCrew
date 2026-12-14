@@ -42,6 +42,8 @@ MAINS_CLOSE_WORKER = {
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -103,8 +105,9 @@ async def test_a_read_with_batch_is_refused_off_as_main_refuses_it(fabric, value
 FABRIC_ROUTES = ("/api/work-ledger/dispatch", "/api/work-ledger/grant-mcp", "/api/agent-ask/watch")
 
 
-def test_the_off_route_table_is_the_whole_table_without_the_fabric_routes():
+def test_the_off_route_table_is_the_whole_table_without_the_fabric_routes(monkeypatch):
     """Off, every other row stays, in the recorded order, so off is main's table."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from aiohttp import web
     from test_dashboard_server_composition_contract_reach import _MCP_TABLE_FILE, _routes
 

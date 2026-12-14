@@ -70,8 +70,9 @@ def tripwire(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="a unix socket")
-async def test_off_a_unix_socket_caller_is_unknown():
+async def test_off_a_unix_socket_caller_is_unknown(monkeypatch):
     """Main's rule: a request over the unix socket names no person, token or not."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from aiohttp import ClientSession, UnixConnector, web
 
     from kiro_crew.shared_crew import identity
@@ -129,7 +130,8 @@ def _actor(login: str = "alice@example.test"):
     return ActorContext(principal=person, request_id="r", transport=Transport.HTTP)
 
 
-def test_off_stamp_creator_writes_only_the_attribution():
+def test_off_stamp_creator_writes_only_the_attribution(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.shared_crew import attribution
 
     slot = SimpleNamespace(key="chat-a")
@@ -138,8 +140,9 @@ def test_off_stamp_creator_writes_only_the_attribution():
     assert kept.availability.value == "recorded"
 
 
-def test_off_the_live_creator_stamps_do_nothing():
+def test_off_the_live_creator_stamps_do_nothing(monkeypatch):
     """New names (main has neither): off they return at once and write nothing."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.shared_crew import attribution
 
     parent = SimpleNamespace(key="chat-p")
@@ -159,6 +162,7 @@ def test_off_the_live_creator_stamps_do_nothing():
 @pytest.mark.asyncio
 async def test_off_the_create_window_ignores_the_owners_setting(tripwire, monkeypatch):
     """Main's window: a caller at the session_create budget is refused."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import create_rate_limit as crl
 
     trips = tripwire("kiro_crew.dashboard.create_rate_limit_fabric")
@@ -178,7 +182,10 @@ async def test_off_the_create_window_ignores_the_owners_setting(tripwire, monkey
 
 
 @pytest.mark.asyncio
-async def test_off_a_stop_with_no_turn_answers_main_and_drops_nothing(tmp_path, tripwire):
+async def test_off_a_stop_with_no_turn_answers_main_and_drops_nothing(
+    tmp_path, tripwire, monkeypatch
+):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import chat_handlers
 
     trips = tripwire("kiro_crew.dashboard.worker_recovery")
@@ -212,6 +219,7 @@ async def test_off_a_queued_message_drains_with_no_held_retry_check(
     tmp_path, tripwire, monkeypatch
 ):
     """Main starts the queued turn; nothing asks whether a worker retry is held."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import chat_runner
 
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -236,6 +244,7 @@ async def test_off_a_queued_message_drains_with_no_held_retry_check(
 
 @pytest.mark.asyncio
 async def test_off_a_close_runs_no_transient_resume(tmp_path, tripwire, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import chat_handlers
 
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -251,6 +260,7 @@ async def test_off_a_close_runs_no_transient_resume(tmp_path, tripwire, monkeypa
 @pytest.mark.asyncio
 async def test_off_a_summary_reads_no_worker_state(tmp_path, tripwire, monkeypatch):
     """Main summarises a slot its gates pass, opened by a person or not."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import chat_summary
 
     trips = tripwire("kiro_crew.dashboard.quiet_workers")
@@ -268,6 +278,7 @@ async def test_off_a_summary_reads_no_worker_state(tmp_path, tripwire, monkeypat
 
 @pytest.mark.asyncio
 async def test_off_a_queued_send_writes_no_info_line(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from aiohttp.test_utils import TestClient, TestServer
     from chat_test_helpers import _make_app
 
@@ -292,6 +303,7 @@ async def test_off_a_queued_send_writes_no_info_line(tmp_path, monkeypatch, capl
 )
 async def test_off_the_early_embed_runs_at_mains_interactive_priority(name, tripwire, monkeypatch):
     """Off, the embed's priority is main's ``PRIORITY_INTERACTIVE``; nothing reads the lane."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.embeddings import PRIORITY_INTERACTIVE, embedding_work
 
@@ -334,6 +346,7 @@ def test_off_a_turn_timing_point_returns_at_once_and_adds_nothing(
     name, args, tripwire, monkeypatch
 ):
     """Timing on, switch off: each point leaves main's record as main's calls make it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import turn_timing
 
     monkeypatch.setattr(turn_timing, "ENABLED", True)
@@ -359,6 +372,7 @@ _MAINS_OWN = ("begin", "gate_acquired")
 @pytest.mark.asyncio
 async def test_off_a_history_resume_drops_no_grant(tmp_path, monkeypatch, tripwire):
     """Main's resume: one hop of three reads, no work-grant check (main has no grants)."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from chat_test_helpers import close_before_resume
 
     from kiro_crew.dashboard.chat_handlers import close_slot, resume_slot_from_history
@@ -391,6 +405,7 @@ async def test_off_a_history_resume_drops_no_grant(tmp_path, monkeypatch, tripwi
 
 def test_off_a_throttle_retry_sleeps_in_the_turn_and_reports_to_no_budget(monkeypatch, tripwire):
     """Main's arm: one shared delay keyed on the slot, and no agent budget hears it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import chat_runner
 
     trips = tripwire("kiro_crew.dashboard.chat_recovery_fabric")
@@ -432,6 +447,7 @@ def test_off_a_throttle_retry_sleeps_in_the_turn_and_reports_to_no_budget(monkey
 
 def test_off_a_dispatched_workers_throttle_retry_sleeps_in_the_turn(monkeypatch, tripwire):
     """A bound worker's retry: main sleeps ``_recovery_delay`` in the turn; nothing holds it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import session_ledger, work_ledger
     from kiro_crew.dashboard import chat_runner
 
@@ -486,6 +502,7 @@ def test_off_a_dispatched_workers_throttle_retry_sleeps_in_the_turn(monkeypatch,
 @pytest.mark.asyncio
 async def test_off_a_marked_fresh_slot_still_lists_the_store(crew_store, monkeypatch):  # noqa: F811
     """Main lists the crew log store on a slot's first claim, whatever marks it carries."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from test_crew_log_previous_latch import SLOT, _Sessions
 
     from kiro_crew.dashboard import chat_runner
@@ -515,6 +532,7 @@ async def test_off_a_marked_fresh_slot_still_lists_the_store(crew_store, monkeyp
 
 def test_off_pool_call_hands_back_the_function_it_was_given(monkeypatch, tripwire):
     """A new name (main has none): off, timing on, it returns its argument untouched."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import turn_timing
 
     monkeypatch.setattr(turn_timing, "ENABLED", True)

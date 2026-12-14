@@ -65,8 +65,9 @@ async def test_off_a_plain_read_answers_mains_body():
 
 
 @pytest.mark.asyncio
-async def test_off_a_header_an_on_run_marked_shows_no_mark_to_a_client():
+async def test_off_a_header_an_on_run_marked_shows_no_mark_to_a_client(monkeypatch):
     """An on run stores ``concurrency_cap_set`` in the header; off, no reply shows it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     await two_by_two()
     header = wl.conductor_dir(CONDUCTOR_A) / wl._CONDUCTOR_FILE
     raw = json.loads(header.read_text("utf-8"))
@@ -78,8 +79,9 @@ async def test_off_a_header_an_on_run_marked_shows_no_mark_to_a_client():
     assert "concurrency_cap_set" not in written["conductor"]
 
 
-def test_off_the_open_item_cap_is_thirty_two_on_a_board_with_no_goal():
+def test_off_the_open_item_cap_is_thirty_two_on_a_board_with_no_goal(monkeypatch):
     """No goal is recorded, so the goal's concurrency cap cannot refuse first."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR_A, depth=0, parent_item=None)
     for index in range(32):
         wl.apply_conductor_action(CONDUCTOR_A, "create", title=f"t{index}", acceptance={})
@@ -90,14 +92,16 @@ def test_off_the_open_item_cap_is_thirty_two_on_a_board_with_no_goal():
     assert "the cap is 32" in str(caught.value)
 
 
-def test_off_a_relative_file_path_is_not_refused_for_being_relative():
+def test_off_a_relative_file_path_is_not_refused_for_being_relative(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     item = {"id": "a", "accept": {"kind": "file", "path": "notes/out.txt"}}
     _screened, refused = mcp_work._screen_file_item(item)
     # B=41b3bb88f3c value: main has no relative-path refusal
     assert refused is None or "relative path" not in refused["evidence"]
 
 
-def test_off_a_death_report_after_the_same_wait_repeats_as_on_main():
+def test_off_a_death_report_after_the_same_wait_repeats_as_on_main(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     death = "Automatic resume gave up after 3 tries. The worker is stopped."
     item = {
         "events": [
@@ -109,7 +113,8 @@ def test_off_a_death_report_after_the_same_wait_repeats_as_on_main():
     assert conductor_wake._repeats_status(item) is True
 
 
-def test_off_work_dispatch_sends_mains_create_and_says_nothing_of_mcp_servers():
+def test_off_work_dispatch_sends_mains_create_and_says_nothing_of_mcp_servers(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     item = "it_0000abcd"
     record = "POST /api/work-ledger/record"
     create = "POST /api/session-control/create"
@@ -158,7 +163,8 @@ class _Loop:
 
 
 @pytest.mark.asyncio
-async def test_off_a_running_slot_does_not_refuse_the_wake_at_the_slot_checks():
+async def test_off_a_running_slot_does_not_refuse_the_wake_at_the_slot_checks(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from types import SimpleNamespace
 
     from kiro_crew.slack.gateway_runtime import nudge_dashboard_fire

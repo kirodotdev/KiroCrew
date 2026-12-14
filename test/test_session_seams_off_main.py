@@ -25,6 +25,7 @@ def _no_recovery(monkeypatch) -> None:
 
 
 def test_off_the_dead_turn_bell_asks_no_worker_recovery(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _no_recovery(monkeypatch)
     rung: list[str] = []
     monkeypatch.setattr(chat_runner, "_ring_turn_died", lambda turn, note: rung.append(note))
@@ -44,6 +45,7 @@ def test_on_a_bound_workers_dead_turn_is_the_recoverys(monkeypatch):
 
 
 def test_off_a_focus_event_reaches_no_quiet_workers(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     quiet = sys.modules.get("kiro_crew.dashboard.quiet_workers")
     if quiet is not None:
 

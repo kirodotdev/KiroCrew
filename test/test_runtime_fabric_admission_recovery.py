@@ -67,6 +67,7 @@ def _store(tmp_path: Path, document: dict) -> None:
 def test_off_a_chat_turns_throttle_reaches_no_budget(monkeypatch):
     """Main reports a throttle to the adaptive controller only; no budget hears it,
     and the fabric's half of the retry is never loaded."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import sys
 
     from kiro_crew.taskq import dependency
@@ -84,6 +85,7 @@ def test_off_a_chat_turns_throttle_reaches_no_budget(monkeypatch):
 
 
 def test_off_every_message_build_reads_resources_fresh(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import resource_status
     from kiro_crew.context_assembly import turn
 
@@ -106,7 +108,8 @@ def test_off_every_message_build_reads_resources_fresh(monkeypatch):
 # ── row 4: the learned throttle cap ────────────────────────────────────────────
 
 
-def test_off_the_learned_cap_is_off_whatever_is_stored(tmp_path):
+def test_off_the_learned_cap_is_off_whatever_is_stored(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.learned_throttle_cap import enabled_now
 
     _store(tmp_path, {"agent": {"learned_throttle_cap": True}})
@@ -128,6 +131,7 @@ def _bound_turn(**kw: Any) -> Any:
 
 
 def test_off_a_bound_workers_dead_turn_rings_the_bell(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(worker_recovery, "is_bound", lambda _key: True)
     assert worker_recovery.auto_resume_on() is False
     assert (
@@ -140,6 +144,7 @@ def test_off_a_bound_workers_dead_turn_rings_the_bell(monkeypatch):
 
 def test_off_a_bound_workers_dead_turn_starts_no_recovery_in_a_loop(monkeypatch):
     """Inside the gateway's loop too: no recovery task, no report, the bell rings."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(worker_recovery, "is_bound", lambda _key: True)
     turn = _bound_turn(client=object(), state=SimpleNamespace())
 
@@ -150,6 +155,7 @@ def test_off_a_bound_workers_dead_turn_starts_no_recovery_in_a_loop(monkeypatch)
 
 
 def test_off_an_unbound_chat_does_not_resume_itself_after_a_throttle(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import transient_resume
 
     monkeypatch.setattr(worker_recovery, "is_bound", lambda _key: False)
@@ -165,6 +171,7 @@ def test_off_an_unbound_chat_does_not_resume_itself_after_a_throttle(monkeypatch
 
 
 def test_off_a_bound_workers_throttle_wait_stays_in_the_turn(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(worker_recovery, "is_bound", lambda _key: True)
     turn = _bound_turn(state=SimpleNamespace())
     assert asyncio.run(worker_recovery.hold_instead_of_sleep(turn, 1.0)) is False
@@ -172,6 +179,7 @@ def test_off_a_bound_workers_throttle_wait_stays_in_the_turn(monkeypatch):
 
 
 def test_off_a_gateway_start_resumes_reports_and_restarts_nothing(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import chat_resume_all, work_dispatch_batch
 
     ran: list[str] = []
@@ -194,6 +202,7 @@ def test_off_a_gateway_start_resumes_reports_and_restarts_nothing(monkeypatch):
 
 
 def test_off_a_failed_worker_start_files_no_report(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     filed: list[Any] = []
 
     async def _record(*args: Any) -> str:
@@ -212,6 +221,7 @@ def test_off_a_failed_worker_start_files_no_report(monkeypatch):
 
 
 def test_off_a_channel_turn_is_not_resent_after_a_throttle(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import llm_helpers as be
 
     for name in ("throttle_retry_delay", "transient_retry_delay"):
@@ -224,7 +234,8 @@ def test_off_a_channel_turn_is_not_resent_after_a_throttle(monkeypatch):
 # ── row 6: workflow transient retries ──────────────────────────────────────────
 
 
-def test_off_a_workflow_step_keeps_mains_transient_budget():
+def test_off_a_workflow_step_keeps_mains_transient_budget(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.llm_helpers_parts import backend_errors
 
     assert backend_errors.wide_fanout_transient_retries() == backend_errors._TRANSIENT_RETRIES == 3
@@ -260,7 +271,8 @@ async def _served_order() -> list[str]:
     return order
 
 
-def test_off_the_build_lanes_serve_first_come_first_served():
+def test_off_the_build_lanes_serve_first_come_first_served(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert asyncio.run(_served_order()) == ["background", "person"]
 
 
@@ -269,14 +281,16 @@ def test_on_a_persons_build_is_served_first():
     assert asyncio.run(_served_order()) == ["person", "background"]
 
 
-def test_off_every_turn_build_embeds_at_the_persons_priority():
+def test_off_every_turn_build_embeds_at_the_persons_priority(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.embeddings_settings import PRIORITY_INTERACTIVE
 
     cpu_lane.PRIORITY.set(StartPriority.BACKGROUND)
     assert cpu_lane.embed_priority() == PRIORITY_INTERACTIVE
 
 
-def test_off_paging_pauses_no_start():
+def test_off_paging_pauses_no_start(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     start_pause.reset_for_tests()
     try:
         start_pause.note_paging()
@@ -295,7 +309,8 @@ def _lead(state, monkeypatch):
     return caller
 
 
-def test_off_the_window_ignores_the_rate_setting(tmp_path):
+def test_off_the_window_ignores_the_rate_setting(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _store(tmp_path, {"dashboard": {"session_create_rate": 0}})
     assert all(rl.allow_create(rl.SESSION_CREATE, "c") for _ in range(20))
     assert not rl.allow_create(rl.SESSION_CREATE, "c")
@@ -304,6 +319,8 @@ def test_off_the_window_ignores_the_rate_setting(tmp_path):
 def test_off_a_create_past_the_window_is_refused_and_a_ledger_dispatch_counts(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
     async def never(*_a, **_k):
         raise AssertionError("a create waited on the window with the runtime fabric off")
 
@@ -345,6 +362,7 @@ def test_off_a_create_past_the_window_is_refused_and_a_ledger_dispatch_counts(
 
 
 def test_off_a_run_with_no_concurrency_has_mains_pool_and_no_lane(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.workflows import service as service_mod
     from kiro_crew.workflows.service import WorkflowService
 
@@ -372,7 +390,8 @@ def test_off_a_run_with_no_concurrency_has_mains_pool_and_no_lane(monkeypatch):
     assert admitted["width"] is None
 
 
-def test_off_a_parallel_call_has_no_entry_bound():
+def test_off_a_parallel_call_has_no_entry_bound(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.workflows import runner
 
     runner._refuse_oversized_fanout("parallel", runner.MAX_FANOUT_ENTRIES + 1)
@@ -382,12 +401,14 @@ def test_off_a_parallel_call_has_no_entry_bound():
 
 
 def test_off_the_broadcast_bound_is_mains_and_on_the_fabrics(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert input_bounds.max_broadcast_targets() == input_bounds.MAX_BROADCAST_TARGETS == 50
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     assert input_bounds.max_broadcast_targets() == input_bounds.FABRIC_MAX_BROADCAST_TARGETS == 256
 
 
-def test_off_the_fifty_first_target_is_refused_whole_naming_mains_bound(tmp_path):
+def test_off_the_fifty_first_target_is_refused_whole_naming_mains_bound(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
     sends = _Sends()
@@ -409,7 +430,8 @@ def test_on_a_broadcast_takes_the_fabrics_bound(tmp_path):
     assert "at most 256 sessions" in str(exc.value)
 
 
-def test_off_a_goal_cap_past_mains_bound_is_refused_whole():
+def test_off_a_goal_cap_past_mains_bound_is_refused_whole(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     conductor = "chat-goal"
     wl.ensure_conductor(conductor, goal="g")
     before = wl.read_conductor(conductor)
@@ -429,8 +451,10 @@ def test_on_a_goal_cap_takes_the_fabrics_bound():
     assert wl.read_conductor(conductor).concurrency_cap == 1000
 
 
-def test_off_a_background_build_takes_its_place_at_once_and_counts_nothing():
+def test_off_a_background_build_takes_its_place_at_once_and_counts_nothing(monkeypatch):
     """``executors`` asks for a background place before each admission (Part D's file)."""
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
     async def run() -> int:
         cpu_lane.PRIORITY.set(StartPriority.BACKGROUND)
@@ -445,8 +469,9 @@ def test_off_a_background_build_takes_its_place_at_once_and_counts_nothing():
     assert asyncio.run(run()) == 0
 
 
-def test_off_an_admission_slot_holds_nothing_unheld():
+def test_off_an_admission_slot_holds_nothing_unheld(monkeypatch):
     """``executors._AdmissionSlot`` marks its holder with ``hold_unheld``: off, no mark."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert cpu_lane.hold_unheld() is None
     assert cpu_lane._UNHELD.get() is False
     cpu_lane.end_unheld(None)
@@ -494,6 +519,7 @@ async def _third_prewarm(monkeypatch, *, fabric: bool) -> tuple[list[str], int]:
 
 
 def test_off_a_prewarm_past_both_permits_is_skipped_and_starts_nothing(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     started, queued = asyncio.run(_third_prewarm(monkeypatch, fabric=False))
     assert queued == 0 and started == ["dashboard:t0", "dashboard:t1"]
 
@@ -520,7 +546,8 @@ def _adaptive_body() -> dict:
     return json.loads(response.text)
 
 
-def test_off_the_adaptive_route_answers_mains_body():
+def test_off_the_adaptive_route_answers_mains_body(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert set(_adaptive_body()) == {"adaptive", "throttle"}
 
 
@@ -529,7 +556,8 @@ def test_on_the_adaptive_route_carries_the_budget():
     assert _adaptive_body()["budget"]["enabled"] is True
 
 
-def test_off_a_runs_pool_is_mains_no_spare_nothing_ahead_and_mains_reset():
+def test_off_a_runs_pool_is_mains_no_spare_nothing_ahead_and_mains_reset(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.workflows import agent_pool
 
     _fn, pool = agent_pool.build_pooled_agent_fn(object(), run_id="r", max_workers=16)
@@ -696,6 +724,7 @@ def _dispatch_route(body: dict) -> Any:
 
 
 def test_off_the_batch_route_is_not_found_and_creates_nothing(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from aiohttp import web
 
     from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
@@ -754,7 +783,8 @@ def test_on_a_gateway_the_tools_own_process_reading_off_still_dispatches(monkeyp
 # ── the re-send: one builder decides for every site (F2) ──────────────────────
 
 
-def test_off_no_channel_builder_gets_a_resend_rule():
+def test_off_no_channel_builder_gets_a_resend_rule(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.messaging.dispatch_recovery import turn_still_due
 
     sessions = SimpleNamespace(begin_turn=lambda _key: None)
@@ -797,7 +827,8 @@ def test_every_still_due_a_turn_driver_gets_comes_from_turn_still_due():
 # ── a claim does nothing main's does not (Q1) ─────────────────────────────────
 
 
-def test_off_a_claim_probes_pauses_and_counts_nothing():
+def test_off_a_claim_probes_pauses_and_counts_nothing(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import claims_fabric
 
     def probe() -> bool:

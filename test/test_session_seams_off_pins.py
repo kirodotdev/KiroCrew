@@ -56,6 +56,7 @@ def _fork_caller(state):
 
 def test_off_a_per_unit_spawn_cut_reads_as_main(tmp_path, monkeypatch):
     """``SessionTree._records_with_fault``: main folds a spawn cut into the scan's fault."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     monkeypatch.setenv(emit.CREW_LOG_ENV, "1")
     monkeypatch.setattr(session_tree_mod, "SPAWNED_PER_UNIT_CAP", 4)
@@ -77,6 +78,7 @@ def test_off_a_per_unit_spawn_cut_reads_as_main(tmp_path, monkeypatch):
 
 def test_off_the_tree_parent_reads_as_main(monkeypatch):
     """``session_tree._slot_tree_parent``: main's reader, no fabric module."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _unload(monkeypatch, _CREATE_FABRIC)
     got = list(sc._slot_tree_parent("chat-x")[:2])
     # B=41b3bb88f3c value: sc._slot_tree_parent("chat-x")[:2] (crew log off)
@@ -86,6 +88,7 @@ def test_off_the_tree_parent_reads_as_main(monkeypatch):
 
 def test_off_a_fork_runs_mains_caps_bind_and_recheck(tmp_path, monkeypatch):
     """``fork_session``, its ``_recheck`` and ``chat_fork._bind_fork_execution``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     caller = _fork_caller(state)
     _agent_resolves(monkeypatch, "default")
@@ -126,6 +129,7 @@ def _create_req(state, caller, body):
 
 def test_off_the_create_route_runs_mains_lines(tmp_path, monkeypatch):
     """``handlers.session_control._create``: no ``mcp_servers`` check, no ledger exemption."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.handlers import session_control as handlers_sc
 
     state = _make_state(tmp_path)
@@ -145,6 +149,7 @@ def test_off_the_create_route_runs_mains_lines(tmp_path, monkeypatch):
 
 def test_off_a_revive_runs_mains_caps(tmp_path, monkeypatch):
     """``revive_session`` with ``_containment`` and ``_final_check``: main's caps."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from session_control_revive_helpers import _archive, _revive
     from session_control_revive_helpers import _slot as _revive_slot
 
@@ -162,6 +167,7 @@ def test_off_a_revive_runs_mains_caps(tmp_path, monkeypatch):
 
 def test_off_binding_the_crew_log_publisher_loads_no_coalescer(monkeypatch):
     """``CrewLogPublisher.bind``: main rearms its own timers only."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.handlers import crew_log as routes
 
     class _State:
@@ -182,6 +188,7 @@ def test_off_binding_the_crew_log_publisher_loads_no_coalescer(monkeypatch):
 
 def test_off_the_idle_sweep_counts_every_tab_at_the_high_water(tmp_path, monkeypatch):
     """``slot_retention.sweep_idle_slots``: main's mark counts every tab."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard import slot_retention
 
     state = _make_state(tmp_path)
@@ -198,6 +205,7 @@ def test_off_the_idle_sweep_counts_every_tab_at_the_high_water(tmp_path, monkeyp
 
 def test_off_the_fork_route_judges_mains_live_cap(tmp_path, monkeypatch):
     """``chat_fork.api_chat_slot_fork``: main's live count, no fabric module."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from aiohttp.test_utils import TestClient, TestServer
     from chat_test_helpers import _make_app
 
@@ -261,6 +269,7 @@ def _tree_parent_calls(monkeypatch, *modules) -> list[tuple]:
 
 def test_off_a_handoff_reads_the_tree_with_mains_call(monkeypatch):
     """``session_handoff._move_tree_edge``: main's ``_slot_tree_parent(slot.key)``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from types import SimpleNamespace
 
     from kiro_crew.dashboard.session_control_parts import session_handoff
@@ -277,6 +286,7 @@ def test_off_a_handoff_reads_the_tree_with_mains_call(monkeypatch):
 
 def test_off_an_adoption_reads_the_tree_with_mains_call(tmp_path, monkeypatch):
     """``session_tree.adopt_target``: main's ``_slot_tree_parent(slot.key)``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import test_session_control_tree as tree_helpers
 
     from kiro_crew.crew_log import session_tree_projection as stp
