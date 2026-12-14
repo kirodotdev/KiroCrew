@@ -833,6 +833,11 @@ def finish_suspended_spawn(
     """
     owned = not platform_compat.IS_WINDOWS or platform_compat.get_ppid(pid) == os.getpid()
     try:
+        if owned and platform_compat.IS_WINDOWS:
+            # Before the ceiling job, so that job nests inside the agent job.
+            from kiro_crew import windows_agent_job
+
+            windows_agent_job.join(pid)
         if owned and background:
             apply_windows_resource_ceiling(pid, background=True)
         elif owned:

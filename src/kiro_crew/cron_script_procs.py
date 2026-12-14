@@ -93,7 +93,14 @@ def _finish_spawn(job_id: str | None, proc: subprocess.Popen) -> bool:
     nothing else will ever signal it and the caller MUST kill it. The flag is
     CONSUMED here: leaving it set would make ``_unregister_proc`` attribute this
     cancellation to a later run of the same job.
+
+    On Windows the child also joins the agent job (``windows_agent_job``): a cron
+    body is agent-writable, so the owner-token check treats it as an agent.
     """
+    if platform_compat.IS_WINDOWS:
+        from kiro_crew import windows_agent_job
+
+        windows_agent_job.join(proc.pid)
     if job_id is None:
         return False
     with _PROCS_LOCK:

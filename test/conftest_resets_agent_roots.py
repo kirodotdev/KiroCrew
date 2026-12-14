@@ -1,4 +1,4 @@
-"""Per-test isolation of the agent roots spawn tracking records in memory."""
+"""Per-test isolation of the agent roots and agent job the gateway keeps in memory."""
 
 from __future__ import annotations
 
@@ -7,12 +7,15 @@ from conftest_guards import per_test_guard
 
 @per_test_guard
 def _no_recorded_agent_roots(_floor_monkeypatch):
-    """No test inherits the agent roots an earlier test's spawn tracking recorded.
+    """No test inherits the agent roots or agent job an earlier test recorded.
 
     ``session_pid_tracking._AGENT_ROOTS`` holds every root ``_track_session_pid``
     saw, and the Windows owner-token check walks those roots, so a synthetic root
     left by one test would change another test's admission.
     """
-    from kiro_crew import session_pid_tracking
+    from kiro_crew import session_pid_tracking, windows_agent_job
 
     _floor_monkeypatch.setattr(session_pid_tracking, "_AGENT_ROOTS", {})
+    # A Windows test that joined a real process to the agent job must not make
+    # every later test's peer read as an agent.
+    _floor_monkeypatch.setattr(windows_agent_job, "_JOB", [])

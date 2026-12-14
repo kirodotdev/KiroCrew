@@ -335,12 +335,23 @@ def _windows_host_process(pid: int) -> bool:
     as outside every agent. Upgrade when Windows agents run under a job
     object or restricted token.
     """
+    from kiro_crew import windows_agent_job
+
     own_pid = os.getpid()
     own_sid = platform_compat.process_owner_sid(own_pid)
-    if not own_sid or platform_compat.process_owner_sid(pid) != own_sid:
+    # An elevated owner terminal may refuse a non-elevated gateway its token;
+    # the session's process list still names its user.
+    peer_sid = platform_compat.process_owner_sid(pid) or windows_agent_job.session_process_user_sid(
+        pid
+    )
+    if not own_sid or peer_sid != own_sid:
         return False
     if pid == own_pid:
         return True
+
+    # Membership survives a parent that exits first; an unreadable answer refuses.
+    if windows_agent_job.contains(pid) is not False:
+        return False
     roots = _windows_agent_roots()
     roots.pop(own_pid, None)
     if pid in roots:
@@ -388,15 +399,15 @@ def _windows_inside_agent_tree(pid: int, roots: dict[int, str | None]) -> bool:
 
 
 def _created_before(child_start: str | None, parent_start: str | None) -> bool:
-    """Whether the child provably predates the parent (decimal FILETIME text).
+    """Whether the child provably predates the parent, by the shared start-order rule.
 
     Equal, unreadable or unparseable times prove nothing, so they answer False
     and the edge stays in the agent's tree.
     """
-    try:
-        return int(child_start or "") < int(parent_start or "")
-    except ValueError:
+    if not child_start or not parent_start:
         return False
+    order = platform_compat._process_start_order(child_start, parent_start)
+    return order is platform_compat._ProcessStartOrder.EARLIER
 
 
 def _windows_agent_roots() -> dict[int, str | None]:
@@ -408,11 +419,11 @@ def _windows_agent_roots() -> dict[int, str | None]:
     agent-writable, so a script cron is refused the owner token on every
     platform).
     """
-    from kiro_crew import cron_script_procs
+    from kiro_crew import cron_script
     from kiro_crew.session_pid_tracking import _protected_pids, live_agent_roots
 
     roots: dict[int, str | None] = dict.fromkeys(_protected_pids())
-    for proc in tuple(cron_script_procs._RUNNING_PROCS.values()):
+    for proc in tuple(cron_script._RUNNING_PROCS.values()):
         if proc.poll() is None:
             roots[proc.pid] = None
     roots.update(live_agent_roots())

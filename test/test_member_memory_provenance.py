@@ -140,19 +140,27 @@ def windows_peer(provenance, monkeypatch):
     """Peer 45 on Windows, a child of gateway 100; agent runtime _AGENT is its sibling.
 
     ``parents`` is the Toolhelp snapshot and ``starts`` the creation times
-    (decimal FILETIME text, so the real ``created_after`` orders them).
+    (decimal FILETIME text, so the shared start-order rule orders them).
+    ``in_job`` is what the agent job answers per pid, and ``session_sids`` the
+    user SIDs the session's process list reports.
     """
-    from kiro_crew import session_pid_tracking
+    from kiro_crew import session_pid_tracking, windows_agent_job
 
     state = SimpleNamespace(
         sids={100: "S-1-5-21-1", 45: "S-1-5-21-1"},
+        session_sids={},
         parents={45: 100, _AGENT: 100, 100: 1},
         starts={1: "10", 100: "20", _AGENT: "30", _SHELL: "35", 45: "40"},
         shield=set(),
         spawned={_AGENT: "30"},
+        in_job={},
     )
     monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(pc, "process_owner_sid", lambda pid: state.sids.get(pid))
+    monkeypatch.setattr(
+        windows_agent_job, "session_process_user_sid", lambda pid: state.session_sids.get(pid)
+    )
+    monkeypatch.setattr(windows_agent_job, "contains", lambda pid: state.in_job.get(pid, False))
     monkeypatch.setattr(pc, "get_process_start_id", lambda pid: state.starts.get(pid))
     monkeypatch.setattr(pc, "_windows_process_parent_map", lambda: dict(state.parents))
     monkeypatch.setattr(session_pid_tracking, "_protected_pids", lambda: set(state.shield))
@@ -170,6 +178,23 @@ def test_windows_admits_a_same_user_process_outside_every_agent(windows_peer):
     assert auth.local_owner_bootstrap_provenance(windows_peer.request) == (
         auth.LocalOwnerProvenance(basis="win32-same-user-outside-agents")
     )
+
+
+@pytest.mark.parametrize("member", [True, None], ids=["member", "unreadable"])
+def test_windows_refuses_an_agent_job_member_whose_parent_exited(windows_peer, member):
+    """The helper between the agent and the peer exited, so no parent link is left."""
+    windows_peer.parents[45] = _SHELL  # _SHELL is gone from the snapshot
+    windows_peer.in_job[45] = member
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_reads_an_elevated_peer_user_from_the_session_list(windows_peer):
+    """The owner's elevated terminal: its token is closed to the gateway, its user is not."""
+    windows_peer.sids[45] = None
+    windows_peer.session_sids[45] = "S-1-5-21-1"
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is True
+    windows_peer.session_sids[45] = "S-1-5-21-2"
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
 
 
 def test_windows_admits_the_gateway_itself(windows_peer, monkeypatch):
@@ -363,6 +388,99 @@ def test_windows_real_process_tree_refuses_under_an_agent_and_admits_beside_it(m
         for proc in (agent, sibling):
             proc.kill()
             proc.wait(timeout=30)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="runs the real Job object and session process list; the Windows shard runs it",
+)
+def test_windows_real_agent_job_keeps_an_orphan_and_the_session_list_names_users(monkeypatch):
+    """Real processes on Windows: a helper starts a child and exits, the child is still refused.
+
+    Also checks the session process list reports the same user SID as the token.
+    """
+    from kiro_crew import session_pid_tracking as spt
+    from kiro_crew import windows_agent_job
+
+    grandchild = "import time; time.sleep(60)"
+    helper = (
+        "import subprocess, sys\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
+        "print(p.pid, flush=True)\n"
+    )
+    agent_program = (
+        "import subprocess, sys, time\n"
+        f"h = subprocess.run([sys.executable, '-c', {helper!r}], capture_output=True, text=True)\n"
+        "print(h.stdout.strip(), flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    agent = subprocess.Popen(
+        [sys.executable, "-c", agent_program],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        creationflags=pc.CREATE_SUSPENDED,
+    )
+    sibling = subprocess.Popen([sys.executable, "-c", grandchild])
+    orphan_pid = None
+    try:
+        assert windows_agent_job.join(agent.pid) is True
+        assert pc.resume_process_main_thread(agent.pid)
+        orphan_pid = int(agent.stdout.readline())
+        monkeypatch.setattr(spt, "live_agent_roots", lambda: {agent.pid: None})
+        monkeypatch.setattr(spt, "_protected_pids", lambda: set())
+        assert windows_agent_job.contains(orphan_pid) is True
+        assert auth._windows_inside_agent_tree(orphan_pid, {agent.pid: None}) is False
+        assert auth._windows_host_process(orphan_pid) is False
+        assert windows_agent_job.contains(sibling.pid) is False
+        assert windows_agent_job.session_process_user_sid(sibling.pid) == pc.process_owner_sid(
+            sibling.pid
+        )
+        assert auth._windows_host_process(sibling.pid) is True
+    finally:
+        if orphan_pid is not None:
+            pc.kill_pid(orphan_pid)
+        for proc in (agent, sibling):
+            proc.kill()
+            proc.wait(timeout=30)
+
+
+def test_an_agent_runtime_joins_the_agent_job_before_its_ceiling(monkeypatch):
+    from kiro_crew import windows_agent_job
+    from kiro_crew.acp import client as acp_client
+
+    calls = []
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    monkeypatch.setattr(pc, "get_ppid", lambda pid: os.getpid())
+    monkeypatch.setattr(pc, "resume_process_main_thread", lambda pid: True)
+    monkeypatch.setattr(windows_agent_job, "join", lambda pid: calls.append(("join", pid)))
+    # Through the facade, which writes the patch into every module holding the name.
+    monkeypatch.setattr(
+        acp_client,
+        "apply_windows_resource_ceiling",
+        lambda pid, **_kw: calls.append(("ceiling", pid)),
+    )
+    acp_client.finish_suspended_spawn(SimpleNamespace(), _AGENT, label="agent")
+    assert calls == [("join", _AGENT), ("ceiling", _AGENT)]
+
+
+def test_a_script_cron_child_joins_the_agent_job(monkeypatch):
+    from kiro_crew import cron_script_procs, windows_agent_job
+
+    joined = []
+    monkeypatch.setattr(cron_script_procs.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(windows_agent_job, "join", joined.append)
+    cron_script_procs._finish_spawn(None, SimpleNamespace(pid=_AGENT))
+    assert joined == [_AGENT]
+
+
+def test_the_agent_job_is_inert_off_windows(monkeypatch):
+    from kiro_crew import windows_agent_job
+
+    monkeypatch.setattr(pc, "IS_WINDOWS", False)
+    assert windows_agent_job.join(_AGENT) is False
+    assert windows_agent_job.contains(_AGENT) is False
+    assert windows_agent_job.session_process_user_sid(_AGENT) is None
 
 
 @pytest.mark.parametrize("different", [None, "user", "mnt"])
