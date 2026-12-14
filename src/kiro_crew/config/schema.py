@@ -120,7 +120,8 @@ def _optional_inner(tp: type) -> tuple[type, bool]:
     origin = typing.get_origin(tp)
     if origin is typing.Union or (
         # ``X | None`` (PEP 604) has origin ``types.UnionType`` on 3.10+
-        origin is not None and getattr(origin, "__name__", "") == "UnionType"
+        origin is not None
+        and getattr(origin, "__name__", "") == "UnionType"
     ):
         args = [a for a in typing.get_args(tp) if a is not type(None)]  # noqa: E721
         if len(args) == 1 and len(typing.get_args(tp)) == 2:
@@ -448,7 +449,7 @@ def config_entry_to_dict(entry: ConfigEntry) -> dict:
         "sensitive": entry.sensitive,
         "tags": entry.tags,
         "label": entry.label,
-        "help": entry.help,
+        "help": _served_help(entry),
         "hasChildren": entry.has_children,
         "enumValues": entry.enum_values,
         "defaultValue": entry.default_value,
@@ -484,3 +485,46 @@ def requires_restart(path: str) -> bool:
             return True
         p = p.rpartition(".")[0]
     return False
+
+
+#: The sections whose ``config/<module>_fabric.py`` holds a ``HELP`` table.
+_FABRIC_HELP_MODULES = (
+    "sections_agent_fabric",
+    "sections_dashboard_fabric",
+    "sections_limits_fabric",
+    "sections_session_fabric",
+    "service_sections_fabric",
+)
+
+
+def served(path: str) -> bool:
+    """Whether the settings key *path* is served: always with the runtime fabric on;
+    off, every key but the fabric's own settings (``resolution._FABRIC_FIELDS``),
+    which main does not have. A stored value of a hidden key stays stored."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        return True
+    from kiro_crew.config.resolution import _FABRIC_FIELDS
+
+    return path not in {f"{section}.{key}" for section, key in _FABRIC_FIELDS}
+
+
+def served_entries() -> list[ConfigEntry]:
+    """:data:`SCHEMA_REGISTRY` as the settings schema serves it (:func:`served`)."""
+    return [entry for entry in SCHEMA_REGISTRY if served(entry.path)]
+
+
+def _served_help(entry: ConfigEntry) -> str | None:
+    """*entry*'s help; with the runtime fabric on, the fabric's text where its
+    section's ``HELP`` table has one."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        import importlib
+
+        for name in _FABRIC_HELP_MODULES:
+            table = importlib.import_module(f"kiro_crew.config.{name}").HELP
+            if entry.path in table:
+                return table[entry.path]
+    return entry.help

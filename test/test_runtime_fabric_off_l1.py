@@ -253,3 +253,84 @@ def test_the_gateway_drops_an_inherited_value_before_its_own_freeze(tmp_path, st
         tmp_path, ["gateway", "--port", "47911"], stored_on=stored_on, env_value=exported
     )
     assert gateway == "None", err[-2000:]
+
+
+_FABRIC_PATHS = [f"{s}.{k}" for s, k in _FABRIC_KEYS]
+
+
+def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monkeypatch):
+    import hashlib
+
+    from kiro_crew.config import schema
+    from kiro_crew.dashboard.handlers import config_all_settings as all_settings
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    paths = [e.path for e in schema.served_entries()]
+    # The switch's own preview row is served off: it is how the fabric is turned on.
+    mains = [p for p in paths if p != "dashboard.feature_previews.runtime_fabric"]
+    # B=41b3bb88f3c value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1006 paths
+    digest = hashlib.sha256(json.dumps(mains).encode()).hexdigest()
+    assert (len(mains), digest) == (
+        1006,
+        "36ad93188f10e0179e2b86d2a605a89f4818eff5e29cfde4981de7860b0b7798",
+    )
+    by_path = {e.path: e for e in schema.SCHEMA_REGISTRY}
+    for path in _FABRIC_PATHS:
+        assert all_settings.descriptor(by_path[path]) is None, path
+        assert all_settings.generic_spec(path) is None, path
+
+
+def test_on_the_settings_schema_serves_the_fabrics_keys(monkeypatch):
+    from kiro_crew.config import schema
+    from kiro_crew.dashboard.handlers import config_all_settings as all_settings
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    paths = {e.path for e in schema.served_entries()}
+    assert set(_FABRIC_PATHS) <= paths
+    assert all_settings.generic_spec("dashboard.session_create_rate") is not None
+
+
+@pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+def test_the_served_help_is_mains_off_and_the_fabrics_on(fabric, tmp_path):
+    probe = (
+        "import json, sys\n"
+        "from kiro_crew.config import schema\n"
+        "by = {e.path: e for e in schema.SCHEMA_REGISTRY}\n"
+        "d = schema.config_entry_to_dict(by['session.max_per_creator'])\n"
+        "print(json.dumps([d['help'] == by['session.max_per_creator'].help,"
+        " 'runtime' in d['help'].lower(),"
+        " [m for m in sys.modules if m.startswith('kiro_crew.') and m.endswith('_fabric')]]))\n"
+    )
+    env = {
+        **os.environ,
+        "KIROCREW_HOME": str(tmp_path),
+        "KIROCREW_RUNTIME_FABRIC": fabric,
+        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", probe],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    mains, names_fabric, loaded = json.loads(out.stdout.strip().splitlines()[-1])
+    if fabric == "0":
+        assert (mains, names_fabric, loaded) == (True, False, [])
+    else:
+        assert (mains, names_fabric) == (False, True)
+        assert "kiro_crew.config.sections_session_fabric" in loaded
+
+
+@pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+def test_a_patch_of_a_fabric_key_is_refused_off_as_an_unknown_key(fabric, monkeypatch):
+    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    specs = [_editable_config_spec(path) for path in _FABRIC_PATHS]
+    # Off, each answers as main's unknown key (no rule: "field not editable").
+    if fabric == "0":
+        assert specs == [None] * len(_FABRIC_PATHS)
+    else:
+        assert all(spec is not None for spec in specs)

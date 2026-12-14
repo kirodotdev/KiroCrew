@@ -139,7 +139,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     write_config_atomically,
 )
 from kiro_crew.config.paths import data_home  # noqa: F401
-from kiro_crew.config.schema import SCHEMA_REGISTRY, config_entry_to_dict
+from kiro_crew.config.schema import config_entry_to_dict, served_entries
 from kiro_crew.config.sections import (  # noqa: F401
     _AVATAR_FILE_PIN_RE,
     _AVATAR_GHOST_BOOL_TRAITS,
@@ -516,7 +516,7 @@ async def api_config_schema(request: web.Request) -> web.Response:
     denied = await require_owner_for_dashboard_caller(request, "config.schema")
     if denied is not None:
         return denied
-    entries = SCHEMA_REGISTRY
+    entries = served_entries()
 
     # Filter by tags (comma-separated, intersection)
     tags_param = request.query.get("tags", "").strip()
