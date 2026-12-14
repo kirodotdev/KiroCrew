@@ -250,15 +250,11 @@ describe('a pattern option in one word reads like the two-word spelling (mirror 
   const title = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } }).title
   it.each([
     ['grep -rn -eTODO src', 'grep -rn -e TODO src'],
-    ['grep -rneTODO src', 'grep -rn -e TODO src'],
-    ['grep -rnieTODO src', 'grep -rni -e TODO src'],
     ['grep -rn --regexp=TODO src', 'grep -rn --regexp TODO src'],
     ['grep -rn -eTODO -eFIXME src', 'grep -rn -e TODO -e FIXME src'],
     ['egrep -rn -eTODO src', 'egrep -rn -e TODO src'],
     ['git grep -n -eTODO -- src', 'git grep -n -e TODO -- src'],
-    ['git grep -neTODO -- src', 'git grep -n -e TODO -- src'],
     ['rg -n -eTODO src', 'rg -n -e TODO src'],
-    ['rg -ineTODO src', 'rg -in -e TODO src'],
     ['rg -n --regexp=TODO src', 'rg -n --regexp TODO src'],
     ['rg -nA 2 -eTODO src', 'rg -n -A 2 -e TODO src'],
   ])('%s is %s', (attached, apart) => {
@@ -273,9 +269,20 @@ describe('a pattern option in one word reads like the two-word spelling (mirror 
     ['grep -rnA1 -e TODO src', "Search 'TODO' in src"],
     ['grep -rnm1e TODO src', "Search 'TODO' in src"],
     ['grep -rnm1eTODO src', "Search 'src'"],
-    // Only ASCII letters and digits are option letters.
-    ['grep -réeTODO src', "Search 'src'"],
     ['rg -rneTODO src', "Search 'src'"],
+    // A word that does not start with the option is not read for one: what the
+    // letters before an `e` are is the tool's to say, not this reader's.
+    ['rg -fqueries.txt -e TODO src', "Search 'TODO' in src"],
+    ['rg -n -fqueries.txt src', "Search 'src'"],
+    ['grep -rneTODO src', "Search 'src'"],
+    ['rg -ineTODO src', "Search 'src'"],
+    // An attached pattern that looks like an option is still the pattern: `rg
+    // --files` lists files, a pattern spelled `--files` is not that option.
+    ['grep -rn -e-v src', "Search '-v' in src"],
+    ['grep -rn --regexp=--files src', "Search '--files' in src"],
+    ['rg -n -e-v src', "Search '-v' in src"],
+    ['rg -n -e--files src', "Search '--files' in src"],
+    ['rg -n --regexp=--files src', "Search '--files' in src"],
     // An option with nothing after it is the two-word spelling, and a longer option
     // that only starts with the same letters is another option.
     ['grep -rne TODO src', "Search 'TODO' in src"],
@@ -289,9 +296,10 @@ describe('a pattern option in one word reads like the two-word spelling (mirror 
     ['rg --files-with-matches TODO src', "Search 'TODO' in src"],
     ["rg -n '--glob=*.py' TODO src", "Search 'TODO' in src"],
     // A listing reader has no pattern option: the word is a flag.
+    ['ls -eTODO src', 'List files in src'],
+    ['du -eTODO src', 'List files in src'],
+    ['tree -eTODO src', 'List files in src'],
     ['ls -leTODO src', 'List files in src'],
-    ['du -heTODO src', 'List files in src'],
-    ['tree -aeTODO src', 'List files in src'],
     // With only the pattern there is no folder to name.
     ['grep -rn -eTODO', "Search 'TODO'"],
     ['rg -n -eTODO', "Search 'TODO'"],

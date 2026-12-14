@@ -254,23 +254,19 @@ def _bundle_value_flag(arg: str, flags_with_vals: Collection[str]) -> str | None
 def _attached_pattern_words(arg: str, flags_with_vals: Collection[str]) -> list[str] | None:
     """The words a pattern option written as one word stands for, else ``None``.
 
-    ``-eTODO`` is ``-e TODO``, ``-rneTODO`` is ``-rn -e TODO`` and ``--regexp=TODO`` is
-    ``--regexp TODO``. Only a reader whose table lists ``-e`` takes them. A letter
-    before the ``e`` that takes a value owns the rest of the word (``-A1e``), so such
-    a word is left alone, and so is an option with nothing after it.
+    ``-eTODO`` is ``-e TODO`` and ``--regexp=TODO`` is ``--regexp TODO``. Only a
+    reader whose table lists ``-e`` takes them, and only a word that starts with the
+    option: what the letters in front of an ``e`` are is for the tool to say
+    (``rg -fqueries.txt`` names a file), so any other word is left alone. So is the
+    option with nothing after it.
     """
     if "-e" not in flags_with_vals:
         return None
     if arg.startswith("--regexp="):
         return ["--regexp", arg[len("--regexp=") :]] if len(arg) > len("--regexp=") else None
-    if arg[:1] != "-":
-        return None
-    before, found, value = arg[1:].partition("e")
-    if not found or not value or not (before.isascii() and before.isalnum() or not before):
-        return None
-    if any("-" + letter in flags_with_vals for letter in before):
-        return None
-    return [*([f"-{before}"] if before else []), "-e", value]
+    if arg.startswith("-e") and len(arg) > len("-e"):
+        return ["-e", arg[len("-e") :]]
+    return None
 
 
 def _split_value_bundles(args: list[str], flags_with_vals: Collection[str]) -> list[str]:

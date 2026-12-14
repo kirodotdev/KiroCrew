@@ -226,22 +226,18 @@ function bundleValueFlag(arg: string, flagsWithVals: string[]): string | undefin
 }
 
 /** The words a pattern option written as one word stands for, else undefined:
- *  `-eTODO` is `-e TODO`, `-rneTODO` is `-rn -e TODO` and `--regexp=TODO` is
- *  `--regexp TODO`. Only a reader whose table lists `-e` takes them. A letter
- *  before the `e` that takes a value owns the rest of the word (`-A1e`), so such a
- *  word is left alone, and so is an option with nothing after it. */
+ *  `-eTODO` is `-e TODO` and `--regexp=TODO` is `--regexp TODO`. Only a reader
+ *  whose table lists `-e` takes them, and only a word that starts with the
+ *  option: what the letters in front of an `e` are is for the tool to say
+ *  (`rg -fqueries.txt` names a file), so any other word is left alone. So is the
+ *  option with nothing after it. */
 function attachedPatternWords(arg: string, flagsWithVals: string[]): string[] | undefined {
   if (!flagsWithVals.includes('-e')) return undefined
   if (arg.startsWith('--regexp=')) {
     return arg.length > '--regexp='.length ? ['--regexp', arg.slice('--regexp='.length)] : undefined
   }
-  if (!arg.startsWith('-')) return undefined
-  const at = arg.indexOf('e', 1)
-  const before = at < 0 ? '' : arg.slice(1, at)
-  const value = at < 0 ? '' : arg.slice(at + 1)
-  if (at < 0 || value === '' || !/^[A-Za-z0-9]*$/.test(before)) return undefined
-  if ([...before].some(letter => flagsWithVals.includes('-' + letter))) return undefined
-  return [...(before ? ['-' + before] : []), '-e', value]
+  if (arg.startsWith('-e') && arg.length > '-e'.length) return ['-e', arg.slice('-e'.length)]
+  return undefined
 }
 
 /** `args` with each bundle that ends in a value option written apart: `-hd 1`
@@ -893,9 +889,11 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
     case 'ripgrep-all': {
       // `--pre <cmd>` runs a command over every file; the search title would hide it.
       if (rgHasPreprocessor(tail)) return unknown(tokens)
+      // Read before the words are written apart: a pattern spelled `-e--files` is
+      // one word here, so it is not taken for the option that lists files.
+      const hasFiles = tail.includes('--files')
       // `-nC 3` reads as `-n -C 3`, and `-ne PATTERN` as `-n -e PATTERN`.
       const words = splitValueBundles(tail, RG_VALUE_FLAGS)
-      const hasFiles = words.includes('--files')
       const nonFlags = skipFlagValues(words, RG_VALUE_FLAGS).filter(a => !a.startsWith('-'))
       if (hasFiles) return listAction(nonFlags[0] ? shortDisplayPath(nonFlags[0]) : undefined)
       // `-e PATTERN` is the pattern; otherwise the first operand is.

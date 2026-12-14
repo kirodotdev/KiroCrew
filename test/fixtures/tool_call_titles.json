@@ -611,7 +611,7 @@
       "input": {
         "kind": "execute",
         "rawInput": {
-          "command": "grep -rneTODO src"
+          "command": "grep -rn -eTODO src"
         }
       },
       "expect": {
