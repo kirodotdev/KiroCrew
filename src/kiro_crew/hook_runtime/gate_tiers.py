@@ -606,7 +606,7 @@ def _rule_sensitive_path(facts: GateFacts, target: str) -> str | None:
     every argument, stays gated. A proven fetch's URL title is spared too (``names_fetch_url``).
     """
     return (
-        sensitive_path_refusal(target, facts.call.path_base_dir)
+        sensitive_path_refusal(target, *((b,) if (b := facts.call.path_base_dir) else ()))
         if target not in (facts.exempt_command, facts.exempt_identity)
         and not (target == facts.judged_normalized and facts.call.names_fetch_url(target))
         else None
@@ -671,7 +671,9 @@ def _tier_param_paths(facts: GateFacts, tier: GateTier) -> ToolHookResult | None
                 "Blocked: tool arguments too large to verify for sensitive paths (deny-by-default)"
             )
         for real_path in real_paths:
-            reason = sensitive_path_refusal(real_path, facts.call.path_base_dir)
+            reason = sensitive_path_refusal(
+                real_path, *((b,) if (b := facts.call.path_base_dir) else ())
+            )
             if reason:
                 return ToolHookResult.deny(reason)
     return None
