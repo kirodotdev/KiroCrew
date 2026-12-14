@@ -117,3 +117,39 @@ def test_off_a_fetch_failure_is_no_reattempt(front_untouched):
         stub_session_token = "tok"
 
     assert start_reattempt_reason("fetch failed", Handle(), "github") == ""
+
+
+def test_off_a_crewmate_spec_build_reads_no_selection(monkeypatch):
+    from kiro_crew import worker_mcp_selection
+    from kiro_crew.acp.session_mcp_crewmate import _crewmate_worker_spec
+
+    def boom(*_a, **_k):
+        raise AssertionError("an off build read the worker MCP selection")
+
+    monkeypatch.setattr(worker_mcp_selection, "narrowed_for_session", boom)
+    spec = {"name": "kirocrew", "mcpServers": {}}
+    assert _crewmate_worker_spec("kirocrew", spec, "dashboard:chat") is spec
+
+
+def test_off_a_kas_worker_spec_reads_mains_checkout_first_order(monkeypatch, tmp_path):
+    from kiro_crew.acp import session_mcp
+    from kiro_crew.agent_sdk import worker_session_spec as wss
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    def boom(*_a, **_k):
+        raise AssertionError("an off read took KAS's projection order")
+
+    main_spec = {"name": "kirocrew", "mcpServers": {"x": {"command": "x"}}}
+    monkeypatch.setattr(wss, "_kas_session_spec", boom)
+    monkeypatch.setattr(session_mcp, "project_agent_spec", lambda *_a: (main_spec, main_spec))
+    monkeypatch.setattr(session_mcp, "agent_spec_snapshot", lambda *_a, **_k: main_spec)
+    got = wss.worker_session_spec("kirocrew", ACP_BACKEND_KAS, tmp_path)
+    assert isinstance(got, dict) and got.get("mcpServers") == main_spec["mcpServers"]
+
+
+def test_off_an_app_agent_gets_no_tool_search_loader(monkeypatch):
+    from kiro_crew.acp import kas_app_loader
+
+    monkeypatch.setattr(kas_app_loader, "_owning_app", lambda agent: "some-app")
+    spec = {"name": "app-agent", "tools": ["@some-server"]}
+    assert kas_app_loader.with_app_tool_search_loader("app-agent", spec) is spec

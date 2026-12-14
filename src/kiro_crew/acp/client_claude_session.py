@@ -75,6 +75,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.backends import resolve_cc_pin_inherited_mode
 from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectServersUnroutable
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import (
     redact_credentials,
@@ -992,11 +993,12 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # the harness also adds the user's, the project's and plugins' servers,
         # including ones the spec leaves out.
         options["strictMcpConfig"] = True
-    selection, bare = getattr(self, "_mcp_ref_scope", (None, False))
-    if selection is not None and not bare:
-        # A dispatched worker narrowed to a selection (Runtime Fabric on) runs only the
-        # servers the wire array carries, not Claude Code's own user or project ones.
-        options["strictMcpConfig"] = True
+    if runtime_fabric_on():
+        selection, bare = getattr(self, "_mcp_ref_scope", (None, False))
+        if selection is not None and not bare:
+            # A dispatched worker narrowed to a selection runs only the servers the
+            # wire array carries, not Claude Code's own user or project ones.
+            options["strictMcpConfig"] = True
     from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
     if getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
