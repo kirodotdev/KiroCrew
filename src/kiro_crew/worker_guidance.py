@@ -294,7 +294,12 @@ def rules_layers(workspace: str | Path | None) -> list[dict[str, str]]:
             there = path.exists() or path.is_symlink()
         except OSError:
             there = False
-        state = "found" if str(path) in read else "unusable" if there else "missing"
+        if str(path) in read:
+            state = "found"
+        elif there:
+            state = "unusable"
+        else:
+            state = "missing"
         out.append({"layer": layer, "path": str(path), "state": state})
     return out
 
