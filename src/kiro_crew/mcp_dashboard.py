@@ -419,7 +419,7 @@ def _session_control_gate(ctx: ToolContext) -> tuple[str, str]:
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Validate tool arguments against schema. Returns cleaned args."""
-    return _table().validate(name, args)
+    return TABLE.validate(name, args)
 
 
 #: Every tool this server has, one row each, in the order ``tools/list`` advertises
@@ -444,19 +444,7 @@ SESSION_CONTROL_TOOLS: tuple[str, ...] = TABLE.names("strict")
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """One tools/call frame: the table validates, audits, gates, then runs the row."""
-    return _table().call(name, raw_args, ToolContext.for_frame(SERVER_NAME))
-
-
-def _table() -> ToolTable:
-    """This call's table: main's :data:`TABLE`; with the runtime fabric on, the
-    fabric's, which adds ``work_grant_mcp`` (``dashboard_tools_fabric``)."""
-    from kiro_crew import edition_locks
-
-    if edition_locks.runtime_fabric_on():
-        from kiro_crew.dashboard_tools_fabric import table_on  # noqa: PLC0415 -- on only
-
-        return table_on()
-    return TABLE
+    return TABLE.call(name, raw_args, ToolContext.for_frame(SERVER_NAME))
 
 
 #: Whether this server advertises ``kirocrew.caller-identity`` — i.e. whether it

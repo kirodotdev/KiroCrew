@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from kiro_crew.fabric_fields import schema_of, tool_off
+from kiro_crew.fabric_fields import schema_of, table_served, tool_off
 from kiro_crew.mcp_shared import call_tool_with_logging
 from kiro_crew.mcp_tool_titles import with_titles
 from kiro_crew.mcp_tools.dashboard_client import (
@@ -244,6 +244,8 @@ class ToolTable:
         A body's exceptions propagate, exactly as the stdio loop has always
         received them.
         """
+        if (served := table_served(self)) is not None:  # the runtime fabric's table, on
+            return served.call(name, args, ctx)
         # A runtime fabric tool is unknown while the fabric is off, as on main.
         tool = None if tool_off(name) else self._by_name.get(name)
         session_key = ctx.caller.attribution() or self.server

@@ -44,6 +44,18 @@ def narrowed(schema: Any) -> Any:
     return widened(schema)
 
 
+def table_served(table: Any) -> Any:
+    """The table that serves *table*'s calls while the fabric is on: for the dashboard
+    server's ``TABLE``, the fabric's (``dashboard_tools_fabric.table_on``). ``None`` off
+    (loading nothing), for every other table, and for that table itself."""
+    if not runtime_fabric_on() or table.server != "kirocrew-dashboard":
+        return None
+    from kiro_crew import mcp_dashboard
+    from kiro_crew.dashboard_tools_fabric import table_on
+
+    return table_on() if table is mcp_dashboard.TABLE else None
+
+
 def schema_of(name: str) -> Any:
     """The fabric's own schema of tool *name* while it is on, else ``None``. Main's
     registries do not hold it, so a validator that finds none there asks here."""

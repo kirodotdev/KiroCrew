@@ -146,7 +146,7 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # and a mark left by an earlier tick would make a cancel of this one owe a push.
     self._pushed_running.discard(loop.id)
     # With the runtime fabric on, a person's press (``fire_now``), read before the
-    # memory hold consumes its mark (``firing_fabric.ledger_backoff``).
+    # memory hold consumes its mark (``fabric_autonudge_firing.ledger_backoff``).
     manual = runtime_fabric_on() and loop.id in self._manual_ticks
     # Ahead of everything else: a held tick re-arms itself and must leave the push
     # marks and the owed boot replay below for the tick that does run.
@@ -324,10 +324,10 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # on, a work-ledger patrol whose board has open items backs off instead.
     kept = None
     if runtime_fabric_on():
-        from kiro_crew.autonudge_service.firing_fabric import ledger_backoff  # noqa: PLC0415
+        from kiro_crew.fabric_autonudge_firing import ledger_backoff  # noqa: PLC0415
 
         past = loop.consecutive_failed_cycles - _CONSECUTIVE_FAILURE_STANDDOWN_AFTER
-        kept = await ledger_backoff(self, loop, past, manual)
+        kept = await ledger_backoff(self, loop, past, manual, _ledger_has_open_items)
         if kept is True:
             return
     if kept is None and loop.consecutive_failed_cycles >= _CONSECUTIVE_FAILURE_STANDDOWN_AFTER:

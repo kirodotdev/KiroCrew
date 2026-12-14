@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,6 @@ from kiro_crew.sandbox import (
     declared_temp_refusal_reasons,
     format_declared_temp_refusals,
 )
-from kiro_crew.security import redact
 
 
 def calls_in_flight() -> int:
@@ -110,7 +110,12 @@ def copy_env(per_chat: Any) -> dict[str, str]:
 
 
 def copy_temp_refused(
-    pool_key: Any, refused: Any, failure: Any, declared: dict, log: logging.Logger
+    pool_key: Any,
+    refused: Any,
+    failure: Any,
+    declared: dict,
+    log: logging.Logger,
+    scrub: Callable[[str], str],
 ) -> dict:
     """Log a per-chat copy's refused declared temp; return *declared* without temp keys.
 
@@ -121,8 +126,8 @@ def copy_temp_refused(
         "MCP gateway backend [%s]: ignoring spec-declared %s — %s; "
         "spawning with the %s temp instead",
         pool_key.server_name,
-        format_declared_temp_refusals(refused, redactor=redact),
-        "; ".join(declared_temp_refusal_reasons(refused, failure, redactor=redact)),
+        format_declared_temp_refusals(refused, redactor=scrub),
+        "; ".join(declared_temp_refusal_reasons(refused, failure, redactor=scrub)),
         "chat engine's",
     )
     return {k: v for k, v in declared.items() if k.upper() not in CANONICAL_TEMP_KEYS}
