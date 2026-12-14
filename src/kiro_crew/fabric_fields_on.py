@@ -357,6 +357,19 @@ WORK_GRANT_MCP_ROW: dict[str, Any] = {
 }
 
 
+#: Titles of the fabric's own tools, beside ``data/mcp_tool_titles.json`` (main's).
+TOOL_TITLES: dict[str, dict[str, str]] = {
+    "kirocrew-dashboard": {"work_grant_mcp": "Grant worker MCP servers"},
+}
+
+
+def tool_title(server: str, tool: str) -> str:
+    """``mcp_tool_titles.declared_tool_title`` with the fabric's own tools titled too."""
+    from kiro_crew.mcp_tool_titles import _table
+
+    return _table().get(server, {}).get(tool, "") or TOOL_TITLES.get(server, {}).get(tool, "")
+
+
 def _with_properties(props: dict[str, Any], added: Any) -> dict[str, Any]:
     """*props* with each ``(after, name, schema)`` of *added* in its place."""
     items = list(props.items())
