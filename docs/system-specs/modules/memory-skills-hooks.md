@@ -1547,6 +1547,11 @@ The critical sections that matter most:
   conflict-resolve → `UPSERT` sequence. Unlocked, a read-modify-write can
   interleave with a concurrent writer and lose an update.
 - **Episodic write** (`write_episodic`): the under-lock dedup re-check, the
+  rebuild of a FAISS index it finds dropped or older than the file's
+  `data_version` (a restore, an edit, a model swap or another connection's
+  commit), so the similarity dedup keeps running in a long-lived process (a
+  write on a V1 store with faiss and numpy whose vector has the store's width
+  rebuilds; any other write finds the index as it was), the
   `INSERT`, and the FAISS `add` + `_faiss_id_map.append`. The index and the id
   map MUST commit together: a reader that sees `index.ntotal == N+1` while
   `len(id_map) == N` raises `IndexError`. The id is appended first and popped
@@ -7237,8 +7242,9 @@ where it is off is not told to pin anything.
   a lesson saved to the JSONL
   fallback, which has no key, is reported saved but not pinnable; a refused write is
   not a pin. An episode the store already holds is not written again: the live episode
-  its text dedup matches (`episodic_write.duplicate_episode_id`) is pinned and the answer
-  says it already existed; when the match was by similarity and cannot be named, the
+  with the same text (`episodic_write.duplicate_episode_id` with `exact_text`) is pinned
+  and the answer says it already existed; when the match was by similarity, or by the
+  first 80 characters of an episode with other text, and cannot be named, the
   answer says it already exists and to pin it by its id. A fact the store already holds
   under the key its text hashes to is pinned only while that fact's value is still the
   same text; a fact edited since answers that it already exists, and nothing is pinned. Every pin and unpin appends one

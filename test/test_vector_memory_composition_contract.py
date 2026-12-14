@@ -373,7 +373,7 @@ _STORE_SIGNATURES = {
     "get_semantic_context": "(self, query_text: 'str' = '', cap: 'int' = 1500, *, facts_only: 'bool' = False, relevance_rule: 'str' = 'off') -> 'str'",
     "has_any_decodable_lesson": "(self) -> 'bool'",
     "has_any_lesson": "(self) -> 'bool'",
-    "duplicate_episode_id": "(self, text: 'str') -> 'str | None'",
+    "duplicate_episode_id": "(self, text: 'str', *, exact_text: 'bool' = False) -> 'str | None'",
     "has_episodic_text": "(self, text: 'str') -> 'bool'",
     "has_pending_embeddings": "(self) -> 'bool'",
     "has_stored_embeddings": "(self) -> 'bool'",
@@ -416,8 +416,8 @@ _STORE_SIGNATURES = {
     "update_lesson_trigger": "(self, rule: 'str', repo_scope: 'str | None' = None, *, trigger: 'Mapping[str, str] | None') -> 'str'",
     "validate_semantic": "(self, key: 'str', value: 'object', confidence: 'float', source: 'str', *, value_json: 'str | None' = None) -> 'tuple[SemanticRejectCode, str] | None'",
     "with_record_metadata": "(self, rows: 'list[dict]') -> 'list[dict]'",
-    "write_episodic": "(self, text: 'str', embedding: 'list[float] | None' = None, conversation_id: 'str' = '', tags: 'list[str] | None' = None, importance: 'float' = 0.5, source: 'str' = 'consolidation', *, preserve_existing: 'bool' = False, defer_embedding: 'bool' = False, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None, before_commit: \"'Callable[[str], None] | None'\" = None, after_commit: \"'list[Callable[[], None]] | None'\" = None) -> 'bool'",
-    "write_episodic_outcome": "(self, text: 'str', embedding: 'list[float] | None' = None, conversation_id: 'str' = '', tags: 'list[str] | None' = None, importance: 'float' = 0.5, source: 'str' = 'consolidation', *, preserve_existing: 'bool' = False, defer_embedding: 'bool' = False, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None, before_commit: \"'Callable[[str], None] | None'\" = None, after_commit: \"'list[Callable[[], None]] | None'\" = None) -> \"'EpisodicWriteOutcome'\"",
+    "write_episodic": "(self, text: 'str', embedding: 'list[float] | None' = None, conversation_id: 'str' = '', tags: 'list[str] | None' = None, importance: 'float' = 0.5, source: 'str' = 'consolidation', *, preserve_existing: 'bool' = False, defer_embedding: 'bool' = False, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None, before_commit: \"'Callable[[str], None] | None'\" = None, after_commit: \"'list[Callable[[], None]] | None'\" = None, exact_text: 'bool' = False) -> 'bool'",
+    "write_episodic_outcome": "(self, text: 'str', embedding: 'list[float] | None' = None, conversation_id: 'str' = '', tags: 'list[str] | None' = None, importance: 'float' = 0.5, source: 'str' = 'consolidation', *, preserve_existing: 'bool' = False, defer_embedding: 'bool' = False, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None, before_commit: \"'Callable[[str], None] | None'\" = None, after_commit: \"'list[Callable[[], None]] | None'\" = None, exact_text: 'bool' = False) -> \"'EpisodicWriteOutcome'\"",
     "write_lesson": "(self, rule: 'str', category: 'str' = 'knowledge', negative: 'str | None' = None, source: 'str' = 'user_explicit', rule_emb: 'list[float] | None' = None, rule_emb_generation: 'int | None' = None, repo_scope: 'str | None' = None, *, applies: 'str | None' = None, rule_emb_resolved: 'bool' = False, facets: \"'memory_schema.MemoryFacets | None'\" = None, written_by: 'Mapping[str, str] | None' = None, source_ref: 'str | None' = None) -> 'LessonWriteResult'",
 }
 

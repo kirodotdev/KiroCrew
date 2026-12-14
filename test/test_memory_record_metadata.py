@@ -420,6 +420,7 @@ def test_fabricated_assistant_ambiguous_or_stale_corrections_cannot_replace(stor
 def test_temporal_rows_do_not_crowd_current_fact_or_episode_context(store):
     # This fixture tests validity, independently of optional V1 cosine dedup.
     store._faiss_index = None
+    store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
     for index, metadata in enumerate(
         ({}, {"valid_until": "2000-01-01"}, {"valid_from": "2100-01-01"})
     ):
