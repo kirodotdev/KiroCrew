@@ -39,11 +39,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Callable, Iterable, Iterator, Sequence
+
+import defusedxml.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
@@ -586,7 +587,7 @@ MAIN_COPY_SUFFIX = "__on_main"
 def modified_test_files(base: str) -> list[str]:
     """Python ``test_*.py`` files the branch modified (status M) since *base*."""
     out = subprocess.run(
-        ["git", "-C", str(REPO), "diff", "--name-status", base, "HEAD", "--", "test"],
+        ["git", "-C", str(REPO), "diff", "-z", "--name-status", base, "HEAD", "--", "test"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -594,8 +595,14 @@ def modified_test_files(base: str) -> list[str]:
         timeout=120,
     ).stdout
     files = []
-    for line in out.splitlines():
-        status, _, path = line.partition("\t")
+    fields = out.split("\0")
+    i = 0
+    while i < len(fields) - 1:
+        status = fields[i]
+        # ``-z``: each status field is followed by its path, two for a rename or copy.
+        paths = fields[i + 1 : i + (3 if status[:1] in "RC" else 2)]
+        i += 1 + len(paths)
+        path = paths[-1]
         if status == "M" and path.endswith(".py") and Path(path).name.startswith("test_"):
             files.append(path)
     return sorted(files)

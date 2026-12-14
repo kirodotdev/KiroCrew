@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "f9666da3bac"
+MAIN_BASE = "d4fa08b4e84"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -44,7 +44,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.dashboard.handlers.agent_ask_watch": "L9",
     "kiro_crew.dashboard.handlers.work_grant_mcp": "L5b-2",
     "kiro_crew.dashboard.quiet_workers": "L7b",
-    "kiro_crew.dashboard.session_control_parts.worker_mcp_servers": "L5b-2",
+    "kiro_crew.fabric_worker_mcp_servers": "L5b-2",
     "kiro_crew.dashboard.setup_failure_report": "L8b",
     "kiro_crew.dashboard.spawn_mcp_scope": "L5b-2",
     "kiro_crew.dashboard.transient_resume": "L8a",
@@ -55,7 +55,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.kas_mcp_lazy": "L5b-1",
     "kiro_crew.learned_throttle_cap": "L3",
     "kiro_crew.limits_off": "L0",
-    "kiro_crew.llm_helpers_parts.person_background_turns": "L6b",
+    "kiro_crew.fabric_person_background_turns": "L6b",
     "kiro_crew.mcp_ask_watch": "L5b-2",
     "kiro_crew.mcp_gateway.crew_placement": "L5a",
     "kiro_crew.mcp_gateway.http_front": "L5a",
@@ -543,6 +543,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.ledger_wake", "_max_tracked_items"),
         ("kiro_crew.ledger_wake", "_read_for_write"),
         ("kiro_crew.ledger_wake", "_read_shared"),
+        ("kiro_crew.ledger_wake", "note_wake"),
         ("kiro_crew.ledger_wake", "_write_rate"),
         ("kiro_crew.ledger_wake", "repeats_wait"),
         ("kiro_crew.mcp_dashboard", "_table"),
@@ -928,7 +929,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/dashboard/session_control_parts/session_revive.py": "L8b",
     "src/kiro_crew/dashboard/session_control_parts/session_tree.py": "L8b",
     "src/kiro_crew/dashboard/session_control_parts/spawn_edge.py": "L8b",
-    "src/kiro_crew/dashboard/session_control_parts/worker_mcp_servers.py": "L5b-2",
+    "src/kiro_crew/fabric_worker_mcp_servers.py": "L5b-2",
     "src/kiro_crew/dashboard/session_memory.py": "L7b",
     "src/kiro_crew/dashboard/session_transfer_install.py": "L9",
     "src/kiro_crew/dashboard/setup_failure_report.py": "L8b",
@@ -974,7 +975,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/limits_off.py": "L0",
     "src/kiro_crew/llm_helpers.py": "L6b",
     "src/kiro_crew/llm_helpers_parts/background_turns.py": "L6b",
-    "src/kiro_crew/llm_helpers_parts/person_background_turns.py": "L6b",
+    "src/kiro_crew/fabric_person_background_turns.py": "L6b",
     "src/kiro_crew/llm_helpers_parts/turn_stream.py": "L6b",
     "src/kiro_crew/mate_capability_catalog.py": "L5b-2",
     "src/kiro_crew/mcp_ask_watch.py": "L5b-2",

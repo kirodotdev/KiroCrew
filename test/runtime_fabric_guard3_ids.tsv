@@ -298,7 +298,7 @@ test/test_typed_words_readers.py::test_every_reader_of_the_persons_typed_words_i
 test/test_validation_parts_facade.py::test_every_base_name_resolves_as_the_object_its_one_owner_defines	MOVED-SEAM	L2	patched/imported name moved, or shape/inventory test
 test/test_wait_elapsed_records.py::test_a_long_unbounded_admission_wait_logs_one_debug_line	UNKNOWN	L7a	no records
 test/test_windows_kill_probe_audit.py::test_no_ungated_signal_zero_probe	MOVED-SEAM	L5b-2	patched/imported name moved, or shape/inventory test
-test/test_work_ledger.py::test_only_the_phase_2_seams_import_the_module	MOVED-SEAM	L8a	new module imports ledger store; also L8b: session_create_fabric imports the ledger store (row on the branch _PERMITTED_STORE_IMPORTERS)
+test/test_work_ledger.py::test_only_the_phase_2_seams_import_the_module	MOVED-SEAM	L8a	new module imports ledger store; also L8b: fabric_session_create imports the ledger store (row on the branch _PERMITTED_STORE_IMPORTERS)
 test/test_work_ledger_depth_config.py::test_the_setting_round_trips_through_to_dict	OFF-BEHAVIOUR	L1	work ledger config has new keys (auto_resume...)
 test/test_work_ledger_handler_facade.py::test_every_route_the_deferred_binder_names_is_served_by_an_owner	MOVED-SEAM	L8a	patched/imported name moved, or shape/inventory test
 test/test_work_ledger_handler_facade.py::test_the_audit_row_is_held_by_every_owner_that_writes_one	MOVED-SEAM	L8a	patched/imported name moved, or shape/inventory test
