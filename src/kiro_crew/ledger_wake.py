@@ -813,7 +813,10 @@ def note_wake(
     moment = time.time() if now is None else now
     try:
         with _rate_lock(conductor_key):
-            current = _read_for_write(conductor_key)
+            if runtime_fabric_on():
+                current = _read_for_write(conductor_key)
+            else:
+                current = _read_rate(conductor_key)
             entry = current.get(item_id)
             remembered = _seen_tokens(entry, watcher)
             charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
