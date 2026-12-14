@@ -382,6 +382,24 @@ async def test_with_the_fabric_off_the_latch_reads_false(budget, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_with_the_fabric_off_a_queued_row_that_holds_the_key_runs_as_mains(
+    budget, monkeypatch
+):
+    """A row queued while the fabric was on carries ``_person_child: True``; drained by
+    an off gateway it re-enters ``spawn`` with it, and runs as main runs it: a plain
+    child, nothing held in the budget."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")  # the budget runs only with it on
+    manager, permits = _manager()
+    async with _turn(budget, permits, _PARENT, _PERSON):
+        info = await _run(
+            manager, "work", parent_session_key=_PARENT, _person_child=True, _from_queue=True
+        )
+    assert info.person_child is False
+    assert budget.classes == {}  # type: ignore[attr-defined]
+    assert budget.state()["active_keys"] == 0
+
+
+@pytest.mark.asyncio
 async def test_a_retry_keeps_the_latched_class():
     from kiro_crew.dashboard.handlers.messaging import api_spawn_retry
     from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
