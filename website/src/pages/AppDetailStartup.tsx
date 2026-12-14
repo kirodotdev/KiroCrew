@@ -33,7 +33,7 @@ export default function AppDetailStartup({ name }: { name: string }) {
           </div>
           {startup.state === 'denied' && startup.reason && <p className="break-words">{startup.reason}</p>}
           {startup.state === 'denied' && <p className="break-words">{t('pages.appDetailStartup.denied_hint')}</p>}
-          {!safeName && <p>{t('pages.appDetailStartup.unsafe_name_hint')}</p>}
+          {!safeName && (startup.state === 'needs-approval' || startup.state === 'denied') && <p>{t('pages.appDetailStartup.unsafe_name_hint')}</p>}
           {startup.state === 'needs-approval' && <p>{t('pages.appDetailStartup.update_note')}</p>}
           {safeName && startup.state !== 'denied' && (
             <details>

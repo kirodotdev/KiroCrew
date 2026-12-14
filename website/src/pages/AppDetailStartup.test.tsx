@@ -54,8 +54,8 @@ describe('startup approval guidance', () => {
     wrap(<AppDetailStartup name={name} />)
     const card = await screen.findByTestId('app-startup')
     expect(card).toHaveTextContent(i18nT('pages.appDetailStartup.update_note'))
-    expect(card).not.toHaveTextContent('Resolve why this app is not running')
-    expect(card).not.toHaveTextContent('This app name cannot be shown')
+    expect(card).not.toHaveTextContent(i18nT('pages.appDetailStartup.denied_hint'))
+    expect(card).not.toHaveTextContent(i18nT('pages.appDetailStartup.unsafe_name_hint'))
     expect(card.querySelector('summary')).toHaveTextContent(i18nT('pages.appDetailStartup.approve'))
     fireEvent.click(card.querySelector('summary')!)
     expect(card).toHaveTextContent(i18nT('pages.appDetailStartup.terminal_hint'))
@@ -71,8 +71,8 @@ describe('startup approval guidance', () => {
     const card = await screen.findByTestId('app-startup')
     expect(card).toHaveTextContent(i18nT('pages.appDetailStartup.on'))
     expect(card).not.toHaveTextContent(i18nT('pages.appDetailStartup.update_note'))
-    expect(card).not.toHaveTextContent('Resolve why this app is not running')
-    expect(card).not.toHaveTextContent('This app name cannot be shown')
+    expect(card).not.toHaveTextContent(i18nT('pages.appDetailStartup.denied_hint'))
+    expect(card).not.toHaveTextContent(i18nT('pages.appDetailStartup.unsafe_name_hint'))
     expect(card.querySelector('summary')).toHaveTextContent(i18nT('pages.appDetailStartup.withdraw'))
     expect(card.querySelector('details code')?.textContent).toBe(`kirocrew app startup ${name} --revoke`)
   })
@@ -88,7 +88,7 @@ describe('startup approval guidance', () => {
     wrap(<AppDetailStartup name={name} />)
     const card = await screen.findByTestId('app-startup')
     expect(card).toHaveTextContent('Not running')
-    expect(card).toHaveTextContent('Resolve why this app is not running, then approve it in a terminal outside the dashboard on the machine hosting Kiro Crew and select Check again.')
+    expect(card).toHaveTextContent('Fix the reason above, then select Check again.')
     expect(card.querySelector('details')).toBeNull()
     expect(copyCode).not.toHaveBeenCalled()
   })
@@ -117,14 +117,18 @@ describe('startup approval guidance', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('cannot read startup state')
   })
 
-  it.each(['needs-approval', 'admitted', 'denied'] as const)('gives guidance without a copyable unsafe name in state %s', async (value) => {
+  it.each(['needs-approval', 'admitted', 'denied'] as const)('shows state-appropriate guidance without a copyable unsafe name in state %s', async (value) => {
     const unsafe = 'clock; whoami'
     api.listApps.mockResolvedValue([{ name: unsafe, startup: state(value) }])
     wrap(<AppDetailStartup name={unsafe} />)
     const card = await screen.findByTestId('app-startup')
     expect(card.querySelector('details')).toBeNull()
     expect(card.textContent).not.toContain('whoami')
-    expect(card).toHaveTextContent('This app name cannot be shown in a copyable command; review it in a terminal outside the dashboard on the machine hosting Kiro Crew before approving startup.')
+    if (value === 'admitted') {
+      expect(card).not.toHaveTextContent(i18nT('pages.appDetailStartup.unsafe_name_hint'))
+    } else {
+      expect(card).toHaveTextContent(i18nT('pages.appDetailStartup.unsafe_name_hint'))
+    }
     expect(copyCode).not.toHaveBeenCalled()
   })
 })

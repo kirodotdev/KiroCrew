@@ -5336,10 +5336,11 @@ through the shared `GET /api/apps` query rather than inferring approval from the
 manifest. An admitted row offers the withdrawal command; a row needing approval
 explains that changed app files require approval again and offers the approval
 command. A denied row shows the gateway's reason when present and guidance to
-resolve the denial before approving in the owner's terminal, even without a
-reason. A name unsuitable for a copyable command gets prose guidance to review
-the app in that terminal before approving startup; it never enters a command.
-A missing startup row shows no section. **Check again** refreshes the same query
+fix that reason, then select **Check again**, even without a separate reason.
+A name unsuitable for a copyable command gets prose guidance to review the app
+in the owner's terminal before approving startup, only when startup needs approval
+or is denied. An admitted row omits that hint. An unsafe name never enters a
+command. A missing startup row shows no section. **Check again** refreshes the same query
 the startup mounts observe, including after an owner runs the command or updates
 the app.
 Commands are copyable only for plain alphanumeric, hyphen and underscore app
