@@ -18,7 +18,7 @@ from chat_test_helpers import _make_app
 from test_chat_send_echo_scope import _SLOT, echo_state  # noqa: F401 -- fixture
 
 import kiro_crew.memory_startup as memory_startup_mod
-from kiro_crew import start_priority, turn_timing, turn_timing_fabric
+from kiro_crew import start_priority, turn_timing
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK
 from kiro_crew.dashboard import chat_runner, token_auth
 from kiro_crew.providers.base import LLMEvent
