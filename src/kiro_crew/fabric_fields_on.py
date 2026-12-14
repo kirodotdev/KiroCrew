@@ -114,7 +114,7 @@ def granted(refs: tuple[str, ...]) -> tuple[str, ...]:
     """*refs* with ``work_grant_mcp`` after ``worker_capabilities`` when *refs* is the
     goal conductor's or a member's dashboard grant tuple (by identity: the pipeline and
     security conductors' tuples never gain it)."""
-    from kiro_crew.agent_parts import spec_grants
+    from kiro_crew import agent as spec_grants  # noqa: PLC0415 -- main's facade
 
     tuples = (spec_grants._CONDUCTOR_DASHBOARD_GRANTS, spec_grants._MEMBER_DASHBOARD_GRANTS)
     if not any(refs is t for t in tuples) or _GRANT in refs:
