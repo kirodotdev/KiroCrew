@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -1061,3 +1063,119 @@ async def test_the_live_claude_steer_capture_replays_through_the_client():
         assert kinds[-2:] == [EVENT_STEER_CONSUMED, EVENT_COMPLETE]
         assert events[-1].stop_reason == "end_turn"
         assert "STUB-OK" in "".join(e.text or "" for e in events if e.kind == EVENT_TEXT_CHUNK)
+
+
+_CLIENT_LOGGER = "kiro_crew.acp.client"
+_SECRET = "steer text 7f3c"
+
+
+#: The steer outcome lines, by how each starts.
+_STEER_LINE = re.compile(
+    r"steer held: |steer sent: |held steer (sent|not sent): |\d+ held steer\(s\) (dropped|unsent) "
+)
+
+
+def _steer_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The steer outcome lines the client logger wrote at info, seconds as ``Ns``."""
+    messages = [r.getMessage() for r in caplog.records]
+    assert not [m for m in messages if _SECRET in m], "a log line carries the steer text"
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == _CLIENT_LOGGER
+        and r.levelno == logging.INFO
+        and _STEER_LINE.match(r.getMessage())
+    ]
+    return [re.sub(r"held \d+\.\ds", "held Ns", line) for line in lines]
+
+
+@pytest.mark.asyncio
+async def test_a_held_steer_logs_its_hold_and_its_send_at_info(caplog):
+    caplog.set_level(logging.INFO, logger=_CLIENT_LOGGER)
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start_turn(client, spawned)
+        wire.inbound.put_nowait(_open_tool())
+        await async_wait_until(lambda: client._active_tool_calls.possibly_open)
+        assert await client.steer(_SECRET) is True
+        assert _steer_lines(caplog) == ["steer held: turn 1000, 1 tool call(s) open, 1 held"]
+
+        wire.inbound.put_nowait(_close_tool())
+        wire.answer(await wire.next_steering_id(), "injected")
+        await async_wait_until(lambda: not client._steers_held)
+        assert _steer_lines(caplog)[1:] == ["held steer sent: turn 1000, injected, oldest held Ns"]
+        wire.end_turn()
+        await await_until(turn, what="the turn")
+        assert len(_steer_lines(caplog)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_steer_sent_with_no_call_open_logs_its_outcome_at_info(caplog):
+    caplog.set_level(logging.INFO, logger=_CLIENT_LOGGER)
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start_turn(client, spawned)
+        steer = _spawn(spawned, client.steer(_SECRET))
+        wire.answer(await wire.next_steering_id(), "injected")
+        assert await await_until(steer, what="the steer") is True
+        assert _steer_lines(caplog) == ["steer sent: turn 1000, injected"]
+        wire.end_turn()
+        await await_until(turn, what="the turn")
+
+
+@pytest.mark.asyncio
+async def test_a_steer_still_held_at_turn_end_logs_it_unsent_at_info(caplog):
+    """The case a call the adapter never closes leaves: held for the whole turn."""
+    caplog.set_level(logging.INFO, logger=_CLIENT_LOGGER)
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start_turn(client, spawned)
+        wire.inbound.put_nowait(_open_tool("stuck"))
+        await async_wait_until(lambda: client._active_tool_calls.possibly_open)
+        assert await client.steer(_SECRET) is True
+        assert await client.steer(_SECRET + " again") is True
+
+        wire.end_turn()
+        await await_until(turn, what="the turn")
+        assert _steer_lines(caplog) == [
+            "steer held: turn 1000, 1 tool call(s) open, 1 held",
+            "steer held: turn 1000, 1 tool call(s) open, 2 held",
+            "2 held steer(s) unsent at the end of turn 1000: oldest held Ns, 1 tool call(s) open",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_held_steers_left_behind_a_stalled_write_log_their_drop_at_info(caplog):
+    caplog.set_level(logging.INFO, logger=_CLIENT_LOGGER)
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        written = client._write_request_bounded
+
+        async def _stall_on_steering(data: bytes, request_id: int, method: str) -> None:
+            await written(data, request_id, method)
+            if method == METHOD_SESSION_STEERING:
+                client._stdin_stalled = True
+                raise AcpProcessDied("ACP stdin stalled", ambiguous_delivery=True)
+
+        client._write_request_bounded = _stall_on_steering  # type: ignore[method-assign]
+        turn = await _start_turn(client, spawned)
+        wire.inbound.put_nowait(_open_tool())
+        await async_wait_until(lambda: client._active_tool_calls.possibly_open)
+        assert await client.steer(_SECRET) is True
+        assert await client.steer(_SECRET + " again") is True
+
+        wire.inbound.put_nowait(_close_tool())
+        await _wait_closed(client, "tc1")
+        sender = client._held_steer_task
+        assert sender is not None
+        await await_until(sender, what="the held-steer sender")
+        assert _steer_lines(caplog)[2:] == [
+            "held steer not sent: turn 1000, oldest held Ns, AcpProcessDied",
+            "1 held steer(s) dropped unsent: turn 1000, oldest held Ns",
+        ]
+        wire.end_turn()
+        await await_until(turn, what="the turn")
