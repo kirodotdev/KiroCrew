@@ -261,7 +261,13 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # task has ended, so this reads a send's reservation.
                 ("chat_turn/queue_cycle.py", "_hand_off_unstarted_turn"),
                 ("chat_turn/eager_spawn.py", "_eager_spawn"),
+                # A start outside a turn stands down once a send reserves the
+                # slot while its bindings are read.
+                ("chat_turn/eager_spawn.py", "_slot_session_start"),
                 ("chat_turn/eager_spawn.py", "_prefetch_ttl"),
+                # The launch route lands an owed reset only while no turn holds
+                # or has reserved the chat, as the background start does.
+                ("handlers/kas_workflows.py", "_live_chat_provider"),
                 # An idle compaction never starts on a slot a send has reserved,
                 # even before its model turn begins.
                 ("chat_utils_completion.py", "idle_compaction_blocker"),

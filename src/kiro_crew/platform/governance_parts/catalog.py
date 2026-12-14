@@ -444,10 +444,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # mobile_connect listing). Data row only — CONTRACT_VERSION and the
     # evaluator are untouched.
     #
-    # Inner ``sites`` ruleset (``identifier`` matcher): which share sites the
-    # dialog may offer, by id -- ``x``, ``linkedin`` (``social_share.SHARE_SITES``).
+    # Inner ``sites`` ruleset (``identifier`` matcher): which share destinations
+    # the dashboard may offer, by id -- ``x``, ``linkedin``, ``instagram`` (the
+    # Instagram link the Wrapped menu opens) and ``native`` (the device share
+    # panel, which can reach any app) (``social_share.SHARE_SITES``).
     # ``GET /api/dashboard/config`` reports the permitted ids as
-    # ``social_share_sites`` and the dialog draws only those buttons.
+    # ``social_share_sites`` and the dashboard offers only those destinations.
     "capabilities.social_share": ScopeSpec(
         CAPABILITY, capability_default=True, scope_matchers={"sites": "identifier"}
     ),

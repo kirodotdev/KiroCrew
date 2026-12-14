@@ -645,6 +645,10 @@ def run_script_sandboxed(
                 stderr=subprocess.PIPE,
                 env=clean_env,
                 start_new_session=True,
+                # Windows ignores start_new_session, so the child would share the
+                # gateway's console group and die on a Ctrl+C typed there. Its own
+                # group leaves the run's end to the cron stop path. 0 on POSIX.
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 # A granted child runs under -I, which ignores PYTHONUTF8. Text
                 # mode reads it in the locale's encoding outside UTF-8 mode and

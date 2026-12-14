@@ -311,10 +311,10 @@ class ConductorRecord:
     #: changes the round or starts a new goal. The tracer rolls a round's trace over
     #: by its age. Rides no crew-log entry: a rebuild keeps the cache's.
     round_started_at: str = ""
-    #: The person's worker guidance choice for this conductor chat, ``{"allowed":
-    #: [names], "default": name}`` (:mod:`kiro_crew.worker_guidance`). Written only
-    #: by the dashboard owner's route, never by the conductor; ``None`` until set.
-    #: Rides no crew-log entry: a rebuild keeps the cache's.
+    #: A per-chat worker guidance choice, ``{"allowed": [names], "default": name}``,
+    #: that an older build stored. Nothing reads or writes it now (every usable file
+    #: is offered, :mod:`kiro_crew.worker_guidance`); it is kept as stored so a
+    #: header write never drops it. Rides no crew-log entry: a rebuild keeps the cache's.
     worker_guidance: dict[str, Any] | None = None
 
     @property
