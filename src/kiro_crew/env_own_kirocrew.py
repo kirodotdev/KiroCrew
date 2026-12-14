@@ -158,44 +158,40 @@ _SET_ASIDE_SUFFIX = ".deleteme"
 def windows_exe_stub() -> bytes | None:
     """pip's console launcher stub from THIS interpreter's prefix, else ``None``.
 
-    Read from ``<sys.prefix>\\Lib\\site-packages``, then from the directories its
-    ``.pth`` files name (a venv made without pip, as pipx makes them, reaches a
-    shared pip that way), never through ``sys.path``, so a ``pip`` package in the
-    working directory or on ``PYTHONPATH`` cannot become the binary every agent's
-    ``kirocrew`` runs.
+    Read from ``<sys.prefix>\\Lib\\site-packages``, then from the shared
+    ``site-packages`` that prefix's ``pipx_shared.pth`` names by absolute path (pipx
+    makes its venvs without pip and reaches a shared pip that way), never through
+    ``sys.path``, so a ``pip`` package in the working directory or on ``PYTHONPATH``
+    cannot become the binary every agent's ``kirocrew`` runs.
     """
     name = "t64-arm.exe" if platform_compat.is_windows_on_arm() else "t64.exe"
     site_packages = Path(sys.prefix, "Lib", "site-packages")
-    for root in (site_packages, *_pth_dirs(site_packages)):
+    for root in (site_packages, *_pipx_shared_dirs(site_packages)):
         try:
             return Path(root, "pip", "_vendor", "distlib", name).read_bytes()
-        except OSError:
+        except (OSError, ValueError):
             continue
     return None
 
 
-def _pth_dirs(site_packages: Path) -> list[Path]:
-    """The directories the ``.pth`` files in *site_packages* add, read as ``site`` reads them.
+def _pipx_shared_dirs(site_packages: Path) -> list[Path]:
+    """The absolute directories *site_packages*'s ``pipx_shared.pth`` names.
 
-    Those files belong to the install as its prefix does. An ``import`` line is
-    skipped, never run.
+    Only that file, the one pipx writes, and only absolute lines: a relative line
+    would resolve against the working directory. An ``import`` line is skipped,
+    never run.
     """
     try:
-        names = sorted(
-            n for n in os.listdir(site_packages) if n.endswith(".pth") and not n.startswith(".")
-        )
-    except OSError:
+        lines = (site_packages / "pipx_shared.pth").read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
         return []
     dirs: list[Path] = []
-    for name in names:
-        try:
-            lines = (site_packages / name).read_text(encoding="utf-8-sig").splitlines()
-        except (OSError, ValueError):
+    for line in lines:
+        if not line.strip() or line.startswith(("#", "import ", "import\t")):
             continue
-        for line in lines:
-            if not line.strip() or line.startswith(("#", "import ", "import\t")):
-                continue
-            dirs.append(site_packages / line.rstrip())
+        path = Path(line.rstrip())
+        if path.is_absolute():
+            dirs.append(path)
     return dirs
 
 

@@ -647,6 +647,56 @@ class TestTheWindowsExeEntry:
 
         assert own_mod.windows_exe_stub() == b"SHARED"
 
+    @staticmethod
+    def _plant_stub(root: Path, data: bytes) -> None:
+        distlib = root / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        (distlib / "t64.exe").write_bytes(data)
+        (distlib / "t64-arm.exe").write_bytes(data)
+
+    def _venv(self, tmp_path, monkeypatch, pth_name: str, pth_text: str) -> Path:
+        site_packages = tmp_path / "venv" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / pth_name).write_text(pth_text, encoding="utf-8")
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+        return site_packages
+
+    def test_the_prefix_stub_wins_over_the_shared_pip(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        shared = tmp_path / "shared"
+        self._plant_stub(shared, b"SHARED")
+        site_packages = self._venv(tmp_path, monkeypatch, "pipx_shared.pth", f"{shared}\n")
+        self._plant_stub(site_packages, b"PREFIX")
+
+        assert own_mod.windows_exe_stub() == b"PREFIX"
+
+    def test_a_relative_pipx_shared_line_is_not_read_from_the_working_directory(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        work = tmp_path / "work"
+        self._plant_stub(work / "shared", b"PLANTED")
+        self._venv(tmp_path, monkeypatch, "pipx_shared.pth", "shared\n")
+        monkeypatch.chdir(work)
+
+        assert own_mod.windows_exe_stub() is None
+
+    def test_a_pth_file_other_than_pipx_shared_is_not_read(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        other = tmp_path / "editable-src"
+        self._plant_stub(other, b"OTHER")
+        self._venv(tmp_path, monkeypatch, "__editable__.thing.pth", f"{other}\n")
+
+        assert own_mod.windows_exe_stub() is None
+
+    def test_a_pipx_shared_line_with_a_nul_gives_no_stub_rather_than_an_error(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        self._venv(tmp_path, monkeypatch, "pipx_shared.pth", f"{tmp_path}/a\0b\n")
+
+        assert own_mod.windows_exe_stub() is None
+
 
 @pytest.mark.usefixtures("real_exe_stub")
 @pytest.mark.skipif(os.name != "nt", reason="needs pip's Windows launcher stub")
