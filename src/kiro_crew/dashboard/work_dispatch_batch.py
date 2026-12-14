@@ -526,7 +526,9 @@ async def _start_one(
         }
 
     from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
-    from kiro_crew.dashboard.session_control_parts.caller_access import release_ledger_exempt
+    from kiro_crew.dashboard.session_control_parts.session_create_fabric import (
+        release_ledger_exempt,
+    )
 
     # Inside the lane, so a start of this item queued twice (the route's retry_unbound
     # beside the start pass) reads the first one's bind here and opens nothing.
