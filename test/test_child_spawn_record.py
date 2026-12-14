@@ -98,6 +98,7 @@ async def _passthrough_env(env: dict[str, str], binary: str | None) -> dict[str,
     return env
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the record is the fabric's; off main has none
 @pytest.mark.parametrize("scoped", [True, False])
 def test_the_record_equals_what_the_spawn_passed(tmp_path: Path, scoped: bool) -> None:
     host = _Host(tmp_path)

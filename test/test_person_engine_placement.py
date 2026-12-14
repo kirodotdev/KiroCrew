@@ -93,6 +93,7 @@ async def test_the_owners_return_to_a_saved_chat_takes_a_persons_engine():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the background class is the fabric's
 async def test_an_automation_start_still_takes_a_background_engine():
     mgr, seen = _manager()
     await mgr.get_or_create(_KEY)
