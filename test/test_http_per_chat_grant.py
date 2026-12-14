@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.acp import child_spawn_record, runtime_session_setup
+from kiro_crew.acp import child_spawn_record, runtime_session_setup, runtime_session_setup_fabric
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN
 from kiro_crew.config.integration_sections import MANAGED_STUB_LEADER
 from kiro_crew.mcp_gateway import http_front, http_session, per_chat_copy
@@ -157,15 +157,15 @@ def _record() -> child_spawn_record.ChildSpawnRecord:
 
 def test_only_a_kas_session_with_a_spawn_record_sends_a_launch() -> None:
     kas: Any = SimpleNamespace(acp_backend=ACP_BACKEND_KAS)
-    assert runtime_session_setup._per_chat_launch(kas, "dashboard:a", "/w") is None
+    assert runtime_session_setup_fabric._per_chat_launch(kas, "dashboard:a", "/w") is None
     setattr(kas, child_spawn_record.HOST_ATTR, _record())
-    wire = runtime_session_setup._per_chat_launch(kas, "dashboard:a", "/w")
+    wire = runtime_session_setup_fabric._per_chat_launch(kas, "dashboard:a", "/w")
     assert wire is not None and wire["scope_owner"] == "dashboard:a"
     assert wire["wrap"]["extra_hidden_dirs"] == ["/h"] and wire["work_dir"] == "/w"
     assert per_chat_copy.parse_launch(wire) is not None
     other: Any = SimpleNamespace(acp_backend=ACP_BACKEND_CLAUDE)
     setattr(other, child_spawn_record.HOST_ATTR, _record())
-    assert runtime_session_setup._per_chat_launch(other, "dashboard:a", "/w") is None
+    assert runtime_session_setup_fabric._per_chat_launch(other, "dashboard:a", "/w") is None
 
 
 def test_the_launch_goes_to_exactly_the_backends_it_went_to_before() -> None:
@@ -175,7 +175,7 @@ def test_the_launch_goes_to_exactly_the_backends_it_went_to_before() -> None:
     for backend in ACP_BACKENDS_KNOWN:
         rt: Any = SimpleNamespace(acp_backend=backend)
         setattr(rt, child_spawn_record.HOST_ATTR, _record())
-        if runtime_session_setup._per_chat_launch(rt, "dashboard:a", "/w") is not None:
+        if runtime_session_setup_fabric._per_chat_launch(rt, "dashboard:a", "/w") is not None:
             launched.add(backend)
     assert launched == {ACP_BACKEND_KAS}
 
@@ -255,8 +255,8 @@ async def _own_stub_session(
     async def noop(*a, **k):
         return True
 
-    monkeypatch.setattr(runtime_session_setup, "serve_over_http", fake_serve)
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", supported)
+    monkeypatch.setattr(runtime_session_setup_fabric, "serve_over_http", fake_serve)
+    monkeypatch.setattr(runtime_session_setup_fabric.http_listener, "SUPPORTED", supported)
     monkeypatch.setattr(acp_runtime, "send_claim", noop)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", noop)
     monkeypatch.setattr(acp_runtime, "publish_session_token", lambda *a: None)
@@ -419,7 +419,7 @@ async def test_a_strict_sessions_real_start_grants_only_the_control_plane(
     monkeypatch.setattr(http_session.http_listener, "held_port", lambda sock: 4321)
     monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda sock: 77)
     monkeypatch.setattr(http_session, "build_claim_frame", lambda *a: {"caller": {}, "pid": ME})
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(runtime_session_setup_fabric.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(acp_runtime, "send_claim", noop)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", noop)
     monkeypatch.setattr(acp_runtime, "publish_session_token", lambda *a: None)

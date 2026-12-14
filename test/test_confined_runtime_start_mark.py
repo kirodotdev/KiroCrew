@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.acp import runtime_session_setup_fabric
 from kiro_crew.mcp_gateway import session_confinement
 from kiro_crew.mcp_gateway.http_session import STUB_MODULE
 
@@ -84,7 +85,7 @@ def test_a_strict_kas_chats_runtime_and_its_stubs_carry_the_per_chat_mark(
     monkeypatch.setattr(rt_mod, "publish_session_token", lambda *_a: None)
     monkeypatch.setattr(rt_mod, "send_claim", noop)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", noop)
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", False)
+    monkeypatch.setattr(runtime_session_setup_fabric.http_listener, "SUPPORTED", False)
     monkeypatch.setattr(type(runtime), "pid", property(lambda _self: 4242))
 
     def stub(name: str) -> dict[str, Any]:

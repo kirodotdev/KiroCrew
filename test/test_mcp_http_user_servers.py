@@ -27,7 +27,7 @@ import pytest_asyncio
 from mcp_http_front_helpers import hold, needs_listener_handoff, release, start_front
 
 from kiro_crew.acp import runtime as acp_runtime
-from kiro_crew.acp import runtime_session_setup
+from kiro_crew.acp import runtime_session_setup, runtime_session_setup_fabric
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.mcp_gateway import http_front, http_listener, http_session
 from kiro_crew.testing.wait import finished
@@ -567,7 +567,7 @@ async def _own(acp_backend: str, socket_path: str, monkeypatch) -> list[str]:
     async def noop(*a, **k):
         return True
 
-    monkeypatch.setattr(runtime_session_setup, "serve_over_http", fake_serve)
+    monkeypatch.setattr(runtime_session_setup_fabric, "serve_over_http", fake_serve)
     # Names the runtime family shares are patched through its facade, which
     # rebinds every holder and undoes them together.
     monkeypatch.setattr(acp_runtime, "send_claim", noop)
@@ -582,7 +582,7 @@ async def _own(acp_backend: str, socket_path: str, monkeypatch) -> list[str]:
 async def test_a_confined_chat_and_a_non_kas_harness_keep_their_stubs(monkeypatch):
     # The platform half of the gate has its own test (the front is chosen on Linux and
     # macOS only); this one is about the socket and the harness, on any host.
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(runtime_session_setup_fabric.http_listener, "SUPPORTED", True)
     # A confined chat has no gateway socket (``loader_config``): no claim, no grant.
     assert await _own(ACP_BACKEND_KAS, "", monkeypatch) == ["stdio"]
     # A harness outside ACP_BACKENDS_HTTP_CREW_MCP keeps its stub process.

@@ -30,6 +30,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import time
 from copy import copy
@@ -52,7 +53,6 @@ from kiro_crew.acp._dispatch import (
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
 from kiro_crew.acp.kas_client_secret import client_credentials_names
-from kiro_crew.acp.kas_mcp_list_ask import scoped_current
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
@@ -66,7 +66,6 @@ from kiro_crew.acp.runtime_session_setup import (
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
     _with_runtime_ipc_pickups,
-    crew_spec_side_of,
     registry_record_waits,
 )
 from kiro_crew.acp.runtime_start import _START_COLLECT_TIMEOUT_DEFAULT, StartCollector, StartPermit
@@ -104,7 +103,6 @@ from kiro_crew.bot_chat_ending_fence import (
     current_start_key,
     runtime_session_start,
 )
-from kiro_crew.call_origin import stamp_session_origin
 from kiro_crew.config import live
 from kiro_crew.dashboard.side_readonly_spec import kas_offered, unavailable_mode_explanation
 from kiro_crew.edition_locks import runtime_fabric_on
@@ -112,8 +110,6 @@ from kiro_crew.kas_workflows.chat import note_workflow_session as note_kas_workf
 from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
 from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
 from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
-from kiro_crew.mcp_gateway.crew_placement import drop_crew_spec_side
-from kiro_crew.mcp_gateway.http_session import note_http_session, revoke_on_failed_start
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -247,9 +243,30 @@ def _close_abandoned_new(
     task.add_done_callback(lambda _t: finish(session_id))
 
 
+def revoked_on_failed_start(start: Any) -> Any:
+    """*start* as it is, or with the switch on inside the fabric's grant revoke.
+
+    The HTTP front's grants exist only with the runtime fabric on
+    (``mcp_gateway.http_session.revoke_on_failed_start``); off, the start runs as on
+    main. Read per call, so a start never chooses at import.
+    """
+
+    @functools.wraps(start)
+    async def wrapper(runtime: Any, *args: Any, **kwargs: Any) -> Any:
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway.http_session import (  # noqa: PLC0415 -- on only
+                revoke_on_failed_start,
+            )
+
+            return await revoke_on_failed_start(start)(runtime, *args, **kwargs)
+        return await start(runtime, *args, **kwargs)
+
+    return wrapper
+
+
 @runtime_session_start
 @retried_over_loopback
-@revoke_on_failed_start
+@revoked_on_failed_start
 async def create_session(
     self: AcpRuntime,
     cwd: str | Path | None = None,
@@ -490,26 +507,22 @@ async def create_session(
                 session_key or "",
             )
             turn_timing.lap("prep", "to_thread__pooled_session_servers_and_ref_spec")
-            # Both halves of the array take this one answer: the stubs dropped here
-            # and the names the projection then leaves to the spec.
-            spec_side = await asyncio.to_thread(crew_spec_side_of, self)
-            turn_timing.lap("prep", "to_thread_crew_spec_side_of")
-            pooled = drop_crew_spec_side(pooled, spec_side)
             # A start a person is waiting on: its stubs' server spawns go first
             # at the gateway daemon's spawn gate (``kiro_crew.start_priority``).
             # shortcut: a mirrored host's stubs are not stamped and stay background
             # there, because a mirror admits a Kiro Crew stub only with an ``env``
             # of exactly the session token; stamp them when the priority can
-            # reach the stub without a second env pair. The conductor origin is the
-            # runtime fabric's; off, the priority alone, as on main.
-            pooled = (
-                await stamp_session_origin(
-                    pooled, agent or self._agent, start_priority, session_key or ""
+            # reach the stub without a second env pair.
+            if runtime_fabric_on():
+                from kiro_crew.acp.runtime_session_create_fabric import (  # noqa: PLC0415
+                    placed_pooled_servers,
                 )
-                if runtime_fabric_on()
-                else attach_stub_start_priority(pooled, start_priority)
-            )
-            turn_timing.lap("prep", "stamp_session_origin")
+
+                spec_side, pooled = await placed_pooled_servers(
+                    self, pooled, agent or self._agent, start_priority, session_key or ""
+                )
+            else:
+                pooled = attach_stub_start_priority(pooled, start_priority)
             mcp_servers = await self._unpooled_control_planes(
                 pooled, agent or self._agent, session_work_dir
             )
@@ -660,9 +673,11 @@ async def create_session(
         user_servers=kas_extras.hoist_user_servers,
         registry_pointers=kas_extras.hoist_registry_pointers,
     )
-    if self.acp_backend == ACP_BACKEND_KAS:
+    if self.acp_backend == ACP_BACKEND_KAS and runtime_fabric_on():
         # KAS shares a stdio server two sessions declare identically: each session's own
         # differ (``kas_mcp_session_scope``) and carry its lists now (``kas_mcp_list_ask``).
+        from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415 -- on only
+
         kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
         turn_timing.lap("prep", "scoped_current")
     # The host's last word on its own tool surface. A host that reads an
@@ -1434,7 +1449,10 @@ async def _finish_create_session(
     # The token this session's stubs carry, so a later claim (warm-pool
     # rekey) can name THIS session instead of every session on the runtime.
     handle.stub_session_token = stub_token
-    note_http_session(self, getattr(handle, "session_id", ""), stub_token)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_session import note_http_session  # noqa: PLC0415
+
+        note_http_session(self, getattr(handle, "session_id", ""), stub_token)
     # The set the request carried, for a live MCP re-inject; "" on an adoption.
     handle.mcp_projection_fingerprint = mcp_fingerprint
     # A later load of this session then replaces its loopback record, not adds one.
