@@ -66,6 +66,7 @@ describe('sandbox-doc frames', () => {
     expect(callers).toEqual([
       'apps/mochi/src/renderer/WidgetFrame.tsx',
       'components/ArtifactBody.tsx',
+      'components/FileRenderers.tsx',
       'components/McpAppFrame.tsx',
       'components/WidgetFrame.tsx',
       'components/library/ArtifactThumbs.tsx',

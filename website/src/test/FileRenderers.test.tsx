@@ -140,14 +140,115 @@ describe('JsonlViewer', () => {
 })
 
 describe('HtmlViewer', () => {
-  it('gives the preview frame its own compositing layer so a skipped first paint cannot blank it', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('gives the preview frame its own compositing layer so a skipped first paint cannot blank it', async () => {
+    vi.spyOn(api, 'sandboxDocUrl').mockResolvedValue({ url: '/sandbox-doc/d1/tok' })
     const { container } = render(<HtmlViewer content="<p>preview</p>" />)
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
     const iframe = container.querySelector('iframe') as HTMLIFrameElement
-    expect(iframe).not.toBeNull()
     expect(iframe.style.transform).toBe('translateZ(0)')
     // The isolation contract must survive the style change: an empty sandbox
-    // is what keeps the srcDoc document inert.
+    // is what keeps the previewed document inert.
     expect(iframe.getAttribute('sandbox')).toBe('')
+  })
+
+  it('loads the file from a minted URL, not srcdoc, so a #section link stays in the file', async () => {
+    const mint = vi.spyOn(api, 'sandboxDocUrl').mockResolvedValue({ url: '/sandbox-doc/d1/tok' })
+    const html = '<a href="#p0">go</a><section id="p0">x</section>'
+    const { container } = render(<HtmlViewer content={html} />)
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    const iframe = container.querySelector('iframe') as HTMLIFrameElement
+    expect(mint).toHaveBeenCalledWith(html)
+    expect(iframe.getAttribute('src')).toBe('/sandbox-doc/d1/tok')
+    expect(iframe.hasAttribute('srcdoc')).toBe(false)
+  })
+
+  it('shows an empty file as an empty page instead of rendering forever', async () => {
+    const mint = vi.spyOn(api, 'sandboxDocUrl').mockResolvedValue({ url: '/sandbox-doc/e/tok' })
+    const { container } = render(<HtmlViewer content="" />)
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    expect(mint).toHaveBeenCalledWith('<html>')
+  })
+
+  it('draws its status text on the theme surface, keeping white only behind the page', async () => {
+    let fail: (e: Error) => void = () => {}
+    vi.spyOn(api, 'sandboxDocUrl')
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+      .mockResolvedValueOnce({ url: '/sandbox-doc/w/tok' })
+    const { container } = render(<HtmlViewer content="<p>x</p>" />)
+    // "Rendering…" and the failure line are theme-coloured text: a white surface
+    // under them is pale-on-white in a dark theme.
+    const box = screen.getByTestId('html-preview-status')
+    expect(box).toHaveTextContent(/Rendering/)
+    expect(box.className).not.toMatch(/\bbg-white\b/)
+    expect(box.className).toMatch(/\bbg-bg\b/)
+    await act(async () => { fail(new Error('full')) })
+    expect(await screen.findByRole('button', { name: /retry/i })).toBeTruthy()
+    expect(screen.getByTestId('html-preview-status').className).not.toMatch(/\bbg-white\b/)
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    const iframe = container.querySelector('iframe') as HTMLIFrameElement
+    expect(iframe.className).toMatch(/\bbg-white\b/)
+    expect((iframe.parentElement as HTMLElement).className).not.toMatch(/\bbg-white\b/)
+  })
+
+  it('says so when a changed file cannot be minted, over the page still showing', async () => {
+    vi.spyOn(api, 'sandboxDocUrl')
+      .mockResolvedValueOnce({ url: '/sandbox-doc/a/tok' })
+      .mockRejectedValueOnce(new Error('full'))
+    const { container, rerender } = render(<HtmlViewer content="<p>A</p>" />)
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    expect(screen.queryByRole('button')).toBeNull()
+    rerender(<HtmlViewer content="<p>B</p>" />)
+    // The old page stays, with the failure and a Retry over it.
+    expect(await screen.findByRole('button', { name: /retry/i })).toBeTruthy()
+    expect(container.querySelector('iframe')).not.toBeNull()
+  })
+
+  it('reports a mint that never answers as an error with a retry', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.spyOn(api, 'sandboxDocUrl').mockImplementation(() => new Promise(() => {}))
+      render(<HtmlViewer content="<p>x</p>" />)
+      expect(screen.queryByRole('alert')).toBeNull()
+      // Past useSandboxDoc's 15 s pending ceiling.
+      await act(async () => { vi.advanceTimersByTime(16_000) })
+      expect(screen.getByRole('alert')).toBeTruthy()
+      expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('offers a retry when the URL cannot be minted', async () => {
+    const mint = vi.spyOn(api, 'sandboxDocUrl')
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValue({ url: '/sandbox-doc/d2/tok' })
+    const { container } = render(<HtmlViewer content="<p>x</p>" />)
+    const retry = await screen.findByRole('button', { name: /retry/i })
+    expect(container.querySelector('iframe')).toBeNull()
+    fireEvent.click(retry)
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    expect(mint).toHaveBeenCalledTimes(2)
+  })
+
+  it('mints the file again when the frame comes back to its spent single-use URL', async () => {
+    const mint = vi.spyOn(api, 'sandboxDocUrl')
+      .mockResolvedValueOnce({ url: '/sandbox-doc/b1/tok' })
+      .mockResolvedValue({ url: '/sandbox-doc/b2/tok' })
+    const { container } = render(<HtmlViewer content="<p>x</p>" />)
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    const iframe = container.querySelector('iframe') as HTMLIFrameElement
+    // The first load is the document itself: nothing to recover.
+    fireEvent.load(iframe)
+    expect(mint).toHaveBeenCalledTimes(1)
+    // A second load of the same URL (Back, a reload) lands on the 404.
+    fireEvent.load(iframe)
+    await waitFor(() => expect(mint).toHaveBeenCalledTimes(2))
+    // The fresh URL's first load is not a repeat, so the re-mint does not loop.
+    await act(async () => { fireEvent.load(iframe) })
+    expect(mint).toHaveBeenCalledTimes(2)
   })
 })
 

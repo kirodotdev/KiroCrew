@@ -10,6 +10,7 @@ import {
   PdfViewer,
 } from './FileRenderers'
 import { i18nT } from '../i18n/t'
+import { api } from '../api/client'
 import { fmtNumber } from '../i18n/format'
 import { svgShadow } from '../test/svgShadow'
 
@@ -169,13 +170,16 @@ describe('JsonlViewer', () => {
 })
 
 describe('HtmlViewer', () => {
-  it('sandboxes the preview iframe with no allowances', () => {
+  it('sandboxes the preview iframe with no allowances', async () => {
+    const mint = vi.spyOn(api, 'sandboxDocUrl').mockResolvedValue({ url: '/sandbox-doc/z/tok' })
     render(<HtmlViewer content={'<p>zzq body</p>'} />)
-    const frame = screen.getByTitle(
+    const frame = await screen.findByTitle(
       i18nT('components.fileRenderers.html_preview'),
     ) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
-    expect(frame.getAttribute('srcdoc')).toBe('<p>zzq body</p>')
+    expect(mint).toHaveBeenCalledWith('<p>zzq body</p>')
+    expect(frame.getAttribute('src')).toBe('/sandbox-doc/z/tok')
+    mint.mockRestore()
   })
 })
 

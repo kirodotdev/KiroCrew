@@ -1,6 +1,6 @@
 import { memo, useState, useMemo, useCallback, useEffect, useId, useRef, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Film, Moon, Music, Sparkles, Sun } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Film, Moon, Music, RotateCw, Sparkles, Sun } from 'lucide-react'
 
 import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
@@ -15,6 +15,10 @@ import { useIsDark } from '../hooks/useIsDark'
 import { usePinchZoom, wheelZoomFactor } from '../hooks/usePinchZoom'
 import { usePagerFocus } from '../hooks/usePagerFocus'
 import { useScrollEdges } from '../hooks/useScrollEdges'
+import { useSandboxDoc } from '../hooks/useSandboxDoc'
+import { useFrameSrc } from '../hooks/useFrameSrc'
+import { Btn } from './ui'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
@@ -477,22 +481,98 @@ export const JsonlViewer = memo(function JsonlViewer({ content, truncated = fals
 })
 
 /* ── HTML preview (sandboxed iframe) ── */
+/** What an empty `.html` file is shown as: a page with nothing on it. */
+const emptyHtmlDoc = '<html>'
 export const HtmlViewer = memo(function HtmlViewer({ content }: { content: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  // The file panel is a kept host: a fold moves it, the browser reloads a moved
+  // frame onto its spent single-use URL, so the frame starts over instead.
+  return <RemountOnHostMove><HtmlDocumentFrame content={content} /></RemountOnHostMove>
+})
+
+function HtmlDocumentFrame({ content }: { content: string }) {
+  // A real URL, not `srcdoc`. A srcdoc document resolves `href="#section"`
+  // against the dashboard's own URL, so an in-page link navigated the frame to
+  // the dashboard (stuck on its boot "Loading" screen, scripts blocked); a
+  // `<base>` cannot fix that because the frame inherits the dashboard CSP's
+  // `base-uri 'self'`. A minted /sandbox-doc/ document is its own URL, so the
+  // same click is a fragment navigation inside the file. The empty `sandbox`
+  // attribute still applies on top of the document's own sandbox header, so the
+  // preview stays as inert as before.
+  const frameRef = useRef<HTMLIFrameElement>(null)
+  // An empty file is still a page to show: the hook treats '' as "no document".
+  const { url, failed, pending, stalled, retry } = useSandboxDoc(content || emptyHtmlDoc)
+  // Single-use URLs: later documents (the file changed) replace in place.
+  const frameSrc = useFrameSrc(frameRef, url)
+  // The URL is served once, so a second `load` for the same URL is the frame
+  // coming back to it (Back after following a link, a reload) and showing the
+  // gateway's 404. Mint a fresh document instead. A #section link fires no
+  // `load`, so it is never counted. Once per URL: a re-mint brings a new URL,
+  // whose first load starts the count again, so this cannot loop.
+  const loadsRef = useRef<{ url: string | null; loads: number }>({ url: null, loads: 0 })
+  const onFrameLoad = () => {
+    const seen = loadsRef.current
+    if (seen.url !== url) {
+      loadsRef.current = { url, loads: 1 }
+      return
+    }
+    seen.loads += 1
+    if (seen.loads === 2) retry()
+  }
+  // A failed or stalled mint is shown even while an older document is still on
+  // screen: the hook keeps the previous URL, so without this a changed file
+  // would keep showing the old page with no sign it is not current.
+  const notice = (failed || stalled) ? (
+    <>
+      {/* A stall is "no document is coming" too, so it is the same error;
+          only a retry in flight reads as progress. */}
+      {pending ? (
+        <span role="status" className="min-w-0">{i18nT('components.artifactBody.rendering')}</span>
+      ) : (
+        <ErrorNotice variant="inline" askAgent className="min-w-0" message={i18nT('components.artifactBody.could_not_render')} />
+      )}
+      <Btn
+        aria-disabled={pending || undefined}
+        aria-busy={pending || undefined}
+        className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+        onClick={() => { if (!pending) retry() }}
+      >
+        <RotateCw className="lucide-inline" />
+        {i18nT('components.artifactBody.retry')}
+      </Btn>
+    </>
+  ) : null
+  if (!frameSrc) {
+    return (
+      // The theme surface, not white: this box holds only status text, which is
+      // theme-coloured. White belongs behind the page itself (the iframe below).
+      <div data-testid="html-preview-status" className="h-full border border-border rounded-md overflow-hidden bg-bg flex flex-wrap items-center justify-center gap-3 text-muted">
+        {notice ?? <span role="status">{i18nT('components.artifactBody.rendering')}</span>}
+      </div>
+    )
+  }
   return (
-    <div className="h-full border border-border rounded-md overflow-hidden bg-white">
+    <div className="relative h-full border border-border rounded-md overflow-hidden">
+      {notice && (
+        <div className="absolute top-0 left-0 right-0 z-10 px-4 py-2 flex flex-wrap items-center gap-3 text-text bg-bg-elevated/95 border-b border-border">
+          {notice}
+        </div>
+      )}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onLoad is a document-load lifecycle handler (it notices the frame coming back to its spent URL), not a user interaction */}
       <iframe
-        srcDoc={content}
+        ref={frameRef}
+        src={frameSrc}
         sandbox=""
-        className="w-full h-full border-none"
-        // Own compositing layer: a sandboxed srcDoc frame with no transform can
+        className="w-full h-full border-none bg-white"
+        // Own compositing layer: a sandboxed frame with no transform can
         // skip its first paint and render blank. Same remedy as McpAppFrame.
         style={{ transform: 'translateZ(0)' }}
         title={i18nT('components.fileRenderers.html_preview')}
+        onLoad={onFrameLoad}
       />
     </div>
   )
-})
+}
 
 /* ── PDF viewer (embedded + fallback open externally) ── */
 export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: string }) {
