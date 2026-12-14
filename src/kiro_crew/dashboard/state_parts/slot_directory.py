@@ -77,7 +77,7 @@ def live_slot_cap(ceiling: int) -> int:
     if runtime_fabric_on():
         from kiro_crew.dashboard.state_parts import slot_directory_fabric  # noqa: PLC0415
 
-        return slot_directory_fabric.live_slot_cap(ceiling)
+        return slot_directory_fabric.lifted_live_slot_cap(ceiling)
     return ceiling
 
 
@@ -122,7 +122,7 @@ def max_slots_per_creator() -> int:
     if runtime_fabric_on():
         from kiro_crew.dashboard.state_parts import slot_directory_fabric  # noqa: PLC0415
 
-        return slot_directory_fabric.max_slots_per_creator()
+        return slot_directory_fabric.fabric_max_slots_per_creator()
     try:
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig

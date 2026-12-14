@@ -1,6 +1,7 @@
 """The runtime fabric's slot caps (:mod:`kiro_crew.dashboard.state_parts.slot_directory`).
 
-Loaded only with the switch on; each function is reached through its namesake's seam.
+Loaded only with the switch on; each function is reached through the seam of the
+slot_directory function it stands in for.
 """
 
 from __future__ import annotations
@@ -15,10 +16,10 @@ from kiro_crew.dashboard.state_parts.slot_directory import (
     MAX_SLOTS_PER_CREATOR,
 )
 
-logger = logging.getLogger("kiro_crew.dashboard.state_parts.slot_directory")
+logger = logging.getLogger("kiro_crew.dashboard.state")
 
 
-def live_slot_cap(ceiling: int) -> int:
+def lifted_live_slot_cap(ceiling: int) -> int:
     """*ceiling*, or ``limits_off.UNLIMITED`` while the count is lifted, which it is by
     default where chats share (``limits_off.LIVE_SLOTS``). An idle slot costs megabytes
     and a running turn is admitted by the agent budget, so the count only guards memory.
@@ -26,7 +27,7 @@ def live_slot_cap(ceiling: int) -> int:
     return limits_off.UNLIMITED if limits_off.lifted(limits_off.LIVE_SLOTS) else ceiling
 
 
-def max_slots_per_creator() -> int:
+def fabric_max_slots_per_creator() -> int:
     """Main's per-creator cap, or the fabric's raised default where chats share and the
     owner stored no number. An unreadable or non-integer value reads as the default."""
     try:
