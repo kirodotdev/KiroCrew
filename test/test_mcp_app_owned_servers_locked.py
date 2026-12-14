@@ -46,6 +46,7 @@ from handlers_mcp_coverage_helpers import (  # noqa: F401
     agents_dir_fixture,
     sandbox_fixture,
 )
+from windows_token_privileges import BACKUP_OR_RESTORE, enabled_privilege_names
 
 import kiro_crew.platform.context as platform_context
 from conftest import requires_symlinks
@@ -805,6 +806,17 @@ def share_mode_holder_fixture(
         stdout.close()
 
 
+def _reads_through_a_share_mode_zero_hold() -> bool:
+    """Whether this token's reader opens a share-mode-0 held spec anyway.
+
+    The reader opens with ``FILE_FLAG_BACKUP_SEMANTICS``; with backup or restore
+    enabled, as a CI container's administrator holds them, that open is not refused
+    by the hold, so the spec is read and the app server gets ``409``. A standard
+    user's token holds neither enabled and the hold refuses the open.
+    """
+    return bool(enabled_privilege_names() & BACKUP_OR_RESTORE)
+
+
 @pytest.mark.xdist_group("share_mode_zero_holder")
 @pytest.mark.skipif(sys.platform != "win32", reason="a share-mode-0 handle is Windows-only")
 async def test_a_share_mode_zero_handle_on_windows_refuses_the_removal(
@@ -818,11 +830,16 @@ async def test_a_share_mode_zero_handle_on_windows_refuses_the_removal(
     _mount_app_server(agents_dir, monkeypatch)
     _write_global(sandbox, {_SERVER: {"command": "cat"}})
     monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    reads_through = _reads_through_a_share_mode_zero_hold()
     release = share_mode_holder(agents_dir / AGENT_FILENAME)
     try:
         resp = await mcp_mod.api_mcp_remove(_request({"name": _SERVER}))
-        assert resp.status == 503, _payload(resp)
-        assert _payload(resp).get("code") == "mcp_config_busy"
+        if reads_through:
+            # The hold refuses nothing under this token: the spec is read, the app owns it.
+            _assert_app_owned_refusal(resp)
+        else:
+            assert resp.status == 503, _payload(resp)
+            assert _payload(resp).get("code") == "mcp_config_busy"
     finally:
         release()
 
@@ -846,6 +863,7 @@ async def test_a_share_mode_zero_hold_released_inside_the_retry_still_answers_40
     _mount_app_server(agents_dir, monkeypatch)
     _write_global(sandbox, {_SERVER: {"command": "cat"}})
     monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    reads_through = _reads_through_a_share_mode_zero_hold()
     release = share_mode_holder(agents_dir / AGENT_FILENAME)
     real_open = agent_discovery.open_fenced_for_read
     refused: list[int] = []
@@ -864,7 +882,10 @@ async def test_a_share_mode_zero_hold_released_inside_the_retry_still_answers_40
     finally:
         release()
 
-    assert refused, "the share-mode-0 handle never refused a read"
+    if reads_through:
+        assert not refused, refused
+    else:
+        assert refused, "the share-mode-0 handle never refused a read"
     _assert_app_owned_refusal(resp)
     assert _read_global(sandbox)[_SERVER] == {"command": "cat"}
     assert sandbox.synced == []
