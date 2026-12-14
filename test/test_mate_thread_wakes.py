@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -1180,3 +1181,161 @@ async def test_a_busy_thread_reads_the_language_only_once_it_is_idle(dispatched,
     turn.set_result(None)
     await _settle(state)
     assert len(readers) == 1 and len(dispatched) == 1
+
+
+# ── one wake per worker event: a work-ledger wake already delivered the report ──
+
+_WAKE = "[work-ledger wake] item=it_1 status=done\n[work-ledger] for status=done call ..."
+
+
+async def _wake_turn_then_report(
+    state: _State,
+    mate: _Slot,
+    worker: _Slot,
+    *,
+    wake: str = _WAKE,
+    reported_after_wake: bool = False,
+    wake_reply: str | None = "Accepted it_1.",
+    reply: str = "Done: PR #12 is open with green checks.",
+) -> None:
+    """The order a Bot sees: the worker's ``work_report``, the ledger wake's turn, the
+    worker's turn end while that turn runs, then that turn's end."""
+    turn = asyncio.get_running_loop().create_future()
+    mate.task = turn
+    if not reported_after_wake:
+        wakes.note_ledger_report(state, worker.key, "it_1", time.monotonic())
+    wakes.note_ledger_wake(state, mate.key, wake)
+    if reported_after_wake:
+        wakes.note_ledger_report(state, worker.key, "it_1", time.monotonic())
+    wakes.note_turn_end(state, worker, reply)
+    await asyncio.sleep(0)  # flake-ok: a single loop step, not a timing barrier
+    # The wake turn's own tail runs before its task completes.
+    wakes.note_turn_end(state, mate, wake_reply)
+    turn.set_result(None)
+    await _settle(state)
+
+
+@pytest.mark.asyncio
+async def test_a_report_the_ledger_wake_already_delivered_wakes_no_second_turn(dispatched):
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    await _wake_turn_then_report(state, mate, worker)
+
+    assert dispatched == []
+    assert not wakes._pending(state).get(mate.key)
+
+
+@pytest.mark.asyncio
+async def test_a_report_on_an_item_the_wake_did_not_name_still_arrives(dispatched):
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    await _wake_turn_then_report(
+        state, mate, worker, wake="[work-ledger wake] item=it_2 status=done"
+    )
+
+    assert [key for key, _ in dispatched] == [mate.key]
+    assert "PR #12" in dispatched[0][1]
+
+
+@pytest.mark.asyncio
+async def test_a_report_filed_after_the_wake_still_arrives(dispatched):
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    await _wake_turn_then_report(state, mate, worker, reported_after_wake=True)
+
+    assert [key for key, _ in dispatched] == [mate.key]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_whose_turn_never_reached_the_model_covers_nothing(dispatched):
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    await _wake_turn_then_report(state, mate, worker, wake_reply=None)
+
+    assert [key for key, _ in dispatched] == [mate.key]
+
+
+@pytest.mark.asyncio
+async def test_a_silence_wake_does_not_cover_a_report(dispatched):
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    await _wake_turn_then_report(
+        state,
+        mate,
+        worker,
+        wake="[work-ledger wake] item=it_1 reason=stall last_status=progress worker=idle",
+    )
+
+    assert [key for key, _ in dispatched] == [mate.key]
+
+
+@pytest.mark.asyncio
+async def test_a_report_naming_a_missing_capability_still_arrives(dispatched):
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    await _wake_turn_then_report(
+        state, mate, worker, reply="MISSING CAPABILITY: jira server -- the task files tickets"
+    )
+
+    assert [key for key, _ in dispatched] == [mate.key]
+    assert "jira server" in dispatched[0][1]
+
+
+@pytest.mark.asyncio
+async def test_the_workers_next_turn_without_a_report_still_arrives(dispatched):
+    """The covered report belongs to the turn that filed it, not to the worker."""
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+    await _wake_turn_then_report(state, mate, worker)
+    assert dispatched == []
+
+    wakes.note_turn_end(state, worker, "Rebased as you asked; checks are running.")
+    await _settle(state)
+
+    assert [key for key, _ in dispatched] == [mate.key]
+    assert "Rebased" in dispatched[0][1]
+
+
+@pytest.mark.asyncio
+async def test_only_the_covered_worker_is_dropped_from_a_shared_wake(dispatched):
+    mate, worker = _crewmate(), _worker()
+    other = _Slot("chat-worker-2", agent="kirocrew-mate-worker", created_by=mate.key)
+    other._lineage_minted = True
+    state = _State(mate, worker, other)
+    turn = asyncio.get_running_loop().create_future()
+    mate.task = turn
+    wakes.note_ledger_report(state, worker.key, "it_1", time.monotonic())
+    wakes.note_ledger_wake(state, mate.key, _WAKE)
+    wakes.note_turn_end(state, worker, "Done: PR #12.")
+    wakes.note_turn_end(state, other, "Found two more failing tests.")
+    await asyncio.sleep(0)  # flake-ok: a single loop step, not a timing barrier
+    wakes.note_turn_end(state, mate, "Accepted it_1.")
+    turn.set_result(None)
+    await _settle(state)
+
+    assert len(dispatched) == 1
+    prompt = dispatched[0][1]
+    assert "two more failing tests" in prompt and "PR #12" not in prompt
+
+
+def test_report_wake_items_names_only_report_briefs():
+    from kiro_crew import ledger_wake
+
+    text = "\n\n".join(
+        [
+            ledger_wake.wake_brief(item_id="it_1", status="done"),
+            ledger_wake.stall_brief(item_id="it_2", status="progress"),
+            ledger_wake.recheck_brief(item_id="it_3"),
+            ledger_wake.undelivered_wake_brief(item_id="it_4", tool="work_report"),
+            ledger_wake.wake_brief(item_id="it_5", status="question"),
+            "(+3 more)",
+        ]
+    )
+    assert ledger_wake.report_wake_items(ledger_wake.wake_turn_text(text)) == ("it_1", "it_5")
+    assert ledger_wake.report_wake_items("") == ()

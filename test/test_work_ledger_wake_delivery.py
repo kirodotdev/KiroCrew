@@ -669,6 +669,28 @@ class TestTheNudgeTurnCarriesTheWake:
         ), "both have to come before the standing patrol instruction"
 
     @pytest.mark.asyncio
+    async def test_both_routes_tell_the_bots_thread_which_wake_it_got(self):
+        """So the worker's ``[Worker report]`` for the same report costs no second turn."""
+        wake = ledger_wake.wake_turn_text("[work-ledger wake] item=it_1 status=done")
+        for running in (False, True):
+            orch = _orchestrator()
+            slot = _slot(running=running)
+            orch.dashboard_state.get_slot = MagicMock(return_value=slot)
+            with (
+                patch.object(gw, "spawn_guarded_turn", _fake_spawn()),
+                patch("kiro_crew.dashboard.chat._run_chat", new=AsyncMock()),
+                patch(
+                    "kiro_crew.dashboard.chat_delivery.steer_into_running_turn",
+                    AsyncMock(return_value="steered"),
+                ),
+                patch("kiro_crew.dashboard.session_control.containment_meta", return_value={}),
+                patch.object(orch, "_work_ledger_wake_text", AsyncMock(return_value=wake)),
+                patch("kiro_crew.dashboard.mate_thread_wakes.note_ledger_wake") as noted,
+            ):
+                assert await orch._fire_dashboard_nudge(_ledger_loop()) is True
+            noted.assert_called_once_with(orch.dashboard_state, CONDUCTOR, wake)
+
+    @pytest.mark.asyncio
     async def test_a_cycle_with_nothing_owed_delivers_the_body_it_always_did(self):
         orch = _orchestrator()
         loop = _ledger_loop()

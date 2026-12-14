@@ -447,6 +447,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, loop: 'NudgeLoop', slot: 'Any', text: 'str') -> 'bool'",
         ),
+        ("_note_ledger_wake", "method", "(self, slot: 'Any', text: 'str') -> 'None'"),
         (
             "_dashboard_mode_admits",
             "async staticmethod",

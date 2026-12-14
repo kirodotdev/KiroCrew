@@ -16,6 +16,9 @@ envelope ``[Worker report]``).
   Pending reports live in memory. A worker turn that ends quietly
   (``nothing_to_do``, and no text written in the turn) reports nothing and
   wakes nobody, and neither does a crewmate's cron run that ends that way.
+* **One wake per worker event**: a report whose ``work_report`` a delivered
+  ``[work-ledger wake]`` already brought the thread is dropped
+  (:func:`_seen_by_ledger_wake`).
 
 The same flush delivers a moved crewmate's one upgrade notice first
 (:mod:`kiro_crew.mate_upgrade_notice`), the notice a thread owes once its
@@ -38,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from typing import Any
 
 from kiro_crew import crewmate_prompts
@@ -612,6 +616,97 @@ def _idle(slot: Any) -> bool:
     return not slot.running and not getattr(slot, "_queue", None)
 
 
+#: Entries one ledger-dedupe table keeps; the oldest goes first. A Bot's board holds
+#: at most 32 items, and the worker table is emptied at each worker turn end.
+_MAX_LEDGER_ENTRIES = 64
+
+
+def _bounded(table: dict[str, Any], key: str, value: Any) -> None:
+    """Set *table*[*key*] as its newest entry, dropping the oldest past the bound."""
+    table.pop(key, None)
+    table[key] = value
+    while len(table) > _MAX_LEDGER_ENTRIES:
+        table.pop(next(iter(table)))
+
+
+def _state_dict(state: Any, name: str) -> dict[str, Any]:
+    table = getattr(state, name, None)
+    if not isinstance(table, dict):
+        table = {}
+        setattr(state, name, table)
+    return table
+
+
+def note_ledger_report(state: Any, worker_key: str, item_id: str, at: float) -> None:
+    """Worker *worker_key* filed a ``work_report`` on *item_id*; *at* is ``time.monotonic()``
+    read before the report was committed, so it precedes any wake the report causes.
+
+    Its turn end tags its report with it (:func:`note_turn_end`).
+    """
+    if worker_key and item_id:
+        _bounded(_state_dict(state, "_mate_ledger_reports"), worker_key, (item_id, at))
+
+
+def note_ledger_wake(state: Any, thread_key: str, text: str) -> None:
+    """A ``[work-ledger wake]`` carrying *text* reached crewmate thread *thread_key*'s model turn.
+
+    Held until that turn ends; a turn that reached the model marks each item its
+    report briefs name as seen then (:func:`_land_ledger_wakes`).
+    """
+    from kiro_crew.ledger_wake import report_wake_items
+
+    items = report_wake_items(text)
+    if not items or not is_crewmate_thread(state.get_slot(thread_key)):
+        return
+    now = time.monotonic()
+    sent = _state_dict(state, "_mate_ledger_wakes_sent").setdefault(thread_key, {})
+    for item_id in items:
+        _bounded(sent, item_id, now)
+
+
+def _land_ledger_wakes(state: Any, thread_key: str, reached_model: bool) -> None:
+    """Thread *thread_key*'s turn ended: the wakes it carried are seen, if it reached the model."""
+    sent = _state_dict(state, "_mate_ledger_wakes_sent").pop(thread_key, None)
+    if not sent or not reached_model:
+        return
+    seen = _state_dict(state, "_mate_ledger_seen").setdefault(thread_key, {})
+    for item_id, at in sent.items():
+        _bounded(seen, item_id, at)
+
+
+def _seen_by_ledger_wake(state: Any, thread_key: str, report: dict[str, Any]) -> bool:
+    """Whether *report* only repeats a ``[work-ledger wake]`` this thread's Bot already had.
+
+    True when the worker's turn filed a ``work_report`` and a wake naming that item
+    reached a turn of this thread that got to the model after the report. A report
+    that names a capability gap or a server the worker could not use stays: the
+    wake carries neither.
+    """
+    ledger = report.get("ledger")
+    if not ledger or report.get("unusable") or missing_capability(report.get("reply", "")):
+        return False
+    item_id, at = ledger
+    seen_at = _state_dict(state, "_mate_ledger_seen").get(thread_key, {}).get(item_id)
+    return seen_at is not None and seen_at >= at
+
+
+def _drop_seen_reports(state: Any, key: str) -> None:
+    """Drop thread *key*'s pending reports a work-ledger wake already delivered."""
+    reports = _pending(state).get(key)
+    if not reports:
+        return
+    for worker, report in list(reports.items()):
+        if _seen_by_ledger_wake(state, key, report):
+            reports.pop(worker)
+            logger.info(
+                "worker report from %s on %s dropped: a work-ledger wake already delivered it",
+                report.get("key", worker),
+                key,
+            )
+    if not reports:
+        _pending(state).pop(key, None)
+
+
 async def _flush(state: Any, key: str) -> None:
     """Deliver *key*'s pending reports as one hidden turn once the thread is idle."""
     from kiro_crew.dashboard.mate_welcome import (
@@ -622,6 +717,8 @@ async def _flush(state: Any, key: str) -> None:
     )
 
     while True:
+        # A report a work-ledger wake already brought this Bot costs no second turn.
+        _drop_seen_reports(state, key)
         # Every turn below but the app wake carries the language sentence of
         # wake.preamble and the notice texts, which names the configured tag once
         # one is set (mate_welcome.with_language). A config read, so it runs off the loop,
@@ -873,6 +970,7 @@ def _record_report(
     mcp_report: dict[str, Any] | None = None,
     *,
     worker: str = "",
+    ledger: tuple[str, float] | None = None,
 ) -> None:
     """Hold worker *key*'s latest reply for crewmate thread *thread_key* and schedule the wake.
 
@@ -880,7 +978,9 @@ def _record_report(
     later turn ends; the entry names *key*, the session that ended. The reply
     is held as its excerpt (at most :data:`MAX_REPORT_CHARS`) with a cut flag, and
     beside it the servers the worker session's *mcp_report* says it cannot use
-    (``mate_capability_catalog.session_unusable``).
+    (``mate_capability_catalog.session_unusable``). *ledger* is the ``(item, time)``
+    of the ``work_report`` the turn filed (:func:`note_ledger_report`), which a
+    delivered work-ledger wake can cover (:func:`_seen_by_ledger_wake`).
     """
     from kiro_crew.mate_capability_catalog import session_unusable
 
@@ -895,6 +995,7 @@ def _record_report(
         "cut": cut,
         "turns": (prior["turns"] + 1) if prior else 1,
         "unusable": session_unusable(mcp_report),
+        "ledger": ledger,
     }
     # A server this worker's session reports ready is signed in: a later
     # sign-in it waits for is news again.
@@ -1012,6 +1113,8 @@ def note_turn_end(
 
         # A steer ack is protocol, so a quiet end that folded a steer is still quiet.
         quiet = quiet_end and not strip_steering_markers(reply_text or "").strip()
+        # The work_report this turn filed, if any: it belongs to this turn alone.
+        ledger = _state_dict(state, "_mate_ledger_reports").pop(slot.key, None)
         creator = reporting_creator(state, slot) if reply_text is not None and not quiet else None
         if creator is not None:
             _record_report(
@@ -1021,8 +1124,10 @@ def note_turn_end(
                 slot.display_title,
                 reply_text if isinstance(reply_text, str) else "",
                 slot.mcp_report_payload(),
+                ledger=ledger,
             )
         elif is_crewmate_thread(slot):
+            _land_ledger_wakes(state, slot.key, reply_text is not None)
             if (
                 _pending(state).get(slot.key)
                 or app_wakes(state).get(slot.key)

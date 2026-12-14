@@ -1108,6 +1108,7 @@ class GatewayOrchestrator:
     _work_ledger_wake_loop = _nudge_dash._work_ledger_wake_loop
     _work_ledger_wake_text = _nudge_dash._work_ledger_wake_text
     _steer_work_ledger_wake = _nudge_dash._steer_work_ledger_wake
+    _note_ledger_wake = _nudge_dash._note_ledger_wake
     _dashboard_mode_admits = staticmethod(_nudge_dash._dashboard_mode_admits)
     _audit_fire_refused = staticmethod(_nudge_dash._audit_fire_refused)
     # gateway_runtime/nudge_wiring.py

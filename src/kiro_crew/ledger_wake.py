@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import os
+import re
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -884,6 +885,18 @@ def wake_brief(*, item_id: str, status: str) -> str:
     how, not to restate what the tool returns whole.
     """
     return f"[work-ledger wake] item={item_id} status={status or '(unset)'}"
+
+
+#: A :func:`wake_brief` line: a worker's report, never a silence or a recheck.
+_REPORT_BRIEF = re.compile(r"^\[work-ledger wake\] item=(\S+) status=", re.M)
+
+
+def report_wake_items(text: str) -> tuple[str, ...]:
+    """The item ids *text*'s :func:`wake_brief` lines name, in order; ``()`` for none.
+
+    An item past ``irq``'s list cap is folded into ``(+n more)`` and is not named.
+    """
+    return tuple(dict.fromkeys(_REPORT_BRIEF.findall(text or "")))
 
 
 def stall_brief(

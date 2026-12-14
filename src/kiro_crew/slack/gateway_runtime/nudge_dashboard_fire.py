@@ -352,6 +352,8 @@ async def _fire_dashboard_nudge(
         start_turn=_start_turn,
     )
     if isinstance(outcome, MonitorDispatchResult):
+        if _wake_text and outcome is MonitorDispatchResult.DISPATCHED:
+            self._note_ledger_wake(slot, _wake_text)
         return _delivery_result(wake_message, outcome)
     # Turn still active. A work-ledger wake goes INTO that turn rather than
     # waiting it out: its payload is a line naming the item that moved plus a
@@ -361,6 +363,7 @@ async def _fire_dashboard_nudge(
     # multi-kilobyte instruction payload behind a turn would stack identical
     # copies and blow out the context window.
     if _wake_text and await self._steer_work_ledger_wake(loop, slot, _wake_text):
+        self._note_ledger_wake(slot, _wake_text)
         # DISPATCHED, because the news reached a model turn: that is what the
         # fire exists to do, and the loop must not re-owe a wake it has
         # delivered. It also charges the cycle, which is the honest direction
@@ -691,6 +694,20 @@ async def _start_dashboard_wake_turn(
         task.add_done_callback(_settle_unstarted_admission)
         return await admission
     return MonitorDispatchResult.DISPATCHED
+
+
+def _note_ledger_wake(self: GatewayOrchestrator, slot: Any, text: str) -> None:
+    """Tell a Bot's thread which items a delivered work-ledger wake named.
+
+    So the ``[Worker report]`` for the same report costs no second turn
+    (``mate_thread_wakes.note_ledger_wake``). Never raises: the wake is delivered.
+    """
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    try:
+        mate_thread_wakes.note_ledger_wake(self.dashboard_state, slot.key, text)
+    except Exception:  # noqa: BLE001 - a missed note costs one repeated report, never a wake
+        logger.debug("AutoNudge: could not note the work-ledger wake on %s", slot.key)
 
 
 def _work_ledger_wake_loop(
