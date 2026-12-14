@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import mcp_work, mcp_work_once
+from kiro_crew import mcp_work, mcp_work_eval, mcp_work_once
 from kiro_crew.testing.clock import ManualClock
 
 #: Main's values, read from main's ``mcp_work.py``, ``mcp_work_once.py`` and
@@ -68,7 +68,7 @@ def test_a_write_gets_mains_deadline_off(fabric, monkeypatch, tool, args):
     _routes(monkeypatch)
     clock = ManualClock()
     clock.install(monkeypatch, mcp_work_once)
-    clock.install(monkeypatch, mcp_work)
+    clock.install(monkeypatch, mcp_work_eval)
     budgets: list[float] = []
     real = mcp_work_once.post_once
 
@@ -87,7 +87,7 @@ def test_each_post_of_a_lost_write_waits_as_main(fabric, monkeypatch):
     """Every reply lost: each post waits 30 s, and the write ends at its deadline."""
     clock = ManualClock()
     clock.install(monkeypatch, mcp_work_once)
-    clock.install(monkeypatch, mcp_work)
+    clock.install(monkeypatch, mcp_work_eval)
     start = clock.monotonic()
     waits: list[float] = []
 

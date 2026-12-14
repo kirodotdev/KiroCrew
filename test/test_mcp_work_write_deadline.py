@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import mcp_work, mcp_work_once
+from kiro_crew import mcp_work, mcp_work_eval, mcp_work_once
 from kiro_crew.mcp_shared_calls import DEFERRED_STEP_STUCK_SECS
 from kiro_crew.testing.clock import ManualClock
 
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_write_whose_replies_are_all_lost_ends_before_the_stuck_step_bound(monkeypatch):
     clock = ManualClock()
     clock.install(monkeypatch, mcp_work_once)
-    clock.install(monkeypatch, mcp_work)
+    clock.install(monkeypatch, mcp_work_eval)
     start = clock.monotonic()
     waits: list[float] = []
 

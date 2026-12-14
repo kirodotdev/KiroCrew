@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from mcp_shared_helpers import _framing_undetected, _initialize, _LoopHarness  # noqa: F401
 
-from kiro_crew import mcp_work, mcp_work_once
+from kiro_crew import mcp_work, mcp_work_eval, mcp_work_once
 from kiro_crew.mcp_caller import CallerContext, build_caller_meta
 from kiro_crew.mcp_shared_calls import (
     OFFLOAD_STEP_WORKERS,
@@ -301,7 +301,7 @@ def test_each_ledger_route_waits_past_the_old_ten_second_read(monkeypatch, tool)
         # the whole write's deadline is test_mcp_work_write_deadline.py's to pin.
         assert timeouts and all(t == mcp_work_once.POST_TIMEOUT_S > 10 for t in timeouts)
     else:
-        assert timeouts and min(timeouts) >= mcp_work.ROUTE_TIMEOUT_SECS > 10
+        assert timeouts and min(timeouts) >= mcp_work_eval.ROUTE_TIMEOUT_SECS > 10
 
 
 def test_a_persons_and_a_conductors_queued_step_go_before_workers():
