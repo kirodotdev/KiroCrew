@@ -39,7 +39,11 @@ is the shared derivation used by the fallback callers:
 - The automatic-routing sentinel is the field default; its configured value
   produces a chain containing that sentinel.
 - A concrete model value produces a chain that tries the configured value before
-  the automatic-routing sentinel.
+  the automatic-routing sentinel. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written whatever Claude Code's
+  cached model list holds, and its kiro id follows it in the chain: the walk tries
+  the alias only on a chat whose model list holds it, and judges the kiro id
+  after it as it judges any other entry.
 - An empty value produces an empty chain, so the fallback branch remains inert
   and the existing terminal error path handles the failure.
 
@@ -94,8 +98,8 @@ folds to the advertised spelling, and without a backend the generic fold applies
 persisted entry carrying a stale `<namespace>::<bare-id>` qualifier still matches a
 backend that advertises the bare id); an entry absent under both spellings stays
 skipped. An unavailable advertised set does not reject a
-candidate; this is load-bearing because entitlement cannot be determined
-without that set.
+candidate, except a Claude Code family alias, which is sent only to a harness that
+lists it; this is load-bearing because entitlement cannot be determined without that set.
 
 The helper calls the substitute `set_model` path and verifies that the serving
 model changed before it records the candidate, publishes `TURN_FALLBACK_ATTR`,
@@ -358,11 +362,13 @@ families — a different model routinely accepts what another's filter declined
   completion: dispatched as one, or a recovery entry `_queue_recovery`
   marked as its verbatim requeue (`_replays_completion`). It is a result the
   parent is still owed, so a
-  model-access or image-history requeue queues it as the completion it is
+  model-access, image-history, thinking-binding or lost-session requeue
+  queues it as the completion it is
   (`SUBAGENT_COMPLETION_KIND`, as the sign-in retry does), with no family
   record, and a soft Stop in flight does not skip the model-access swap
-  for it; a hard kill (`_stop_state == "killing"`) discards it like the rest
-  of the queue. Nothing else revokes it, the admission sweep exempts it like any queued
+  for it. The lost-session arm keeps its Stop gate for it, because it cannot
+  tell a hard kill that already settled from a soft Stop; a hard kill
+  (`_stop_state == "killing"`) discards it like the rest of the queue. Nothing else revokes it, the admission sweep exempts it like any queued
   completion, and a newer user message runs after it. Without a family
   record its turn refreshes the model-access one-shot like any completion
   turn; the bound on a second swap is then the candidate selector itself,

@@ -718,8 +718,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # hook auto-approve list, native crew, trusted patterns, trust-reads, session
     # trust, a scoped grant and YOLO) is skipped and the call reaches the approval
     # card. A hook DENY still denies: that rung only ever refuses. A tool the agent's own
-    # spec pre-allows (``allowedTools``) never raises a permission request, so it never
-    # reaches this function and is outside the rule.
+    # spec pre-allows (``allowedTools``) never raises a permission request on a host that
+    # reads those grants, so it never reaches this function and is outside the rule. An
+    # adapted harness (claude, for one) forwards no spec grant, so its calls come here.
     _card_turn = turn._card_origin
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
     # a call it covers is never approved without a person either, so it takes the
@@ -730,15 +731,28 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         mate_held_rules.held_for, event, session_key=session_key, agent=slot.agent or ""
     )
     # A call only a person may approve (``person_ask``): an LTS organisation's ``ask``
-    # rule on a KAS web term, or the AWS access tool. It takes the same path.
+    # rule on a KAS web term, the AWS access tool, or a cloud command that cannot be
+    # undone (``security.soft_confirm``) on a turn a person drives, outside YOLO; an
+    # app's unattended slot or a monitor's self-wake runs it as before, audited.
     from kiro_crew import person_ask
+    from kiro_crew.security import soft_confirm as _soft_confirm
 
-    _web_ask = await person_ask.needs_person(event)
+    _nobody = slot.unattended or bool(getattr(turn, "_directive_self_wake", False))
+    _soft = not _nobody and not (
+        state.is_yolo_active()
+        and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin)
+    )
+    _web_ask = await person_ask.needs_person(event, soft_confirm=_soft)
     turn._web_ask = _web_ask
+    if _nobody:
+        await _soft_confirm.audit_unattended(
+            event, session_key=session_key, agent=slot.agent or "", surface="unattended"
+        )
     _card_turn = _card_turn or bool(_held) or bool(_web_ask)
     # Read by _on_permission_prompt's timeout note: no auto-approve, YOLO included,
     # answers this request.
     turn._no_auto_approve = _card_turn
+    turn._bot_limit_held = bool(_held)
     # Drain the key as soon as its permission decision begins. The
     # stream handles one decision at a time, so one bounded key is
     # enough for every approval arm below and in _on_permission_prompt;
@@ -881,8 +895,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             _deny_msg, _ = redact_credentials(_deny_msg)
             # A deny-rules refusal in a session a person drives from the dashboard is
             # an override offer, so no auto-approve rung below answers it: a live YOLO
-            # or the chat's "Trust all tools" allows it once with no card unless the
-            # rule is held for a person (grant_override); otherwise the card decides.
+            # or the chat's "Trust all tools" allows it once with no card, except that
+            # Trust leaves a rule held for a person to the card (grant_override);
+            # otherwise the card decides.
             # The offer reads governance pins off the loop; a queue timeout offers
             # nothing, so the flat refusal below stands.
             _override_key = (

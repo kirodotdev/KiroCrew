@@ -1310,6 +1310,10 @@ class ContinuationCoordinator(ManagerComponent):
             # promises a completion event, and a shutting-down gateway can
             # keep neither the watcher nor the continuation alive.
             return False, "shutting_down: the gateway is stopping — re-send after restart"
+        # A restart's admission pause: its last count of the work it may not cut
+        # is taken, so a follow-up accepted now could be lost with the process.
+        if getattr(self._manager._sessions, "admission_closed", False) is True:
+            return False, "shutting_down: the gateway is restarting — re-send after restart"
         info.pending_followups.append(message)
         if not info._followup_watcher:
             self._manager._arm_followup_watcher(info)

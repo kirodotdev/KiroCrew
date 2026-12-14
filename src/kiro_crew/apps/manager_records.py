@@ -1057,11 +1057,19 @@ def _read_approved_grants(name: str) -> dict[str, list[str]] | None:
     (:func:`_freeze_declared`), so a later write to the agent-writable manifest
     widens nothing.
     """
+    return _approved_grants(name, strict=False)
+
+
+def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
+    """:func:`_read_approved_grants`; when *strict*, a set that cannot be read or
+    parsed raises instead of approving nothing."""
     nothing: dict[str, list[str]] = {family: [] for family in STAGED_GRANT_FAMILIES}
     try:
         _import_app_tree_grants()
         text = protected_app_state.read_grants_text(name)
     except (OSError, UnicodeDecodeError, ValueError):
+        if strict:
+            raise
         # A constant message: the name and the error text derive from stored data.
         logger.warning("Failed to read an app's approved set; it approves nothing")
         return nothing
@@ -1072,6 +1080,8 @@ def _read_approved_grants(name: str) -> dict[str, list[str]] | None:
     try:
         raw = json.loads(text)
     except json.JSONDecodeError:
+        if strict:
+            raise
         return nothing
     if isinstance(raw, dict) and raw.get(_AWAITING_MANIFEST_KEY) is True:
         return nothing
@@ -1493,12 +1503,39 @@ def staged_app_grants(
     a tree an update has moved aside and not yet replaced, is not evidence of
     approval and grants nothing.
     """
+    granted = _staged_app_grants(name, family, read_declared, _effective_approved_grants)
+    return [] if granted is None else granted
+
+
+def _known_app_grants(
+    name: str, family: str, read_declared: Callable[[], Sequence[str] | None]
+) -> list[str] | None:
+    """:func:`staged_app_grants`, but ``None`` where it grants nothing because the
+    approval cannot be read: an update has the tree moved aside or swaps it during the
+    read, the app's files are there without a readable record, or the stored set
+    cannot be read or parsed. Any other answer is the owner's approval."""
+    try:
+        return _staged_app_grants(
+            name, family, read_declared, lambda app, _meta: _approved_grants(app, strict=True)
+        )
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def _staged_app_grants(
+    name: str,
+    family: str,
+    read_declared: Callable[[], Sequence[str] | None],
+    read_set: Callable[[str, InstalledApp], dict[str, list[str]] | None],
+) -> list[str] | None:
+    """:func:`staged_app_grants` with *read_set* as the approved-set read, and ``None``
+    where it grants nothing for a reason other than what the owner approved."""
     swap_before = _tree_swap_state(name)
     if swap_before[0]:
-        return []
+        return None
     declared = read_declared()
     if declared is None:
-        return []
+        return None
 
     # The store alone decides what is approved, so the record's consent check gets a
     # reader that makes only the stat get_app_manifest() would make where it parses.
@@ -1511,19 +1548,19 @@ def staged_app_grants(
         # The moved-aside tree first, then the live one: an update that ends
         # between the two checks has put the live tree back by the second.
         if _update_in_progress(name):
-            return []
+            return None
         root = app_dir(name)
         if (root / INSTALLED_META_FILENAME).exists() or (root / APP_MANIFEST_FILENAME).exists():
-            return []
+            return None
         granted = list(declared)
     else:
-        grants = _effective_approved_grants(name, meta)
+        grants = read_set(name, meta)
         if grants is None:
             # No set file beside a record that never stored one. The record
             # must still be the one read, with still no file, or an update
             # (in this process or another) moved the tree in between.
             if _read_installed(name, manifest=stat_only) != meta:
-                return []
+                return None
             granted = list(declared)
         else:
             if family not in grants:
@@ -1533,7 +1570,7 @@ def staged_app_grants(
                 approved = set(grants[family])
                 granted = [entry for entry in declared if entry in approved]
     if _tree_swap_spanned(swap_before, _tree_swap_state(name)):
-        return []
+        return None
     return granted
 
 
@@ -1597,6 +1634,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     """
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+    from kiro_crew.apps import pull_requests_grant  # noqa: PLC0415
     from kiro_crew.apps import unattended_grant  # noqa: PLC0415
     from kiro_crew.apps import members_grant, pods_grant, slack_grant  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
@@ -1604,7 +1642,12 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
-    flags = (unattended_grant.GRANT_FAMILY, slack_grant.GRANT_FAMILY, pods_grant.GRANT_FAMILY)
+    flags = (
+        unattended_grant.GRANT_FAMILY,
+        slack_grant.GRANT_FAMILY,
+        pods_grant.GRANT_FAMILY,
+        pull_requests_grant.GRANT_FAMILY,
+    )
     for family in STAGED_GRANT_FAMILIES:
         if (
             family not in permissions
@@ -1613,13 +1656,13 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family in flags
             or family == HOST_DATA_KEY
         ):
-            # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack`` and
-            # ``pods`` are flags, not entry lists, and ``permissions.hostData`` builds its
-            # seams from what is declared: each stays as declared, because every use
-            # re-reads the owner's approval (``app_holds_worker_auto_approve``,
-            # ``app_members_sdk.grant_refusal``, ``FlagGrant.refusal``,
-            # ``host_data_grants.grant_refusal``), so an entry the owner approves after an
-            # update works with no restart.
+            # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
+            # ``pods`` and ``pullRequests`` are flags, not entry lists, and
+            # ``permissions.hostData`` builds its seams from what is declared: each stays
+            # as declared, because every use re-reads the owner's approval
+            # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # owner approves after an update works with no restart.
             continue
 
         if family == browser_recipes.GRANT_FAMILY:

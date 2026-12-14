@@ -122,6 +122,13 @@ class TestDetection:
         ).stdout
         assert mod.changed_apps(ns, mod.load_pins([_pins("papyrus")])) == {"papyrus": sorted(paths)}
 
+    def test_a_decoded_newline_stays_on_the_error_line(self) -> None:
+        """A git-quoted ``\\n`` in a name cannot start a second ``::error::`` line."""
+        ns = 'A\t"src/kiro_crew/apps/builtins/papyrus/x\\n::error::forged.py"\n'
+        errors = mod.check(ns, [_pins("papyrus")], "")
+        assert len(errors) == 1 and "\n" not in errors[0], errors
+        assert "papyrus/x\\n::error::forged.py" in errors[0]
+
     def test_deleting_the_wheel_copy_is_allowed(self) -> None:
         ns = _ns(
             ("D", "src/kiro_crew/apps/builtins/papyrus/app.json"),

@@ -1740,6 +1740,7 @@ async def _run_inner_impl(
                             if _named is not None and _spec.hooks
                             else None
                         ),
+                        extra_hooks_tool_id=_named.tool_id if _named is not None else None,
                         acp_session_id=_sid if isinstance(_sid, str) and _sid else None,
                     )
                 except Exception:

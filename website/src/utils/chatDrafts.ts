@@ -239,6 +239,7 @@ export function takeDraftApplied(slot: string, text: string): string[] {
 }
 
 export const loadDrafts = store.load
+export const peekDrafts = store.peek
 export const saveDrafts = store.save
 export const draftStamp = store.stamp
 export const draftsSaveFailed = store.lastSaveFailed

@@ -71,6 +71,7 @@ import sys
 # The compare endpoint lists at most 300 files; a larger PR is never excused.
 MAX_FILES = 250
 
+
 # None under ``src/``: what ships in the package is not prose (module doc).
 _DOC_TREES = ("docs/", "website/docs/")
 _ROOT_DOCS = frozenset({"README.md", "CONTRIBUTING.md"})
@@ -90,6 +91,32 @@ def is_prose_doc(path: str) -> bool:
     return path.endswith(".md") and path.startswith(_DOC_TREES)
 
 
+_LETTER_OF = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
+
+
+#: Besides the ASCII controls: DEL, and the code points str.splitlines() also ends a
+#: line at. Each is printed as the octal UTF-8 bytes git writes for it.
+_LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
+
+
+def shown(name: str) -> str:
+    """*name* for a line of output: ``scripts/git_names.shown``, copied because the
+    sparse checkouts that run this file hold ``.github/scripts`` alone (a test
+    keeps the two equal)."""
+    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+        return name
+    out = []
+    for c in name:
+        code = ord(c)
+        if code in _LETTER_OF:
+            out.append("\\" + _LETTER_OF[code])
+        elif code < 0x20 or c in _LINE_BREAKING:
+            out.extend("\\{:03o}".format(byte) for byte in c.encode("utf-8"))
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
 def classify(paths: list[str]) -> tuple[bool, str]:
     """Decide docs-only for a list of changed paths; returns (answer, reason)."""
     if not paths:
@@ -98,8 +125,9 @@ def classify(paths: list[str]) -> tuple[bool, str]:
         return False, f"{len(paths)} paths is more than this check reads"
     other = sorted({p for p in paths if not is_prose_doc(p)})
     if other:
-        shown = ", ".join(other[:5]) + (" ..." if len(other) > 5 else "")
-        return False, f"{len(other)} non-doc path(s): {shown}"
+        listed = ", ".join(shown(p) for p in other[:5])
+        listed += " ..." if len(other) > 5 else ""
+        return False, f"{len(other)} non-doc path(s): {listed}"
     return True, f"all {len(set(paths))} changed path(s) are prose docs"
 
 

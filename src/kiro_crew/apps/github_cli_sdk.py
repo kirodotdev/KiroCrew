@@ -116,7 +116,9 @@ def _operation(app_name: str) -> str:
     return f"{app_name.replace('-', '_')}.gh_run"
 
 
-def _audit_denied(app_name: str, *, resource: str, reason: str) -> None:
+def _audit_denied(
+    app_name: str, *, resource: str, reason: str, source: str = "app_context"
+) -> None:
     """One denial row for one refusal. Best effort: the refusal stands either way."""
     try:
         from kiro_crew.sel import sel
@@ -125,7 +127,7 @@ def _audit_denied(app_name: str, *, resource: str, reason: str) -> None:
             caller=f"app:{app_name}",
             operation=_operation(app_name),
             outcome="denied",
-            source="app_context",
+            source=source,
             resources=resource[:200],
             error=reason,
         )
@@ -194,10 +196,18 @@ def _redacted(text: str | None) -> str:
 
 
 class GithubCliSDK:
-    """``ctx.github_cli`` for one app, whose name the gateway gave its context."""
+    """``ctx.github_cli`` for one app, whose name the gateway gave its context.
 
-    def __init__(self, app_name: str) -> None:
+    *audit_source* is every audit row's source: ``app_context`` for ``ctx.github_cli``,
+    ``crew_api`` for the Crew API route that runs a command for an installed App.
+    """
+
+    def __init__(self, app_name: str, *, audit_source: str = "app_context") -> None:
         self._app = app_name
+        self._source = audit_source
+
+    def _denied(self, *, resource: str, reason: str) -> None:
+        _audit_denied(self._app, resource=resource, reason=reason, source=self._source)
 
     @property
     def app_name(self) -> str:
@@ -220,6 +230,7 @@ class GithubCliSDK:
         timeout: float = 45.0,
         input_text: str | None = None,
         pin_host: str = "",
+        command_id: str = "",
     ) -> GithubCliResult:
         """Run ``gh <args>`` for this app with the person's ``gh`` login. Blocking.
 
@@ -229,7 +240,10 @@ class GithubCliSDK:
         with no ``--hostname``; either must name ``github.com`` or a host in
         ``dashboard.github_hosts`` (either is lowercased first), and with neither ``GH_HOST``
         is ``github.com``.
-        *timeout* is cut to :data:`MAX_TIMEOUT_SECS`.
+        *timeout* is cut to :data:`MAX_TIMEOUT_SECS`. With *command_id* the argv must
+        match that one command, which the app must declare: one it does not declare is
+        :data:`COMMAND_NOT_ALLOWED`, and an argv that is not that command's
+        :data:`INVALID_ARGUMENTS`.
 
         Never raises for a refusal or a failed run: ``refused`` and ``error`` say why.
         Call it off the event loop (``asyncio.to_thread``); it reads the grant and spawns.
@@ -243,27 +257,32 @@ class GithubCliSDK:
             or not math.isfinite(timeout)
             or timeout <= 0
             or (input_text is not None and not isinstance(input_text, str))
+            or not isinstance(command_id, str)
         ):
-            _audit_denied(app, resource="", reason=INVALID_ARGUMENTS)
+            self._denied(resource="", reason=INVALID_ARGUMENTS)
             return GithubCliResult(refused=INVALID_ARGUMENTS)
         refused, declared, approved = _granted(app)
         if refused:
-            _audit_denied(app, resource="", reason=refused)
+            self._denied(resource="", reason=refused)
             return GithubCliResult(refused=refused)
-        matched = commands.match(args, declared)
-        if matched is None:
-            _audit_denied(app, resource="", reason=COMMAND_NOT_ALLOWED)
+        if command_id and command_id not in declared:
+            self._denied(resource="", reason=COMMAND_NOT_ALLOWED)
             return GithubCliResult(refused=COMMAND_NOT_ALLOWED)
+        matched = commands.match(args, [command_id] if command_id else declared)
+        if matched is None:
+            reason = INVALID_ARGUMENTS if command_id else COMMAND_NOT_ALLOWED
+            self._denied(resource=command_id, reason=reason)
+            return GithubCliResult(command=command_id, refused=reason)
         command, hostname = matched.command, matched.hostname
         if command.id not in approved:
-            _audit_denied(app, resource=command.id, reason=COMMAND_NOT_APPROVED)
+            self._denied(resource=command.id, reason=COMMAND_NOT_APPROVED)
             return GithubCliResult(command=command.id, refused=COMMAND_NOT_APPROVED)
         # A command reads stdin exactly when it was given some: with no input, gh's
         # ``--input -`` would read the gateway's own stdin.
         if (input_text is None) == command.reads_stdin or (
             input_text is not None and len(input_text.encode("utf-8")) > MAX_INPUT_BYTES
         ):
-            _audit_denied(app, resource=command.id, reason=INVALID_ARGUMENTS)
+            self._denied(resource=command.id, reason=INVALID_ARGUMENTS)
             return GithubCliResult(command=command.id, refused=INVALID_ARGUMENTS)
         # Every call names its host: with neither spelling it is github.com, never the
         # default host gh would otherwise pick from its own login or environment.
@@ -273,7 +292,7 @@ class GithubCliSDK:
             or (hostname and pin_host and hostname != pin_host.lower())
             or host not in _listed_hosts()
         ):
-            _audit_denied(app, resource=command.id, reason=HOST_NOT_ALLOWED)
+            self._denied(resource=command.id, reason=HOST_NOT_ALLOWED)
             return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
         call_timeout = min(float(timeout), MAX_TIMEOUT_SECS)
         if command.id in ownership.OWNED_PULL_COMMANDS:
@@ -286,7 +305,7 @@ class GithubCliSDK:
                 lambda argv: self._read(command.id, argv, host, call_timeout),
             )
             if refusal:
-                _audit_denied(app, resource=command.id, reason=refusal)
+                self._denied(resource=command.id, reason=refusal)
                 return GithubCliResult(command=command.id, refused=refusal)
         # gh runs the argv the check accepted (``matched.args``), never the app's own.
         return self._spawn(
@@ -313,7 +332,7 @@ class GithubCliSDK:
                 timeout=timeout,
                 audit_caller=f"app:{self._app}",
                 pin_host=host,
-                audit_source="app_context",
+                audit_source=self._source,
                 audit_target=f"{command} ownership read host={host}",
             )
         except (github_runner.SetupError, subprocess.TimeoutExpired, OSError):
@@ -329,7 +348,7 @@ class GithubCliSDK:
         try:
             executable = github_runner.resolve_gh()
         except github_runner.SetupError:
-            _audit_denied(self._app, resource=target, reason=GH_UNAVAILABLE)
+            self._denied(resource=target, reason=GH_UNAVAILABLE)
             return GithubCliResult(command=command, error=GH_UNAVAILABLE)
         try:
             proc = github_runner.run_gh(
@@ -338,7 +357,7 @@ class GithubCliSDK:
                 input_text=input_text,
                 audit_caller=f"app:{self._app}",
                 pin_host=host,
-                audit_source="app_context",
+                audit_source=self._source,
                 audit_target=target,
             )
         except subprocess.TimeoutExpired:

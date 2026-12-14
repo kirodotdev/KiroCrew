@@ -156,7 +156,8 @@ Commands:
   call ... --json  Emit the replies as a JSON array instead of prose
   setup            Show Computer Use's setup state (driver, install, session,
                    last check) as JSON. Read-only: installing the driver and
-                   running the check are done in Settings
+                   running the check are done in Settings. The session is this
+                   shell's own, which can differ from the gateway's
 
 A key=value argument is parsed as JSON when it can be (element_index=3,
 screenshot=false, x=120.5) and kept as a plain string otherwise (app=Finder).

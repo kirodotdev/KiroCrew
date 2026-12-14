@@ -17,7 +17,7 @@ from kiro_crew.dashboard.deny_override import (
     deny_override_enabled,
     override_decision,
 )
-from kiro_crew.dashboard.grant_answers import held_for_a_person
+from kiro_crew.dashboard.grant_answers import swept_by_yolo
 from kiro_crew.dashboard.slack_reconnect_wait import (
     APPROVAL_NOTICE,
     slack_reply_client,
@@ -386,6 +386,7 @@ async def _on_permission_prompt(
                 always_allow_tool.card_fields,
                 event,
                 resolved_agent=read_effective_agent(client),
+                session_key=session_key,
             )
         )
     if event.takes_rejection_reason and _override_offer is None:
@@ -415,6 +416,43 @@ async def _on_permission_prompt(
         perm_meta[person_ask.CARD_META_KEY] = "1"
         person_ask.strip_standing_grants(turn._web_ask, perm_meta)
         perm_meta.update(person_ask.aws_card_mark(turn._web_ask))
+        if _override_offer is None:
+            # A deny-rule override card keeps its own actions: a soft-confirm allow
+            # would be read as a refusal there (``deny_override.override_decision``).
+            perm_meta.update(await person_ask.soft_card_mark(turn._web_ask, event))
+        from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
+
+        if "soft_confirm" in perm_meta and slot_is_owners(slot) and turn_is_owners(slot):
+            # Always allow writes the owner's keystone: only the owner's own chat offers it.
+            perm_meta["soft_confirm_always"] = "1"
+            from kiro_crew.security import soft_confirm as _soft_confirm
+
+            _tiers = await _soft_confirm.tier_labels(event)
+            if _tiers.pop("soft_confirm", "") != perm_meta["soft_confirm"]:
+                # The owner's choices moved between the two reads: no tier names
+                # a row other than the one this card holds.
+                _tiers = {}
+            _exact = _tiers.pop("soft_confirm_exact", "")
+            # The whole-rule and root tiers name the catalog's own words.
+            perm_meta.update(_tiers)
+            # The exact tier names this call's bytes, so it follows the command
+            # grant's own rule: none for a redacted command or one a gate refuses.
+            if (
+                _exact
+                and not event.tool_input_redacted
+                and _shown(_exact) == _exact
+                and not refuses(_exact, _shown)
+            ):
+                perm_meta["soft_confirm_exact"] = _exact
+    from kiro_crew.dashboard import grant_answers
+
+    if ("soft_confirm" in perm_meta or _override_offer is not None) and (
+        grant_answers.yolo_would_answer(
+            slot, turn, event, override_card=_override_offer is not None
+        )
+    ):
+        # A card a live YOLO would not have drawn: turning YOLO on answers it.
+        perm_meta[grant_answers.YOLO_ANSWERS_META_KEY] = "1"
     # A decline known before the row exists is born into the row. Spec:
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
     if tool_approval_timeout_secs() <= 0:
@@ -721,15 +759,12 @@ async def _on_permission_prompt(
     # card's advice. Read before the wait from what is already in scope. Not when
     # YOLO is already active, since the prompt still reached a person (the grant
     # does not reach this chat, or skipped this call); not when policy does not
-    # permit YOLO, which then cannot be turned on; not for a deny-rules
-    # override card whose rule is held for a person (grant_answers);
-    # not when no auto-approve answers this request (a card's turn, a held Bot
+    # permit YOLO, which then cannot be turned on; not when no auto-approve answers this request (a card's turn, a held Bot
     # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a child
     # call the YOLO rung never takes (``child_unconditional_grant_eligible``).
     _yolo_covers = not (
         state.is_yolo_active()
         or not yolo_policy_permits()
-        or (_override_offer is not None and held_for_a_person(_override_offer.key))
         or turn._no_auto_approve
         or not event.child_unconditional_grant_eligible
     )
@@ -863,6 +898,9 @@ async def _on_permission_prompt(
         _host_cancelled = True
         raise
     finally:
+        # Turning YOLO on answered this card (``grant_answers``): no person did,
+        # so the approval below pins nothing and is audited as YOLO's.
+        _swept_by_yolo = swept_by_yolo(permission_row)
         if _override_offer is not None:
             # Only the owner's own override click approves this card; every
             # other answer, a trust sweep's "approved" included, refuses.
@@ -1144,7 +1182,7 @@ async def _on_permission_prompt(
             # a durable grant from an approval that was never about
             # running `gh` at all. Same reason the trusted-pattern tier
             # in _on_permission_request tests it.
-            if event.is_shell and cmd:
+            if event.is_shell and cmd and not _swept_by_yolo:
                 await asyncio.to_thread(
                     pin_human_approval,
                     cmd,
@@ -1189,15 +1227,16 @@ async def _on_permission_prompt(
                 source="dashboard",
                 tool_name=_approved_title,
                 tool_kind=event.tool_kind,
-                outcome="approved",
+                outcome="auto_approved" if _swept_by_yolo else "approved",
                 request_id=event.request_id,
                 metadata=(
-                    {"reason": "interactive"}
+                    {"reason": "yolo" if _swept_by_yolo else "interactive"}
                     if _override_offer is None
                     else {
                         "reason": "deny_override",
                         "scope": _override_offer.scope,
                         "rule": _redact_display_text(_override_offer.key),
+                        **({"answered_by": "yolo"} if _swept_by_yolo else {}),
                     }
                 ),
             )
@@ -1300,7 +1339,13 @@ async def _on_permission_prompt(
             attribution="exempt: interactive user denial",
             reason=_sent_reason or _host_reason,
         )
-        if _safety_reason:
+        if _host_deny_cause:
+            # The host declined (timeout, no budget, Slack delivery): name that,
+            # not the read-only allowlist, which only says why a card was shown.
+            _reject_label = tool_row(
+                "refused", f"{_safe_reject_title} (declined: {_host_deny_reason})"
+            )
+        elif _safety_reason:
             _reject_label = tool_row(
                 "refused", f"{_safe_reject_title} (cancelled — {_safety_reason})"
             )

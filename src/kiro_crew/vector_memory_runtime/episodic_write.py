@@ -84,6 +84,11 @@ def write_episodic(
     )
 
 
+def _lower_text(value: str | bytes | int | float | None) -> str | bytes | int | float | None:
+    """``str.lower`` for the V1 dedup probe; a non-text cell passes through unchanged."""
+    return value.lower() if isinstance(value, str) else value
+
+
 def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
     """The live episode the text-hash dedup takes *text* for, else ``None``.
 
@@ -92,13 +97,25 @@ def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
     reentrant, so the writer calls this again under the lock it holds for the insert.
     """
     text = text.strip()
-    if self.algorithm_version == "v2":
-        predicate, value = "text = ?", text
-    else:
-        predicate, value = "LOWER(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
     # A plain locked read, as the writer's dedup always was: the patch of the
     # resident scoring set is the only writer-side caller of ``_fetch_one_locked``.
     with self._db_lock:
+        if self.algorithm_version == "v2":
+            predicate, value = "text = ?", text
+        elif text[:80].isascii():
+            # An ASCII prefix can only equal a stored prefix that lowers to ASCII, and
+            # SQLite's built-in LOWER() folds ASCII as ``str.lower`` does, so the scan
+            # stays in C.
+            # shortcut: a stored KELVIN SIGN (U+212A) lowers to ``k`` under ``str.lower``
+            # but not under LOWER(), so such a prefix is missed here; fold it through
+            # ``memory_lower`` too if that sign is ever seen in episodes.
+            predicate, value = "LOWER(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
+        else:
+            # SQLite's LOWER() folds ASCII only, so the stored side is lowered with the
+            # same ``str.lower`` as the new text: a Cyrillic or Greek capital, an ``Ü``
+            # or an ``É`` folds on both sides.
+            self.db.create_function("memory_lower", 1, _lower_text, deterministic=True)
+            predicate, value = "memory_lower(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
         row = self.db.execute(
             f"SELECT id FROM episodic_memories WHERE is_deleted = 0 AND {predicate}", (value,)
         ).fetchone()
@@ -533,14 +550,26 @@ def restore_episodic(self: VectorMemoryStore, mem_id: str, source: str = "user_e
             metadata={"status": "active"},
             operation="restore",
         )
+        # Logged so a restore is as auditable as the retire was, and so a row that keeps
+        # being retired and restored is visible as a loop rather than as churn. It
+        # commits with the restore, as a retirement's event does, so event ids order the
+        # two and ``get_retired_episodic`` can tell whose tombstone a row holds; an
+        # event that comes back unwritten raises, so the restore rolls back with it.
+        if (
+            self._log_event(
+                "restore", "episodic", mem_id, None, row["text"][:200], source, commit=False
+            )
+            is None
+        ):
+            raise RuntimeError(
+                f"episode {mem_id!r}: the restore event INSERT failed "
+                "(the database error is logged at debug level)"
+            )
         self.db.commit()
         # A warm NumPy set or FAISS index may have been built while this
         # episode was retired. A commit on this connection does not bump
         # PRAGMA data_version, so invalidate both derived populations now.
         self.invalidate_episode_content()
-    # Logged so a restore is as auditable as the retire was, and so a row that keeps
-    # being retired and restored is visible as a loop rather than as churn.
-    self._log_event("restore", "episodic", mem_id, None, row["text"][:200], source)
     logger.info("Restored retired episodic entry %s", mem_id[:8])
     return True
 
@@ -556,9 +585,20 @@ def delete_episodic(self: VectorMemoryStore, mem_id: str, source: str = "user_ex
             (mem_id,),
         )
         self._record_mutation("episode", mem_id, existing, source, operation="forget")
+        # Commits with the tombstone, or raises and rolls it back, as
+        # ``restore_episodic``'s event does.
+        if (
+            self._log_event(
+                "delete", "episodic", mem_id, existing["text"][:200], None, source, commit=False
+            )
+            is None
+        ):
+            raise RuntimeError(
+                f"episode {mem_id!r}: the delete event INSERT failed "
+                "(the database error is logged at debug level)"
+            )
         self.db.commit()
         _episodic_search.patch_episodic_scoring(self, removed=(mem_id,))
-    self._log_event("delete", "episodic", mem_id, existing["text"][:200], None, source)
     return True
 
 

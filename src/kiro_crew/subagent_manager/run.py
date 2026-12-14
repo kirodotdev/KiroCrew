@@ -1038,6 +1038,7 @@ class RunEventCoordinator(ManagerComponent):
         The facade's deny reasons are imported inside the body on purpose. This
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
+        from kiro_crew.security.soft_confirm import person_drives as soft_confirm_person_drives
         from kiro_crew.subagent import (  # circular import: the facade imports this module
             _HEADLESS_DENY_REASON,
             _LOW_FIDELITY_DENY_REASON,
@@ -1126,4 +1127,10 @@ class RunEventCoordinator(ManagerComponent):
             ),
             narrator=_SubagentNarrator(info, rows, log),
             stopping=lambda: self._stop_in_progress(info),
+            # A sub-agent whose spawn tree started from a dashboard chat holds an
+            # irreversible cloud command for that chat's person, as the chat itself
+            # does; one under a cron or another unattended root runs it as before.
+            soft_confirm=soft_confirm_person_drives(
+                info.root_session_key or info.parent_session_key or ""
+            ),
         )

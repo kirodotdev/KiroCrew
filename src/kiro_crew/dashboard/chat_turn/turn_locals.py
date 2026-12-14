@@ -84,6 +84,10 @@ class _ChatTurn:
     # prompt): the only text of the turn that goes out as the person's
     # (``prompt_assembly._context_but_typed_words``). ``None`` otherwise.
     _mention_typed_words: "str | None"
+    # The one user segment a retry of an API request carries (``queue_drain`` from
+    # ``_queue_recovery``'s entry): its requeued text is a plain string, and this is
+    # what ``_turn_dispatch_prep`` reads as what the person asked. ``None`` otherwise.
+    _carried_user_segment: "str | None"
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
     _replays_completion: "bool"
@@ -187,6 +191,8 @@ class _ChatTurn:
     # No auto-approve answers this request: a card's turn, a held Bot limit or an
     # organisation's web ``ask``; set with ``_web_ask``.
     _no_auto_approve: "bool"
+    # A held Bot limit covers this request (``mate_held_rules``); set with ``_web_ask``.
+    _bot_limit_held: "bool"
     _dir_consumed_out: "dict[str, str]"
     _dispatch_lock: "Lock"
     _dispatch_lock_held: "bool"
@@ -451,6 +457,7 @@ class _ChatTurn:
         _synthetic_payload: "bool",
         _text_injected: "bool" = False,
         _typed_beside_mention: "str | None" = None,
+        _carried_user_segment: "str | None" = None,
         _replay: "frozenset[ReplayFamily]",
         _synthetic_recovery_turn: "bool",
         _replays_completion: "bool",
@@ -497,6 +504,7 @@ class _ChatTurn:
         self._synthetic_payload = _synthetic_payload
         self._text_injected = _text_injected
         self._mention_typed_words = _typed_beside_mention
+        self._carried_user_segment = _carried_user_segment
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
         self._replays_completion = _replays_completion

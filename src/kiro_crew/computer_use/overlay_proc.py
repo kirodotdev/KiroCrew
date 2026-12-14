@@ -8,6 +8,16 @@ config, computes no paths, and never touches the accessibility or capture
 surfaces. Every "should we?" question was already answered by
 :mod:`kiro_crew.computer_use.overlay` before a byte reached this process.
 
+**Where the cursor sits.** At the normal window level, ordered directly above the
+window the action addresses (the number each command carries), so every window
+the user keeps above that one, their front app included, covers it. Before every
+order and on every frame the child checks that the number is still on screen,
+and hides when it is not or when a command named no window. AppKit orders a
+window relative to a number it does not know above every window of its level,
+which is the user's front app, so the check is what keeps that from happening.
+The one fact this process reads about other windows is that one: which window
+numbers are visible, never a title, an owner or a pixel.
+
 **Why this module owns its own ctypes, when ``macos_ffi`` and its owners are otherwise
 the only modules allowed to.** That invariant exists so the FFI hazards of the AX/CG
 surface — the segfault-on-missing-argtypes, the CFString lifetime discipline, the
@@ -42,6 +52,10 @@ Hard-won FFI facts encoded below, each of which cost a real debugging cycle:
 * **``setIgnoresMouseEvents:True``** makes the window click-THROUGH. Without it a
   purely decorative window would swallow the user's own clicks — turning a
   cosmetic feature into an input-blocking bug.
+* **Each stack check runs inside its own ``NSAutoreleasePool``.** The window-number
+  list and the number it is searched for are autoreleased, this process runs no
+  event loop that drains a pool, and the check runs on every frame, so without one
+  each frame would keep its list for the life of the process.
 
 Lifecycle: the process exits cleanly on stdin EOF. That is the primary guarantee
 that a crashed gateway cannot leave an orphan cursor parked on the user's screen —
@@ -52,6 +66,7 @@ the backstop for the rarer case where the pipe stays open but nobody writes.
 
 from __future__ import annotations
 
+import abc
 import ctypes
 import ctypes.util
 import json
@@ -69,10 +84,13 @@ from kiro_crew.computer_use.types import (
     CLICK_PULSE_GAP_MS,
     CLICK_PULSE_MAX_STEP,
     CLICK_PULSE_MS,
+    CURSOR_EDGE_WIDTH,
     CURSOR_GLYPH_HEIGHT,
+    CURSOR_GLYPH_OUTLINE,
     CURSOR_GLYPH_WIDTH,
     CURSOR_HOTSPOT_X,
     CURSOR_HOTSPOT_Y,
+    CURSOR_TINT_RGB,
     FALLBACK_SCREEN_HEIGHT,
     FALLBACK_SCREEN_WIDTH,
     MAX_CLICK_COUNT,
@@ -81,8 +99,9 @@ from kiro_crew.computer_use.types import (
     NS_ACTIVATION_POLICY_ACCESSORY,
     NS_BACKING_STORE_BUFFERED,
     NS_COLLECTION_BEHAVIOR,
-    NS_IMAGE_SCALE_PROPORTIONAL,
-    NS_STATUS_WINDOW_LEVEL,
+    NS_NORMAL_WINDOW_LEVEL,
+    NS_WINDOW_ABOVE,
+    NS_WINDOW_NUMBER_LIST_ALL_APPLICATIONS,
     NS_WINDOW_SHARING_NONE,
     NS_WINDOW_STYLE_BORDERLESS,
     OVERLAY_CMD_CLICK,
@@ -96,6 +115,7 @@ from kiro_crew.computer_use.types import (
     OVERLAY_KEY_COUNT,
     OVERLAY_KEY_MS,
     OVERLAY_KEY_POINTS,
+    OVERLAY_KEY_WINDOW,
     OVERLAY_KEY_X,
     OVERLAY_KEY_Y,
     OVERLAY_READY_LINE,
@@ -103,7 +123,7 @@ from kiro_crew.computer_use.types import (
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["CursorOverlayWindow", "ObjCRuntime", "main", "read_commands"]
+__all__ = ["CursorOverlayWindow", "GlideWindow", "ObjCRuntime", "main", "read_commands", "serve"]
 
 # ── ctypes struct layouts ──
 # Real ``ctypes.Structure`` types, never "two doubles": a CGPoint passed as two
@@ -167,6 +187,26 @@ class ObjCRuntime:
             self._cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
             self._cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
             self._cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
+            self._cg.CGPathCreateMutable.restype = ctypes.c_void_p
+            self._cg.CGPathCreateMutable.argtypes = []
+            self._cg.CGPathMoveToPoint.restype = None
+            self._cg.CGPathMoveToPoint.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_double,
+                ctypes.c_double,
+            ]
+            self._cg.CGPathAddLineToPoint.restype = None
+            self._cg.CGPathAddLineToPoint.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_double,
+                ctypes.c_double,
+            ]
+            self._cg.CGPathCloseSubpath.restype = None
+            self._cg.CGPathCloseSubpath.argtypes = [ctypes.c_void_p]
+            self._cg.CGPathRelease.restype = None
+            self._cg.CGPathRelease.argtypes = [ctypes.c_void_p]
 
     def cls(self, name: str) -> Any:
         """``objc_getClass`` — the class object for *name*, or ``None``."""
@@ -212,8 +252,193 @@ class ObjCRuntime:
             return (FALLBACK_SCREEN_WIDTH, FALLBACK_SCREEN_HEIGHT)
         return (width, height)
 
+    def closed_path(self, points: Sequence[tuple[float, float]]) -> Any:
+        """A new closed ``CGPath`` through *points*, or ``None``.
 
-class CursorOverlayWindow:
+        The caller owns the path and hands it back to :meth:`release_path` once a
+        layer holds its own reference. CoreGraphics rather than ``NSBezierPath``,
+        because a layer takes a ``CGPath`` and ``NSBezierPath`` only converts to one
+        from macOS 14 on.
+        """
+        if self._cg is None or not points:  # pragma: no cover - CoreGraphics is always present
+            return None
+        path = self._cg.CGPathCreateMutable()
+        if not path:
+            return None
+        first_x, first_y = points[0]
+        self._cg.CGPathMoveToPoint(path, None, first_x, first_y)
+        for x, y in points[1:]:
+            self._cg.CGPathAddLineToPoint(path, None, x, y)
+        self._cg.CGPathCloseSubpath(path)
+        return path
+
+    def release_path(self, path: Any) -> None:
+        """Drop the reference :meth:`closed_path` returned."""
+        if self._cg is not None and path:
+            self._cg.CGPathRelease(path)
+
+
+class GlideWindow(abc.ABC):
+    """The platform-free half of the agent cursor's window: pacing, pulses, pinning.
+
+    Each child draws with its own platform's window and supplies the primitives
+    below; the glide, the pulse and the re-pin between commands are written once
+    here, so the cursor keeps the same pace on every platform that draws it. Every
+    primitive is best-effort and swallows its own failures, as the animation does.
+
+    *screen* is ``(left, top, width, height)`` of the area a point is clamped to,
+    in TOP-LEFT screen coordinates.
+    """
+
+    def __init__(self, screen: "tuple[float, float, float, float]") -> None:
+        self._screen_left, self._screen_top, self._screen_width, self._screen_height = screen
+        self._visible = False
+        # The window the last command addressed; 0 means none.
+        self._target = 0
+
+    @abc.abstractmethod
+    def ensure(self) -> bool:
+        """Create the window if needed. Returns whether one exists."""
+
+    @abc.abstractmethod
+    def window_number(self) -> int:
+        """The platform's id for this window, or 0 when there is none."""
+
+    @abc.abstractmethod
+    def hide(self) -> None:
+        """Take the window off screen. Safe to call when nothing was ever created."""
+
+    @abc.abstractmethod
+    def close(self) -> None:
+        """Hide and release the window: the teardown path on EOF or quit."""
+
+    @abc.abstractmethod
+    def pump(self, seconds: float) -> None:
+        """Run the platform's event loop for *seconds*."""
+
+    @abc.abstractmethod
+    def _pin(self) -> bool:
+        """Put the window directly above the target, or hide it. Returns whether it shows."""
+
+    @abc.abstractmethod
+    def _place(self, x_top: float, y_top: float) -> None:
+        """Place the glyph so its tip lands on the given TOP-LEFT point."""
+
+    @abc.abstractmethod
+    def _set_alpha(self, alpha: float) -> None:
+        """Set the window's opacity, clamped to ``[0, 1]``."""
+
+    def keep_pinned(self) -> None:
+        """Re-check and re-order a shown cursor between commands.
+
+        Another window raised over the target, or the target closing, changes the
+        stack while no command is running; this is what follows it.
+        """
+        if self._visible:
+            self._pin()
+
+    def move_along(
+        self, points: Sequence[tuple[float, float]], duration_ms: int, target: int
+    ) -> None:
+        """Animate the tip along *points* over *duration_ms*, above window *target*.
+
+        Frame pacing is by WALL CLOCK against the requested duration, not by
+        "one point per pumped frame": the point list is a shape, not a schedule, so
+        a slow frame skips ahead rather than stretching the animation. The tip is
+        always placed at the LAST point before returning, so a skipped frame can
+        never leave the cursor short of the target the caller asked for. Every
+        frame re-pins, and the glide stops hidden as soon as the target window
+        leaves the screen.
+        """
+        if not points:
+            return
+        if not self.ensure():
+            return
+        self._target = target
+        duration = min(max(int(duration_ms), MIN_MOVE_DURATION_MS), MAX_MOVE_DURATION_MS) / 1000.0
+        started = time.monotonic()
+        last = len(points) - 1
+        while True:
+            elapsed = time.monotonic() - started
+            progress = 1.0 if duration <= 0.0 else min(max(elapsed / duration, 0.0), 1.0)
+            index = min(int(round(progress * last)), last)
+            self._place(points[index][0], points[index][1])
+            if not self._pin():
+                return
+            if progress >= 1.0:
+                break
+            self.pump(OVERLAY_FRAME_SLICE_SECS)
+        self._place(points[last][0], points[last][1])
+        self.pump(OVERLAY_FRAME_SLICE_SECS)
+
+    def pulse_click(self, x: float, y: float, count: int, target: int) -> None:
+        """Draw *count* click pulses at the given TOP-LEFT point, above window *target*.
+
+        One sine half-period of alpha dip per click. Alpha (rather than a scale
+        transform) because scaling the window would move its content rect and
+        therefore its tip anchor, so the "click" would visibly drift off the
+        element it is announcing. Every frame re-pins, as in :meth:`move_along`.
+        """
+        if not self.ensure():
+            return
+        self._target = target
+        self._place(x, y)
+        if not self._pin():
+            return
+        pulses = min(max(int(count), 1), MAX_CLICK_COUNT)
+        duration = CLICK_PULSE_MS / 1000.0
+        for pulse in range(pulses):
+            started = time.monotonic()
+            progress = 0.0
+            while True:
+                if duration <= 0.0:
+                    target_progress = 1.0
+                else:
+                    target_progress = min(max((time.monotonic() - started) / duration, 0.0), 1.0)
+                # Follow the clock, but never let one frame jump the whole pulse:
+                # alpha is `sin(progress * pi)`, which is 0 at progress 0.0 AND
+                # 1.0, so a stall spanning the pulse would draw alpha 1.0 twice
+                # and the dip that IS the click would never reach the screen.
+                # Capping the advance keeps the peak on screen on a loaded
+                # machine, at a floor of ceil(1 / CLICK_PULSE_MAX_STEP) frames.
+                progress = (
+                    target_progress
+                    if duration <= 0.0
+                    else min(target_progress, progress + CLICK_PULSE_MAX_STEP)
+                )
+                self._set_alpha(1.0 - CLICK_PULSE_DEPTH * math.sin(progress * math.pi))
+                if progress >= 1.0:
+                    break
+                self.pump(OVERLAY_FRAME_SLICE_SECS)
+                if not self._pin():
+                    return
+            self._set_alpha(1.0)
+            if pulse < pulses - 1:
+                self.pump(CLICK_PULSE_GAP_MS / 1000.0)
+                if not self._pin():
+                    return
+
+    def _clamp(self, x_top: float, y_top: float) -> tuple[float, float]:
+        """Keep a point on the measured screen.
+
+        Deliberately forgiving about a non-finite input (mapped to the origin
+        corner): a cosmetic renderer must not raise on a malformed command, and
+        the supervisor already validated the shape.
+        """
+        left, top = self._screen_left, self._screen_top
+        x = float(x_top) if math.isfinite(x_top) else left
+        y = float(y_top) if math.isfinite(y_top) else top
+        max_x = left + max(self._screen_width - 1.0, 0.0)
+        max_y = top + max(self._screen_height - 1.0, 0.0)
+        return (min(max(x, left), max_x), min(max(y, top), max_y))
+
+    @property
+    def visible(self) -> bool:
+        """Whether the window is currently ordered in."""
+        return self._visible
+
+
+class CursorOverlayWindow(GlideWindow):
     """The borderless, click-through, screenshot-invisible NSWindow.
 
     Constructed lazily by :meth:`ensure` so a process that receives only a
@@ -221,17 +446,17 @@ class CursorOverlayWindow:
     to draw is logged at debug and swallowed, because this process exists purely to
     put pixels on a screen and the caller (the gateway) has already committed to
     treating a missing cursor as a non-event.
+
+    It is shown only through :meth:`_pin`, which orders it directly above the
+    target window and hides it instead whenever that window cannot be shown to be
+    on screen.
     """
 
     def __init__(self, runtime: ObjCRuntime) -> None:
+        width, height = runtime.screen_size()
+        super().__init__((0.0, 0.0, width, height))
         self._rt = runtime
         self._window: Any = None
-        self._glyph_width = CURSOR_GLYPH_WIDTH
-        self._glyph_height = CURSOR_GLYPH_HEIGHT
-        self._hotspot_x = CURSOR_HOTSPOT_X
-        self._hotspot_y = CURSOR_HOTSPOT_Y
-        self._screen_width, self._screen_height = runtime.screen_size()
-        self._visible = False
 
     # ── construction ──
 
@@ -248,7 +473,7 @@ class CursorOverlayWindow:
         return self._window is not None
 
     def _build(self) -> None:
-        """Create NSApplication + the overlay NSWindow and add the glyph view."""
+        """Create NSApplication + the overlay NSWindow and add the glyph layer."""
         rt = self._rt
         app = rt.msg(rt.cls("NSApplication"), rt.sel("sharedApplication"), ctypes.c_void_p, [])
         # Accessory activation policy: no Dock icon, no menu bar, and — critically
@@ -262,15 +487,15 @@ class CursorOverlayWindow:
             NS_ACTIVATION_POLICY_ACCESSORY,
         )
 
-        image, hotspot = self._load_arrow_glyph()
-
         window = rt.msg(rt.cls("NSWindow"), rt.sel("alloc"), ctypes.c_void_p, [])
+        # ``defer: False`` gives the window its window-server number now, so the
+        # ready line can report it before the window is ever shown.
         window = rt.msg(
             window,
             rt.sel("initWithContentRect:styleMask:backing:defer:"),
             ctypes.c_void_p,
             [CGRect, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_bool],
-            CGRect(CGPoint(0.0, 0.0), CGSize(self._glyph_width, self._glyph_height)),
+            CGRect(CGPoint(0.0, 0.0), CGSize(CURSOR_GLYPH_WIDTH, CURSOR_GLYPH_HEIGHT)),
             NS_WINDOW_STYLE_BORDERLESS,
             NS_BACKING_STORE_BUFFERED,
             False,
@@ -285,9 +510,11 @@ class CursorOverlayWindow:
         # CLICK-THROUGH. Without this a decorative window would swallow the user's
         # own clicks in the region it covers.
         rt.msg(window, rt.sel("setIgnoresMouseEvents:"), None, [ctypes.c_bool], True)
-        rt.msg(window, rt.sel("setLevel:"), None, [ctypes.c_long], NS_STATUS_WINDOW_LEVEL)
-        # Invisible to screencapture / CGWindowList — keeps the agent's own fake
-        # cursor out of the screenshots the agent takes. Do not relax this.
+        # The normal level, so ordering it relative to the target window places it
+        # among application windows rather than above all of them.
+        rt.msg(window, rt.sel("setLevel:"), None, [ctypes.c_long], NS_NORMAL_WINDOW_LEVEL)
+        # Invisible to screencapture: keeps the agent's own fake cursor out of the
+        # screenshots the agent takes. Do not relax this.
         rt.msg(window, rt.sel("setSharingType:"), None, [ctypes.c_long], NS_WINDOW_SHARING_NONE)
         rt.msg(
             window,
@@ -297,82 +524,164 @@ class CursorOverlayWindow:
             NS_COLLECTION_BEHAVIOR,
         )
         rt.msg(window, rt.sel("setAlphaValue:"), None, [ctypes.c_double], 1.0)
-
-        if image:
-            view = rt.msg(rt.cls("NSImageView"), rt.sel("alloc"), ctypes.c_void_p, [])
-            view = rt.msg(
-                view,
-                rt.sel("initWithFrame:"),
-                ctypes.c_void_p,
-                [CGRect],
-                CGRect(CGPoint(0.0, 0.0), CGSize(self._glyph_width, self._glyph_height)),
-            )
-            rt.msg(view, rt.sel("setImage:"), None, [ctypes.c_void_p], image)
-            rt.msg(
-                view,
-                rt.sel("setImageScaling:"),
-                None,
-                [ctypes.c_ulong],
-                NS_IMAGE_SCALE_PROPORTIONAL,
-            )
-            content = rt.msg(window, rt.sel("contentView"), ctypes.c_void_p, [])
-            if content:
-                rt.msg(content, rt.sel("addSubview:"), None, [ctypes.c_void_p], view)
-
-        self._hotspot_x, self._hotspot_y = hotspot
+        self._add_glyph(window)
         self._window = window
 
-    def _load_arrow_glyph(self) -> tuple[Any, tuple[float, float]]:
-        """The system arrow cursor's image, its size, and its hot spot.
+    def _add_glyph(self, window: Any) -> None:
+        """Draw the tinted arrow as a shape layer in *window*'s content view.
 
-        Using ``NSCursor arrowCursor`` rather than shipping artwork means the fake
-        cursor matches the user's real one (including accessibility size settings),
-        which is the difference between "the agent is pointing at this" and "there
-        is a weird glyph on my screen". Measured 28x40 with a (5,5) hot spot on the
-        probe machine; the constants in ``types`` are only the fallback.
-
-        The hot spot is returned in TOP-LEFT glyph coordinates (AppKit reports it
-        that way), and :meth:`_place` converts once.
+        Best-effort: a glyph that cannot be built leaves a clear, click-through
+        window that draws nothing, which is the same outcome as no overlay.
         """
         rt = self._rt
+        path = None
         try:
-            cursor = rt.msg(rt.cls("NSCursor"), rt.sel("arrowCursor"), ctypes.c_void_p, [])
-            if not cursor:
-                return (None, (self._hotspot_x, self._hotspot_y))
-            image = rt.msg(cursor, rt.sel("image"), ctypes.c_void_p, [])
-            if not image:
-                return (None, (self._hotspot_x, self._hotspot_y))
-            size = rt.msg(image, rt.sel("size"), CGSize, [])
-            width = float(getattr(size, "width", 0.0) or 0.0)
-            height = float(getattr(size, "height", 0.0) or 0.0)
-            if width > 0.0 and height > 0.0:
-                self._glyph_width, self._glyph_height = width, height
-            spot = rt.msg(cursor, rt.sel("hotSpot"), CGPoint, [])
-            hx = float(getattr(spot, "x", CURSOR_HOTSPOT_X) or 0.0)
-            hy = float(getattr(spot, "y", CURSOR_HOTSPOT_Y) or 0.0)
-            return (image, (hx, hy))
+            content = rt.msg(window, rt.sel("contentView"), ctypes.c_void_p, [])
+            if not content:
+                return
+            rt.msg(content, rt.sel("setWantsLayer:"), None, [ctypes.c_bool], True)
+            root = rt.msg(content, rt.sel("layer"), ctypes.c_void_p, [])
+            if not root:
+                return
+            # A layer's origin is bottom-left, the outline's is top-left.
+            path = rt.closed_path([(x, CURSOR_GLYPH_HEIGHT - y) for x, y in CURSOR_GLYPH_OUTLINE])
+            if not path:
+                return
+            shape = rt.msg(rt.cls("CAShapeLayer"), rt.sel("new"), ctypes.c_void_p, [])
+            if not shape:
+                return
+            rt.msg(
+                shape,
+                rt.sel("setFrame:"),
+                None,
+                [CGRect],
+                CGRect(CGPoint(0.0, 0.0), CGSize(CURSOR_GLYPH_WIDTH, CURSOR_GLYPH_HEIGHT)),
+            )
+            rt.msg(shape, rt.sel("setPath:"), None, [ctypes.c_void_p], path)
+            red, green, blue = CURSOR_TINT_RGB
+            tint = rt.msg(
+                rt.cls("NSColor"),
+                rt.sel("colorWithSRGBRed:green:blue:alpha:"),
+                ctypes.c_void_p,
+                [ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double],
+                red,
+                green,
+                blue,
+                1.0,
+            )
+            edge = rt.msg(rt.cls("NSColor"), rt.sel("whiteColor"), ctypes.c_void_p, [])
+            for setter, color in (("setFillColor:", tint), ("setStrokeColor:", edge)):
+                cg_color = rt.msg(color, rt.sel("CGColor"), ctypes.c_void_p, [])
+                rt.msg(shape, rt.sel(setter), None, [ctypes.c_void_p], cg_color)
+            rt.msg(shape, rt.sel("setLineWidth:"), None, [ctypes.c_double], CURSOR_EDGE_WIDTH)
+            # A sublayer renders at scale 1 unless told otherwise, which blurs the
+            # edge on a Retina display.
+            scale = rt.msg(window, rt.sel("backingScaleFactor"), ctypes.c_double, [])
+            scale = float(scale) if isinstance(scale, float) and scale > 0.0 else 1.0
+            rt.msg(shape, rt.sel("setContentsScale:"), None, [ctypes.c_double], scale)
+            rt.msg(root, rt.sel("addSublayer:"), None, [ctypes.c_void_p], shape)
         except Exception:
-            logger.debug("overlay: arrow glyph probe failed", exc_info=True)
-            return (None, (self._hotspot_x, self._hotspot_y))
+            logger.debug("overlay: glyph construction failed", exc_info=True)
+        finally:
+            if path:
+                rt.release_path(path)
+
+    def window_number(self) -> int:
+        """The window server's number for this window, or 0 when there is none.
+
+        The supervisor learns it from the ready line, so the gateway's window-list
+        readers can leave exactly this window out.
+        """
+        if not self.ensure():
+            return 0
+        try:
+            number = self._rt.msg(self._window, self._rt.sel("windowNumber"), ctypes.c_long, [])
+        except Exception:
+            logger.debug("overlay: window number read failed", exc_info=True)
+            return 0
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            return 0
+        return number
 
     # ── drawing ──
 
-    def show(self) -> None:
-        """Order the window in front without activating this application.
+    def _pin(self) -> bool:
+        """Order the window directly above the target, or hide it. Returns whether it shows.
 
-        ``orderFrontRegardless`` (not ``makeKeyAndOrderFront:``) is deliberate: the
-        latter would activate the overlay process and pull focus away from the
-        application the agent is driving, which would change that app's behaviour —
-        a cosmetic feature must not do that.
+        ``orderWindow:relativeTo:`` orders the window in without activating this
+        application (``makeKeyAndOrderFront:`` would activate it and pull focus
+        from the app the agent drives). It is sent only after the target number
+        is seen on screen: ordered relative to a number AppKit does not know, the
+        window would go above every window of its level, over the user's front
+        app. A failed check hides, because a cursor that may be over the user's
+        app is worse than none.
         """
-        if not self.ensure():
-            return
+        target = self._target
+        if target <= 0 or not self.ensure() or not self._target_on_screen(target):
+            self.hide()
+            return False
+        if not self._visible:
+            # A pulse cut short by a hide leaves its dip; start the next show clean.
+            self._set_alpha(1.0)
         try:
-            self._rt.msg(self._window, self._rt.sel("orderFrontRegardless"), None, [])
-            self._rt.msg(self._window, self._rt.sel("setAlphaValue:"), None, [ctypes.c_double], 1.0)
-            self._visible = True
+            self._rt.msg(
+                self._window,
+                self._rt.sel("orderWindow:relativeTo:"),
+                None,
+                [ctypes.c_long, ctypes.c_long],
+                NS_WINDOW_ABOVE,
+                target,
+            )
         except Exception:
-            logger.debug("overlay: show failed", exc_info=True)
+            logger.debug("overlay: ordering above the target failed", exc_info=True)
+            self.hide()
+            return False
+        self._visible = True
+        return True
+
+    def _target_on_screen(self, number: int) -> bool:
+        """Whether window *number* is among the visible windows of every app.
+
+        Numbers only: ``windowNumbersWithOptions:`` names no title, owner or
+        bounds. Inside its own autorelease pool, drained before returning, because
+        this runs on every frame (see the module docstring). Any failure answers
+        False, so the caller hides.
+        """
+        rt = self._rt
+        pool = None
+        try:
+            pool = rt.msg(rt.cls("NSAutoreleasePool"), rt.sel("alloc"), ctypes.c_void_p, [])
+            pool = rt.msg(pool, rt.sel("init"), ctypes.c_void_p, [])
+            numbers = rt.msg(
+                rt.cls("NSWindow"),
+                rt.sel("windowNumbersWithOptions:"),
+                ctypes.c_void_p,
+                [ctypes.c_ulong],
+                NS_WINDOW_NUMBER_LIST_ALL_APPLICATIONS,
+            )
+            if not numbers:
+                return False
+            wanted = rt.msg(
+                rt.cls("NSNumber"),
+                rt.sel("numberWithInteger:"),
+                ctypes.c_void_p,
+                [ctypes.c_long],
+                number,
+            )
+            if not wanted:
+                return False
+            return bool(
+                rt.msg(numbers, rt.sel("containsObject:"), ctypes.c_bool, [ctypes.c_void_p], wanted)
+            )
+        except Exception:
+            logger.debug("overlay: stack check failed", exc_info=True)
+            return False
+        finally:
+            if pool:
+                try:
+                    rt.msg(pool, rt.sel("drain"), None, [])
+                except Exception:
+                    logger.debug("overlay: autorelease pool drain failed", exc_info=True)
 
     def hide(self) -> None:
         """Order the window out. Safe to call when nothing was ever created."""
@@ -395,73 +704,6 @@ class CursorOverlayWindow:
         except Exception:
             logger.debug("overlay: close failed", exc_info=True)
         self._window = None
-
-    def move_along(self, points: Sequence[tuple[float, float]], duration_ms: int) -> None:
-        """Animate the tip along *points* over *duration_ms*, pumping the run loop.
-
-        Frame pacing is by WALL CLOCK against the requested duration, not by
-        "one point per pumped frame": the point list is a shape, not a schedule, so
-        a slow frame skips ahead rather than stretching the animation. The tip is
-        always placed at the LAST point before returning, so a skipped frame can
-        never leave the cursor short of the target the caller asked for.
-        """
-        if not points:
-            return
-        if not self.ensure():
-            return
-        self.show()
-        duration = min(max(int(duration_ms), MIN_MOVE_DURATION_MS), MAX_MOVE_DURATION_MS) / 1000.0
-        started = time.monotonic()
-        last = len(points) - 1
-        while True:
-            elapsed = time.monotonic() - started
-            progress = 1.0 if duration <= 0.0 else min(max(elapsed / duration, 0.0), 1.0)
-            index = min(int(round(progress * last)), last)
-            self._place(points[index][0], points[index][1])
-            if progress >= 1.0:
-                break
-            self.pump(OVERLAY_FRAME_SLICE_SECS)
-        self._place(points[last][0], points[last][1])
-        self.pump(OVERLAY_FRAME_SLICE_SECS)
-
-    def pulse_click(self, x: float, y: float, count: int) -> None:
-        """Draw *count* click pulses at the given TOP-LEFT point.
-
-        One sine half-period of alpha dip per click. Alpha (rather than a scale
-        transform) because scaling the window would move its content rect and
-        therefore its tip anchor, so the "click" would visibly drift off the
-        element it is announcing.
-        """
-        if not self.ensure():
-            return
-        self.show()
-        self._place(x, y)
-        pulses = min(max(int(count), 1), MAX_CLICK_COUNT)
-        duration = CLICK_PULSE_MS / 1000.0
-        for pulse in range(pulses):
-            started = time.monotonic()
-            progress = 0.0
-            while True:
-                if duration <= 0.0:
-                    target = 1.0
-                else:
-                    target = min(max((time.monotonic() - started) / duration, 0.0), 1.0)
-                # Follow the clock, but never let one frame jump the whole pulse:
-                # alpha is `sin(progress * pi)`, which is 0 at progress 0.0 AND
-                # 1.0, so a stall spanning the pulse would draw alpha 1.0 twice
-                # and the dip that IS the click would never reach the screen.
-                # Capping the advance keeps the peak on screen on a loaded
-                # machine, at a floor of ceil(1 / CLICK_PULSE_MAX_STEP) frames.
-                progress = (
-                    target if duration <= 0.0 else min(target, progress + CLICK_PULSE_MAX_STEP)
-                )
-                self._set_alpha(1.0 - CLICK_PULSE_DEPTH * math.sin(progress * math.pi))
-                if progress >= 1.0:
-                    break
-                self.pump(OVERLAY_FRAME_SLICE_SECS)
-            self._set_alpha(1.0)
-            if pulse < pulses - 1:
-                self.pump(CLICK_PULSE_GAP_MS / 1000.0)
 
     def pump(self, seconds: float) -> None:
         """Run the AppKit run loop for *seconds*.
@@ -511,15 +753,15 @@ class CursorOverlayWindow:
           every other computer-use module speaks top-left and ``NSWindow``'s origin
           is bottom-left;
         * tip to window ORIGIN, by subtracting the glyph's hot spot. The hot spot
-          arrives in top-left glyph coordinates, so the vertical component is
-          measured from the glyph's top edge and the window origin sits
+          is in top-left glyph coordinates, so the vertical component is measured
+          from the glyph's top edge and the window origin sits
           ``glyph_height - hotspot_y`` below the tip.
         """
         if self._window is None:
             return
         px, py = self._clamp(x_top, y_top)
-        origin_x = px - self._hotspot_x
-        origin_y = (self._screen_height - py) - (self._glyph_height - self._hotspot_y)
+        origin_x = px - CURSOR_HOTSPOT_X
+        origin_y = (self._screen_height - py) - (CURSOR_GLYPH_HEIGHT - CURSOR_HOTSPOT_Y)
         if not (math.isfinite(origin_x) and math.isfinite(origin_y)):
             # A NaN reaches AppKit as an un-placeable window rather than an error;
             # dropping the frame is the honest behaviour.
@@ -546,24 +788,6 @@ class CursorOverlayWindow:
             )
         except Exception:
             logger.debug("overlay: alpha failed", exc_info=True)
-
-    def _clamp(self, x_top: float, y_top: float) -> tuple[float, float]:
-        """Keep a point on the measured main display.
-
-        Deliberately forgiving about a non-finite input (mapped to the origin
-        corner) — a cosmetic renderer must not raise on a malformed command, and
-        the supervisor already validated the shape.
-        """
-        x = float(x_top) if math.isfinite(x_top) else 0.0
-        y = float(y_top) if math.isfinite(y_top) else 0.0
-        max_x = max(self._screen_width - 1.0, 0.0)
-        max_y = max(self._screen_height - 1.0, 0.0)
-        return (min(max(x, 0.0), max_x), min(max(y, 0.0), max_y))
-
-    @property
-    def visible(self) -> bool:
-        """Whether the window is currently ordered in."""
-        return self._visible
 
 
 def parse_command(line: str) -> "dict[str, Any] | None":
@@ -626,6 +850,18 @@ def _coerce_number(raw: Any, default: float) -> float:
     return value if math.isfinite(value) else default
 
 
+def _coerce_window(raw: Any) -> int:
+    """The window number a command names, or 0 when it names none.
+
+    Only a positive integer counts: 0 is what the window draws as "hide", so a
+    malformed number fails closed to no cursor rather than to an order relative
+    to a window AppKit does not know.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        return 0
+    return raw
+
+
 def read_commands(stream: Any) -> "Any":
     """Yield parsed commands from *stream* until EOF.
 
@@ -649,7 +885,7 @@ def read_commands(stream: Any) -> "Any":
             yield command
 
 
-def _handle(window: CursorOverlayWindow, command: "dict[str, Any]") -> bool:
+def _handle(window: GlideWindow, command: "dict[str, Any]") -> bool:
     """Apply one command. Returns False when the renderer should exit."""
     kind = command.get(OVERLAY_CMD_KEY)
     if kind == OVERLAY_CMD_QUIT:
@@ -669,25 +905,23 @@ def _handle(window: CursorOverlayWindow, command: "dict[str, Any]") -> bool:
                     points = _coerce_points([[x, y]])
         if points:
             duration = int(_coerce_number(command.get(OVERLAY_KEY_MS), MIN_MOVE_DURATION_MS))
-            window.move_along(points, duration)
+            window.move_along(points, duration, _coerce_window(command.get(OVERLAY_KEY_WINDOW)))
         return True
     if kind == OVERLAY_CMD_CLICK:
         x = _coerce_number(command.get(OVERLAY_KEY_X), math.nan)
         y = _coerce_number(command.get(OVERLAY_KEY_Y), math.nan)
         count = int(_coerce_number(command.get(OVERLAY_KEY_COUNT), 1.0))
         if math.isfinite(x) and math.isfinite(y):
-            window.pulse_click(x, y, count)
+            window.pulse_click(x, y, count, _coerce_window(command.get(OVERLAY_KEY_WINDOW)))
         return True
     logger.debug("overlay: ignoring unknown command %r", kind)
     return True
 
 
-def _idle_pump(
-    window: CursorOverlayWindow, stop: threading.Event, last_seen: "list[float]"
-) -> None:
-    """Keep the run loop alive and auto-hide after an idle period.
+def _idle_pump(window: GlideWindow, stop: threading.Event, last_seen: "list[float]") -> None:
+    """Keep the run loop alive, keep a shown cursor above its window, auto-hide.
 
-    Runs on the READER thread's counterpart: the main thread owns AppKit, so this
+    Runs on the READER thread's counterpart: the main thread owns the window, so this
     helper is called FROM the main thread between commands. ``last_seen`` is a
     one-element list rather than a scalar so the caller and this function share one
     mutable cell without a class wrapper for two lines of state.
@@ -695,19 +929,18 @@ def _idle_pump(
     if stop.is_set():
         return
     window.pump(OVERLAY_IDLE_SLICE_SECS)
-    if window.visible and (time.monotonic() - last_seen[0]) >= OVERLAY_IDLE_HIDE_SECS:
+    if not window.visible:
+        return
+    if (time.monotonic() - last_seen[0]) >= OVERLAY_IDLE_HIDE_SECS:
         # Backstop against a parent that stopped writing without closing the pipe.
-        # The primary anti-orphan guarantee is the EOF exit in ``main``.
+        # The primary anti-orphan guarantee is the EOF exit in ``serve``.
         window.hide()
+        return
+    window.keep_pinned()
 
 
 def main(argv: "Sequence[str] | None" = None) -> int:
-    """Entry point: pump AppKit on the main thread, read stdin on a worker.
-
-    The thread split is forced by AppKit: the run loop MUST be on the main thread,
-    and ``readline`` blocks. So stdin is read on a daemon thread that hands parsed
-    commands to the main thread through a lock-guarded list, and the main thread
-    alternates between draining that list and pumping the run loop.
+    """Entry point on macOS: build the AppKit window and :func:`serve` it.
 
     Returns 0 on every path — including "not macOS" and "AppKit unavailable". A
     non-zero exit would make the supervisor log a child failure for a cosmetic
@@ -715,9 +948,9 @@ def main(argv: "Sequence[str] | None" = None) -> int:
     """
     del argv  # No options: every parameter arrives on stdin.
     if not platform_compat.IS_MACOS:
-        # Not an error: the supervisor already declines to spawn off macOS, and a
+        # Not an error: the supervisor spawns this module only on macOS, and a
         # user running the module by hand deserves a plain answer.
-        sys.stderr.write("cursor overlay is macOS-only; nothing to do\n")
+        sys.stderr.write("this cursor overlay module is macOS-only; nothing to do\n")
         return 0
     try:
         runtime = ObjCRuntime()
@@ -725,8 +958,19 @@ def main(argv: "Sequence[str] | None" = None) -> int:
         logger.debug("overlay: ObjC runtime unavailable", exc_info=True)
         sys.stderr.write("cursor overlay: AppKit unavailable\n")
         return 0
+    return serve(CursorOverlayWindow(runtime))
 
-    window = CursorOverlayWindow(runtime)
+
+def serve(window: GlideWindow) -> int:
+    """Draw *window* from the commands on stdin until EOF or ``quit``. Returns 0.
+
+    The thread split is forced by the platform's window: its event loop MUST run
+    on the thread that made the window, and ``readline`` blocks. So stdin is read
+    on a daemon thread that hands parsed commands to the main thread through a
+    lock-guarded list, and the main thread alternates between draining that list
+    and pumping the event loop. Each platform's child builds its window and calls
+    this, so the reading, the ready line and the exit rules are written once.
+    """
     pending: list[dict[str, Any]] = []
     lock = threading.Lock()
     stop = threading.Event()
@@ -746,10 +990,13 @@ def main(argv: "Sequence[str] | None" = None) -> int:
     thread.start()
 
     # Announce readiness only after the window exists, so the supervisor can
-    # distinguish "spawned" from "actually able to draw".
-    ready = window.ensure()
+    # distinguish "spawned" from "actually able to draw". The window's number
+    # rides along so the gateway's window-list readers can leave this one window
+    # out; a window without one cannot be told apart, so it reports not ready.
+    number = window.window_number()
+    ready = f"1 {number}" if number > 0 else "0"
     try:
-        sys.stdout.write(f"{OVERLAY_READY_LINE} {1 if ready else 0}\n")
+        sys.stdout.write(f"{OVERLAY_READY_LINE} {ready}\n")
         sys.stdout.flush()
     except (OSError, ValueError):
         logger.debug("overlay: ready line write failed", exc_info=True)

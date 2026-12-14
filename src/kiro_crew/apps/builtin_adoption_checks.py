@@ -23,6 +23,7 @@ from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
 from kiro_crew.apps.builtin_adoption_state import GrantPlan
 from kiro_crew.apps.members_grant import GRANT_FAMILY as MEMBERS_GRANT_FAMILY
 from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS_GRANT_FAMILY
+from kiro_crew.apps.pull_requests_grant import GRANT_FAMILY as PULL_REQUESTS_GRANT_FAMILY
 from kiro_crew.apps.slack_grant import GRANT_FAMILY as SLACK_GRANT_FAMILY
 from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
 from kiro_crew.user_json import loads_user_json
@@ -102,8 +103,9 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #:   (``app_agent_tools._within_wheel_copy``), never to an approved set;
 #: - ``workflows``: held to the copy's list by :func:`widening_refusal`, its approval
 #:   read at each start (``workflows_sdk``);
-#: - ``members``, ``slack`` and ``pods``: the flag held to the copy's, the approval read on
-#:   every call; on a built-in it is the copy's own (``manager.builtin_approved_grants``);
+#: - ``members``, ``slack``, ``pods`` and ``pullRequests``: the flag held to the copy's,
+#:   the approval read on every call; on a built-in it is the copy's own
+#:   (``manager.builtin_approved_grants``);
 #: - ``unattended``: the flag held to the copy's, the approval read before every
 #:   unattended task (``flag_grant.FlagGrant.refusal``). It is the owner's even on a
 #:   built-in, so with none stored the swap carries the entry held until they approve it.
@@ -123,6 +125,7 @@ ADOPTION_CARRIED_FAMILIES = (
     UNATTENDED_GRANT_FAMILY,
     SLACK_GRANT_FAMILY,
     PODS_GRANT_FAMILY,
+    PULL_REQUESTS_GRANT_FAMILY,
 )
 
 

@@ -1568,6 +1568,7 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
     KnownLimitation,
     Readback,
     Routing,
+    codex_external_sandbox_enabled,
     gate_probe_command_for,
     gate_readback_for,
     known_limitation_issue,

@@ -518,6 +518,9 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Pods:      reads a running pod's API, and gives you a pod's sign-in link")
         lines.append("             when you open it, only for a pod running the checkout it")
         lines.append("             names; never another clone's pod")
+    if perms.pullRequests:
+        lines.append("  Pull requests: reads a pull request your code site sign-in can see,")
+        lines.append("             with its checks and review comments; never changes one")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

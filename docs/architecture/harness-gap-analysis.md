@@ -28,7 +28,7 @@ Rank weighs harnesses fixed and user impact against size; ties go to the fix tha
 | 6 | R-LAU-7 | opencode, pi | S | reuse the deepseek and codex tree kill | no | #35757 (open) | probe process leak |
 | 7 | R-MOD-1, R-MOD-2 | copilot | M | config options | yes | #36118 (open) | no model or effort picker on copilot |
 | 8 | R-STR-3 | copilot | M | | yes | #34088 (open) | copilot turns hang on a background shell |
-| 9 | R-USE-1 | codex, pi, copilot, deepseek | M each | new: capture each usage frame | yes | no open PR | the Usage page is empty for them |
+| 9 | R-USE-1 | codex, pi, copilot, deepseek | M each | new: capture each usage frame | yes | no open PR | the Usage page is empty for them (Antigravity joined `ACP_BACKENDS_REPORT_USAGE` in #46692, on its live `turn-live-tools.jsonl` capture) |
 | 10 | R-SIDE-1 | codex, opencode, pi, copilot | M each | new captures | yes | pi: #21744 (open) | no Side Chat tools |
 | 11 | R-MCP-8 | claude, codex, opencode, goose, copilot, deepseek | S | reuse the notice at `dashboard/chat_turn/turn_spec_hooks.py` for every harness outside `REMOTE_MCP_OAUTH` | no | no open PR | low value: a dropped `oauth` block is silent |
 | 12 | R-MCP-2 | copilot | M | member dispatch mount | yes | no open PR | copilot cannot host member chats |
@@ -280,6 +280,15 @@ Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-SPEC-6, R-SPEC-13, R-MCP-5, R-
 | R-ERR-3 | S | `undelivered_call_watch.py` matches only `KAS_TOOL_UNAVAILABLE_RE` (`agent_sdk/kas_tool_names.py`) | reuse the watcher with a per-harness pattern row | yes (capture each harness's 'tool not available' text) | a non-KAS worker's lost `work_report` is never flagged to its conductor | no open PR |
 
 Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-SPEC-6, R-SPEC-13, R-MCP-5, R-MCP-7, R-MCP-10, R-MCP-14, R-STR-3, R-SUB-2, R-LIFE-1, R-LIFE-2, R-LIFE-3, R-USE-4, R-PRM-1, R-ROW-1, R-CMD-1, R-ERR-2, R-ERR-5.
+
+> **Addendum (2026-12-12, #46692):** Antigravity is not a column in this
+> snapshot (read 2026-11-13, before it joined the matrix). Since then it
+> joined `ACP_BACKENDS_REPORT_USAGE` (`agent_sdk/backends_turns.py`) on the
+> live capture `acp_frames/antigravity/turn-live-tools.jsonl`, so its
+> R-USE-1 cell would read \u2705 (token counts on the `session/prompt`
+> result), and the ranked-list row above no longer names it. The matrix
+> and counts above are left as the dated snapshot they declare themselves
+> to be; a re-read with Antigravity as a tenth column is separate work.
 
 ## Not checked
 

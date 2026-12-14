@@ -11,6 +11,7 @@ import pytest
 
 import kiro_crew.eventlog.service as svc_mod
 from kiro_crew import eventlog_hooks
+from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.members import member_slot_key, slug_for_name
 
 
@@ -385,6 +386,32 @@ class TestThisProcessDoesNotRetainAMemberLogsWriteLease:
 
         svc.history("probe-member", before=None, limit=None)
         assert not lease._held, "a read took a lease at all"
+
+    @pytest.mark.parametrize(
+        ("payload", "raised"),
+        [
+            pytest.param({"ts": "x" * (70 * 1024)}, CrewLogError, id="over-the-size-ceiling"),
+            pytest.param({"ts": b"not json"}, ValueError, id="not-json-serializable"),
+        ],
+    )
+    def test_a_refused_append_does_not_keep_the_lease(self, payload, raised):
+        # The store claims the lease before it serializes the entry, so these two
+        # refusals land after the claim; the handle stays cached on the way out.
+        from kiro_crew.crew_log import lease
+        from kiro_crew.eventlog.service import get_service
+        from kiro_crew.eventlog.types import ACTIVITY_RECORD
+
+        svc = get_service()
+        svc.ensure("probe-member", "Probe Member")
+        with pytest.raises(raised):
+            svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", **payload})
+        assert not lease._held, "a refused append left a lease held"
+        assert svc.history("probe-member", before=None, limit=None) == []
+
+        # The cached handle still writes: the next append claims afresh.
+        svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", "ts": "z"})
+        assert not lease._held, "the append after a refusal left a lease held"
+        assert [e["data"]["ts"] for e in svc.history("probe-member", limit=None)] == ["z"]
 
     def test_the_lease_module_can_report_a_holder_at_all(self):
         # CONTROL. Asserting an EMPTY holder table proves nothing unless that table

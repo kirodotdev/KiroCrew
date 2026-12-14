@@ -92,6 +92,14 @@ describe('AppDetailPage — approved flag grants', () => {
     expect(text).toBe('Approved: Pod reads. The app can use them now.')
   })
 
+  it('names a held-back pull requests grant by its label', async () => {
+    const text = await approve({ pullRequestsGrant: { approved: false, staged: true } }, () => {
+      expect(screen.getByTestId('pull-requests-staged').textContent).toMatch(/^Reading pull requests/)
+    })
+    expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ pullRequests: ['read'] }))
+    expect(text).toBe('Approved: Pull request reads. The app can use them now.')
+  })
+
   it('names every held-back flag grant by its label, never by its manifest key', async () => {
     const text = await approve({
       linkPreviewGrant: { stagedFullUrl: true },
@@ -101,12 +109,13 @@ describe('AppDetailPage — approved flag grants', () => {
       unattendedGrant: { approved: false, staged: true },
       slackGrant: { approved: false, staged: true },
       podsGrant: { approved: false, staged: true },
+      pullRequestsGrant: { approved: false, staged: true },
     })
-    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads']) {
+    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads', 'Pull request reads']) {
       expect(text).toContain(label)
     }
     const words = text.split(/[\s,.:]+/)
-    for (const key of ['fullUrl', 'workerAutoApprove', 'members', 'unattended', 'slack', 'pods']) {
+    for (const key of ['fullUrl', 'workerAutoApprove', 'members', 'unattended', 'slack', 'pods', 'pullRequests']) {
       expect(words).not.toContain(key)
     }
   })

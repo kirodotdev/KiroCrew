@@ -3428,7 +3428,10 @@ jobs:
           for pass in $(seq 1 "$LEAF_REPEAT"); do
             echo "::group::stability pass $pass/$LEAF_REPEAT"
             rc=0
-            pytest -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
+            # pytest walks test/ once per file argument; the plugin skips that
+            # sibling walk and keeps the same node ids in the same order
+            # (scripts/explicit_file_targets.py).
+            pytest -p scripts.explicit_file_targets -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
               --max-worker-restart=0 \
               ${TARGETS[@]+"${TARGETS[@]}"} || rc=$?
             echo "::endgroup::"
@@ -3565,6 +3568,8 @@ jobs:
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
+            test/test_sandbox_session_bus_real_sandbox.py \
+            test/test_desktop_peer_real_userns.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \

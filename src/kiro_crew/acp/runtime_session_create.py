@@ -18,13 +18,13 @@ Instance fields written: ``_entitlement_probe_attempt_at``, ``_entitlement_probe
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_agent_version``,
 ``_crew_agent``, ``_dead``, ``_entitlement_probe_lock``, ``_expect_mcp_reports``,
 ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
-``_kas_telemetry_sent``,
+``_kas_telemetry_sent``, ``_learn_unprojected_agent``,
 ``_mcp_gateway_overlay``, ``_member_context``, ``_model``, ``_open_mcp_report``,
 ``_pending_init_notifications``,
 ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
-``_session_label_elements``, ``_start_collect_timeout``, ``_start_time``, ``_wire_mode_id``,
-``_work_dir``, ``_workflow_sink``, ``_write_remote_token``.
+``_sandbox_wrapped_by_crew``, ``_session_label_elements``, ``_start_collect_timeout``,
+``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_workflow_sink``, ``_write_remote_token``.
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
+from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
@@ -314,7 +315,9 @@ async def create_session(
     ``bg_runtime_start=True`` (only the shared ``_bg`` runtime's one-liner
     starts) takes the permit from the loop's separate one-permit ``_bg`` gate
     instead, so those starts never hold or queue for a user's permit
-    (``runtime_start.bg_runtime_session_start_gate``).
+    (``runtime_start.bg_runtime_session_start_gate``). It also marks the handle
+    ``crew_background``: nothing resumes a one-liner, so its teardown deletes the
+    host's record (``AcpSessionHandle._cleanup_transcript``).
 
     ``kas_memory_mode`` is the KAS local-memory mode this session states for
     itself (:mod:`kiro_crew.acp.kas_memory`), and ``""`` states none. ``None``
@@ -707,7 +710,9 @@ async def create_session(
     if harness_state is not None:
         # What this session enforces, from the spec its array was projected from.
         await self._harness.adopt_session_spec(
-            harness_state, consumed_spec if isinstance(consumed_spec, dict) else None
+            harness_state,
+            consumed_spec if isinstance(consumed_spec, dict) else None,
+            crew_wrapped=self._sandbox_wrapped_by_crew,
         )
         # This session's own envelope, built after the array it travels with.
         meta = self._harness.session_meta(
@@ -801,6 +806,9 @@ async def create_session(
     capture_start_snapshot(session_key)
     # Wall time the request went out, for the session-open mount check.
     request_sent_at = time.time()
+    # The skill views the request goes out with, for Guard (A): an alias the host
+    # was asked with and did not list is a spec kiro-cli refused.
+    views_before_request = _adopted_aliases(self)
     try:
         try:
             resp = await _kept_to_its_end(
@@ -843,6 +851,7 @@ async def create_session(
                 )
                 if meta is not None:
                     params["_meta"] = {**(params.get("_meta") or {}), **meta}
+                views_before_request = _adopted_aliases(self)
                 try:
                     resp = await _kept_to_its_end(
                         self,
@@ -923,6 +932,7 @@ async def create_session(
             session_key=session_key,
             member_dispatch_mounted=member_mounted,
             request_sent_at=request_sent_at,
+            views_before_request=views_before_request,
             request_identity=request_identity,
             launch_snapshots=launch_snapshots,
             withheld_notice=withheld_notice,
@@ -996,6 +1006,7 @@ async def create_session(
             session_key=session_key,
             member_dispatch_mounted=member_mounted,
             request_sent_at=request_sent_at,
+            views_before_request=views_before_request,
             request_identity=request_identity,
             launch_snapshots=launch_snapshots,
             withheld_notice=withheld_notice,
@@ -1022,6 +1033,8 @@ async def create_session(
         if harness_state is not None:
             # What the host's own setup decided that the handle enforces.
             self._harness.bind_session_handle(harness_state, handle)
+        if bg_runtime_start:
+            handle.crew_background = True
         return handle
     except BaseException:
         if session_id in self._unclaimed_new_sessions:
@@ -1061,6 +1074,12 @@ async def _create_session_with_harness_state(self: AcpRuntime, **kwargs: Any) ->
         raise
 
 
+def _adopted_aliases(runtime: AcpRuntime) -> dict[str, str]:
+    """A copy of the adopted skill views' aliases, ``{}`` with none adopted."""
+    projection = getattr(runtime, "_native_skill_projection", None)
+    return dict(getattr(projection, "aliases", None) or {})
+
+
 def _collect_late_start(
     self: AcpRuntime,
     exc: AcpRequestTimeout,
@@ -1093,6 +1112,7 @@ def _collect_late_start(
     session_key: str = "",
     member_dispatch_mounted: bool = False,
     request_sent_at: float | None = None,
+    views_before_request: Mapping[str, str] | None = None,
     request_identity: str = "",
     launch_snapshots: list[str] | None = None,
     withheld_notice: str = "",
@@ -1193,13 +1213,15 @@ def _collect_late_start(
                 session_key=session_key,
                 member_dispatch_mounted=member_dispatch_mounted,
                 request_sent_at=request_sent_at,
+                views_before_request=views_before_request,
                 request_identity=request_identity,
                 launch_snapshots=launch_snapshots,
                 withheld_notice=withheld_notice,
                 prereg_clients=prereg_clients,
             )
             # A declining (or raising) adopter answers False and the
-            # collector performs the one teardown.
+            # collector performs the one teardown, unless a refusal arm in
+            # the tail above already closed the session.
             # This owner is type-checked before the class that binds it, so mypy checks
             # the closure on its own and loses the ``late_adopter is not None`` narrowing.
             return bool(await late_adopter(handle))  # type: ignore[misc]
@@ -1270,6 +1292,7 @@ async def _finish_create_session(
     session_key: str = "",
     member_dispatch_mounted: bool = False,
     request_sent_at: float | None = None,
+    views_before_request: Mapping[str, str] | None = None,
     request_identity: str = "",
     launch_snapshots: list[str] | None = None,
     withheld_notice: str = "",
@@ -1306,6 +1329,8 @@ async def _finish_create_session(
         withheld,
         wait_for_host=not mirror_used or registry_record_waits(self.acp_backend, session_key),
     )
+    # Which servers it sent as client-credentials ones, read off the sent entry.
+    report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     queue: asyncio.Queue[JsonRpcMessage | None] = (
@@ -1476,7 +1501,21 @@ async def _finish_create_session(
     if refusal:
         await self.terminate_session(session_id)
         raise AcpRuntimeError(refusal)
-    if mode_agent and mode_wire and self._mode_available(mode_wire, resp):
+    if (
+        mode_agent
+        and mode_wire
+        and (
+            self._mode_available(mode_wire, resp)
+            # The reader's framing hides an agent whose spec postdates the
+            # adopted views; one fresh preparation tells that from a missing one.
+            or await self._learn_unprojected_agent(
+                mode_agent,
+                aliases_before=(
+                    _adopted_aliases(self) if views_before_request is None else views_before_request
+                ),
+            )
+        )
+    ):
         # Measured BEFORE the request goes out, which is the only moment the
         # answer is unambiguous: everything queued right now initialized
         # under the pre-switch mode. Reading it after set_mode returns would

@@ -18,6 +18,7 @@ other part of the tool-call title family.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 ToolAction = dict[str, Any]
@@ -465,6 +466,7 @@ def cd_target(args: list[str]) -> str | None:
     return target
 
 
+# grep options whose value is the next word; a value is neither the pattern nor a path.
 _GREP_VALUE_FLAGS = (
     "-m",
     "--max-count",
@@ -474,6 +476,20 @@ _GREP_VALUE_FLAGS = (
     "--after-context",
     "-B",
     "--before-context",
+    "-d",
+    "--directories",
+    "-D",
+    "--devices",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--exclude-from",
+    "--binary-files",
+    "--label",
+    "--group-separator",
+    # git grep (it shares this parser)
+    "--max-depth",
+    "--threads",
 )
 
 
@@ -545,6 +561,72 @@ def find_mutates(tail: list[str]) -> bool:
     return any(a in FIND_MUTATING_ACTIONS for a in tail)
 
 
+_FIND_NAME_TESTS = ("-name", "-iname", "-path", "-regex")
+_FIND_NEGATIONS = ("!", "-not")
+_FIND_OR = ("-o", "-or")
+
+
+@dataclass
+class _FindGroup:
+    """One open ``( ... )`` level (or the whole expression) of a ``find``."""
+
+    negated: bool
+    # Name tests in the current AND-term, and whether that term holds -prune.
+    term: list[int] = field(default_factory=list)
+    prunes: bool = False
+    # Every name test in the group, nested groups included.
+    tests: list[int] = field(default_factory=list)
+
+
+def _find_excluded_tests(tail: list[str]) -> set[int]:
+    """Indexes in *tail* of the name tests that pick what ``find`` SKIPS.
+
+    A test is an exclusion when it is negated (``! -path x``, ``-not -name x``, or
+    inside a negated ``( ... )`` group; a second negation cancels the first), or
+    when it sits in an AND-term that holds ``-prune`` and is followed by ``-o``:
+    the skip idiom ``-path x -prune -o ...``, ``-name x -type d -prune -o ...`` and
+    ``( ... ) -prune -o ...``. Its value names what the command leaves out, so a
+    title must never show it as the thing searched for. A bare ``-name x -prune``
+    with no ``-o`` after it still prints its matches and stays the query.
+    Mirror of ``findExcludedTests``.
+    """
+    excluded: set[int] = set()
+    groups = [_FindGroup(negated=False)]
+    pending = False
+    i = 0
+    while i < len(tail):
+        a = tail[i]
+        group = groups[-1]
+        if a in _FIND_NEGATIONS:
+            pending = not pending
+            i += 1
+            continue
+        if a == "(":
+            groups.append(_FindGroup(negated=group.negated != pending))
+        elif a == ")" and len(groups) > 1:
+            inner = groups.pop()
+            groups[-1].term.extend(inner.tests)
+            groups[-1].tests.extend(inner.tests)
+            # A group whose last term prunes prunes the outer term it sits in.
+            groups[-1].prunes = groups[-1].prunes or inner.prunes
+        elif a in _FIND_OR:
+            if group.prunes:
+                excluded.update(group.term)
+            group.term, group.prunes = [], False
+        elif a == "-prune":
+            group.prunes = True
+        elif a in _FIND_NAME_TESTS:
+            if group.negated != pending:
+                excluded.add(i)
+            group.term.append(i)
+            group.tests.append(i)
+            # The value is a pattern, never an operator.
+            i += 1
+        pending = False
+        i += 1
+    return excluded
+
+
 def parse_find_query_and_path(tail: list[str]) -> tuple[str | None, str | None]:
     path: str | None = None
     for a in tail:
@@ -552,8 +634,9 @@ def parse_find_query_and_path(tail: list[str]) -> tuple[str | None, str | None]:
             path = short_display_path(a)
             break
     query: str | None = None
+    excluded = _find_excluded_tests(tail)
     for i, a in enumerate(tail):
-        if a in ("-name", "-iname", "-path", "-regex"):
+        if a in _FIND_NAME_TESTS and i not in excluded:
             if i + 1 < len(tail):
                 query = tail[i + 1]
             break

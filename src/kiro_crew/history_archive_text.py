@@ -53,11 +53,13 @@ _SEGMENT_RECORD_CAP = RECORD_CAP
 def rotated_segment_paths(base_dir: Path, key: str) -> list[Path]:
     """*key*'s archive segments under *base_dir*, oldest first, of every reason.
 
-    Through :func:`~kiro_crew.history_files.archive_segments_of`: another chat
+    Through :func:`~kiro_crew.history_files.archive_segments_listed`: another chat
     whose stem extends *key*'s with ``__`` shares the prefix.
 
     Raises ``OSError`` when the archive directory cannot be listed: an empty
-    answer would claim the transcript never rotated.
+    answer would claim the transcript never rotated. ``Path.glob`` would yield
+    nothing there, so the listing is ``os.listdir``, where only an absent
+    directory is empty.
     """
     from kiro_crew import history as facade
 
@@ -82,7 +84,7 @@ def rotated_segment_paths(base_dir: Path, key: str) -> list[Path]:
         return (stamp, n)
 
     try:
-        return sorted(facade.archive_segments_of(adir, facade._safe_key(key)), key=_seg_order)
+        return sorted(facade.archive_segments_listed(adir, facade._safe_key(key)), key=_seg_order)
     except OSError as exc:
         raise OSError(f"rotated archive for {key} could not be enumerated") from exc
 
@@ -206,7 +208,10 @@ def _discarded_segment(path: Path) -> bool:
 
 
 def rotated_row_count(base_dir: Path, key: str, live: Path) -> int | None:
-    """How many rows ``read_rotated_messages(key)`` returns, from the chat's record.
+    """How many rows size rotation archived from the transcript at *live*, from its record.
+
+    The count ``read_rotated_messages(key)`` returns for the *key* whose live
+    file is *live*; segments and record are found by ``live.stem``.
 
     Opens no ``rotate`` segment. The record is trusted only while it describes
     the files as they are: every segment on disk is in it with the same size and
@@ -221,10 +226,13 @@ def rotated_row_count(base_dir: Path, key: str, live: Path) -> int | None:
 
     Raises ``OSError`` when the archive directory cannot be listed.
     """
-    segments = rotated_segment_paths(base_dir, key)
+    # The live file's stem names its segments and record (rotation writes both
+    # under ``path.stem``), which for a pre-migration Slack thread is not *key*'s.
+    stem = live.stem
+    segments = rotated_segment_paths(base_dir, stem)
     if not segments:
         return 0
-    record = _record_file(base_dir, key)
+    record = _record_file(base_dir, stem)
     head, known = _load_record(record)
     total = 0
     learned: dict[str, list[int]] = {}

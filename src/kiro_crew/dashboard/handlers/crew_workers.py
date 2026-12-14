@@ -843,6 +843,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
         [*(str(row.get("key")) for row in live), *closed],
     )
     workers: list[dict[str, Any]] = []
+    born = _created_at()
     get_slot = getattr(state, "get_slot", None)
     for row in live:
         key = str(row.get("key"))
@@ -859,6 +860,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 "status": status,
                 "group": _group(status, facts.progress, status == STATUS_IDLE and _looping(key)),
                 "last_activity": _last_activity(row),
+                "created_at": born.get(key, 0),
                 "ledger_item": item,
                 "summary": _worker_line(row, line, live_slot),
                 "created_by": str(row.get("created_by") or ""),
@@ -886,6 +888,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 "status": STATUS_CLOSED,
                 "group": GROUP_DONE,
                 "last_activity": "",
+                "created_at": born.get(key, 0),
                 "ledger_item": item,
                 "summary": line,
                 "created_by": "",
@@ -905,6 +908,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                     "status": status,
                     "group": _group(status, facts.progress),
                     "last_activity": "",
+                    "created_at": 0,
                     "ledger_item": facts.item,
                     "summary": facts.line,
                     "created_by": root,

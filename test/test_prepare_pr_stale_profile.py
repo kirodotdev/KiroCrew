@@ -281,10 +281,10 @@ def test_a_shallow_clone_still_refuses_an_earlier_version(repo, tmp_path, git_en
 def _failing_git(monkeypatch: pytest.MonkeyPatch, fails) -> None:
     real_git = resolve_profile._git
 
-    def git(root, *args):
+    def git(root, *args, **kwargs):
         if fails(args):
             return 128, "", "fatal: the object could not be read"
-        return real_git(root, *args)
+        return real_git(root, *args, **kwargs)
 
     monkeypatch.setattr(resolve_profile, "_git", git)
 
@@ -304,8 +304,9 @@ def test_an_unreadable_base_copy_is_refused(repo, tmp_path, monkeypatch):
 def test_a_base_listing_that_fails_is_refused(repo, tmp_path, monkeypatch):
     _run_with(tmp_path, monkeypatch, _profile("gate-a"))
     pinned = "main:" + PROFILE_REL
-    # Any lookup of the profile's entry fails: `git ls-tree` and `git rev-parse <ref>:<path>`.
-    _failing_git(monkeypatch, lambda args: args[:1] == ("ls-tree",) or args[-1:] == (pinned,))
+    # Any lookup of the profile's entry fails: `git ls-tree` (after its `-c` output pins)
+    # and `git rev-parse <ref>:<path>`.
+    _failing_git(monkeypatch, lambda args: "ls-tree" in args or args[-1:] == (pinned,))
 
     message = _refusal(repo)
 

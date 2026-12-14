@@ -788,6 +788,23 @@ def test_new_test_stability_sets_each_legs_own_limit() -> None:
     assert caps == {"ubuntu-latest": 90, "windows-latest": 150}
 
 
+def test_new_test_stability_collects_its_files_without_the_sibling_walk() -> None:
+    """Each pass names its files on argv and loads ``scripts.explicit_file_targets``.
+
+    pytest walks ``test/`` once per file argument, so a few hundred files spend
+    most of a pass collecting; the plugin skips that walk and keeps argv's node
+    ids and order.
+    """
+    job = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))["jobs"][
+        "new-test-stability"
+    ]
+    run = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Run test files"))
+    (call,) = [line.strip() for line in run.splitlines() if line.strip().startswith("pytest ")]
+    assert call.startswith("pytest -p scripts.explicit_file_targets -q -n auto ")
+    assert '${TARGETS[@]+"${TARGETS[@]}"}' in run
+    assert "--file-shard-targets" not in run
+
+
 def _readiness_job() -> dict:
     workflow = yaml.safe_load(
         (_WORKFLOWS_DIR / "merge-queue-readiness.yml").read_text(encoding="utf-8")

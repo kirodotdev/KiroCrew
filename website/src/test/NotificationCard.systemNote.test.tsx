@@ -208,6 +208,31 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(copy.overnight_update_not_installed_body.replace('{{productName}}', 'Kiro Crew'))).toBeInTheDocument()
   })
 
+  // A send owed to a linked Slack thread that a failed Slack reconnect left with no client: one copy per send.
+  it.each(['slack_reply_not_delivered', 'slack_approval_not_posted', 'slack_thread_not_tidied'] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy[`${id}_title`])).toBeInTheDocument()
+    expect(screen.getByText(copy[`${id}_body`])).toBeInTheDocument()
+  })
+
+  // A held Slack message a failed Slack reconnect left undelivered: one copy per kind of message and of place, one title.
+  it.each([
+    'slack_undelivered_text_named', 'slack_undelivered_text_dm', 'slack_undelivered_text_channel',
+    'slack_undelivered_voice_memo_named', 'slack_undelivered_voice_memo_dm', 'slack_undelivered_voice_memo_channel',
+    'slack_undelivered_attachment_named', 'slack_undelivered_attachment_dm', 'slack_undelivered_attachment_channel',
+    'slack_undelivered_message_named', 'slack_undelivered_message_dm', 'slack_undelivered_message_channel',
+  ] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    const params = { text: 'deploy now', channel: 'general' }
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body`].replace('{{text}}', params.text).replace('{{channel}}', params.channel)
+    expect(screen.getByText(copy.slack_undelivered_title)).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

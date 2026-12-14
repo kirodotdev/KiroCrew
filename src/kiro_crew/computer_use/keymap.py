@@ -155,9 +155,12 @@ MODIFIER_NAMES: frozenset[str] = frozenset(MODIFIERS)
 #: Save and on Windows that is Ctrl+S. Sending the logo key instead opens Search,
 #: leaves the document unsaved, and a close after it loses the edits — a data-loss
 #: path from a spec the model was told to write. ``win`` is the one spelling that
-#: names the physical logo key and therefore stays itself, so ``win+d`` still reaches
-#: Show Desktop. macOS is unaffected: ``MODIFIERS`` maps every one of these to
-#: ``FLAG_COMMAND`` there, and ``parse_key`` reads that table, not this one.
+#: names the physical logo key and therefore stays itself, so ``win+d`` still parses
+#: as the logo key with D. Parsing is all this table decides: on Windows the chords
+#: whose effect is on the user's whole desktop, ``win+d`` among them, are refused
+#: before any input by ``policy.check_session_chord``. macOS is unaffected:
+#: ``MODIFIERS`` maps every one of these to ``FLAG_COMMAND`` there, and ``parse_key``
+#: reads that table, not this one.
 MODIFIER_ALIASES: dict[str, str] = {
     # ``cmd``/``command`` canonicalize to CTRL, not to the logo key. What a caller
     # MEANS by cmd+s is Save, and on Windows that is Ctrl+S — Win+S opens Search,
@@ -167,7 +170,7 @@ MODIFIER_ALIASES: dict[str, str] = {
     # ``super``/``meta`` are the X11/emacs spellings of the same intent and follow it.
     "super": "ctrl", "meta": "ctrl",
     # ``win`` is the ONE spelling that names the physical logo key, so it stays
-    # itself: a caller who writes win+d wants Show Desktop, not Ctrl+D.
+    # itself: a caller who writes win+d means the logo key, not Ctrl+D.
     "win": "win",
     "shift": "shift",
     "option": "alt", "opt": "alt", "alt": "alt",

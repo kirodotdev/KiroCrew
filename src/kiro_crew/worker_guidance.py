@@ -580,9 +580,18 @@ def conductor_note(agent: str | None, session_key: str | None, workspace: str | 
     # from the dispatch's. They differ only when a file or the chat's choice
     # changed between the two reads; that turn gets no note rather than one that
     # contradicts itself.
-    usable = settings.default in files
-    expected = "none" if not settings.default else ("use" if usable else "refused")
-    answer = "refused" if refused else ("none" if omitted is None else "use")
+    if not settings.default:
+        expected = "none"
+    elif settings.default in files:
+        expected = "use"
+    else:
+        expected = "refused"
+    if refused:
+        answer = "refused"
+    elif omitted is None:
+        answer = "none"
+    else:
+        answer = "use"
     if expected != answer or (omitted is not None and omitted.name != settings.default):
         return ""
     rows = [
