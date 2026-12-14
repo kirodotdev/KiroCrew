@@ -28,7 +28,7 @@ from pathlib import Path
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import retry_read_sharing_window
+from kiro_crew.atomic_write import fsync_dir, retry_read_sharing_window
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.revocation_gen import (
     bump_revocation_gen,
@@ -207,13 +207,10 @@ class RevokedNonceStore:
             try:
                 self._state_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
-                # Create the temp file EMPTY, lock it down, and only then write
-                # the nonces. Writing first would leave the denylist under the
-                # parent-inherited DACL for the length of the lockdown call —
-                # brief now that it is in-process, but still a window on a file
-                # whose contents are security state. O_TRUNC also
-                # empties a stale temp file an earlier crash left behind, so the
-                # lockdown never applies on top of someone else's contents.
+                # Create the temp file EMPTY, lock it down, and only then write the nonces, so the
+                # denylist never sits under the parent-inherited DACL; O_TRUNC empties a stale temp
+                # file a crash left, so the lockdown never lands on someone else's contents. The
+                # data, then the rename, are synced: a crash must not revive a logged-out session.
                 os.close(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
                 try:
                     # restrict_to_owner (fail-loud), NOT a raw chmod: on Windows
@@ -232,8 +229,12 @@ class RevokedNonceStore:
                         tmp,
                         exc_info=True,
                     )
-                tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(data, separators=(",", ":")))
+                    handle.flush()
+                    os.fsync(handle.fileno())
                 os.replace(tmp, self._state_path)
+                fsync_dir(self._state_path.parent)
             except OSError:
                 logger.warning("could not persist revoked-nonce store", exc_info=True)
                 return False
