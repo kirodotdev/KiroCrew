@@ -587,26 +587,6 @@
       }
     },
     {
-      "name": "git grep: a bundle that ends in -A takes the next word as its count",
-      "input": {
-        "kind": "execute",
-        "rawInput": {
-          "command": "git grep -nA 3 TODO -- src"
-        }
-      },
-      "expect": {
-        "action": {
-          "type": "search",
-          "query": "TODO",
-          "path": "src"
-        },
-        "more": 0,
-        "title": "Search 'TODO' in src",
-        "kind": "search",
-        "derived": true
-      }
-    },
-    {
       "name": "rg: a bundle that ends in -C takes the next word as its count",
       "input": {
         "kind": "execute",

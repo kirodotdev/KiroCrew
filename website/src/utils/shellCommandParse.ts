@@ -226,16 +226,20 @@ function bundleValueFlag(arg: string, flagsWithVals: string[]): string | undefin
 
 /** `args` with each bundle that ends in a value option written apart: `-hd 1`
  *  becomes `-h -d 1`, so a reader that matches a value option as a word of its
- *  own skips the value instead of taking it for an operand. Words after `--`
- *  are operands and pass through unread. */
+ *  own skips the value instead of taking it for an operand. The word after a
+ *  value option is that option's value and passes through whole, even when it
+ *  looks like a bundle (`-e -rnA`); so do the words after `--`. */
 function splitValueBundles(args: string[], flagsWithVals: string[]): string[] {
   const out: string[] = []
+  let isValue = false
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
+    if (isValue) { out.push(a); isValue = false; continue }
     if (a === '--') { out.push(...args.slice(i)); break }
     const flag = bundleValueFlag(a, flagsWithVals)
     if (flag === undefined) out.push(a)
     else out.push(a.slice(0, -1), flag)
+    isValue = flag !== undefined || flagsWithVals.includes(a)
   }
   return out
 }
@@ -379,7 +383,7 @@ const GREP_VALUE_FLAGS = [
 ]
 
 function parseGrepLike(words: string[]): ToolAction {
-  const args = splitValueBundles(words, ['-e', '-f', ...GREP_VALUE_FLAGS])
+  const args = splitValueBundles(words, ['-e', '--regexp', '-f', '--file', ...GREP_VALUE_FLAGS])
   const operands: string[] = []
   let pattern: string | undefined
   let afterDD = false

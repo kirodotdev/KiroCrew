@@ -255,16 +255,23 @@ def _split_value_bundles(args: list[str], flags_with_vals: Collection[str]) -> l
     """*args* with each bundle that ends in a value option written apart.
 
     ``-hd 1`` becomes ``-h -d 1``, so a reader that matches a value option as a
-    word of its own skips the value instead of taking it for an operand. Words
-    after ``--`` are operands and pass through unread.
+    word of its own skips the value instead of taking it for an operand. The word
+    after a value option is that option's value and passes through whole, even
+    when it looks like a bundle (``-e -rnA``); so do the words after ``--``.
     """
     out: list[str] = []
+    is_value = False
     for i, a in enumerate(args):
+        if is_value:
+            out.append(a)
+            is_value = False
+            continue
         if a == "--":
             out.extend(args[i:])
             break
         flag = _bundle_value_flag(a, flags_with_vals)
         out.extend([a] if flag is None else [a[:-1], flag])
+        is_value = flag is not None or a in flags_with_vals
     return out
 
 
@@ -529,7 +536,7 @@ _GREP_VALUE_FLAGS = (
 
 
 def parse_grep_like(args: list[str]) -> ToolAction:
-    args = _split_value_bundles(args, ("-e", "-f", *_GREP_VALUE_FLAGS))
+    args = _split_value_bundles(args, ("-e", "--regexp", "-f", "--file", *_GREP_VALUE_FLAGS))
     operands: list[str] = []
     pattern: str | None = None
     after_dd = False

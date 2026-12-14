@@ -96,6 +96,20 @@ def test_a_word_after_a_double_dash_is_an_operand(command, title):
     assert _title(command) == title
 
 
+@pytest.mark.parametrize(
+    ("command", "title"),
+    [
+        ("grep -r -e '-rnA' src", "Search '-rnA' in src"),
+        ("grep -r --regexp '-rnA' src", "Search '-rnA' in src"),
+        ("grep -rne '-rnA' src", "Search '-rnA' in src"),
+        ("rg -e '-nC' src", "Search '-nC' in src"),
+        ("ls -I '-lw' src", "List files in src"),
+    ],
+)
+def test_the_value_of_an_option_is_read_whole_even_when_it_looks_like_a_bundle(command, title):
+    assert _title(command) == title
+
+
 @pytest.mark.parametrize("command", ["grep -rnA 3", "git grep -nA 3", "rg -nC 3"])
 def test_a_search_left_with_only_the_bundle_and_its_value_keeps_the_raw_command(command):
     # With the value read as the option's there is no pattern left to name.

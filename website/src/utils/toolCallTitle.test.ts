@@ -226,6 +226,15 @@ describe('a bundle of short options reads as the options written apart (mirror o
   ])('%s is read as before', (command, want) => {
     expect(title(command)).toBe(want)
   })
+  it.each([
+    ["grep -r -e '-rnA' src", "Search '-rnA' in src"],
+    ["grep -r --regexp '-rnA' src", "Search '-rnA' in src"],
+    ["grep -rne '-rnA' src", "Search '-rnA' in src"],
+    ["rg -e '-nC' src", "Search '-nC' in src"],
+    ["ls -I '-lw' src", 'List files in src'],
+  ])('%s keeps an option value whole even when it looks like a bundle', (command, want) => {
+    expect(title(command)).toBe(want)
+  })
   // With the value read as the option's there is no pattern left to name.
   it.each([
     'grep -rnA 3',
