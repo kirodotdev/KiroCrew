@@ -105,3 +105,72 @@ def test_off_a_stored_value_that_differs_from_the_default_is_kept(monkeypatch):
     cfg = KiroCrewConfig()
     cfg.work_ledger.auto_resume = not cfg.work_ledger.auto_resume
     assert cfg.to_dict()["work_ledger"]["auto_resume"] is cfg.work_ledger.auto_resume
+
+
+@pytest.mark.parametrize(
+    "fabric, expected",
+    [
+        # B=41b3bb88f3c value: [_agent_section_fields({"chat_runtime_sharing_max_sessions": v})
+        #   .chat_runtime_sharing_max_sessions for v in (0, 1, 8, 64, 100, 600)]
+        ("0", [1, 1, 8, 64, 64, 64]),
+        ("1", [0, 1, 8, 64, 100, 512]),
+    ],
+)
+def test_the_sharing_cap_is_clamped_as_main_off_and_wider_on(fabric, expected, monkeypatch):
+    from kiro_crew.config.loader_builders import _agent_section_fields
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    got = [
+        _agent_section_fields(
+            {"chat_runtime_sharing_max_sessions": v}
+        ).chat_runtime_sharing_max_sessions
+        for v in (0, 1, 8, 64, 100, 600)
+    ]
+    assert got == expected
+
+
+def test_a_load_before_the_freeze_reads_the_documents_switch(monkeypatch):
+    from kiro_crew.config.loader_builders import _agent_section_fields
+
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    on = {"dashboard": {"feature_previews": {"runtime_fabric": True}}}
+    agent = _agent_section_fields({"chat_runtime_sharing_max_sessions": 100}, on)
+    assert agent.chat_runtime_sharing_max_sessions == 100
+    assert (
+        _agent_section_fields(
+            {"chat_runtime_sharing_max_sessions": 100}
+        ).chat_runtime_sharing_max_sessions
+        == 64
+    )
+
+
+_CORE_AND_FOLLOWERS = [
+    "kirocrew-core",
+    "kirocrew-cron",
+    "kirocrew-guide",
+    "kirocrew-mate",
+    "kirocrew-panel",
+    "kirocrew-dashboard",
+    "kirocrew-work",
+    "kirocrew-crew-log",
+    "kirocrew-debug",
+]
+
+
+def test_off_the_stub_set_is_mains_and_reads_no_fabric_module(monkeypatch):
+    import sys
+
+    from kiro_crew.config.integration_sections import _resolve_stub_servers
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    monkeypatch.delitem(sys.modules, "kiro_crew.config.integration_sections_fabric", raising=False)
+    inputs = ({}, {"enabled": True}, {"stub_overrides": {"kirocrew-core": True}})
+    # B=41b3bb88f3c value: [_resolve_stub_servers(d) for d in inputs]
+    assert [_resolve_stub_servers(d) for d in inputs] == [
+        [],
+        [],
+        _CORE_AND_FOLLOWERS[1:] + ["kirocrew-core"],
+    ]
+    assert "kiro_crew.config.integration_sections_fabric" not in sys.modules
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    assert _resolve_stub_servers({"enabled": True}) == _CORE_AND_FOLLOWERS

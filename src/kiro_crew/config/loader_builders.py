@@ -760,8 +760,8 @@ def _builtin_adoption_nav(raw: object) -> dict[str, dict[str, str]]:
     }
 
 
-def _build_agent_config(agent_data: dict) -> AgentConfig:
-    agent = _agent_section_fields(agent_data)
+def _build_agent_config(agent_data: dict, document: object = None) -> AgentConfig:
+    agent = _agent_section_fields(agent_data, document)
     mark_member_backend_inherited(agent, member_backend_inherited(agent_data))
     setattr(agent, KIRO_CLI_PICK_STORED_ATTR, agent_data.get("acp_backend") == STORED_BACKEND_KIRO)
     return agent
@@ -798,8 +798,12 @@ def mark_member_backend_inherited(agent: AgentConfig, inherited: bool) -> None:
 KIRO_CLI_PICK_STORED_ATTR = "_kiro_cli_pick_stored"
 
 
-def _agent_section_fields(agent_data: dict) -> AgentConfig:
+def _agent_section_fields(agent_data: dict, document: object = None) -> AgentConfig:
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     section = _sections.SectionReader(AgentConfig, agent_data)
+    # The raw *document* stands in for the freeze in a load that runs before it.
+    fabric = runtime_fabric_on(document)
     return AgentConfig(
         approval_mode=section.get("approval_mode"),
         streaming=section.get("streaming"),
@@ -923,7 +927,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         tool_search_min_tokens=section.read("tool_search_min_tokens", _safe_int),
         session_sharing=bool(section.get("session_sharing")),
         chat_runtime_sharing_max_sessions=section.read(
-            "chat_runtime_sharing_max_sessions", _safe_int, 0, 512
+            "chat_runtime_sharing_max_sessions", _safe_int, *((0, 512) if fabric else (1, 64))
         ),
         chat_runtime_sharing_isolate_people=(
             isolate
