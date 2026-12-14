@@ -806,9 +806,9 @@ def _redos_prone(pattern: str) -> bool:
             if "," in spec:
                 _, _, hi = spec.partition(",")
                 hi = hi.strip()
-                multi = hi == "" or not hi.isdigit() or int(hi) > 1
+                multi = hi == "" or not (hi.isascii() and hi.isdigit()) or int(hi) > 1
             else:
-                multi = not spec.isdigit() or int(spec) > 1
+                multi = not (spec.isascii() and spec.isdigit()) or int(spec) > 1
             return ("multi" if multi else "opt"), k
         return None, idx
 
