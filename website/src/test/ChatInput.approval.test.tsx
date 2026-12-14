@@ -550,7 +550,7 @@ describe('ChatInput approval flow', () => {
     expect(shown.className).toContain('whitespace-pre-wrap')
     expect(shown.className).not.toContain('truncate')
     const rows = openTrust()
-    const exact = rows.find(b => rowLabel(b) === 'This exact command — for this session')!
+    const exact = rows.find(b => rowLabel(b) === 'This exact command')!
     const inRow = exact.querySelector('[data-testid="trust-command-full"]')!
     expect(inRow.textContent).toBe(cmd)
     expect(inRow.className).toContain('whitespace-pre-wrap')
@@ -559,7 +559,7 @@ describe('ChatInput approval flow', () => {
   it('uses approvalBaseCommand for TrustDropdown base option', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
-    expect(openTrust().some(b => b.textContent === 'Any ls command — for this session')).toBe(true)
+    expect(openTrust().some(b => b.textContent === 'Any ls command')).toBe(true)
   })
 
   it('chat surface offers every trust tier for a read-only shell command (regression guard)', () => {
@@ -571,8 +571,8 @@ describe('ChatInput approval flow', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     expect(openTrust().map(rowLabel)).toEqual([
-      'This exact command — for this session',   // trust_command
-      'Any ls command — for this session',       // trust_base
+      'This exact command',   // trust_command
+      'Any ls command',       // trust_base
       'Read-only commands',   // trust_reads
       'All tools',            // trust
     ])
@@ -604,7 +604,7 @@ describe('ChatInput approval flow', () => {
     // whatever the base tier does.
     expect(rows.some(b => /^Any .+ command/.test(b.textContent || ''))).toBe(false)
     // Any tool but a shell command is trusted by the scope the server names.
-    expect(rows.some(b => b.textContent === 'TaskeiGetTask — for this session')).toBe(true)
+    expect(rows.some(b => b.textContent === 'TaskeiGetTask')).toBe(true)
   })
 
   it('names a file write\'s grant by its tool and file, never as this exact call', async () => {
@@ -616,10 +616,10 @@ describe('ChatInput approval flow', () => {
     msg.meta = { ...msg.meta, is_shell: '', is_read_only: '', tool_name: 'fs_write', tool_input: '{"path":"/work/config.json","text":"a=1"}', full_command: 'fs_write /work/config.json', base_command: undefined, trust_base_grantable: undefined }
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
     const texts = openTrust().map(b => b.textContent)
-    expect(texts).toContain('fs_write /work/config.json — for this session')
+    expect(texts).toContain('fs_write /work/config.json')
     expect(texts.some(t => t?.includes('exact'))).toBe(false)
     chooseDuration('1 hour')
-    clickTrustRow('fs_write /work/config.json — for 1 hour')
+    clickTrustRow('fs_write /work/config.json')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
         'slot-1', 'trust_command', { response_id: expect.stringMatching(/^r_/), request_id: 'ap-123', origin: 'native', request_mid: 'mid-123', pattern: 'fs_write /work/config.json', ttl_seconds: 3600 }
@@ -648,10 +648,10 @@ describe('ChatInput approval flow', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(browserCard('act')) })
     fireEvent.click(screen.getByText('Trust'))
     const rows = screen.getAllByRole('menuitem').map(b => b.textContent || '')
-    expect(rows[0]).toBe('Trust reading, clicking, typing and uploading on www.example.com for this session')
+    expect(rows[0]).toBe('Trust reading, clicking, typing and uploading on www.example.com until this chat ends')
     // A site grant has one lifetime: no hour or midnight row for it.
-    expect(rows.filter(r => r.endsWith(' on www.example.com for this session'))).toHaveLength(1)
-    expect(rows).toContain('Trust all tools for this session')
+    expect(rows.filter(r => r.endsWith(' on www.example.com until this chat ends'))).toHaveLength(1)
+    expect(rows).toContain('Trust all tools until this chat ends')
     // Still one Trust control on the bar: no fourth button.
     expect(barControls()).toEqual(['Reject', 'Trust', 'Allow once'])
   })
@@ -659,7 +659,7 @@ describe('ChatInput approval flow', () => {
   it('sends a read site grant as the command tier, for the session', async () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(browserCard('read')) })
     fireEvent.click(screen.getByText('Trust'))
-    const row = screen.getAllByRole('menuitem').find(b => b.textContent === 'Trust reading pages on www.example.com for this session')!
+    const row = screen.getAllByRole('menuitem').find(b => b.textContent === 'Trust reading pages on www.example.com until this chat ends')!
     fireEvent.click(row)
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
@@ -686,7 +686,7 @@ describe('ChatInput approval flow', () => {
     // One tier means no menu: the control carries the tier's own label, so the
     // scope is on the thing the user clicks.
     expect(screen.queryByRole('button', { name: 'Trust' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Trust all tools for this session' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Trust all tools until this chat ends' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
   })
 
