@@ -384,3 +384,15 @@ def test_on_config_set_of_a_fabric_key_writes_it(tmp_path):
         True,
     ), stderr
 
+
+@pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+def test_the_stub_servers_help_is_mains_off_and_the_fabrics_on(fabric, monkeypatch):
+    from kiro_crew.config import schema
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    [entry] = [e for e in schema.SCHEMA_REGISTRY if e.path == "mcp_gateway.stub_servers"]
+    served = schema.config_entry_to_dict(entry)["help"]
+    # B=41b3bb88f3c value: the help main serves; 1118ae7d471's on names the preview
+    assert (served == entry.help, "with the Runtime Fabric preview" in served) == (
+        (True, False) if fabric == "0" else (False, True)
+    )

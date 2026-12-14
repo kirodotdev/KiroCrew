@@ -486,16 +486,6 @@ def requires_restart(path: str) -> bool:
     return False
 
 
-#: The sections whose ``config/<module>_fabric.py`` holds a ``HELP`` table.
-_FABRIC_HELP_MODULES = (
-    "sections_agent_fabric",
-    "sections_dashboard_fabric",
-    "sections_limits_fabric",
-    "sections_session_fabric",
-    "service_sections_fabric",
-)
-
-
 def served(path: str) -> bool:
     """Whether the settings key *path* is served: always with the runtime fabric on;
     off, every key but the fabric's own settings (``resolution._FABRIC_FIELDS``),
@@ -520,10 +510,24 @@ def _served_help(entry: ConfigEntry) -> str | None:
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if runtime_fabric_on():
-        import importlib
+        # Each section's ``config/<module>_fabric.py`` holds a ``HELP`` table.
+        from kiro_crew.config import (  # noqa: PLC0415
+            integration_sections_fabric,
+            sections_agent_fabric,
+            sections_dashboard_fabric,
+            sections_limits_fabric,
+            sections_session_fabric,
+            service_sections_fabric,
+        )
 
-        for name in _FABRIC_HELP_MODULES:
-            table = importlib.import_module(f"kiro_crew.config.{name}").HELP
-            if entry.path in table:
-                return table[entry.path]
+        for module in (
+            integration_sections_fabric,
+            sections_agent_fabric,
+            sections_dashboard_fabric,
+            sections_limits_fabric,
+            sections_session_fabric,
+            service_sections_fabric,
+        ):
+            if entry.path in module.HELP:
+                return module.HELP[entry.path]
     return entry.help

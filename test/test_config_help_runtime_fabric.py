@@ -29,6 +29,7 @@ FABRIC_GATED_KEYS: dict[str, str] = {
 _HELP = {entry.path: entry.help or "" for entry in SCHEMA_REGISTRY}
 
 _FABRIC_HELP_MODULES = (
+    "integration_sections_fabric",
     "sections_agent_fabric",
     "sections_dashboard_fabric",
     "sections_limits_fabric",

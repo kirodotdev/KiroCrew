@@ -5,25 +5,30 @@ from __future__ import annotations
 
 from typing import Any
 
-#: The sentence the fabric adds to ``mcp_gateway.host_budget_max_procs``'s help.
-HOST_BUDGET_MAX_PROCS_HELP = (
-    " With the runtime_fabric feature preview on where this gateway's chats share "
-    "engines, 0 sets no ceiling."
-)
-#: The fabric's help for ``mcp_gateway.stub_servers``.
-STUB_SERVERS_HELP = (
-    "MCP server names given a stub. The stub interposes a "
-    "stub, which is what makes server-authored UI (MCP Apps) and backend "
-    "sharing possible for that server — so it is the one per-server "
-    "decision. The roster an operator writes is empty by default; with "
-    "the Runtime Fabric preview and mcp_gateway.enabled on, Kiro Crew's own managed "
-    "servers are stubbed on top of it, "
-    "so the effective set starts as kirocrew-core and the servers that "
-    "follow it. An unstubbed server is launched by the session itself, and "
-    "an empty set means no broker runs at all. Whether "
-    "stubbed servers SHARE one backend is the separate global switch "
-    "(mcp_gateway.enabled). Managed from MCP Management."
-)
+#: Settings key -> its help with the runtime fabric on; off each key shows main's help.
+HELP: dict[str, str] = {
+    "mcp_gateway.host_budget_max_procs": (
+        "Ceiling on MCP backend processes the broker is answerable for on this host -- "
+        "pooled, private and the per-session exec a stub runs when the broker cannot "
+        "serve it, charged identically. 0 (default) derives it from this machine's "
+        "memory (total RAM, or a container's memory limit when lower) at about 150 MB "
+        "per backend, never below max_backends; with the runtime_fabric feature preview "
+        "on where this gateway's chats share engines, 0 sets no ceiling."
+    ),
+    "mcp_gateway.stub_servers": (
+        "MCP server names given a stub. The stub interposes a "
+        "stub, which is what makes server-authored UI (MCP Apps) and backend "
+        "sharing possible for that server — so it is the one per-server "
+        "decision. The roster an operator writes is empty by default; with "
+        "the Runtime Fabric preview and mcp_gateway.enabled on, Kiro Crew's own managed "
+        "servers are stubbed on top of it, "
+        "so the effective set starts as kirocrew-core and the servers that "
+        "follow it. An unstubbed server is launched by the session itself, and "
+        "an empty set means no broker runs at all. Whether "
+        "stubbed servers SHARE one backend is the separate global switch "
+        "(mcp_gateway.enabled). Managed from MCP Management."
+    ),
+}
 
 
 def stub_base_on(mcp_gateway_data: dict, crew_by_sharing: bool = True) -> list[str]:
