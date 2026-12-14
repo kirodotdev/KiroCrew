@@ -433,7 +433,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 "backend": {"type": "string"},
                                 "label": {"type": "string"},
                                 "light": {"type": "boolean"},
-                                "task_kind": {"type": "string"},
+                                "task_kind": {
+                                    "type": "string",
+                                    "description": "Overrides task_kind for this task.",
+                                },
                             },
                             "required": ["task"],
                             "additionalProperties": False,
@@ -572,7 +575,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "description": (
                             "Optional. What the work is. Picks the owner's default model "
                             "and effort for that kind, if set; only this call's own pick "
-                            "outranks it. Batch-wide; a tasks[] object can override it."
+                            "outranks it."
                         ),
                     },
                     "label": {
