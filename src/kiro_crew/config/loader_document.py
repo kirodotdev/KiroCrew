@@ -23,7 +23,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from kiro_crew import __version__, platform_compat, windows_acl
-from kiro_crew.atomic_write import atomic_write, on_event_loop, text_bytes
+from kiro_crew.atomic_write import (
+    atomic_write,
+    on_event_loop,
+    retry_read_sharing_window,
+    text_bytes,
+)
 from kiro_crew.aws_project_profiles import PROJECT_PROFILES_KEY, project_profile_refusals
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
@@ -536,8 +541,12 @@ def _prior_document(path: Path) -> object:
 
 
 def _config_text_bytes(path: Path) -> bytes:
-    """:func:`read_config_text` as bytes: what the loader parses, BOM dropped."""
-    return read_config_text(path).encode("utf-8")
+    """:func:`read_config_text` as bytes: what the loader parses, BOM dropped.
+
+    Retries the Windows sharing-violation window as the loader's read does, so a
+    file another process holds open for a moment is read, not taken as unreadable.
+    """
+    return retry_read_sharing_window(lambda: read_config_text(path), path).encode("utf-8")
 
 
 def _refuse_agent_env_entries(data: dict, path: Path) -> None:
@@ -1020,7 +1029,9 @@ def update_config_locked(
       overwritten with defaults.
     * **Reset-on-corrupt (opt-in).** With ``on_corrupt="reset"``, a
       :class:`ConfigReadError` inside the critical section is caught WHILE THE
-      LOCK IS STILL HELD and the *mutate* callback is invoked with ``{}``.
+      LOCK IS STILL HELD and the *mutate* callback is invoked with ``{}``. A
+      file the read could not open (an ``OSError``) still raises: it is not
+      corrupt, only unreadable now.
       The caller's write therefore happens in the same lock hold as the read
       attempt, closing any window for a concurrent writer to land between.
       The resulting file is written with mode ``0o600`` (no existing mode to
@@ -1058,7 +1069,8 @@ def update_config_locked(
         :class:`ConfigReadError`.  ``"fail"`` (default) re-raises, aborting the
         update.  ``"reset"`` catches the error inside the lock hold and invokes
         *mutate* with ``{}``; the caller's write proceeds in the same critical
-        section so no concurrent writer can land between.
+        section so no concurrent writer can land between.  A read that failed
+        with an ``OSError`` re-raises under both.
     wait_for_lock : bool
         If True (default), block until the advisory lock is free -- correct for
         a caller whose update must happen.  If False, the acquire is single-shot
@@ -1081,7 +1093,7 @@ def update_config_locked(
     ------
     ConfigReadError
         If the existing config is unreadable or malformed and
-        ``on_corrupt="fail"``.
+        ``on_corrupt="fail"``, or could not be read (an ``OSError``) under either.
     ConfigWriteRefused
         If the mutated document carries content the publish floor never
         persists (a plaintext value under ``agent.deepseek_env``). Raised
@@ -1111,7 +1123,9 @@ def update_config_locked(
         try:
             data = read_config_for_update(p)
         except ConfigReadError as e:
-            if on_corrupt == "fail":
+            # A file the read could not open is not corrupt: a reset would replace
+            # every key it holds with this write's.
+            if on_corrupt == "fail" or isinstance(e.__cause__, OSError):
                 raise
             # on_corrupt="reset": treat as empty inside the same lock hold.
             unreadable, data = e, {}
