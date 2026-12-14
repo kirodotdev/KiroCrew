@@ -697,7 +697,8 @@ def fresh_table_fixture(monkeypatch):
 
     table = RuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
-    monkeypatch.setattr(share_fabric, "RUNTIME_OWNERSHIP", table)
+    # With the fabric on the placement takes its leases on ``runtime_ownership.table()``.
+    monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
     # The post-acquisition admission re-read (a KAS key carries no spec): no
     # native subagents, as the fake agents here grant none.
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)

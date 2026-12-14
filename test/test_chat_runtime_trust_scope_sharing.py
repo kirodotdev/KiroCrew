@@ -100,7 +100,9 @@ def _place_all(
 
     async def scenario():
         # One table for main's inherited methods and the fabric's own.
-        chat_share.RUNTIME_OWNERSHIP = chat_share_fabric.RUNTIME_OWNERSHIP = RuntimeOwnership()
+        fresh = chat_share.RUNTIME_OWNERSHIP = RuntimeOwnership()
+        on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
+        on_table.start()
         try:
             with (
                 patch.object(chat_share_fabric, "agent_spawns_native_subagents", native),
@@ -108,10 +110,8 @@ def _place_all(
             ):
                 return [await p.place(spawn) for p in placements]
         finally:
-            chat_share.RUNTIME_OWNERSHIP = chat_share_fabric.RUNTIME_OWNERSHIP = (
-                ro.RUNTIME_OWNERSHIP
-            )
-            chat_share_fabric.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+            chat_share.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+            on_table.stop()
 
     for p in placements:
         p.cap = cap
@@ -460,15 +460,16 @@ def test_a_placement_that_gave_up_takes_a_process_nothing_else_matches():
     )
 
     async def scenario():
-        chat_share.RUNTIME_OWNERSHIP = chat_share_fabric.RUNTIME_OWNERSHIP = RuntimeOwnership()
+        fresh = chat_share.RUNTIME_OWNERSHIP = RuntimeOwnership()
+        on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
+        on_table.start()
         try:
             a = await first.place(spawn)
             b = await moving.place(spawn)
             return a, b
         finally:
-            chat_share.RUNTIME_OWNERSHIP = chat_share_fabric.RUNTIME_OWNERSHIP = (
-                ro.RUNTIME_OWNERSHIP
-            )
+            chat_share.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+            on_table.stop()
 
     a, b = asyncio.run(scenario())
     assert a is not b

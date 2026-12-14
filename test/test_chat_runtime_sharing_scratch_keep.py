@@ -35,7 +35,7 @@ def fresh_table(monkeypatch):
     """A real lease table, and no spec-decided admission (the fake agents grant none)."""
     table = RuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
-    monkeypatch.setattr(chat_share_fabric, "RUNTIME_OWNERSHIP", table)
+    monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
     monkeypatch.setattr(
         chat_share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": False

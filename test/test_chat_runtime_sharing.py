@@ -1238,10 +1238,13 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         spawn = spawner(rt)
 
         async def scenario():
-            import kiro_crew.providers.chat_share as share_mod
-            from kiro_crew.providers import chat_share_fabric as share_fabric
+            from unittest.mock import patch
 
-            share_mod.RUNTIME_OWNERSHIP = share_fabric.RUNTIME_OWNERSHIP = RuntimeOwnership()
+            import kiro_crew.providers.chat_share as share_mod
+
+            fresh = share_mod.RUNTIME_OWNERSHIP = RuntimeOwnership()
+            on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
+            on_table.start()
             try:
                 # Two CHATS of one tree, so the second one joins: two starts of ONE
                 # chat go on separate processes (``_Entry.admits``), and two trees
@@ -1254,7 +1257,8 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
                     p._read_confirmation = confirming(("gen-1", "acct-A", "auto", False, True))
                     await p.place(spawn)
             finally:
-                share_mod.RUNTIME_OWNERSHIP = share_fabric.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+                share_mod.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+                on_table.stop()
 
         with self._caplog_at_warning() as records:
             asyncio.run(scenario())
