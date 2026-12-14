@@ -5855,7 +5855,14 @@ A path in a tool's output is a path too: `git worktree list`, plain or `--porcel
 `C:/...` with forward slashes, so `str(path) in output` is false on Windows and
 `not in` passes without checking anything. Ask `lists_worktree(porcelain, path)`
 from `test/path_identity.py`, which compares each `worktree` line with `same_path`
-(`test/test_taskrunner_retry_worktree.py`).
+(`test/test_taskrunner_retry_worktree.py`). For other git output, compare each
+printed path with `same_path`, or look up `path.as_posix()`.
+`test/test_path_text_in_git_output_ratchet.py` fails on an `in` / `not in` whose
+left side spells a path (`str(p)`, `os.fspath(p)`, `p / "x"`, an f-string of one,
+or a name such as `dest`) and whose right side is git's text: a git helper's
+result, `subprocess.run` of a `git` argv, or a name or local helper bound to one.
+A site git cannot reshape says so with `# path-text-ok: <reason>` on one of its
+lines; other tools that print a path are held to this rule by review.
 `shutil` is one module for the whole process, so a fake installed for a plain
 `shutil.rmtree` caller is also what `rmtree_force` reaches: fold in every `rmtree`
 fake, not only in the ones whose caller uses `rmtree_force` today.
