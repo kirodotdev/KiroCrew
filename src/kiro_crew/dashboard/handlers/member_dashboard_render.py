@@ -84,7 +84,8 @@ def _render(
         page = _trusted_page(slug, record)
         if page is None:
             return None
-        read = read_fields(slug, member, manifest, slot=slot)
+        # *state* so the session folds are the live session's, as on the package page.
+        read = read_fields(slug, member, manifest, slot=slot, state=state)
         # The slot the folds were read from, so each work item can say whether its
         # main chat is still open; ``read_fields`` resolves a crewmate's the same way.
         safe = page_safe_for(state, slot if slot is not None else _dashboard_slot(member, slug))
