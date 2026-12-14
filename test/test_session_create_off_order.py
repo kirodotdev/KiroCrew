@@ -124,7 +124,7 @@ def test_off_a_cancel_during_a_forks_birth_save_cancels_it(tmp_path, monkeypatch
 
     async def _save(state_, slot, *a, **kw):
         if slot is not caller and getattr(slot, "_lineage_minted", False):
-            await asyncio.sleep(3600)
+            await asyncio.Event().wait()  # cancelled; nothing sets it
             finished.append(slot.key)
 
     monkeypatch.setattr(chat_fork, "save_slot_off_loop", _save)
