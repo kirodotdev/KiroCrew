@@ -1151,7 +1151,7 @@ async def _unkeep(store: ResponseStore, response_id: str) -> None:
 async def _respond(request: web.Request) -> web.StreamResponse:
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         raise _invalid("the body must be JSON") from None
     parsed = parse_request(body)
     credential = request.get(CREDENTIAL_KEY)

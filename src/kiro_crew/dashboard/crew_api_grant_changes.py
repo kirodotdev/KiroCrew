@@ -98,7 +98,7 @@ async def update_grant(request: web.Request) -> web.Response:
         return _error(400, "invalid_request", "the body is missing its length or too large")
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     read = _read_update(body)
     if isinstance(read, web.Response):

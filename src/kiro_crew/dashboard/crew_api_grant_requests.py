@@ -273,7 +273,7 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         return _error(400, "invalid_request", "the body is missing its length or too large")
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     if not isinstance(body, dict) or body.get("decision") not in ("approve", "deny"):
         return _error(400, "invalid_request", "decision must be approve or deny")
