@@ -132,8 +132,20 @@ export function useRequestRegionCap(card: HTMLElement | null, region: HTMLElemen
     if (dock) ro?.observe(dock)
     // The title row and the pinned-prompt banner set the line the card must
     // stay below; either can grow, and the banner comes and goes as the
-    // transcript scrolls, so both their size and any scroll re-measure.
-    for (const el of [...topOverlays(overlayScope(card)), ...paneBands(card)]) ro?.observe(el)
+    // transcript scrolls, so both their size and any scroll re-measure. The
+    // banner mounts a frame after the scroll that pins it, so after the
+    // scroll's own measure: a node added or removed in the overlay scope
+    // re-syncs the observed set and re-measures. Its cost is bounded: the card
+    // is shown only while the agent waits on it.
+    const scope = overlayScope(card)
+    const watched = new Set<Element>()
+    const watchOverlays = () => {
+      for (const el of watched) if (!el.isConnected) { ro?.unobserve(el); watched.delete(el) }
+      for (const el of [...topOverlays(scope), ...paneBands(card)]) if (!watched.has(el)) { watched.add(el); ro?.observe(el) }
+    }
+    watchOverlays()
+    const mounts = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => { watchOverlays(); measure() })
+    mounts?.observe(scope as Node, { childList: true, subtree: true })
     // The panes that clip the card: a split-view divider resizes one without
     // moving the card's own box or firing a window resize.
     for (const el of clippingAncestors(card)) ro?.observe(el)
@@ -153,6 +165,7 @@ export function useRequestRegionCap(card: HTMLElement | null, region: HTMLElemen
     return () => {
       ro?.disconnect()
       mo?.disconnect()
+      mounts?.disconnect()
       pane?.removeEventListener('transitionend', measure)
       window.removeEventListener('resize', measure)
       document.removeEventListener('scroll', measure, { capture: true })
