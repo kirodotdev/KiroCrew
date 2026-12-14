@@ -244,7 +244,7 @@ async def test_a_subagent_settings_save_that_cannot_write_answers_config_write_f
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A full disk leaves a readable config as it was: a write failure, not a read one."""
-    from kiro_crew.config import loader_document
+    from kiro_crew.config import loader
 
     def _disk_full(*_args: object, **_kwargs: object) -> None:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
@@ -252,7 +252,7 @@ async def test_a_subagent_settings_save_that_cannot_write_answers_config_write_f
     path = config_dir() / "config.json"
     path.write_bytes(b'{"agent": {"subagent_max_turns": 9}}\n')
     _invalidate_config_cache()
-    monkeypatch.setattr(loader_document, "write_config_atomically", _disk_full)
+    monkeypatch.setattr(loader, "write_config_atomically", _disk_full)
     state = _State()
     async with _client(state) as client:
         resp = await client.put("/api/config/kirocrew", json=_SUBAGENT_SAVE)

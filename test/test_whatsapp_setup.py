@@ -523,13 +523,11 @@ def test_config_save_on_a_read_only_data_folder_reports_a_write_failure(cfg_file
 
 
 def test_config_save_on_a_full_disk_reports_a_write_failure(cfg_file: Path, monkeypatch) -> None:
-    from kiro_crew.config import loader_document
-
     def _disk_full(*_args: object, **_kwargs: object) -> None:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
     cfg_file.write_text(_GOOD, encoding="utf-8")
-    monkeypatch.setattr(loader_document, "write_config_atomically", _disk_full)
+    monkeypatch.setattr(loader, "write_config_atomically", _disk_full)
     status, body = _call(
         _serve(_FakeState()), "PUT", "/api/whatsapp/config", json={"enabled": True}
     )
@@ -541,15 +539,13 @@ def test_config_save_the_publish_floor_refuses_answers_the_refusals_code(
     cfg_file: Path, monkeypatch
 ) -> None:
     """The refusal is the operator's instruction, answered as a coded 400."""
-    from kiro_crew.config import loader_document
-
     message = "agent.deepseek_env holds a plaintext value for DEEPSEEK_API_KEY"
 
     def _refused(*_args: object, **_kwargs: object) -> None:
         raise loader.ConfigWriteRefused(message)
 
     cfg_file.write_text(_GOOD, encoding="utf-8")
-    monkeypatch.setattr(loader_document, "write_config_atomically", _refused)
+    monkeypatch.setattr(loader, "write_config_atomically", _refused)
     status, body = _call(
         _serve(_FakeState()), "PUT", "/api/whatsapp/config", json={"enabled": True}
     )
