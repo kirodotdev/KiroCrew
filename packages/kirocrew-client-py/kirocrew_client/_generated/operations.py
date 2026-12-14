@@ -362,6 +362,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "create_owner_entry_grant": Operation(
+        "createOwnerEntryGrant",
+        "post_v1_crew_owner_grants",
+        "POST",
+        "/v1/crew/owner/grants",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "update_owner_grant": Operation(
         "updateOwnerGrant",
         "patch_v1_crew_owner_grants_grant_id",
@@ -389,6 +399,16 @@ OPERATIONS: dict[str, Operation] = {
         "/v1/crew/owner/grants/{grant_id}/resume",
         "owner",
         "2",
+        "available",
+        None,
+    ),
+    "create_entry_token": Operation(
+        "createEntryToken",
+        "post_v1_crew_token",
+        "POST",
+        "/v1/crew/token",
+        "public",
+        "1b",
         "available",
         None,
     ),
@@ -1612,6 +1632,32 @@ def list_owner_grants(
     return result
 
 
+def create_owner_entry_grant(
+    t: Transport,
+    body: m.CreateEntryGrantRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.EntryGrantCreated:
+    """Make an entry grant for an app on another machine
+
+    Proposed amendment, 2026-12-14. The host owner gives an app that reaches this gateway through its entry port a grant of kind `entry`: its scopes, its Bots and its expiry (`expires_in_days`, 90 when left out, at most 365; both numbers are proposals). The answer carries the grant, its `client_id` and its `client_secret`; the gateway keeps only a digest of the secret, so it is shown once. The app trades them at POST /v1/crew/token for an access token. The grant is listed, paused, resumed and revoked like any other. No entitlement is given to an entry grant. Through the entry port this route is 403 like every Owner route.
+    """
+    result: m.EntryGrantCreated = t.call(
+        "POST",
+        "/v1/crew/owner/grants",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.EntryGrantCreated},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
 def update_owner_grant(
     t: Transport,
     grant_id: str,
@@ -1704,6 +1750,40 @@ def resume_owner_grant(
             403: m.Error,
             404: m.Error,
             409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_entry_token(
+    t: Transport,
+    body: m.EntryTokenRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.EntryToken:
+    """Trade an entry grant's client id and secret for an access token
+
+    Proposed amendment, 2026-12-14. Takes no bearer on the entry port, and is served there only. On the gateway's own port it needs a credential like any Crew API route, so a request without one is 401 `invalid_token`, and a request that passes that check is 404, as is one the relay delivered. The body is a form of at most 1 KiB with `grant_type=client_credentials`, `client_id` and `client_secret` of an entry grant the owner made (POST /v1/crew/owner/grants). An unknown client id, a wrong secret and a paused, revoked or expired grant all get the same 401 `invalid_client`. After 10 failures in 5 minutes for one client id, or 100 from the connection that delivers the request, a failure is answered 429 `rate_limited` with `Retry-After` (the numbers are proposals); a correct secret is still served. The answer has no `crew_endpoint`. The token is honoured on the entry port only.
+    """
+    result: m.EntryToken = t.call(
+        "POST",
+        "/v1/crew/token",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="form",
+        auth=[],
+        ok={200: m.EntryToken},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,
