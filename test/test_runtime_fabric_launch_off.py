@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.mcp_gateway import STUB_MODULE, http_session
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Fabric-only modules (``fabric-modules.tsv``) this path must not load off.
 FABRIC_ONLY = (
@@ -58,7 +59,7 @@ def test_off_importing_a_launch_module_loads_no_fabric_module(module, tmp_path):
         encoding="utf-8",
         env=env,
         check=True,
-        timeout=120,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert json.loads(out.stdout.strip().splitlines()[-1]) == []
 

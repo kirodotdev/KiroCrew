@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import mcp_core_tool_list, mcp_dashboard_tool_list, mcp_work_tool_list
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _tools(module: Any) -> dict[str, dict[str, Any]]:
@@ -173,7 +174,7 @@ def test_an_off_list_is_mains_byte_for_byte(tmp_path):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=FALLBACK_TIMEOUT_SECS,
         check=True,
     ).stdout
     assert dict(line.split() for line in out.splitlines()) == MAINS_LIST_SHAS
