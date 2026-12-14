@@ -74,7 +74,8 @@ def test_config_refuses_an_out_of_range_value_and_keeps_the_default(
     assert any("work_ledger.max_depth" in record.getMessage() for record in caplog.records)
 
 
-def test_the_setting_round_trips_through_to_dict(tmp_path: Path):
+def test_the_setting_round_trips_through_to_dict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _write_config(tmp_path, {"max_depth": 4})
     # B=41b3bb88f3c value: KiroCrewConfig.load().to_dict()["work_ledger"]; the fabric's
     # auto_resume keys at their defaults are not written with the fabric off.

@@ -89,7 +89,8 @@ class TestSchemaShape:
             parsed = ResourceLimitsConfig.from_raw(junk)
             assert parsed == ResourceLimitsConfig(), junk
 
-    def test_the_section_round_trips_through_load_and_to_dict(self):
+    def test_the_section_round_trips_through_load_and_to_dict(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         cfg = _load_from_dict({"resource_limits": {"max_memory_mb": 4096, "cpu_weight": 80}})
         assert cfg.resource_limits.max_memory_mb == 4096
         assert cfg.resource_limits.cpu_weight == 80

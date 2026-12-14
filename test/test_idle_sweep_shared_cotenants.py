@@ -62,7 +62,7 @@ async def _sweep(shared: bool) -> SessionManager:
 
 
 @pytest.mark.asyncio
-async def test_every_expired_tenant_of_a_shared_process_ends_in_one_sweep():
+async def test_every_expired_tenant_of_a_shared_process_ends_in_one_sweep(runtime_fabric_on):
     mgr = await _sweep(shared=True)
     assert [k for k in _KEYS if k in mgr._sessions] == []
     await mgr.close_all()
