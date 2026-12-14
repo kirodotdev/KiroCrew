@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 
 import { api } from '../api/client'
@@ -39,6 +39,58 @@ const REFUSED_DETAIL = {
   account: 'components.kiroSignInNotice.refused_detail_account',
 } as const
 
+/** What `useRereadFailedFirst` says about a read whose first answer never came. */
+interface FailedFirstRead {
+  /** Its last read settled as a failure and no data has ever arrived. */
+  failed: boolean
+  /** That failure came while the dashboard was offline, and its re-read has not settled yet. */
+  outage: boolean
+  /** The last settled failure, kept while a re-read runs (a retry clears the query's own `error`). */
+  error: Error | null
+}
+
+/**
+ * Re-reads `queryKey` while its first read has failed, every poll interval while
+ * connected, until one lands. The socket layer re-reads the config on a later
+ * reconnect, but nothing re-reads a failure from before the first connect or
+ * one while connected, so its banner would stay until the tab is hidden or
+ * reloaded. A failure seen while offline is re-read once on connect and kept
+ * out of sight until that re-read settles: it says nothing about the gateway now.
+ * Keyed on the last SETTLED outcome, not `isError`: a re-read resets a data-less
+ * query to `pending`, so a banner keyed on `isError` would blink off for each one.
+ * A permission refusal gives the same answer on every ask, so it is not re-read.
+ */
+function useRereadFailedFirst(
+  queryKey: QueryKey,
+  q: { data: unknown; error: Error | null; errorUpdateCount: number },
+  connected: boolean,
+): FailedFirstRead {
+  const queryClient = useQueryClient()
+  const key = JSON.stringify(queryKey)
+  const failed = q.data === undefined && q.errorUpdateCount > 0
+  const [lastError, setLastError] = useState<Error | null>(null)
+  useEffect(() => {
+    if (q.error) setLastError(q.error)
+  }, [q.error])
+  const error = q.error ?? lastError
+  // The failure count seen while offline: a re-read that fails again counts a
+  // new failure, which is a failure of the gateway as it is now.
+  const [outageFailureCount, setOutageFailureCount] = useState<number | null>(null)
+  useEffect(() => {
+    if (!connected && failed) setOutageFailureCount(q.errorUpdateCount)
+  }, [connected, failed, q.errorUpdateCount])
+  const outage = failed && (!connected || outageFailureCount === q.errorUpdateCount)
+  const refused = isPermissionRefusal(error)
+  useEffect(() => {
+    if (!connected || !failed || refused) return
+    const reread = () => { void queryClient.refetchQueries({ queryKey: JSON.parse(key) as QueryKey, exact: true }) }
+    if (outage) reread()
+    const timer = window.setInterval(reread, KIRO_SIGN_IN_NOTICE_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [connected, failed, refused, outage, queryClient, key])
+  return { failed, outage, error }
+}
+
 /**
  * App-level notice for a stored Kiro sign-in that no longer works, mounted
  * above every page beside the crash notice. The sign-in card on Settings >
@@ -60,7 +112,9 @@ const REFUSED_DETAIL = {
  *   runs the agents, so the sign-in check cannot start. Its own title says
  *   the settings could not be read and makes no sign-in claim (kiro-cli and
  *   Claude have no Kiro sign-in), with no sign-in button. A failure after a
- *   good read shows nothing: the query keeps that read's backend.
+ *   good read shows nothing: the query keeps that read's backend. The failed
+ *   read (and a failed schema read, below) is read again on reconnect and on
+ *   the poll interval, so the banner clears once one lands.
  * - The status read FAILED: a plain-language line saying
  *   what to do, the sign-in button, and the hand-off, which carries the
  *   server's error. Not for a read that failed while the dashboard was
@@ -115,6 +169,13 @@ export default function KiroSignInNotice() {
   // asks for a token. Same event pair shell/appShell.tsx subscribes to, seeded from the
   // banner element (as in KiroPrerequisiteGate) rather than from api/client.
   const connected = useAppSelector(s => s.dashboard.connected)
+  // Neither settings read polls: see `useRereadFailedFirst`.
+  const cfgRead = useRereadFailedFirst(['kirocrewConfig'], cfgQuery, connected)
+  const schemaRead = useRereadFailedFirst(
+    ['config-schema'],
+    { data: offeredQuery.offered, error: offeredQuery.error, errorUpdateCount: offeredQuery.errorUpdateCount },
+    connected,
+  )
   const [authRequired, setAuthRequired] = useState<boolean>(
     () => typeof document !== 'undefined' && document.getElementById('mc-session-expired') !== null,
   )
@@ -162,8 +223,8 @@ export default function KiroSignInNotice() {
   // While the gateway is offline or asks for a token, those surfaces already
   // say why the read failed and what fixes it, so this one stays out of their
   // way rather than pointing at a reload.
-  if (cfgQuery.isError && !cfgQuery.data) {
-    if (!connected || authRequired) return null
+  if (cfgRead.failed) {
+    if (cfgRead.outage || authRequired) return null
     // Not re-shown on a later failed retry: dismissed is dismissed until a
     // reload, and a good read ends this branch for good.
     if (dismissedFailure === 'config') return null
@@ -172,7 +233,7 @@ export default function KiroSignInNotice() {
         className="mx-3 md:mx-6 mt-4 mb-2"
         title={i18nT('components.kiroSignInNotice.config_unavailable')}
         message={i18nT('components.kiroSignInNotice.config_unavailable_detail')}
-        report={reportForError(cfgQuery.error)}
+        report={reportForError(cfgRead.error)}
         messagePlacement="below"
         actionPlacement="below"
         askAgent
@@ -187,15 +248,15 @@ export default function KiroSignInNotice() {
   // schema read that failed with no answer leaves the sign-in unchecked, so it
   // is said, under the same settings-read wording and guards as the config
   // read above. On KAS the status read runs anyway and this stays out.
-  if (cfgQuery.data !== undefined && !kas && offeredQuery.offered === undefined && offeredQuery.error) {
-    if (!connected || authRequired) return null
+  if (cfgQuery.data !== undefined && !kas && schemaRead.failed) {
+    if (schemaRead.outage || authRequired) return null
     if (dismissedFailure === 'schema') return null
     return (
       <ErrorNotice
         className="mx-3 md:mx-6 mt-4 mb-2"
         title={i18nT('components.kiroSignInNotice.config_unavailable')}
         message={i18nT('components.kiroSignInNotice.config_unavailable_detail')}
-        report={reportForError(offeredQuery.error)}
+        report={reportForError(schemaRead.error)}
         messagePlacement="below"
         actionPlacement="below"
         askAgent

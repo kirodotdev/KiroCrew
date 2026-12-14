@@ -36,7 +36,11 @@ vi.mock('../api/client', async importOriginal => {
 const signInOffered = vi.hoisted(() => ({ value: undefined as boolean | undefined, error: null as Error | null }))
 vi.mock('../pages/developer/useKiroSignInOffered', () => ({
   useKiroSignInOffered: () => signInOffered.value,
-  useKiroSignInOfferedQuery: () => ({ offered: signInOffered.value, error: signInOffered.error }),
+  useKiroSignInOfferedQuery: () => ({
+    offered: signInOffered.value,
+    error: signInOffered.error,
+    errorUpdateCount: signInOffered.error ? 1 : 0,
+  }),
 }))
 
 const kasLoginStatus = vi.mocked(api.kasLoginStatus)
@@ -314,6 +318,111 @@ describe('KiroSignInNotice', () => {
     // Neither holds any more: the failure is this notice's to report.
     act(() => { window.dispatchEvent(new Event('mc-auth-cleared')) })
     expect(await screen.findByTestId('kiro-sign-in-config-error', {}, chain())).toBeInTheDocument()
+  })
+
+  it('reads a failed first backend-setting read again on the poll interval, and clears once one lands', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    kirocrewConfig.mockRejectedValue(new Error('config read failed'))
+    const store = createTestStore()
+    store.dispatch(sseConnected())
+    renderWithProviders(<KiroSignInNotice />, { store })
+    expect(await screen.findByTestId('kiro-sign-in-config-error', {}, chain())).toBeInTheDocument()
+    const calls = kirocrewConfig.mock.calls.length
+
+    backend('claude')
+    await act(async () => { await vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS) })
+    await waitFor(() => expect(kirocrewConfig.mock.calls.length).toBeGreaterThan(calls), chain())
+    await waitFor(() => expect(screen.queryByTestId('kiro-sign-in-config-error')).not.toBeInTheDocument(), chain())
+
+    // A good read stands: no further reads on the interval.
+    const after = kirocrewConfig.mock.calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS * 2) })
+    expect(kirocrewConfig).toHaveBeenCalledTimes(after)
+  })
+
+  it('reads a first backend-setting read that failed while offline again on reconnect, with no banner', async () => {
+    kirocrewConfig.mockRejectedValue(new Error('Failed to fetch'))
+    const store = createTestStore()
+    renderWithProviders(<KiroSignInNotice />, { store })
+    await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled(), chain())
+    await settle()
+    const calls = kirocrewConfig.mock.calls.length
+
+    // The gateway is back and now answers: the reconnect re-reads at once.
+    backend('claude')
+    act(() => { store.dispatch(sseConnected()) })
+    await waitFor(() => expect(kirocrewConfig.mock.calls.length).toBeGreaterThan(calls), chain())
+    await settle()
+    expect(screen.queryByTestId('kiro-sign-in-config-error')).not.toBeInTheDocument()
+  })
+
+  it('keeps a failed first backend-setting read\'s banner up while a poll re-read is in flight', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    kirocrewConfig.mockRejectedValue(new Error('config read failed'))
+    const store = createTestStore()
+    store.dispatch(sseConnected())
+    renderWithProviders(<KiroSignInNotice />, { store })
+    expect(await screen.findByTestId('kiro-sign-in-config-error', {}, chain())).toBeInTheDocument()
+    const calls = kirocrewConfig.mock.calls.length
+
+    // The re-read never answers: the query sits in `pending` with its error cleared.
+    kirocrewConfig.mockReturnValue(new Promise(() => {}))
+    await act(async () => { await vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS) })
+    await waitFor(() => expect(kirocrewConfig.mock.calls.length).toBeGreaterThan(calls), chain())
+    await settle()
+    expect(screen.getByTestId('kiro-sign-in-config-error')).toBeInTheDocument()
+  })
+
+  it('holds an offline failure\'s banner back until its reconnect re-read settles, and shows a new failure', async () => {
+    kirocrewConfig.mockRejectedValue(new Error('Failed to fetch'))
+    const store = createTestStore()
+    renderWithProviders(<KiroSignInNotice />, { store })
+    await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled(), chain())
+    await settle()
+    const calls = kirocrewConfig.mock.calls.length
+
+    let fail: (e: Error) => void = () => {}
+    kirocrewConfig.mockReturnValue(new Promise((_resolve, reject) => { fail = reject }))
+    act(() => { store.dispatch(sseConnected()) })
+    // Not even for the connected render before the re-read starts.
+    expect(screen.queryByTestId('kiro-sign-in-config-error')).not.toBeInTheDocument()
+    await waitFor(() => expect(kirocrewConfig.mock.calls.length).toBeGreaterThan(calls), chain())
+    await settle()
+    expect(screen.queryByTestId('kiro-sign-in-config-error')).not.toBeInTheDocument()
+
+    // The re-read fails with the gateway up: that failure is this notice's to report.
+    kirocrewConfig.mockRejectedValue(new Error('config read failed'))
+    await act(async () => { fail(new Error('config read failed')) })
+    expect(await screen.findByTestId('kiro-sign-in-config-error', {}, chain())).toBeInTheDocument()
+  })
+
+  it('reads a failed settings schema read again on the poll interval, so its banner can clear', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    backend('claude')
+    signInOffered.error = new Error('schema read failed')
+    const store = createTestStore()
+    store.dispatch(sseConnected())
+    const { queryClient } = renderWithProviders(<KiroSignInNotice />, { store })
+    expect(await screen.findByTestId('kiro-sign-in-schema-error', {}, chain())).toBeInTheDocument()
+    const refetch = vi.spyOn(queryClient, 'refetchQueries')
+    await act(async () => { await vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS) })
+    expect(refetch).toHaveBeenCalledWith({ queryKey: ['config-schema'], exact: true })
+    // The config read landed: only the failed schema read is asked again.
+    expect(refetch).not.toHaveBeenCalledWith({ queryKey: ['kirocrewConfig'], exact: true })
+  })
+
+  it('never asks again for a settings schema read the gateway refused as owner-only', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    backend('claude')
+    signInOffered.error = new ApiError(403, 'Config schema fetch failed: 403', JSON.stringify({ error: 'owner only', code: 'owner_only' }))
+    const store = createTestStore()
+    store.dispatch(sseConnected())
+    const { queryClient } = renderWithProviders(<KiroSignInNotice />, { store })
+    await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled(), chain())
+    await settle()
+    const refetch = vi.spyOn(queryClient, 'refetchQueries')
+    await act(async () => { await vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS * 2) })
+    expect(refetch).not.toHaveBeenCalledWith({ queryKey: ['config-schema'], exact: true })
   })
 
   it.each([
