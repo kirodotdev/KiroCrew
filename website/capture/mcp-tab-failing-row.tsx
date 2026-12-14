@@ -64,6 +64,8 @@ window.fetch = async (input: RequestInfo | URL) => {
   const path = new URL(url, location.origin).pathname
   if (path === '/api/mcp') return json(SERVERS)
   if (path === '/api/mcp/scopes') return json({ scopes: [] })
+  // The open tool list reads its grants; `{}` has no `grants` and crashes it.
+  if (path === '/api/security/tool-grants') return json({ grants: [] })
   return json({})
 }
 
