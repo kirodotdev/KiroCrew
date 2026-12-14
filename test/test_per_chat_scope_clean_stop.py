@@ -21,6 +21,7 @@ from kiro_crew.testing.wait import async_wait_until
 pytestmark = [
     pytest.mark.xdist_group("mcp_gateway"),
     pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here"),
+    pytest.mark.usefixtures("runtime_fabric_on"),  # per-chat copies run only with the fabric on
 ]
 
 

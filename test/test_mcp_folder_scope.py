@@ -208,7 +208,7 @@ async def test_apply_claim_records_the_folder(tmp_path: Path) -> None:
     ), "an unproven sender's folder is not kept"
     await control._apply_claim(frame, folder_trusted=True)
     assert folder_scope.session_folder("dashboard:chat-z") == str(tmp_path)
-    assert folder_scope._FOLDERS["dashboard:chat-z"][1:] == (4321, "st"), "keyed to its runtime"
+    assert folder_scope._FOLDERS["dashboard:chat-z"] == str(tmp_path), "main's value, off"
 
 
 @pytest.mark.asyncio

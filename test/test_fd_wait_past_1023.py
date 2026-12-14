@@ -173,6 +173,8 @@ def fd_verdicts(tmp_path_factory) -> dict:
         KIROCREW_HOME=str(home / "crew"),
         PYTHONPATH=_SRC,
         PYTHONDONTWRITEBYTECODE="1",
+        # The waits past 1023 are the runtime fabric's: off, main's select stays.
+        KIROCREW_RUNTIME_FABRIC="1",
     )
     cases = {name: textwrap.dedent(body) for name, body in _CASES.items()}
     proc = subprocess.run(

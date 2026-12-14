@@ -736,8 +736,10 @@ async def spawn_backend(
     # identity (unlike a per-session value, which would be a correctness bug).
     spawn_env = dict(env)
     spawn_env[KIROCREW_SPAWNED_ENV] = KIROCREW_SPAWNED_VALUE
-    if per_chat is not None:
-        from kiro_crew.mcp_gateway.per_chat_copy import spawn_copy
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on() and per_chat is not None:
+        from kiro_crew.mcp_gateway.per_chat_copy import spawn_copy  # noqa: PLC0415 -- on only
 
         return await spawn_copy(
             pool_key,

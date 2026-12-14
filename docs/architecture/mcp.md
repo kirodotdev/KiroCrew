@@ -2020,6 +2020,14 @@ gateway start). With it off each is main's:
 - `crew_placement.crew_spec_side` is empty, so no session keeps Kiro Crew's servers
   in its spec;
 - no HTTP listener is handed to gatewayd and every stub stays a stub;
+- gatewayd and its manager run main's lines: a forwarded `tools/call` carries no
+  `origin` in its caller block, the binding, folder and claim tables evict as main
+  does with main's log lines, the manager waits main's 20 s after SIGTERM, the
+  footprint walks `/proc` fresh, every wait uses `select`, the backend record is
+  written in place, and the daemon loads no HTTP front, per-chat copy or `live_bound`
+  module. Each fabric half sits behind one switch read in the main function
+  (`identity_fabric`, `claim_fabric`, `gatewayd_fabric`); `test_mcp_gateway_fabric_off.py`
+  pins main's answers;
 - `kas_mcp_list_ask.scoped_current` returns the declarations as written (no
   `KIROCREW_MCP_SESSION_SCOPE`, no lazy launcher), and a `KIROCREW_MCP_LAZY` opt-out
   adds no env entry;
@@ -2965,8 +2973,10 @@ background (`test_kas_mcp_reinject_priority.py`). gatewayd's `http grant recorde
 names the grant's session key, origin and whether it is a re-grant. A record the daemon does not grant again on that socket is
 dropped, and that session's servers answer `401`. Until that first pass is over the
 restarted daemon holds a request no live grant admits (`_authorized_or_held`, on all three
-routes) once its body is all in (`request.content.is_eof()`; one still arriving is judged at
-once, since aiohttp would buffer it while held). While held, its connection reads nothing
+routes), whether or not its body is all in: a body still arriving stays where it is, as
+the rest of the connection does (a split POST is held and served like a whole one, and holds
+no more than aiohttp's own read-ahead, about 128 KiB, which a whole body under that size
+already held). While held, its connection reads nothing
 (`transport.pause_reading()`, resumed at every end of the hold, a cancel included, unless the
 transport is closing; one aiohttp had already paused is left to aiohttp), so a request
 pipelined behind it is parsed and answered only after it, in order, and a client that goes

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.code_fingerprint import code_fingerprint
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.json_line import parse_json_object_line, recover_line_id
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import hazards, socketsec
@@ -71,7 +72,6 @@ from kiro_crew.mcp_gateway.daemon.wire import (
     _write_json_line,
 )
 from kiro_crew.mcp_gateway.hashing import queue_session_digest
-from kiro_crew.mcp_gateway.http_front import VirtualIdentity
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
 from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
@@ -79,6 +79,7 @@ from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway import gatewayd as facade
+    from kiro_crew.mcp_gateway.http_front import VirtualIdentity
 else:
     from kiro_crew.mcp_gateway.daemon import facade
 
@@ -391,22 +392,6 @@ async def _await_declaring_agent(
             await asyncio.wait_for(event.wait(), timeout=tick)
 
 
-def observed_retreat(pool_key: PoolKey) -> tuple[str, ...]:
-    """The hazard codes that keep *pool_key*'s server off its shared backend, if any.
-
-    Asked for the program this launch actually runs (``hazards.launch_identity``),
-    so an upgrade or a config edit re-earns pooling.
-    """
-    return hazards.retreat_codes(
-        pool_key.server_name,
-        hazards.launch_identity(
-            pool_key.command_args_hash,
-            pool_key.effective_env_hash,
-            pool_key.binary_version,
-        ),
-    )
-
-
 async def _handle_connection(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
@@ -498,12 +483,13 @@ async def _handle_connection(
     # a connection's blast radius beyond itself.
     poolable_requested = register.get("poolable") is True
     exclusive_stub_uuid = "" if poolable_requested else stub_uuid
-    # A front session of a per-chat server (``per_chat_copy``): its own backend,
-    # started from the chat engine's launch record. Only the front sets it.
-    per_chat = getattr(virtual, "per_chat", None) if virtual is not None else None
-    if per_chat is not None:
-        poolable_requested = False
-        exclusive_stub_uuid = stub_uuid
+    per_chat = None
+    if virtual is not None and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415 -- on only
+
+        per_chat, poolable_requested, exclusive_stub_uuid = connection_fabric.placement(
+            virtual, stub_uuid, poolable_requested, exclusive_stub_uuid
+        )
 
     # Retreat: a server OBSERVED behaving per-client while shared is not pooled
     # again, whatever the overlay still says. This is the consuming half of the
@@ -521,7 +507,14 @@ async def _handle_connection(
     # the same topology it would have with no gateway at all. The cost of a
     # wrong retreat is therefore lost process reuse, never a broken server.
     if poolable_requested:
-        observed = observed_retreat(pool_key)
+        observed = hazards.retreat_codes(
+            pool_key.server_name,
+            hazards.launch_identity(
+                pool_key.command_args_hash,
+                pool_key.effective_env_hash,
+                pool_key.binary_version,
+            ),
+        )
         if observed:
             exclusive_stub_uuid = stub_uuid
             logger.warning(
@@ -579,10 +572,12 @@ async def _handle_connection(
         facade._audit_reserved_stub_prefix_denied(stub_uuid)
         return
 
-    if virtual is None:
-        conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
+    if virtual is not None and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415 -- on only
+
+        conn = connection_fabric.virtual_conn(register, stub_uuid, pool_key, virtual, facade)
     else:
-        conn = facade._virtual_conn(register, stub_uuid, pool_key, virtual)
+        conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
     if _confined(conn):
         try:
             await _attest_control_plane(conn, pool_key, resolver)
@@ -809,12 +804,11 @@ async def _handle_connection(
             # re-targeted this connection's identity via ``conn.caller``.
             # Sync per-frame so the very next forward carries the new caller.
             caller = conn.caller
-            # A per-chat copy carries several sessions' requests on one connection.
-            # Each is forwarded as the copy's caller; its audit rows also name the
-            # session that sent it (``_PendingRequest.sent_by``).
             sender = None
-            if conn.request_callers and "method" in msg and isinstance(msg.get("id"), str):
-                sender = conn.request_callers.get(msg["id"])
+            if conn.request_callers and runtime_fabric_on():
+                from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+                sender = connection_fabric.sender_of(conn, msg)
             # Agent-binding pickup: a binding that arrived after this stub
             # registered (``control._apply_agent_binding`` refreshes
             # ``conn.bound_agents``). A private backend started without the
@@ -1230,38 +1224,6 @@ async def _handle_connection(
                 return
     finally:
         await _teardown_connection(conn, _probe, backend, writer_task, pool, stub_uuid)
-
-
-def _virtual_conn(
-    register: dict[str, Any], stub_uuid: str, pool_key: PoolKey, virtual: VirtualIdentity
-) -> _StubConn:
-    """The connection record of an HTTP MCP session: the grant names its caller.
-
-    Indexed under the runtime the grant was made for, so a claim for that
-    runtime and session token reaches it as it reaches the session's stubs. Its
-    agents are the ones the owning gateway bound to that token for that runtime
-    (``identity._token_agents``, and again on a late binding through
-    ``_refresh_bound_agents``), as a stub of the same session gets: a
-    connection-private backend is then served its agent's declared env.
-    """
-    register.pop("stub_session_token", None)
-    conn = _StubConn(
-        stub_uuid,
-        [virtual.pid],
-        pool_key.human_readable(),
-        virtual.caller,
-        pid_start_ids={virtual.pid: virtual.pid_start_id},
-        stub_session_token=virtual.stub_session_token,
-    )
-    conn.attested_pids = (virtual.pid,)
-    conn.per_chat = getattr(virtual, "per_chat", None)
-    conn.request_callers = getattr(virtual, "request_callers", None)
-    conn.bound_agents = facade._token_agents(
-        virtual.stub_session_token, conn.attested_pids, conn.pid_start_ids
-    )
-    conn.register = {k: v for k, v in register.items() if k != "stub_uuid"}
-    facade._conn_index_add(conn)
-    return conn
 
 
 async def _read_line_or_gone(

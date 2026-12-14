@@ -51,6 +51,7 @@ from typing import Any, Iterable, Optional
 
 from kiro_crew import platform_compat, process_identity
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -213,9 +214,9 @@ async def publish() -> bool:
     """
     global _PUBLISH_LOCK
     path, pool = _TARGET.get("path"), _TARGET.get("pool")
-    if path is None or pool is None:
+    if path is None or pool is None or not runtime_fabric_on():
         return False
-    from kiro_crew.mcp_gateway import per_chat_copy
+    from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
 
     if _PUBLISH_LOCK is None:
         _PUBLISH_LOCK = asyncio.Lock()
@@ -322,16 +323,18 @@ async def reap(path: Path, *, reason: str) -> int:
             killed += 1
         else:
             left.setdefault(outcome, []).append(pid)
-    from kiro_crew.mcp_gateway import per_chat_copy
-
-    units = parse_units(raw)
+    units: list[str] = []
     stopped = 0
     failed: list[str] = []
-    for unit in units:
-        if await per_chat_copy.stop_scope(unit):
-            stopped += 1
-        else:
-            failed.append(unit)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
+
+        units = parse_units(raw)
+        for unit in units:
+            if await per_chat_copy.stop_scope(unit):
+                stopped += 1
+            else:
+                failed.append(unit)
     with contextlib.suppress(OSError):
         path.unlink()
     if units:

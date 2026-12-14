@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
-from kiro_crew.mcp_gateway import backend_record, hazards, http_per_chat, lifecycle_log
+from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.mcp_gateway import backend_record, hazards, lifecycle_log
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.pool import BackendPool
 from kiro_crew.metrics.provider import recheck_consent
@@ -59,9 +60,12 @@ async def _idle_sweeper(
                 )
                 if evicted:
                     logger.debug("idle sweep evicted %d backends", evicted)
-                # A per-chat copy started only for a handshake and lists ends once
-                # idle, as the lazy launcher's server does.
-                http_per_chat.stop_idle_copies()
+                if runtime_fabric_on():
+                    # A per-chat copy started only for a handshake and lists ends
+                    # once idle, as the lazy launcher's server does.
+                    from kiro_crew.mcp_gateway import http_per_chat  # noqa: PLC0415
+
+                    http_per_chat.stop_idle_copies()
             except Exception:  # pragma: no cover — defensive
                 logger.exception("idle sweep failed; continuing")
     except asyncio.CancelledError:
@@ -307,9 +311,11 @@ async def _heartbeat_sweeper(
     The first sweep fires one full ``interval`` after startup, so short-lived
     runs (tests) never trigger the periodic logic.
     """
-    # From now a per-chat copy's start writes the record at once too. Not cleared when
-    # this task ends: run_gatewayd clears it once the HTTP front and every task are done.
-    backend_record.set_target(backends_pidfile, pool)
+    fabric = runtime_fabric_on()
+    if fabric:
+        # From now a per-chat copy's start writes the record at once too. Not cleared
+        # when this task ends: run_gatewayd clears it once the front and tasks are done.
+        backend_record.set_target(backends_pidfile, pool)
     try:
         while not stop_event.is_set():
             try:
@@ -366,12 +372,21 @@ async def _heartbeat_sweeper(
                 # Persist live backend pids out-of-band so the supervising
                 # manager can killpg them if it must SIGKILL a wedged gatewayd
                 # (which then never runs pool.shutdown_all()).
-                if backends_pidfile is not None:
-                    # Offloaded write (``backend_record.publish``). Each pid
-                    # carries the start id its backend captured at spawn, so a
-                    # reap from this record cannot signal a recycled pid, and a
-                    # per-chat copy's line its scope unit (backend_record).
+                if backends_pidfile is not None and fabric:
+                    # Offloaded write (``backend_record.publish``); a per-chat
+                    # copy's line carries its scope unit (backend_record).
                     await backend_record.publish()
+                elif backends_pidfile is not None:
+                    # Offload the file write: it is otherwise a synchronous
+                    # open+write+close on the event loop (every other write in
+                    # the daemon — _write_diagnostic, hot_keys.flush, socket
+                    # probes — is offloaded via to_thread for the same reason).
+                    # Each pid carries the start id its backend captured at
+                    # spawn, so a reap from this record cannot signal a
+                    # recycled pid (backend_record).
+                    record = backend_record.render(pool.live_backend_identities())
+                    with contextlib.suppress(OSError):
+                        await asyncio.to_thread(backends_pidfile.write_text, record)
                 # Persist any per-client behaviour observed since the last
                 # sweep. Offloaded for the same reason as the pidfile write,
                 # and cheap when nothing was observed (the flush is a no-op
