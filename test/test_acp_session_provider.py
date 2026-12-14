@@ -1433,6 +1433,31 @@ class TestNewConversation:
         assert old.defer_record_delete is False
 
     @pytest.mark.asyncio
+    async def test_off_the_fresh_conversation_opens_in_the_runtimes_folder(self, monkeypatch):
+        """Off, as on main: the runtime's folder, never the provider's own."""
+        old = _make_handle(session_id="old-session-1")
+        old._bound_cwd = "/workspaces/b"
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+        monkeypatch.setattr(AcpSessionProvider, "_work_dir", property(lambda _self: "/elsewhere"))
+
+        await provider.new_conversation()
+
+        assert runtime.create_session.await_args.kwargs["cwd"] == "/tmp/ws"
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    async def test_on_the_fresh_conversation_opens_in_the_sessions_folder(self):
+        old = _make_handle(session_id="old-session-1")
+        old._bound_cwd = "/workspaces/b"
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        assert str(runtime.create_session.await_args.kwargs["cwd"]) == str(Path("/workspaces/b"))
+
+    @pytest.mark.asyncio
     async def test_a_joiner_on_a_shared_process_keeps_its_own_agent(self):
         # On a shared chat runtime the process agent is the founder's (the lead);
         # Edit & Resend on the conductor must not start it under the lead's spec.
