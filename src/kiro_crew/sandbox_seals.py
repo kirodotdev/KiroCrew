@@ -235,8 +235,13 @@ def _linked_kiro_hook_files(
     folders: list[str],
     walk: Callable[[str], list[str]],
     replaceable: Callable[[str], bool],
+    suffixes: tuple[str, ...] | None = (".json", ".sh"),
 ) -> tuple[list[str], list[str], list[str]]:
     """The names outside the hooks *folders* that a hook file in them reaches by a link.
+
+    *suffixes* picks the names looked at; ``None`` takes every name that is not a
+    folder (the run-later folders, whose units and entries have many suffixes; a folder
+    link there is the caller's, ``sandbox_run_later.run_later_link_folders``).
 
     Returns ``(files, links, folders)``: the files to seal, the links outside the folder
     on each hook's chain, and the folders outside it the chain steps through (one a
@@ -291,7 +296,11 @@ def _linked_kiro_hook_files(
     for folder in dict.fromkeys(resolved_folders):
         try:
             with os.scandir(folder) as listing:
-                names = sorted(e.name for e in listing if e.name.endswith((".json", ".sh")))
+                names = sorted(
+                    e.name
+                    for e in listing
+                    if (e.name.endswith(suffixes) if suffixes is not None else not e.is_dir())
+                )
         except OSError:
             continue
 

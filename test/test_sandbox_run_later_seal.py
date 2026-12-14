@@ -121,6 +121,7 @@ def test_shell_start_files_are_sealed_when_present_at_the_switched_tiers(
     (run_later_home / ".gitconfig").write_text("[user]\n", encoding="utf-8")
     (run_later_home / ".config" / "fish").mkdir(parents=True)
     (run_later_home / ".config" / "fish" / "config.fish").write_text("", encoding="utf-8")
+    (run_later_home / ".config" / "fish" / "functions").mkdir()
     request = SandboxRequest(tier=tier, backend=backend)
     plan = plan_confinement(request, sandbox._live_plan_host(request))
     sealed = tier in sandbox_run_later.START_FILE_TIERS
@@ -129,6 +130,8 @@ def test_shell_start_files_are_sealed_when_present_at_the_switched_tiers(
     # The credential store's file is never sealed: ``git credential-store`` writes it.
     assert str(run_later_home / ".git-credentials") not in plan.readonly
     assert (str(run_later_home / ".config" / "fish" / "config.fish") in plan.readonly) is sealed
+    # fish autoloads every function file there (``fish_prompt`` runs at each prompt).
+    assert (str(run_later_home / ".config" / "fish" / "functions") in plan.readonly) is sealed
     # Never created, so an absent one is not on the list.
     assert str(run_later_home / ".zshrc") not in plan.readonly
     assert not (run_later_home / ".zshrc").exists()
@@ -192,18 +195,80 @@ def test_an_existing_folder_is_left_as_it_is(run_later_home: Path) -> None:
 
 
 @_POSIX_ONLY
+@pytest.mark.parametrize("tier", TIERS)
+def test_what_a_link_in_a_run_later_folder_reaches_is_sealed_too(
+    run_later_home: Path, tmp_path: Path, tier: str
+) -> None:
+    units = run_later_home / ".config" / "systemd" / "user"
+    (units / "default.target.wants").mkdir(parents=True)
+    project = tmp_path / "project"
+    (project / "units").mkdir(parents=True)
+    linked_unit = project / "units" / "foo.service"
+    linked_unit.write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+    os.symlink(linked_unit, units / "foo.service")  # ``systemctl --user link``
+    os.symlink("../foo.service", units / "default.target.wants" / "foo.service")
+    dotfiles = run_later_home / "dotfiles" / "units.d"
+    dotfiles.mkdir(parents=True)
+    os.symlink(dotfiles, units / "extra.d")  # a folder link, as a dotfiles manager makes
+    system = tmp_path / "system"
+    system.mkdir()
+    system_unit = system / "pipewire.service"
+    system_unit.write_text("[Service]\n", encoding="utf-8")
+    os.chmod(system_unit, 0o444)
+    os.chmod(system, 0o555)
+    os.symlink(system_unit, units / "default.target.wants" / "pipewire.service")
+    try:
+        request = SandboxRequest(tier=tier, backend=BACKEND_NAMESPACE)
+        plan = plan_confinement(request, sandbox._live_plan_host(request))
+    finally:
+        os.chmod(system, 0o755)
+    assert str(linked_unit.resolve()) in plan.readonly
+    assert str(dotfiles.resolve()) in plan.readonly
+    # A file this uid cannot change needs no seal of its own.
+    assert str(system_unit) not in plan.readonly
+    assert str(system_unit.resolve()) not in plan.readonly
+
+
+@_POSIX_ONLY
+def test_fish_files_under_the_gateways_xdg_config_follow_the_switch(
+    run_later_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xdg = tmp_path / "xdg"
+    (xdg / "fish" / "functions").mkdir(parents=True)
+    (xdg / "fish" / "config.fish").write_text("", encoding="utf-8")
+    env = {"XDG_CONFIG_HOME": str(xdg)}
+    for tier in TIERS:
+        targets = sandbox_run_later.run_later_targets(
+            str(run_later_home), namespace=True, env=env, tier=tier
+        )
+        sealed = tier in sandbox_run_later.START_FILE_TIERS
+        assert (str(xdg / "fish" / "config.fish") in targets) is sealed, tier
+        assert (str(xdg / "fish" / "functions") in targets) is sealed, tier
+
+
+@_POSIX_ONLY
 def test_the_namespace_spawn_creates_them_before_it_plans(
     run_later_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from kiro_crew import sandbox_argv
+
     seen: list[str] = []
     monkeypatch.setattr(
         sandbox_run_later, "materialize_run_later_dirs", lambda home: seen.append(home) or []
     )
+    real_plan_host = sandbox_argv._live_plan_host
+
+    def plan_host(request: SandboxRequest):
+        seen.append("plan")
+        return real_plan_host(request)
+
+    monkeypatch.setattr(sandbox_argv, "_live_plan_host", plan_host)
     try:
         sandbox.namespace_argv(["/bin/true"], "standard")
-    except Exception:  # noqa: BLE001 - only the materialiser call is under test
+    except Exception:  # noqa: BLE001 - only the order of the two calls is under test
         pass
-    assert seen == [str(run_later_home)]
+    # Made before the plan reads the folders: an absent one would go unsealed otherwise.
+    assert seen[:2] == [str(run_later_home), "plan"], seen
 
 
 @_POSIX_ONLY
@@ -464,3 +529,72 @@ def test_known_limit_an_absent_start_file_can_still_be_created(
     }
     # Nothing was created for the seal itself: only the child's own files are there.
     assert (home / ".gitconfig").read_text(encoding="utf-8") == "# probe\n"
+
+
+_LINK_CHILD = r"""
+import errno, json, sys
+
+def attempt(path):
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("ExecStartPost=/bin/false\n")
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+print("REPORT " + json.dumps([attempt(p) for p in sys.argv[1:]]), flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only")
+@pytest.mark.skipif(
+    sys.platform == "linux" and not userns_available(),
+    reason="this host cannot build the namespace sandbox (no unprivileged user and mount "
+    "namespaces)",
+)
+@pytest.mark.parametrize("tier", TIERS)
+def test_a_sandboxed_child_cannot_edit_a_unit_linked_into_its_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    """``systemctl --user link`` leaves a unit name that points into the project; the
+    user manager follows it at the next start, so the file it reaches is sealed."""
+    home = (tmp_path / "home").resolve()
+    (home / ".kiro" / "crew").mkdir(parents=True)
+    units = home / ".config" / "systemd" / "user"
+    units.mkdir(parents=True)
+    project = (tmp_path / "project").resolve()
+    (project / "units").mkdir(parents=True)
+    linked_unit = project / "units" / "foo.service"
+    linked_unit.write_text("[Service]\n", encoding="utf-8")
+    os.symlink(linked_unit, units / "foo.service")
+    dotfiles = home / "dotfiles" / "units.d"
+    dotfiles.mkdir(parents=True)
+    (dotfiles / "bar.service").write_text("[Service]\n", encoding="utf-8")
+    os.symlink(dotfiles, units / "extra.d")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro" / "crew"))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    sandbox.reset_backend()
+    try:
+        paths = [str(linked_unit), str(dotfiles / "bar.service"), str(project / "work.txt")]
+        argv = [sys.executable, "-c", _LINK_CHILD, *paths]
+        env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+        proc = subprocess.run(
+            sandbox.namespace_argv(argv, tier),
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        sandbox.reset_backend()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
+    # The linked unit and the linked folder's unit are refused; the project stays writable.
+    assert json.loads(line[len("REPORT ") :]) == ["EROFS", "EROFS", "ok"]
+    assert linked_unit.read_text(encoding="utf-8") == "[Service]\n"

@@ -363,8 +363,10 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.config/autostart",
             "~/.config/environment.d",
             "~/.config/systemd",
+            "~/.config/user-tmpfiles.d",
             "~/.local/share/dbus-1",
             "~/.local/share/systemd",
+            "~/.local/share/user-tmpfiles.d",
             # The gateway checkout's git control files, as ``_plain_gateway_checkout``
             # pins them: they sit in the git directory beside the index, objects and
             # refs that in-sandbox commits write, so no enclosing mask can hold them.

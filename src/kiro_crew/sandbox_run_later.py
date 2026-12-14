@@ -45,13 +45,16 @@ logger = logging.getLogger("kiro_crew.sandbox")
 #: the systemd user manager's configuration and units (``user/``, ``user.control/``,
 #: ``user.conf``, ``user.conf.d/``), the units of per-user packages, the session bus's
 #: activatable services, the desktop's autostart entries and the user manager's
-#: environment generator input.
+#: environment generator input, and the user ``systemd-tmpfiles`` rules (its user unit
+#: runs them at login, and a rule can write any file of the person's).
 LINUX_RUN_LATER_DIRS = (
     ".config/systemd",
     ".local/share/systemd",
     ".local/share/dbus-1",
     ".config/autostart",
     ".config/environment.d",
+    ".config/user-tmpfiles.d",
+    ".local/share/user-tmpfiles.d",
 )
 
 #: The same on macOS: launchd loads every plist here at login.
@@ -61,8 +64,8 @@ MACOS_RUN_LATER_DIRS = ("Library/LaunchAgents",)
 #: present, at every tier.
 X_SESSION_FILES = (".pam_environment", ".xprofile", ".xsessionrc", ".xinitrc", ".xsession")
 
-#: ``$HOME``-relative shell start files (and fish's start folder), both backends; sealed
-#: when present, at :data:`START_FILE_TIERS` only.
+#: ``$HOME``-relative shell start files (and fish's start and autoload folders), both
+#: backends; sealed when present, at :data:`START_FILE_TIERS` only.
 SHELL_START_FILES = (
     ".bashrc",
     ".bash_profile",
@@ -76,6 +79,7 @@ SHELL_START_FILES = (
     ".zlogout",
     ".config/fish/config.fish",
     ".config/fish/conf.d",
+    ".config/fish/functions",
 )
 
 #: ``$HOME``-relative global git files: ``core.fsmonitor``, a filter or an alias there
@@ -113,6 +117,11 @@ def _present_files(home: str, tier: str, *, namespace: bool, env: Mapping[str, s
         xdg_config = env.get("XDG_CONFIG_HOME", "")
         if os.path.isabs(xdg_config):
             files += [os.path.join(xdg_config, "git", name) for name in ("config", "attributes")]
+            files += [
+                os.path.join(xdg_config, rel[len(".config/") :])
+                for rel in SHELL_START_FILES
+                if rel.startswith(".config/fish/")
+            ]
         zdotdir = env.get("ZDOTDIR", "")
         if os.path.isabs(zdotdir):
             files += [os.path.join(zdotdir, name) for name in _ZSH_FILES]
@@ -223,3 +232,67 @@ def materialize_run_later_dirs(home: str) -> list[str]:
                 safe_terminal_line(target),
             )
     return created
+
+
+def _inside_any(path: str, roots: list[str]) -> bool:
+    return any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+
+
+def run_later_link_folders(
+    home: str, *, namespace: bool, env: Mapping[str, str], tier: str = "standard"
+) -> tuple[list[str], list[str]]:
+    """The folders to scan for links out of the sealed run-later folders, and the folders
+    those links reach.
+
+    The seal covers a folder's names, not what a link there points to, and the user
+    manager or the desktop follows the link when it loads a unit or an entry
+    (``systemctl --user link``, a dotfiles manager). Returns ``(folders, linked)``:
+    every folder under a sealed run-later folder, each to be scanned for linked files
+    (``sandbox_seals._linked_kiro_hook_files`` with no suffix filter), and every folder
+    outside them that a folder link there reaches and the caller can write, to be sealed
+    as well (and scanned too). Never raises.
+    """
+    roots: list[str] = []
+    for spelling in run_later_targets(home, namespace=namespace, env=env, tier=tier):
+        try:
+            if os.path.isdir(spelling) and not os.path.islink(spelling):
+                roots.append(spelling)
+        except (OSError, ValueError):
+            continue
+    folders: list[str] = []
+    linked: list[str] = []
+    pending = list(dict.fromkeys(roots))
+    seen: set[str] = set()
+    while pending:
+        top = pending.pop()
+        if top in seen:
+            continue
+        seen.add(top)
+        try:
+            for dirpath, dirnames, _files in os.walk(top, followlinks=False):
+                folders.append(dirpath)
+                for name in dirnames:
+                    entry = os.path.join(dirpath, name)
+                    if not os.path.islink(entry):
+                        continue
+                    resolved = os.path.realpath(entry)
+                    if (
+                        os.path.isdir(resolved)
+                        and not _inside_any(resolved, roots)
+                        and os.access(resolved, os.W_OK)
+                    ):
+                        linked.append(resolved)
+                        pending.append(resolved)
+        except (OSError, ValueError, RecursionError):
+            continue
+    return list(dict.fromkeys(folders)), list(dict.fromkeys(linked))
+
+
+def writable_by_caller(path: str) -> bool:
+    """Whether this uid could change *path*: the file itself or its folder is writable.
+    A unit linked to a system file (``/usr/lib/systemd/user/...``) is not, and needs no
+    seal of its own."""
+    try:
+        return os.access(path, os.W_OK) or os.access(os.path.dirname(path), os.W_OK)
+    except (OSError, ValueError):
+        return False

@@ -845,9 +845,12 @@ def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Pat
         str(live_host / ".local" / "share" / "dbus-1"),
         str(live_host / ".config" / "autostart"),
         str(live_host / ".config" / "environment.d"),
+        str(live_host / ".config" / "user-tmpfiles.d"),
+        str(live_host / ".local" / "share" / "user-tmpfiles.d"),
         os.path.join(xdg, "systemd"),
         os.path.join(xdg, "autostart"),
         os.path.join(xdg, "environment.d"),
+        os.path.join(xdg, "user-tmpfiles.d"),
     )
     assert host.carveout_probes == (_probe(str(probe)),)
     assert host.ssh_accept_new is False

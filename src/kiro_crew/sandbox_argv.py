@@ -252,8 +252,9 @@ def _runtime_dir_is_durable(runtime_dir: str) -> bool:
 
 #: The directories under a runtime dir that hold an endpoint which starts programs for a
 #: same-uid caller: the user service manager's own sockets, and the accessibility bus,
-#: a second bus daemon with service activation of its own.
-_SESSION_SERVICE_DIR_LEAVES = ("systemd", "at-spi")
+#: a second bus daemon with service activation of its own, and the session bus's
+#: runtime service folder (``dbus-1/services``), which it loads activatable services from.
+_SESSION_SERVICE_DIR_LEAVES = ("systemd", "at-spi", "dbus-1")
 #: The bus address variables whose ``unix:path=`` sockets are masked too.
 _BUS_ADDRESS_ENV_KEYS = ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS")
 
@@ -649,6 +650,35 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         _resolution_entries,
         lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
     )
+    # A unit or entry linked out of a run-later folder (``systemctl --user link``, a
+    # dotfiles manager) is followed by the program that loads it, so the file it reaches
+    # is sealed the same way, and a folder link there seals the folder it reaches. Names
+    # inside a sealed folder are sealed already and add nothing.
+    from kiro_crew.sandbox_run_later import run_later_link_folders, writable_by_caller
+
+    run_later_folders, run_later_linked = run_later_link_folders(
+        home, namespace=namespace, env=os.environ, tier=request.tier
+    )
+    sealed_trees = (*run_later_folders, *run_later_linked)
+
+    def _outside_sealed(name: str) -> bool:
+        return not any(
+            name == t or name.startswith(t.rstrip(os.sep) + os.sep) for t in sealed_trees
+        )
+
+    linked_files, linked_links, linked_way = _linked_kiro_hook_files(
+        list(sealed_trees),
+        _resolution_entries,
+        lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
+        suffixes=None,
+    )
+    hook_files = [
+        *hook_files,
+        *run_later_linked,
+        *(f for f in linked_files if _outside_sealed(f) and writable_by_caller(f)),
+    ]
+    hook_links = [*hook_links, *(link for link in linked_links if _outside_sealed(link))]
+    hook_way_folders = [*hook_way_folders, *(f for f in linked_way if _outside_sealed(f))]
     project_targets = tuple(
         dict.fromkeys(
             t
