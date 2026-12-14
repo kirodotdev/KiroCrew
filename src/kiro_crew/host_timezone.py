@@ -69,6 +69,8 @@ _ETC_TIMEZONE = Path("/etc/timezone")
 _UNDETECTED_WARNED = [False]
 # The last unloadable TZ value warned about, so an unchanged TZ is not warned about again.
 _UNLOADABLE_TZ_WARNED = [""]
+# The last reason the Windows zone could not be read, so an unchanged one is not warned about again.
+_SYSTEM_ZONE_WARNED = [""]
 # A zone every refresh publishes instead of reading the host; None reads the host.
 _FROZEN: list[str | None] = [None]
 # Whether a refresh an event-loop reader started is still running on a worker thread.
@@ -153,11 +155,31 @@ def _detect_system_zone() -> str:
                 reload()
             name = tzlocal.get_localzone_name()
             if name:
+                _SYSTEM_ZONE_WARNED[0] = ""
                 return str(name)
-        except Exception:
-            # No tzlocal / unmappable zone: fall through to the ask-or-skip path
-            # rather than crash the setup wizard.
+        except ImportError:
+            # No tzlocal: fall through to the ask-or-skip path rather than crash setup.
             pass
+        except Exception as exc:
+            # An unmappable zone, such as a half-hour zone with daylight saving
+            # adjustment turned off: say why, once per reason, then fall through.
+            # A KeyError subclass (ZoneInfoNotFoundError) quotes its str(); use the text.
+            reason = str(exc.args[0]) if exc.args else repr(exc)
+            if _SYSTEM_ZONE_WARNED[0] != reason:
+                _SYSTEM_ZONE_WARNED[0] = reason
+                if "disabling DST" in reason:
+                    logger.warning(
+                        'Could not read the Windows time zone (%s: %s). Turn on "Adjust for '
+                        'daylight saving time automatically" in Windows Settings > Time & '
+                        "language; until then a schedule that follows this computer keeps "
+                        "the last zone detected, or UTC when there is none",
+                        type(exc).__name__,
+                        reason,
+                    )
+                else:
+                    logger.warning(
+                        "Could not read the Windows time zone (%s: %s)", type(exc).__name__, reason
+                    )
     return ""
 
 
@@ -354,6 +376,7 @@ def reset_host_timezone() -> None:
         _STATE = None
     _UNDETECTED_WARNED[0] = False
     _UNLOADABLE_TZ_WARNED[0] = ""
+    _SYSTEM_ZONE_WARNED[0] = ""
     _REFRESH_PENDING[0] = False
 
 
