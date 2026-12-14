@@ -1,0 +1,319 @@
+"""Folders whose files a program outside the sandbox runs later, sealed read-only.
+
+A sandboxed command that writes a systemd user unit, a session-bus service file, a
+desktop autostart entry or a user-manager environment file has a program started
+OUTSIDE the sandbox, with the person's full rights, at the next login, session start or
+bus call. Nothing in ordinary agent work writes these folders, so the namespace
+launcher seals them read-only at every tier, beside kiro-cli's trusted files: they ride
+``PlanHost.kiro_agents_targets`` (``sandbox_argv._live_plan_host``), so each is bound
+over itself read-only and its parents are guarded against rename. A spawn that keeps
+the session services (``keep_session_services``: Dev Fleet's pod verbs, which write
+their own user units) gets none of them: it reaches the user manager anyway.
+
+* Linux: :data:`LINUX_RUN_LATER_DIRS` under ``$HOME``, plus the same folders under the
+  gateway's own absolute ``XDG_CONFIG_HOME`` / ``XDG_DATA_HOME`` when those are set.
+* macOS: no folder (``kirocrew service install`` writes ``~/Library/LaunchAgents``).
+
+The namespace launcher seals only a name that exists, and a folder created later would
+be writable, so :func:`materialize_run_later_dirs` creates each absent default folder
+(0o700) before a Linux spawn. An empty unit, service, autostart or environment folder
+reads the same as none.
+
+Files are sealed only when they exist, and never created: an empty one is not safe to
+create (an empty ``~/.bash_profile`` stops bash reading ``~/.profile``, an empty
+``~/.xinitrc`` ends the X session at once).
+
+* The X session and PAM files (:data:`X_SESSION_FILES`, Linux): at every tier.
+* The shell start files (:data:`SHELL_START_FILES`) and the global git files
+  (:data:`GIT_GLOBAL_FILES`, which the person's next ``git`` runs programs from):
+  only at the tiers in :data:`START_FILE_TIERS`. People ask an agent to add a line to
+  them in ordinary work, so at ``standard`` they stay writable, a stated limit.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import stat
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
+
+from kiro_crew import platform_compat
+from kiro_crew.terminal_safe import safe_terminal_line
+
+#: The home the namespace spawn creates the absent run-later folders in. A module
+#: binding, so the test floor points it at each test's own home
+#: (``conftest_floor_home._SHARED_KIRO_PATHS``) and a suite run creates nothing in the
+#: real one.
+_DEFAULT_RUN_LATER_HOME = Path.home()
+
+# Logged under the sandbox's name, like the other seals' materialisers.
+logger = logging.getLogger("kiro_crew.sandbox")
+
+#: ``$HOME``-relative folders a program outside the sandbox loads from later, on Linux:
+#: the systemd user manager's configuration and units (``user/``, ``user.control/``,
+#: ``user.conf``, ``user.conf.d/``), the units of per-user packages, the session bus's
+#: activatable services, the desktop's autostart entries and the user manager's
+#: environment generator input, and the user ``systemd-tmpfiles`` rules (its user unit
+#: runs them at login, and a rule can write any file of the person's).
+LINUX_RUN_LATER_DIRS = (
+    ".config/systemd",
+    ".local/share/systemd",
+    ".local/share/dbus-1",
+    ".config/autostart",
+    ".config/environment.d",
+    ".config/user-tmpfiles.d",
+    ".local/share/user-tmpfiles.d",
+)
+
+#: ``$HOME``-relative files the X session or PAM reads at login, Linux only; sealed when
+#: present, at every tier.
+X_SESSION_FILES = (".pam_environment", ".xprofile", ".xsessionrc", ".xinitrc", ".xsession")
+
+#: ``$HOME``-relative shell start files (and fish's start and autoload folders), both
+#: backends; sealed when present, at :data:`START_FILE_TIERS` only.
+SHELL_START_FILES = (
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".profile",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".zlogout",
+    ".config/fish/config.fish",
+    ".config/fish/conf.d",
+    ".config/fish/functions",
+)
+
+#: ``$HOME``-relative global git files: ``core.fsmonitor``, a filter or an alias there
+#: runs in the person's next ``git`` in any repository. Same switch as the shell files.
+#: ``~/.git-credentials`` is not one: the credential store writes it.
+GIT_GLOBAL_FILES = (".gitconfig", ".config/git/config", ".config/git/attributes")
+
+#: zsh reads these from ``$ZDOTDIR`` instead of ``$HOME`` when it is set.
+_ZSH_FILES = (".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout")
+
+#: The one switch for the shell start files and the global git files: the tiers that
+#: seal them.
+START_FILE_TIERS = frozenset({"cc", "strict"})
+
+#: Which XDG variable replaces which ``$HOME``-relative prefix.
+_XDG_PREFIXES = ((".config/", "XDG_CONFIG_HOME"), (".local/share/", "XDG_DATA_HOME"))
+
+
+def _xdg_spellings(env: Mapping[str, str]) -> list[str]:
+    """The Linux folders under the gateway's own absolute ``XDG_*_HOME``, if set."""
+    spellings: list[str] = []
+    for rel in LINUX_RUN_LATER_DIRS:
+        for prefix, var in _XDG_PREFIXES:
+            base = env.get(var, "")
+            if rel.startswith(prefix) and os.path.isabs(base):
+                spellings.append(os.path.normpath(os.path.join(base, rel[len(prefix) :])))
+    return spellings
+
+
+def _present_files(home: str, tier: str, *, namespace: bool, env: Mapping[str, str]) -> list[str]:
+    """The run-later files that exist now and that *tier* seals on this backend."""
+    files = [os.path.join(home, rel) for rel in X_SESSION_FILES] if namespace else []
+    if tier in START_FILE_TIERS:
+        files += [os.path.join(home, rel) for rel in (*SHELL_START_FILES, *GIT_GLOBAL_FILES)]
+        xdg_config = env.get("XDG_CONFIG_HOME", "")
+        if os.path.isabs(xdg_config):
+            files += [os.path.join(xdg_config, "git", name) for name in ("config", "attributes")]
+            files += [
+                os.path.join(xdg_config, rel[len(".config/") :])
+                for rel in SHELL_START_FILES
+                if rel.startswith(".config/fish/")
+            ]
+        zdotdir = env.get("ZDOTDIR", "")
+        if os.path.isabs(zdotdir):
+            files += [os.path.join(zdotdir, name) for name in _ZSH_FILES]
+    # ``exists`` follows a link: a dangling one has nothing to seal yet.
+    return [path for path in files if os.path.exists(path)]
+
+
+def run_later_targets(
+    home: str, *, namespace: bool, env: Mapping[str, str], tier: str = "standard"
+) -> list[str]:
+    """Every spelling to seal read-only for this backend and *tier*, each resolved one beside it.
+
+    *namespace* picks the Linux folders and X session files (the Seatbelt backend gets
+    neither); the shell start files follow *tier* on both. The resolved spelling
+    is the one Seatbelt matches and the one a Linux bind lands on when a name is a link.
+    Never raises.
+    """
+    if namespace:
+        spellings = [os.path.join(home, rel) for rel in LINUX_RUN_LATER_DIRS]
+        spellings += _xdg_spellings(env)
+    else:
+        # No macOS folder: ``kirocrew service install`` writes its launchd plist to
+        # ``~/Library/LaunchAgents`` from an agent shell (``service/macos.py``).
+        spellings = []
+    try:
+        spellings += _present_files(home, tier, namespace=namespace, env=env)
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        pass
+    spellings = [os.path.normpath(s) for s in spellings]
+    for spelling in tuple(spellings):
+        try:
+            spellings.append(os.path.realpath(spelling))
+        except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+            pass
+    return list(dict.fromkeys(spellings))
+
+
+def _make_chain(home: str, rel: str) -> str | None:
+    """Create the missing folders of *rel* under *home*, each 0o700; the leaf if made.
+
+    Stops at a component that exists and is not a directory (a file, or a link the
+    seal's own link handling owns). Returns the leaf when this call created it.
+    """
+    current = home
+    parts = PurePosixPath(rel).parts
+    for index, part in enumerate(parts):
+        current = os.path.join(current, part)
+        try:
+            mode = os.lstat(current).st_mode
+        except FileNotFoundError:
+            os.mkdir(current, 0o700)
+            if index == len(parts) - 1:
+                return current
+            continue
+        if stat.S_ISLNK(mode) and index < len(parts) - 1 and os.path.isdir(current):
+            continue  # a linked parent: the seal resolves through it and pins the link
+        if not stat.S_ISDIR(mode):
+            return None
+    return None
+
+
+def materialize_run_later_dirs(home: str) -> list[str]:
+    """Create each absent default Linux folder so the namespace seal has one to bind.
+
+    Only the ``$HOME`` spellings, never an ``XDG_*_HOME`` one (it may be a test or
+    scratch tree). A dangling link at a folder's name gets its absent referent created
+    when the referent's own folder is a real directory, as the hooks directory's does
+    (``sandbox_seals._materialize_kiro_hooks_dirs``). Never raises: a folder that
+    cannot be created is logged and stays unsealed for this spawn.
+    """
+    # Call-time import: ``sandbox_seals`` is one of the owners ``kiro_crew.sandbox``
+    # is carved into, and this module must not change that facade's census.
+    from kiro_crew.sandbox_seals import _registry_chain_end
+
+    created: list[str] = []
+    if not os.path.isdir(home):
+        return created
+    for rel in LINUX_RUN_LATER_DIRS:
+        target = os.path.join(home, rel)
+        try:
+            link_value = os.readlink(target)
+        except OSError:
+            link_value = None  # absent or not a link
+        try:
+            if link_value is not None:
+                end = _registry_chain_end(target, link_value)
+                if end is None:
+                    continue  # the chain reaches an existing name: nothing to create
+                referent = os.path.normpath(end[0])
+                if not stat.S_ISDIR(os.lstat(os.path.dirname(referent)).st_mode):
+                    raise NotADirectoryError(referent)
+                os.mkdir(referent, 0o700)
+                created.append(referent)
+                continue
+            made = _make_chain(home, rel)
+        except FileExistsError:
+            continue
+        except (OSError, ValueError):
+            logger.warning(
+                "could not create %s; it stays writable inside this spawn's sandbox",
+                safe_terminal_line(target),
+            )
+            continue
+        if made is not None:
+            created.append(made)
+        elif not os.path.lexists(target):
+            logger.warning(
+                "could not create %s: a folder above it is not a directory; it stays "
+                "writable inside this spawn's sandbox",
+                safe_terminal_line(target),
+            )
+    return created
+
+
+def _inside_any(path: str, roots: list[str]) -> bool:
+    return any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+
+
+def run_later_link_folders(
+    home: str, *, namespace: bool, env: Mapping[str, str], tier: str = "standard"
+) -> tuple[list[str], list[str], list[str]]:
+    """The folders to scan for links out of the sealed run-later folders, the folders
+    those links reach, and the folder links themselves.
+
+    The seal covers a folder's names, not what a link there points to, and the user
+    manager or the desktop follows the link when it loads a unit or an entry
+    (``systemctl --user link``, a dotfiles manager). Returns ``(folders, linked, links)``:
+    every folder under a sealed run-later folder, each to be scanned for linked files
+    (``sandbox_seals._linked_kiro_hook_files`` with no suffix filter); every folder
+    outside them that a folder link there reaches and the caller could change, to be
+    sealed as well (and scanned too); and each such folder link, whose chain the caller
+    guards so a link on its way cannot be re-pointed. Never raises.
+    """
+    roots: list[str] = []
+    for spelling in run_later_targets(home, namespace=namespace, env=env, tier=tier):
+        try:
+            if os.path.isdir(spelling) and not os.path.islink(spelling):
+                roots.append(spelling)
+        except (OSError, ValueError):
+            continue
+    folders: list[str] = []
+    linked: list[str] = []
+    links: list[str] = []
+    pending = list(dict.fromkeys(roots))
+    seen: set[str] = set()
+    while pending:
+        top = pending.pop()
+        if top in seen:
+            continue
+        seen.add(top)
+        try:
+            for dirpath, dirnames, _files in os.walk(top, followlinks=False):
+                folders.append(dirpath)
+                for name in dirnames:
+                    entry = os.path.join(dirpath, name)
+                    if not os.path.islink(entry):
+                        continue
+                    # Every folder link's chain is guarded, also one that ends inside a
+                    # sealed folder: a link on its way outside could be re-pointed.
+                    links.append(entry)
+                    resolved = os.path.realpath(entry)
+                    if (
+                        os.path.isdir(resolved)
+                        and not _inside_any(resolved, roots)
+                        and writable_by_caller(resolved)
+                    ):
+                        linked.append(resolved)
+                        pending.append(resolved)
+        except (OSError, ValueError, RecursionError):
+            continue
+    return (
+        list(dict.fromkeys(folders)),
+        list(dict.fromkeys(linked)),
+        list(dict.fromkeys(links)),
+    )
+
+
+def writable_by_caller(path: str) -> bool:
+    """Whether this uid could change *path*: it or its folder is writable, or this uid
+    owns either (and so can make it writable with a chmod). A unit linked to a system
+    file (``/usr/lib/systemd/user/...``) is neither, and needs no seal of its own."""
+    uid = platform_compat.effective_uid()
+    for name in (path, os.path.dirname(path)):
+        try:
+            if os.access(name, os.W_OK) or (uid is not None and os.stat(name).st_uid == uid):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False

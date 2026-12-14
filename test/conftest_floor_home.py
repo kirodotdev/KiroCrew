@@ -806,6 +806,9 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
     ("kiro_crew.agent", "_KIRO_MCP_JSON", ".kiro/settings/mcp.json"),
     ("kiro_crew.agent", "_CC_MCP_JSON", ".claude.json"),
     ("kiro_crew.agent", "_DEFAULT_KIRO_HOOKS_DIR", ".kiro/hooks"),
+    # The home a namespace spawn creates the absent run-later folders in
+    # (``~/.config/systemd`` and the rest): the per-test home itself.
+    ("kiro_crew.sandbox_run_later", "_DEFAULT_RUN_LATER_HOME", ""),
     ("kiro_crew.learn", "_DEFAULT_DIR", ".kiro/crew"),
     ("kiro_crew.instances.run_marker", "_DEFAULT_RUN_DIR", ".kiro/crew/run"),
     ("kiro_crew.apps.bridges_mcp", "_LEGACY_SHARED_MCP_PATH", ".kiro/settings/mcp.json"),
