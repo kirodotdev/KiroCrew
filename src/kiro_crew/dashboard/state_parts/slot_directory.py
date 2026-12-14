@@ -37,6 +37,7 @@ from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.dashboard_services import _registry_for
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_note
 from kiro_crew.dashboard.system_notices import is_restart_notice
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
     is_channel_session_key,
@@ -67,17 +68,17 @@ MAX_LIVE_SLOTS = 500
 
 
 def live_slot_cap(ceiling: int) -> int:
-    """The live-slot ceiling in force: *ceiling* (a caller's ``MAX_LIVE_SLOTS``), or
-    ``limits_off.UNLIMITED`` while the count is lifted, which it is by default
-    (``limits_off.LIVE_SLOTS``). An idle slot costs megabytes and a running turn is
-    admitted by the agent budget, so the count only guards memory.
+    """The live-slot ceiling in force: *ceiling* (a caller's ``MAX_LIVE_SLOTS``), as
+    on main; with the runtime fabric on, its own (``slot_directory_fabric``).
 
     Takes the ceiling rather than reading the constant, so every caller keeps its own
     module binding as the seam a test patches.
     """
-    from kiro_crew import limits_off
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.state_parts import slot_directory_fabric  # noqa: PLC0415
 
-    return limits_off.UNLIMITED if limits_off.lifted(limits_off.LIVE_SLOTS) else ceiling
+        return slot_directory_fabric.live_slot_cap(ceiling)
+    return ceiling
 
 
 #: The most live slots ONE creator may hold when ``session.max_per_creator`` is not
@@ -115,10 +116,13 @@ def max_slots_per_creator() -> int:
     the next create with no restart. The loader holds the value inside
     ``[MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX]`` and so does this function. A
     config that cannot be read,
-    or one whose value is not an integer, answers :data:`MAX_SLOTS_PER_CREATOR`, or the
-    runtime fabric's number where that applies: an unreadable cap never refuses a
-    create the default would have admitted.
+    or one whose value is not an integer, answers :data:`MAX_SLOTS_PER_CREATOR`:
+    an unreadable cap never refuses a create the default would have admitted.
     """
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.state_parts import slot_directory_fabric  # noqa: PLC0415
+
+        return slot_directory_fabric.max_slots_per_creator()
     try:
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
@@ -132,13 +136,9 @@ def max_slots_per_creator() -> int:
             MAX_SLOTS_PER_CREATOR,
             exc_info=True,
         )
-        cap = MAX_SLOTS_PER_CREATOR
+        return MAX_SLOTS_PER_CREATOR
     if isinstance(cap, bool) or not isinstance(cap, int):
-        cap = MAX_SLOTS_PER_CREATOR
-    from kiro_crew import limits_off
-    from kiro_crew.config.sections_defaults import FABRIC_MAX_PER_CREATOR
-
-    cap = limits_off.unless_unshared(MAX_PER_CREATOR_SETTING, FABRIC_MAX_PER_CREATOR, cap)
+        return MAX_SLOTS_PER_CREATOR
     # The loader already holds the range. Held here too, so the reserve under the
     # global ceiling does not depend on where a config object came from.
     return max(MAX_PER_CREATOR_MIN, min(MAX_PER_CREATOR_MAX, cap))
@@ -152,11 +152,11 @@ def creator_slot_cap_refusal(state: "DashboardState", creator_key: str) -> str |
     number and with the same sentence. The sentence says
     how many sessions the creator holds and where the owner changes the limit.
     """
-    from kiro_crew import limits_off
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.state_parts import slot_directory_fabric  # noqa: PLC0415
 
-    # An owner's own number holds even where the default lifts the cap.
-    if limits_off.lifted_unless_set(limits_off.SESSIONS_PER_CREATOR, MAX_PER_CREATOR_SETTING):
-        return None
+        if slot_directory_fabric.creator_cap_lifted():
+            return None
     cap = max_slots_per_creator()
     held = state.creator_slot_count(creator_key)
     if held < cap:
