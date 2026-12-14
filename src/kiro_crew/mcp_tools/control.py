@@ -33,9 +33,9 @@ from urllib.parse import urlparse
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
-from kiro_crew.mcp_tools.ask_watch import WatchedAsk
 from kiro_crew.mcp_tools.control_parts.directive import (
     chat_rename,
     chat_tag,
@@ -86,7 +86,7 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     task_name = args.get("name", "")
     _src = "cron" if mcp_core._resolve_session_key().startswith("cron:") else "mcp"
     body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
-    if args.get("mcp_servers") is not None:
+    if runtime_fabric_on() and args.get("mcp_servers") is not None:
         body["mcp_servers"] = args["mcp_servers"]
     if isinstance(args.get("include_memory"), bool):
         body["include_memory"] = args["include_memory"]
@@ -106,10 +106,12 @@ def task_run(name: str, args: dict[str, Any]) -> str:
         safe_label, _ = redact_credentials(safe_label)
     else:
         safe_label = redact_and_truncate(spec, 80)
-    from kiro_crew.worker_mcp_selection import step_receipt_line
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import step_receipt_line  # noqa: PLC0415
 
-    told = step_receipt_line(d, "the task's mcp_servers")
-    return f"Task runner started: {safe_label}" + (f".{told}" if told else "")
+        told = step_receipt_line(d, "the task's mcp_servers")
+        return f"Task runner started: {safe_label}" + (f".{told}" if told else "")
+    return f"Task runner started: {safe_label}"
 
 
 def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
@@ -573,16 +575,21 @@ def _withdraw_ask(sk: str, ask_id: str) -> None:
 
 def _await_ask_outcome(sk: str, ask_id: str, *, confirmed: bool) -> DeferredTool:
     """Poll *ask_id* until it ends; *confirmed* is False when the open's reply was lost."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_tools._ask_watch_fabric import ask_step_class  # noqa: PLC0415
+
+        return ask_step_class()(sk, ask_id, confirmed=confirmed)  # type: ignore[no-any-return]
     return _AskStep(sk, ask_id, confirmed=confirmed)
 
 
-class _AskStep(WatchedAsk, DeferredTool):
+class _AskStep(DeferredTool):
     """The parked half of :func:`ask_question`: one wait slice per step.
 
-    Its loop watches the card with every other parked one in one request
-    (:class:`~kiro_crew.mcp_tools.ask_watch.WatchedAsk`), so a step runs only when
-    the card ended, for the keepalive, or while watching is off; then it waits the
-    server's fixed ``ASK_WAIT_SLICE_SECS`` long-poll, or none when ``peek``.
+    The server's fixed ``ASK_WAIT_SLICE_SECS`` long-poll is short enough that
+    every admitted card is polled again within its retention grace even when
+    the step pool is full; the request carries no slice of its own. With the
+    Runtime Fabric on, the watched subclass (``_ask_watch_fabric``) replaces
+    :meth:`wait_body` and :meth:`next_poll_at`.
     """
 
     #: The word its heartbeat carries: the call waits on a person.
@@ -598,8 +605,13 @@ class _AskStep(WatchedAsk, DeferredTool):
     def due_at(self) -> float:
         return self.next_due
 
-    def watch_key(self) -> str:
-        return self.sk
+    def wait_body(self) -> dict[str, Any]:
+        """The ``/wait`` body: none of its own."""
+        return {}
+
+    def next_poll_at(self) -> float:
+        """When to poll again after a pending reply: at once."""
+        return mcp_core.time.monotonic()
 
     def cancel(self) -> None:
         # The call ends with no response: a card the gateway still holds must
@@ -777,7 +789,6 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.autonudge_judge import ending_phrase, screen_phrase  # noqa: F401
     from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES  # noqa: F401
     from kiro_crew.monitoring.also_wake import (  # noqa: F401
         ALSO_WAKE_KIND_REFUSAL,
