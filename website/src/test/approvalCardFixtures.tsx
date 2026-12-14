@@ -2,6 +2,7 @@
 import { screen, fireEvent } from '@testing-library/react'
 import { vi, expect, onTestFinished } from 'vitest'
 import { namedCeiling } from './namedCeiling'
+import { CONFIRM_DEAD_TIME_MS } from '../components/useOverLimitSendConfirm'
 import type { RootState } from '../store'
 export const NATIVE = { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }
 /** A pending spawn's coordinator request. */
@@ -55,15 +56,16 @@ export function openTrust(): HTMLElement[] {
 }
 
 /** Choose a lifetime in the open Trust menu by the start of its label. */
-export function chooseDuration(label: '1 hour' | 'Until midnight' | 'This session') {
+export function chooseDuration(label: '1 hour' | 'Today' | 'This chat') {
   fireEvent.click(screen.getAllByRole('menuitemradio').find(b => b.textContent?.startsWith(label))!)
 }
 
 /** Click the open Trust menu's row with exactly this text. */
-/** A Trust row's label, without the exact command the row prints in its box. */
+/** A Trust row's label, without the exact command the row prints in its box
+ *  or the All tools row's caption. */
 export function rowLabel(row: Element): string {
   const copy = row.cloneNode(true) as Element
-  copy.querySelectorAll('[data-testid="trust-command-full"]').forEach(n => n.remove())
+  copy.querySelectorAll('[data-testid="trust-command-full"], [data-testid="trust-all-caption"]').forEach(n => n.remove())
   return copy.textContent ?? ''
 }
 
@@ -71,10 +73,19 @@ export function clickTrustRow(text: string) {
   fireEvent.click(screen.getAllByRole('menuitem').find(b => rowLabel(b) === text)!)
 }
 
+/** The all-tools confirm ignores a click inside `CONFIRM_DEAD_TIME_MS` of arming
+ *  (the second click of a double click); a test that confirms on purpose moves
+ *  the clock past it first. */
+export function passConfirmDeadTime() {
+  const spy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + CONFIRM_DEAD_TIME_MS + 1) // flake-ok: relative to the real clock the row armed on, so always past the dead time
+  onTestFinished(() => { spy.mockRestore() })
+}
+
 /** Grant all tools: the widest row takes a second click. */
 export function trustAllTools() {
   openTrust()
   clickTrustRow('All tools')
+  passConfirmDeadTime()
   clickTrustRow('Click again to confirm — every tool runs without asking')
 }
 

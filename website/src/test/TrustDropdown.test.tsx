@@ -4,7 +4,7 @@ vi.mock("@radix-ui/react-dropdown-menu", async () => await import("./__mocks__/@
 
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import TrustDropdown, { TrustUnavailable } from '../components/TrustDropdown'
-import { rowLabel } from './approvalCardFixtures'
+import { rowLabel, passConfirmDeadTime } from './approvalCardFixtures'
 import { fmtTime } from '../i18n/format'
 import { COMMAND_WRAP } from '../components/chat-input/CuedScrollBox'
 // `/all` for the ja/ko/de/zh-CN catalogs: `../i18n` registers English only.
@@ -482,15 +482,39 @@ describe('TrustDropdown timed grants', () => {
   it('opens with one duration choice above one row per scope', () => {
     render(timed({ trustReadsLabelKey: 'components.chatInput.trust_reads' }))
     fireEvent.click(screen.getByText('Trust'))
-    expect(durations().map(b => b.textContent)).toEqual(['1 hour', 'Until midnight', 'This session'])
+    expect(durations().map(b => b.textContent)).toEqual(['1 hour', 'Today', 'This chat'])
     // The session is the lifetime in effect until another is chosen.
     expect(durations().map(b => b.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true'])
     expect(rowTexts()).toEqual([
-      'This exact command — for this session',
-      'Any ls command — for this session',
+      'This exact command',
+      'Any ls command',
       'Read-only commands',
       'All tools',
     ])
+  })
+
+  // The mockup Kyle picked (2026-12-14): the rows name only what they trust, the
+  // lifetime is read once in the caption under "How long", the one scope word is
+  // "this chat", a family is or-joined, and All tools sits in its own section
+  // saying it ignores the choice. What each row sends is pinned by the tests below.
+  it('words the menu as the mockup: one lifetime caption, "this chat", an or-joined family', () => {
+    render(timed({ baseCommand: 'find,head', trustReadsLabelKey: 'components.chatInput.trust_reads' }))
+    fireEvent.click(screen.getByText('Trust'))
+    expect(screen.getByText('How long')).toBeInTheDocument()
+    expect(durations().map(b => b.textContent)).toEqual(['1 hour', 'Today', 'This chat'])
+    const ends = screen.getByTestId('trust-duration-ends')
+    expect(ends.textContent).toBe('Until you close this chat')
+    expect(rowTexts()).toEqual(['This exact command', 'Any find or head command', 'Read-only commands', 'All tools'])
+    // Each name in mono, the "or" in prose.
+    expect([...screen.getByTestId('trust-base-scope').querySelectorAll('.font-mono')].map(n => n.textContent)).toEqual(['find', 'head'])
+    expect(screen.getByTestId('trust-all-caption').textContent).toBe('Always until this chat ends · ignores How long')
+    expect(screen.getByTestId('trust-session-rows').textContent).toBe('Until this chat ends')
+    // The timed rows are described by the caption, so a screen reader hears the lifetime.
+    const timedRows = screen.getAllByRole('menuitem').filter(r => /^(This exact command|Any )/.test(r.textContent ?? ''))
+    expect(timedRows).toHaveLength(2)
+    for (const row of timedRows) expect(row).toHaveAttribute('aria-describedby', ends.id)
+    // No row repeats a lifetime or the old scope word.
+    for (const row of screen.getAllByRole('menuitem')) expect(row.textContent).not.toMatch(/session| — |for 1 hour|until midnight/)
   })
 
   it('applies the chosen lifetime to the command and family rows only', () => {
@@ -498,8 +522,8 @@ describe('TrustDropdown timed grants', () => {
     fireEvent.click(screen.getByText('Trust'))
     choose('1 hour')
     expect(rowTexts()).toEqual([
-      'This exact command — for 1 hour',
-      'Any ls command — for 1 hour',
+      'This exact command',
+      'Any ls command',
       // No timed form of these two grants exists, so they say so.
       'Read-only commands',
       'All tools',
@@ -513,8 +537,10 @@ describe('TrustDropdown timed grants', () => {
     vi.setSystemTime(new Date(2026, 0, 15, 22, 30, 0))
     render(timed())
     fireEvent.click(screen.getByText('Trust'))
-    // No caption while the hour is not the lifetime in effect.
-    expect(screen.queryByTestId('trust-duration-ends')).not.toBeInTheDocument()
+    // The caption names when the chosen lifetime ends, for every choice.
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until you close this chat')
+    choose('Today')
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until midnight')
     choose('1 hour')
     const ends = screen.getByTestId('trust-duration-ends')
     expect(ends.textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}`)
@@ -564,7 +590,7 @@ describe('TrustDropdown timed grants', () => {
     render(timed({ fullCommand: 'ls /tmp/a-rather-long-path' }))
     fireEvent.click(screen.getByText('Trust'))
     const row = screen.getAllByRole('menuitem')[0]
-    expect(rowLabel(row)).toBe('This exact command — for this session')
+    expect(rowLabel(row)).toBe('This exact command')
     expect(row.querySelector('[data-testid="trust-command-full"]')).toHaveTextContent('ls /tmp/a-rather-long-path')
     // Only that row: the family row names the program, not the whole string.
     expect(screen.getAllByTestId('trust-command-full')).toHaveLength(1)
@@ -573,29 +599,84 @@ describe('TrustDropdown timed grants', () => {
   it('names any tool but a shell command by the scope it grants', () => {
     render(timed({ isShell: false, commandNoun: 'call' }))
     fireEvent.click(screen.getByText('Trust'))
-    expect(rowTexts()[0]).toBe('ls /tmp — for this session')
+    expect(rowTexts()[0]).toBe('ls /tmp')
     expect(rowTexts()[0]).not.toContain('exact')
     expect(screen.getByTestId('trust-call-scope')).toBeInTheDocument()
   })
 
   it('keeps the lone all-tools control as wide armed as idle', () => {
     render(timed({ hasCommand: false, isShell: false }))
-    const button = screen.getByRole('button', { name: 'Trust all tools for this session' })
+    const button = screen.getByRole('button', { name: 'Trust all tools until this chat ends' })
     // The other label is reserved in an attribute, never in the text.
     const reserve = () => button.querySelector('[data-reserve]')!.getAttribute('data-reserve')
     expect(reserve()).toBe('Click again to confirm — every tool runs without asking')
     fireEvent.click(button)
     expect(button).toHaveTextContent(/^Click again to confirm — every tool runs without asking$/)
-    expect(reserve()).toBe('Trust all tools for this session')
+    expect(reserve()).toBe('Trust all tools until this chat ends')
   })
 
   it('sends an hour as ttlSeconds on the command row', () => {
+    // The row sends the seconds left to the end chosen a moment ago: a frozen
+    // clock keeps that the whole hour, however slowly the test runs.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 15, 10, 0, 0))
     const onAction = vi.fn()
     render(timed({ onAction }))
     fireEvent.click(screen.getByText('Trust'))
     choose('1 hour')
-    clickRow('This exact command — for 1 hour')
+    clickRow('This exact command')
     expect(onAction).toHaveBeenCalledWith('trust_command', 'ls /tmp', 3600)
+  })
+
+  it('sends the time left to the end the caption stated, however long the menu stayed open', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 0, 15, 22, 30, 0))
+    const onAction = vi.fn()
+    render(timed({ onAction }))
+    fireEvent.click(screen.getByText('Trust'))
+    choose('1 hour')
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}`)
+    // Twenty minutes reading the command: the grant still ends at 23:30.
+    vi.setSystemTime(new Date(2026, 0, 15, 22, 50, 0))
+    clickRow('This exact command')
+    expect(onAction).toHaveBeenCalledWith('trust_command', 'ls /tmp', 40 * 60)
+  })
+
+  it('names the clock time for Today when the one-day ceiling ends it before midnight', () => {
+    // 00:30 on a fall-back day in New York: midnight is 24.5 hours away, the
+    // grant is capped at 24, so it ends at 23:30 and the caption must say so.
+    const prevTz = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date(2026, 10, 1, 0, 30, 0))
+      const onAction = vi.fn()
+      render(timed({ onAction }))
+      fireEvent.click(screen.getByText('Trust'))
+      choose('Today')
+      expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 10, 1, 23, 30, 0))}`)
+      clickRow('This exact command')
+      expect(onAction).toHaveBeenCalledWith('trust_command', 'ls /tmp', 24 * 60 * 60)
+    } finally {
+      process.env.TZ = prevTz
+    }
+  })
+
+  it('grants nothing for a lifetime that ran out while the menu was open, and takes it afresh', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 0, 15, 23, 50, 0))
+    const onAction = vi.fn()
+    render(timed({ onAction }))
+    fireEvent.click(screen.getByText('Trust'))
+    choose('Today')
+    // Midnight passes before the pick: "Today" chose the day that has ended.
+    vi.setSystemTime(new Date(2026, 0, 16, 0, 10, 0))
+    clickRow('Any ls command')
+    expect(onAction).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    // A second pick grants until the new midnight, the one the caption now means.
+    clickRow('Any ls command')
+    expect(onAction).toHaveBeenCalledWith('trust_base', 'ls *', 23 * 3600 + 50 * 60)
   })
 
   it('sends the seconds left until local midnight on the family row', () => {
@@ -604,8 +685,8 @@ describe('TrustDropdown timed grants', () => {
     const onAction = vi.fn()
     render(timed({ onAction }))
     fireEvent.click(screen.getByText('Trust'))
-    choose('Until midnight')
-    clickRow('Any ls command — until midnight')
+    choose('Today')
+    clickRow('Any ls command')
     expect(onAction).toHaveBeenCalledWith('trust_base', 'ls *', 90 * 60)
   })
 
@@ -613,10 +694,10 @@ describe('TrustDropdown timed grants', () => {
     const onAction = vi.fn()
     render(timed({ onAction }))
     fireEvent.click(screen.getByText('Trust'))
-    clickRow('This exact command — for this session')
+    clickRow('This exact command')
     expect(onAction).toHaveBeenCalledWith('trust_command', 'ls /tmp')
     fireEvent.click(screen.getByText('Trust'))
-    clickRow('Any ls command — for this session')
+    clickRow('Any ls command')
     expect(onAction).toHaveBeenLastCalledWith('trust_base', 'ls *')
   })
 
@@ -638,6 +719,7 @@ describe('TrustDropdown timed grants', () => {
     // Armed, not sent: the row now says what the next click does.
     expect(onAction).not.toHaveBeenCalled()
     expect(screen.getByRole('menu')).toBeInTheDocument()
+    passConfirmDeadTime()
     clickRow('Click again to confirm — every tool runs without asking')
     expect(onAction).toHaveBeenCalledTimes(1)
     expect(onAction).toHaveBeenCalledWith('trust')
@@ -660,7 +742,7 @@ describe('TrustDropdown timed grants', () => {
     choose('1 hour')
     fireEvent.click(screen.getByText('Trust'))
     fireEvent.click(screen.getByText('Trust'))
-    expect(rowTexts()[0]).toBe('This exact command — for this session')
+    expect(rowTexts()[0]).toBe('This exact command')
   })
 
   it('offers no duration choice when no command-scoped row is there to take one', () => {
@@ -673,7 +755,7 @@ describe('TrustDropdown timed grants', () => {
   it('keeps the base tier withheld on the server word, and the all-tools tier too', () => {
     render(timed({ showTrustBase: false, showTrustAll: false }))
     fireEvent.click(screen.getByText('Trust'))
-    expect(rowTexts()).toEqual(['This exact command — for this session'])
+    expect(rowTexts()).toEqual(['This exact command'])
     // A lone command row still has a lifetime to choose, so it stays a menu.
     expect(durations()).toHaveLength(3)
   })
@@ -689,16 +771,78 @@ describe('TrustDropdown timed grants', () => {
   it('a lone all-tools control arms on the first click and disarms on blur', () => {
     const onAction = vi.fn()
     render(<TrustDropdown fullCommand="" baseCommand="" isShell={false} hasCommand={false} timedGrants className={btnClass} onAction={onAction} />)
-    const lone = screen.getByRole('button', { name: 'Trust all tools for this session' })
+    const lone = screen.getByRole('button', { name: 'Trust all tools until this chat ends' })
     fireEvent.click(lone)
     expect(onAction).not.toHaveBeenCalled()
     expect(lone).toHaveTextContent('Click again to confirm — every tool runs without asking')
     fireEvent.blur(lone)
-    expect(lone).toHaveTextContent('Trust all tools for this session')
+    expect(lone).toHaveTextContent('Trust all tools until this chat ends')
     fireEvent.click(lone)
+    passConfirmDeadTime()
     fireEvent.click(lone)
     expect(onAction).toHaveBeenCalledTimes(1)
     expect(onAction).toHaveBeenCalledWith('trust')
+  })
+
+  // A double click (or a held Enter's repeat) is one gesture, not two decisions:
+  // the confirm that lands inside CONFIRM_DEAD_TIME_MS of arming does nothing.
+  // The clock is pinned from arming, so a slow worker's gap between the two
+  // clicks can never pass the dead time; a confirm meant to land after it
+  // moves the clock with `passConfirmDeadTime`.
+  const pinClock = () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 15, 12, 0, 0))
+  }
+  it('a double click on the lone all-tools control sends nothing', () => {
+    pinClock()
+    const onAction = vi.fn()
+    render(<TrustDropdown fullCommand="" baseCommand="" isShell={false} hasCommand={false} timedGrants className={btnClass} onAction={onAction} />)
+    const lone = screen.getByRole('button', { name: 'Trust all tools until this chat ends' })
+    fireEvent.click(lone)
+    fireEvent.click(lone)
+    expect(onAction).not.toHaveBeenCalled()
+    expect(lone).toHaveTextContent('Click again to confirm — every tool runs without asking')
+  })
+
+  it('a double click on the timed menu\'s All tools row sends nothing and keeps the menu open', () => {
+    pinClock()
+    const onAction = vi.fn()
+    render(timed({ onAction }))
+    fireEvent.click(screen.getByText('Trust'))
+    clickRow('All tools')
+    clickRow('Click again to confirm — every tool runs without asking')
+    expect(onAction).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+  })
+
+  it('a double click on the plain menu\'s confirming All tools row sends nothing', () => {
+    pinClock()
+    const onAction = vi.fn()
+    render(<TrustDropdown fullCommand="ls /tmp" baseCommand="ls" isShell confirmTrustAll className={btnClass} onAction={onAction} />)
+    fireEvent.click(screen.getByText('Trust'))
+    const row = () => screen.getAllByRole('menuitem').find(b => /Trust all tools|Click again to confirm/.test(b.textContent ?? ''))!
+    fireEvent.click(row())
+    fireEvent.click(row())
+    expect(onAction).not.toHaveBeenCalled()
+    passConfirmDeadTime()
+    fireEvent.click(row())
+    expect(onAction).toHaveBeenCalledWith('trust')
+  })
+
+  it('the plain menu\'s confirming All tools row closes the menu, so a second click after the dead time sends nothing more', () => {
+    // The site-trust card: only the menu button takes `disabled` while the
+    // decision is in flight, so an armed row left open would send it again.
+    const onAction = vi.fn()
+    render(<TrustDropdown fullCommand="ls /tmp" baseCommand="ls" isShell confirmTrustAll className={btnClass} onAction={onAction} />)
+    fireEvent.click(screen.getByText('Trust'))
+    const row = screen.getAllByRole('menuitem').find(b => /Trust all tools|Click again to confirm/.test(b.textContent ?? ''))!
+    fireEvent.click(row)
+    passConfirmDeadTime()
+    fireEvent.click(row)
+    fireEvent.click(row)
+    expect(onAction).toHaveBeenCalledTimes(1)
+    expect(onAction).toHaveBeenCalledWith('trust')
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('a lone all-tools control disarms on a press outside it, where a click never focused it', () => {
@@ -706,12 +850,12 @@ describe('TrustDropdown timed grants', () => {
     // blurs; a press anywhere else must still disarm it.
     const onAction = vi.fn()
     render(<><p>elsewhere</p><TrustDropdown fullCommand="" baseCommand="" isShell={false} hasCommand={false} timedGrants className={btnClass} onAction={onAction} /></>)
-    const lone = screen.getByRole('button', { name: 'Trust all tools for this session' })
+    const lone = screen.getByRole('button', { name: 'Trust all tools until this chat ends' })
     fireEvent.click(lone)
     fireEvent.pointerDown(lone)
     expect(lone).toHaveTextContent('Click again to confirm — every tool runs without asking')
     fireEvent.pointerDown(screen.getByText('elsewhere'))
-    expect(lone).toHaveTextContent('Trust all tools for this session')
+    expect(lone).toHaveTextContent('Trust all tools until this chat ends')
     fireEvent.click(lone)
     expect(onAction).not.toHaveBeenCalled()
   })
@@ -719,10 +863,10 @@ describe('TrustDropdown timed grants', () => {
   it('a lone all-tools control disarms on Escape', () => {
     const onAction = vi.fn()
     render(<TrustDropdown fullCommand="" baseCommand="" isShell={false} hasCommand={false} timedGrants className={btnClass} onAction={onAction} />)
-    const lone = screen.getByRole('button', { name: 'Trust all tools for this session' })
+    const lone = screen.getByRole('button', { name: 'Trust all tools until this chat ends' })
     fireEvent.click(lone)
     fireEvent.keyDown(lone, { key: 'Escape' })
-    expect(lone).toHaveTextContent('Trust all tools for this session')
+    expect(lone).toHaveTextContent('Trust all tools until this chat ends')
     fireEvent.click(lone)
     expect(onAction).not.toHaveBeenCalled()
   })
