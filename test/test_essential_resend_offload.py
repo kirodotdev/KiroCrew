@@ -92,14 +92,30 @@ async def test_a_change_outside_the_briefing_sends_the_whole_envelope():
 
 
 @pytest.mark.asyncio
-async def test_a_briefing_only_send_that_fails_sends_the_whole_envelope_next():
+@pytest.mark.parametrize(
+    ("failure", "next_send"),
+    [
+        # Failed after the model answered: nothing tells what the history kept.
+        (
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="error"),
+            ],
+            "before HEAD|[NOTES two]|REST after",
+        ),
+        # Failed before any output: the model never read it, so the rest is still held
+        # and only the changed briefing goes again.
+        ([AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")], "before [NOTES two] after"),
+    ],
+)
+async def test_a_briefing_only_send_that_fails_sends_what_the_history_may_lack(failure, next_send):
     delivery, wire = EssentialDelivery(), _Recorder()
     await _drain(delivery, _bind(delivery, "[NOTES one]"), wire)
-    wire.events = [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")]
+    wire.events = failure
     await _drain(delivery, _bind(delivery, "[NOTES two]"), wire)
     wire.events = list(_DONE)
     await _drain(delivery, _bind(delivery, "[NOTES two]"), wire)
-    assert wire.sent[1:] == ["before [NOTES two] after", "before HEAD|[NOTES two]|REST after"]
+    assert wire.sent[1:] == ["before [NOTES two] after", next_send]
 
 
 @pytest.mark.asyncio
@@ -280,13 +296,26 @@ async def test_a_cancelled_turn_keeps_earlier_receipts_only_where_history_surviv
 
 
 @pytest.mark.asyncio
-async def test_what_a_cancelled_turn_carried_is_still_sent_again():
+@pytest.mark.parametrize(
+    ("keeps", "events", "resent"),
+    [
+        # The harness keeps the answered prompt: what it carried is held.
+        (True, _CANCELLED, False),
+        # Cancelled before the model answered: nothing shows it was read.
+        (True, [AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)], True),
+        # The harness drops a cancelled turn.
+        (False, _CANCELLED, True),
+    ],
+)
+async def test_what_a_cancelled_turn_carried_is_sent_again_unless_the_history_kept_it(
+    keeps, events, resent
+):
     delivery, wire = EssentialDelivery(), _Recorder()
-    wire.events = _CANCELLED
-    await _drain(delivery, _bind(delivery, "[N]"), wire, cancel_keeps_history=lambda: True)
+    wire.events = events
+    await _drain(delivery, _bind(delivery, "[N]"), wire, cancel_keeps_history=lambda: keeps)
     wire.events = list(_DONE)
-    await _drain(delivery, _bind(delivery, "[N]"), wire, cancel_keeps_history=lambda: True)
-    assert wire.sent[1] == "before HEAD|[N]|REST after"
+    await _drain(delivery, _bind(delivery, "[N]"), wire, cancel_keeps_history=lambda: keeps)
+    assert ("HEAD" in wire.sent[1]) is resent
 
 
 @pytest.mark.asyncio

@@ -387,6 +387,7 @@ def dispatch_hidden_turn(
     human_seen: bool,
     actor: str = "gateway",
     mirror_reply_only: bool = False,
+    resume_anchors: bool = True,
     sound_automation: bool | None = None,
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
@@ -450,6 +451,7 @@ def dispatch_hidden_turn(
                 _text_injected=True,
                 _turn_actor=actor,
                 _mirror_reply_only=mirror_reply_only,
+                _resume_anchors=resume_anchors,
                 _sound_automation=sound_automation,
             ),
         ),

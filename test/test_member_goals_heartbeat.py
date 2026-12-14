@@ -362,6 +362,7 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
         "human_seen": False,
         "mirror_reply_only": True,
         "sound_automation": True,
+        "resume_anchors": True,
     }
     prompt = args[2]
     assert prompt.startswith("[Heartbeat]")
@@ -776,6 +777,7 @@ def test_a_wake_loads_an_unloaded_thread_and_starts_one_turn(_floor_monkeypatch)
         "human_seen": False,
         "mirror_reply_only": True,
         "sound_automation": True,
+        "resume_anchors": True,
     }
     assert args[2].startswith("[Heartbeat]")
     # The next wake finds the thread loaded and loads nothing.

@@ -12074,13 +12074,24 @@ session head) never had it in the history.
 A direct `build_session_context(resumed=True)` call only skips thread history;
 it is not the public turn's slim-resume path.
 
+`build_message(resume_anchors=False)` builds a slim resume whose restored history
+holds the session start (the mark read and unset, a provider that reports
+compaction) like a warm turn: no `[SESSION RESUMED` block, so none of the
+re-anchored rows below (critical rules, date and runtime header, reply-style
+frame); the per-turn reply-language line goes out as on a warm turn, and the
+essentials go out as on one, so the delivery takes out an unchanged snapshot. A
+Bot's goal check-in passes it from its job's `minimal_context`
+(`goal_reminder.fire` → `mate_welcome.dispatch_hidden_turn`), so a Heartbeat that
+resumes a quiet thread carries its note and goals only. A resume after a
+compaction sends the full set whatever it says.
+
 | Block | Slim resume |
 |---|---|
 | Thread history | Native provider history retained; no duplicate block |
 | Memory, skills, agent prompt | No full reinjection; re-sent after a compaction |
 | Owner preferences, lessons, steering resources, folder steering | Not re-sent where the provider reports compaction; re-sent after a compaction, and on every resume where it does not |
 | Date, runtime, UI language | Refreshed minimal header |
-| Member essentials/rules | Existing lifecycle delivery retained |
+| Member essentials/rules | Not re-sent where the provider reports compaction and the restored history holds them: the resume adopts the receipts its native session earned under the provider idle expiry ended (`EssentialDelivery.adopt_retained`, [providers](providers.md)); a changed snapshot, a compaction since, an unread mark or a gateway restart sends it |
 | Critical rules | Re-sent after the marker (same variant and opt-out as the session start); a re-injecting resume sends them with the post-compaction parts unless the session head holds them |
 | Cross-tab history | Not injected |
 

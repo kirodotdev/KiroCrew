@@ -383,7 +383,16 @@ async def test_first_known_model_or_window_is_not_a_switch(env, models, windows,
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
-    ["exception", "hard_cancel", "cancel", "empty", "synthetic", "notice", "compaction", "clear"],
+    [
+        "exception",
+        "hard_cancel",
+        "silent_cancel",
+        "empty",
+        "synthetic",
+        "notice",
+        "compaction",
+        "clear",
+    ],
 )
 async def test_failed_or_compacted_delivery_retransmits(env, failure):
     target = provider(env.project)
@@ -391,10 +400,8 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     bad = {
         "exception": [RuntimeError("transport failed")],
         "hard_cancel": [asyncio.CancelledError()],
-        "cancel": [
-            AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
-            AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
-        ],
+        # Cancelled before the model answered: nothing shows the prompt was read.
+        "silent_cancel": [AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)],
         "empty": [good[-1]],
         "synthetic": [
             good[0],
@@ -418,6 +425,45 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     await send(target, build(env, target))
     await send(target, build(env, target))
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_cancel_after_output_holds_what_it_carried(env):
+    """A cancel the harness keeps (``keeps_history_on_cancel``) leaves the answered
+    prompt in the conversation, so the snapshot it carried is not sent again: the
+    cancel a Bot's responsive steer sends after its grace is one of these."""
+    target = provider(env.project)
+    good = target.client.events
+    target.client.events = [
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
+    ]
+    await send(target, build(env, target, fresh=True))
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error_stop", "exception"])
+async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(env, failure):
+    """A failure before the first token (a throttle, a dropped connection) never
+    reached the model, so the conversation still holds what earlier turns gave it:
+    the next turn carries no second copy."""
+    target = provider(env.project)
+    good = target.client.events
+    await send(target, build(env, target, fresh=True))
+    target.client.events = {
+        "error_stop": [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error: ModelThrottleError")],
+        "exception": [RuntimeError("connection reset before the first byte")],
+    }[failure]
+    try:
+        await send(target, build(env, target))
+    except RuntimeError:
+        assert failure == "exception"
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0, 0]
 
 
 @pytest.mark.asyncio

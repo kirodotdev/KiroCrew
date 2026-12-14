@@ -1643,7 +1643,8 @@ transforms. Send it through `provider.stream(prompt)` or `stream_and_collect`.
 No caller-side acknowledgment call is needed. ACP implementations match the exact
 staged envelope, remove it only when the same scope/content is acknowledged in
 that native conversation, and acknowledge only a raw successful end-turn after
-non-control output or tool activity. Empty, synthetic, cancelled and failed
+non-control output or tool activity, or a cancel after such output on a harness
+that keeps a cancelled turn (below). Empty, synthetic, failed and other cancelled
 attempts cannot commit a receipt. Closing a stream after its genuine terminal is
 supported; closing earlier invalidates the receipt. Compaction, conversation
 clear, agent switch and client/process replacement invalidate prior evidence,
@@ -1686,11 +1687,22 @@ A cancel voids every receipt, before the cancel is sent and again when the turn
 ends without a real `end_turn`, except on a harness whose
 `SessionCapabilities.keeps_history_on_cancel` is set (KAS and Claude Code): there
 a turn the engine ends `cancelled` leaves the earlier acknowledgments standing,
-because the conversation they describe is still there, and what the cancelled
-message carried itself stays unacknowledged. KAS evidence: in a 41-hour Bot
+because the conversation they describe is still there, and a cancelled message
+the model had answered (text or a tool call before the cancel) is acknowledged as
+a completed one is, since the conversation keeps it too; one cancelled before any
+output stays unacknowledged. That is the cancel a Bot's responsive steer sends
+when its grace runs out. KAS evidence: in a 41-hour Bot
 conductor session (601 turns, 30 cancels) no cancel was followed by a history
-revert, while both `checkpoint_revert` tombstones in the same log followed `error`
-turns, which therefore keep voiding every receipt on every harness. Claude Code
+revert, and on 2026-12-14 a steer's cancel of a slim resume left that prompt and
+its partial answer in place (`session_pause` `aborted`, no tombstone). The
+`checkpoint_revert` tombstones in such logs follow `error` turns that never
+answered: Crew rewinds that one prompt before it re-sends
+(`discard_unanswered_prompt`), and everything before it stays. A turn that fails
+before any model output (no text, no tool call: a throttle, a dropped connection,
+an exception) therefore leaves the earlier acknowledgments standing on every
+harness, and its own candidates unacknowledged; a turn that failed after output
+still voids every receipt. Harness Radar evidence: 174 of its 466 full injections
+followed a turn with no first token. Claude Code
 evidence (claude-agent-acp 0.113.0 with Claude Code 2.1.331, and 2.1.323): after a
 turn cancelled before the model answered, while it streamed, or while a tool ran,
 the next model request still carried every earlier turn and the cancelled prompt,
@@ -1709,6 +1721,20 @@ forced bind drops only its own slot's acknowledgment; invalidation and a failed
 attempt drop every slot's. The rules bind is forced only by `needs_reinjection` (see
 [context-management](../../architecture/context-management.md)). It shares the
 limit in the paragraph above.
+
+Acknowledgments also outlive their provider, as digests only, keyed by the
+session key and the native session id (`essential_delivery._RETAINED`, at most
+512 conversations, in process memory): `build_message` names the conversation on
+every build (`EssentialDelivery.name_conversation`), a commit keeps the slot's
+digest there, and anything that voids receipts (`invalidate`, a failed attempt, a
+forced bind of that slot) drops them. A slim resume whose restored history holds
+the session start (the re-injection mark read and unset, on a provider that
+reports compaction) adopts them for its own incarnation
+(`EssentialDelivery.adopt_retained`) and binds its essentials unforced, so an
+unchanged snapshot and unchanged send-once lines are not sent again after an idle
+expiry; a changed one still differs in digest and goes out. A resume after a
+compaction, with an unread mark, or after a gateway restart (nothing kept) sends
+in full as before.
 
 `EssentialDelivery.report_next_send(prompt, report)` is how the Context tab's
 "Prompt as sent" (`prompt_trace`, [metrics](metrics.md)) learns what the agent

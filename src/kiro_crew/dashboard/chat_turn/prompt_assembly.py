@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         _STARTUP_QUERY_PREWARM_SECS,
         MAX_PROMPT_BYTES,
+        STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
         DashboardState,
         _ChatSlot,
@@ -67,6 +68,7 @@ if TYPE_CHECKING:
         _get_skills,
         _maybe_inject_persona,
         _MemoryUnavailable,
+        capabilities_of,
         context_omissions,
         embed_startup_query,
         injection_receipts,
@@ -1415,6 +1417,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"auto_approves": True} if _auto_approves else {}),
                 **_reply_language_kwargs,
                 **_slack_user_kwargs,
+                # Passed only when off, like the flags above.
+                **({} if turn._resume_anchors else {"resume_anchors": False}),
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)
@@ -1504,12 +1508,22 @@ def _copy_landed(turn: _ChatTurn) -> bool:
     discarded conversation, a reset before a real ``end_turn``) keeps the copy owed,
     since settling here also drops the persisted mark the next record would read.
     A refused turn the backend did keep pays one extra copy, never a lost one.
+
+    A cancel the harness keeps (``keeps_history_on_cancel``: KAS, Claude Code) is
+    landed once the model answered the prompt: the conversation holds the prompt
+    and its copy, and the next turn runs on it. That is the cancel a Bot's
+    responsive steer sends after its grace (``responsive_chat``) as well as a Stop.
     """
+    if _native_session_lacks_the_prompt(turn):
+        return False
     if (
-        not turn._turn_landed
-        or turn._empty_verdict_left_prompt_unanswered
-        or _native_session_lacks_the_prompt(turn)
+        turn._saw_terminal_event
+        and turn._stop_reason == STOP_REASON_CANCELLED
+        and turn._turn_emitted
+        and capabilities_of(turn.client).keeps_history_on_cancel
     ):
+        return True
+    if not turn._turn_landed or turn._empty_verdict_left_prompt_unanswered:
         return False
     return reinjection_landed(turn._stop_reason if turn._saw_terminal_event else None)
 
