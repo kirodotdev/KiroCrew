@@ -56,12 +56,12 @@ from kiro_crew.dashboard.state import (
     note_new_worker,
     read_worker_execution,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mate_worker_conducts import (
     effective_worker_cap_refusal,
     holds_conducting_kit,
     thread_fork_conducts,
 )
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:  # pragma: no cover - typing only

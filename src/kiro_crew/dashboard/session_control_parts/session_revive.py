@@ -50,8 +50,8 @@ from kiro_crew.dashboard.state import (
     note_new_worker,
     read_worker_execution,
 )
-from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
 from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only

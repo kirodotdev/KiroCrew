@@ -61,13 +61,13 @@ from kiro_crew.dashboard.state import (
     request_slot_origin,
 )
 from kiro_crew.dashboard.token_auth_callers import folder_principal
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.dashboard.transcript_snapshot import (
     FORK,
     SlotView,
     SnapshotUnstable,
     read_consistent_transcript,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history import carry_provenance
 from kiro_crew.history_projection import drop_persisted_tail_prefix as _drop_persisted_tail_prefix
 from kiro_crew.preview_text import hidden_invisible_assistant_row
