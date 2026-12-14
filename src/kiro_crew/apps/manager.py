@@ -440,6 +440,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.atomic_write import (  # noqa: F401
         atomic_write,
+        fsync_dir,
         rename_with_retry,
         replace_with_retry,
     )

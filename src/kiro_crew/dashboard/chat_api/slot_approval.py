@@ -758,9 +758,43 @@ async def apply_approval_mode(
         # asked for auto-approval on one session and cannot answer for unrelated
         # background work. Only ``yolo`` and an all-slots ``trust`` sweep them.
         if not scoped:
+            # Imported here: this body runs on the handlers module's globals.
+            from kiro_crew.dashboard.child_deny_override import yolo_would_pass
+            from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
+            from kiro_crew.dashboard.interaction_coordinator import (
+                ApprovalCoordinator,
+                is_override_record,
+            )
+
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
-                if (state._pending_approvals.get(aid) or {}).get("person_only"):
+                _record = state._pending_approvals.get(aid) or {}
+                if is_override_record(_record):
+                    # A sub-agent's deny-rule override card: a trust grant is not a
+                    # person's answer to it. Turning YOLO on answers it Allow once
+                    # when a live YOLO would have drawn no card for the call (the
+                    # decision on cards YOLO would not have drawn); the run judges it again.
+                    if (
+                        mode == "yolo"
+                        and not fut.done()
+                        and yolo_would_pass(state, _record)
+                        and ApprovalCoordinator.resolve_state_override(
+                            state, aid, DENY_OVERRIDE_ONCE, by="yolo"
+                        )
+                    ):
+                        try:
+                            sel().log_api_access(
+                                caller=audit_caller("dashboard:background"),
+                                operation="tool_approval:bulk_yolo_deny_override",
+                                outcome="approved",
+                                resources=aid,
+                            )
+                        except Exception:
+                            logger.warning(
+                                "SEL audit failed for bulk approval %s", aid, exc_info=True
+                            )
+                    continue
+                if _record.get("person_only"):
                     # An organisation's ``ask`` on a web call (``web_ask_rule``):
                     # a trust grant is not a person's answer to it.
                     continue

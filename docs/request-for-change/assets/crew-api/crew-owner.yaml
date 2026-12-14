@@ -1502,13 +1502,27 @@ components:
           description: Redacted and cut short.
         arguments:
           type: object
+          description: 'input: the tool call''s input; length: the whole input''s length; truncated: whether input is
+            cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not
+            accepted.'
           required:
           - input
+          - length
+          - truncated
           properties:
             input:
               type: string
-              maxLength: 2000
-              description: The tool call's input as the approval card shows it, redacted and cut short.
+              description: The tool call's input as the approval card shows it, redacted. While the approval is
+                pending, its first 1,000,000 characters (the whole input for every input shorter than that); once it
+                has ended, its first 2,000 characters. Proposed, not accepted.
+            length:
+              type: integer
+              minimum: 0
+              description: The whole input's length in characters. Proposed, not accepted.
+            truncated:
+              type: boolean
+              description: Whether input is shorter than the whole input. A client shows a pending approval whose
+                input is truncated as cut before it offers allow. Proposed, not accepted.
         state:
           $ref: '#/components/schemas/OwnerApprovalState'
         created_at:

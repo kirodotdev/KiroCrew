@@ -5839,7 +5839,8 @@ different prompt sources. The work protocol both need (brief first, the plan as
 the first `progress` report unless the seed's budget is 15m or less and the item
 opens no pull request, a false premise as `question`, a `budget:` overrun as
 `progress` (`question` only when a decision is needed), the statuses and `reason`, which reports wake the conductor and `progress` before
-parking, `done` as a claim staged from named files only, the `summary` bar, `decision` as the one instruction
+parking, a needed conductor reply as a report and a turn end, never a `wait`,
+`sleep` or file poll that holds back the reply, `done` as a claim staged from named files only, the `summary` bar, `decision` as the one instruction
 field, dependent calls in a later step) is written once, in
 `agent_parts/spec_prompts.py` `_LEDGER_WORKER_RULES`: `_WORKER_SYSTEM_PROMPT` is
 assembled from it (`_WORKER_PROMPT_SECTIONS`) and `worker.principles` names each

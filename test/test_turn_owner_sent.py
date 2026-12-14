@@ -282,11 +282,58 @@ async def test_a_steer_that_is_not_the_owners_clears_the_running_turns_mark(
 
 
 @pytest.mark.asyncio
-async def test_a_loop_wake_steer_keeps_the_turn_following_the_chats_mode() -> None:
+@pytest.mark.parametrize("preview", [True, "raises"])
+async def test_a_loop_wake_steer_under_shared_crew_ends_the_chats_mode(
+    monkeypatch, preview
+) -> None:
+    """The Shared Crew preview is on (or unreadable): a teammate can arm the loop."""
+    from kiro_crew.dashboard import chat_delivery
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    def _preview():
+        if preview == "raises":
+            raise OSError("unreadable")
+        return preview
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", _preview)
+    slot = _ChatSlot("chat-1")
+    slot._turn_owner_sent = True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    await chat_delivery.steer_into_running_turn(
+        MagicMock(), slot, "wake", nudge_meta={"cycle": 1, "loop_id": "loop-1"}
+    )
+    assert slot._turn_foreign_steered is True
+    assert slot._others_wrote is True
+
+
+@pytest.mark.asyncio
+async def test_a_loop_wake_steer_on_a_marked_chat_ends_the_chats_mode(monkeypatch) -> None:
+    """Other work (a cron's, an app's, a peer chat's) already ran here and may have armed the loop."""
+    from kiro_crew.dashboard import chat_delivery
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    slot = _ChatSlot("chat-1")
+    slot._turn_owner_sent = True
+    slot._others_wrote = True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    await chat_delivery.steer_into_running_turn(
+        MagicMock(), slot, "wake", nudge_meta={"cycle": 1, "loop_id": "loop-1"}
+    )
+    assert slot._turn_foreign_steered is True
+
+
+@pytest.mark.asyncio
+async def test_a_loop_wake_steer_keeps_the_turn_following_the_chats_mode(monkeypatch) -> None:
     """A loop's work-ledger wake is the chat's own automation, not foreign text."""
     from kiro_crew.dashboard import chat_delivery
     from kiro_crew.dashboard.state import _ChatSlot
 
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
     slot = _ChatSlot("chat-1")
     slot._turn_owner_sent = True
     client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)

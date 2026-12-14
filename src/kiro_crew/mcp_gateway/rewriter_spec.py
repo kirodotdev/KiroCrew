@@ -105,6 +105,21 @@ _WINDOWS_CMD_LINE_LIMIT = 8191
 UNPOOLABLE_SERVERS: frozenset[str] = frozenset({"creds-agent", "local-creds-agent-mcp"})
 
 
+def _report_withheld_env(notes: _RewritePassNotes | None, name: str) -> bool:
+    """Whether this pass has yet to report *name*'s withheld env; marks it reported.
+
+    Keyed by the exact name: an alias is lossy (``foo/bar`` and ``foo-bar`` share
+    one), and two servers must not share one line. Without *notes* (a caller
+    outside a pass) every call reports.
+    """
+    if notes is None:
+        return True
+    if name in notes.withheld_env_logged:
+        return False
+    notes.withheld_env_logged.add(name)
+    return True
+
+
 def is_unpoolable(name: str) -> bool:
     """Whether *name*, or the alias it is injected under, is never pooled.
 
@@ -807,21 +822,23 @@ def _rewrite_single_spec(
             # Log NO value derived from applying the secret predicate to the
             # env block (CodeQL taints such expressions as clear-text logging
             # of sensitive information) — only the total declared count.
-            logger.warning(
-                "rewriter: opted-in server %r (agent %r) declares env "
-                "(%d keys) of which some would be withheld from a shared "
-                "backend (%s); leaving it unwrapped so the session launches "
-                "it with its declared env.",
-                name,
-                agent_name,
-                len(entry_env),
-                (
-                    "mcp_gateway.forward_declared_env is off — enable it to pool"
-                    if not forward_env
-                    else "rotating-secret/credential keys are never forwarded — "
-                    "the backend must read them from disk to pool"
-                ),
-            )
+            if _report_withheld_env(notes, name):
+                logger.warning(
+                    "rewriter: opted-in server %r (agent %r) declares env "
+                    "(%d keys) of which some would be withheld from a shared "
+                    "backend (%s); leaving it unwrapped so the session launches "
+                    "it with its declared env. Logged once per rewrite pass "
+                    "for this server.",
+                    name,
+                    agent_name,
+                    len(entry_env),
+                    (
+                        "mcp_gateway.forward_declared_env is off — enable it to pool"
+                        if not forward_env
+                        else "rotating-secret/credential keys are never forwarded — "
+                        "the backend must read them from disk to pool"
+                    ),
+                )
             new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
             continue
         if not _admit_launch(
@@ -1130,19 +1147,21 @@ def _injectable_settings_servers(
             # Leave it raw.
             # Same CodeQL constraint as the per-agent site: log only the
             # total declared count, never the secret-predicate-derived one.
-            logger.warning(
-                "rewriter: opted-in settings server %r declares env "
-                "(%d keys) of which some would be withheld from a shared "
-                "backend (%s); leaving it to kiro-cli's own settings merge.",
-                name,
-                len(entry_env),
-                (
-                    "mcp_gateway.forward_declared_env is off — enable it to pool"
-                    if not forward_env
-                    else "rotating-secret/credential keys are never forwarded — "
-                    "the backend must read them from disk to pool"
-                ),
-            )
+            if _report_withheld_env(notes, name):
+                logger.warning(
+                    "rewriter: opted-in settings server %r declares env "
+                    "(%d keys) of which some would be withheld from a shared "
+                    "backend (%s); leaving it to kiro-cli's own settings merge. "
+                    "Logged once per rewrite pass for this server.",
+                    name,
+                    len(entry_env),
+                    (
+                        "mcp_gateway.forward_declared_env is off — enable it to pool"
+                        if not forward_env
+                        else "rotating-secret/credential keys are never forwarded — "
+                        "the backend must read them from disk to pool"
+                    ),
+                )
             continue
         out[name] = entry
     return out

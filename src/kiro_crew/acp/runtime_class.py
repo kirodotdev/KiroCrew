@@ -247,6 +247,7 @@ class AcpRuntime:
     saw_kas_engine_refusal = _rt_liveness.saw_kas_engine_refusal
     delegate_launch_failure_text = _rt_liveness.delegate_launch_failure_text
     redacted_stderr_tail = _rt_liveness.redacted_stderr_tail
+    shown_stderr_line = _rt_liveness.shown_stderr_line
     _exit_watch_loop = _rt_liveness._exit_watch_loop
     _reader_has_buffered_input = _rt_liveness._reader_has_buffered_input
     _exit_reason = _rt_liveness._exit_reason

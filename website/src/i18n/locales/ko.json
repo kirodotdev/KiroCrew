@@ -20122,6 +20122,7 @@
       "profile_worker_cap": "동시 워커 수",
       "profile_worker_cap_hint": "{{name}}이(가) 동시에 열어 둘 수 있는 세션의 최대 수입니다. 워커와 그 아래에서 열리는 모든 세션이 포함됩니다. 세션은 작업이 끝나도 닫힐 때까지 포함되며, 한도에 도달하면 하나가 닫힐 때까지 새 세션이 거부됩니다. 사용자가 직접 연 {{name}}과(와)의 채팅과 하위 에이전트 실행은 포함되지 않습니다. {{name}}이(가) 아니라 사용자만 변경할 수 있습니다.",
       "profile_worker_cap_none": "제한 없음",
+      "profile_worker_cap_conducting": "{{limit}} (‘워커가 지휘할 수 있음’ 켜짐)",
       "schedule_up_next": "다음",
       "schedule_in": "{{time}} 후 실행",
       "schedule_none": "아직 이 Bot을 자동으로 깨우는 일정이 없습니다.",

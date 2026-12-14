@@ -191,7 +191,9 @@ def effective_worker_cap_refusal(
         and (caller_conducts or _bot_conducts(member_id))
         and not bot_max_workers(member_id)
     ):
-        return bot_worker_cap_refusal(state, member_id, BOT_MAX_WORKERS_CONDUCTING, exclude)
+        return bot_worker_cap_refusal(
+            state, member_id, BOT_MAX_WORKERS_CONDUCTING, exclude, conducting=True
+        )
     return worker_cap_refusal(state, execution, exclude)
 
 
