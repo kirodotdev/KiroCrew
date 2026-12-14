@@ -298,10 +298,12 @@ async def test_off_the_early_embed_runs_at_mains_interactive_priority(name, trip
     trips = tripwire("kiro_crew.cpu_lane")
     seen = []
 
-    async def pool(func, *args, **kwargs):
-        seen.append(embedding_work.get().priority)
+    async def admitted(executor, key, width, ctx, func, **kwargs):
+        # The context the real run_in_embed_pool hands its thread: the seam's own set.
+        seen.append(ctx.run(lambda: embedding_work.get().priority))
 
-    monkeypatch.setattr(chat_runner, "run_in_embed_pool", pool)
+    # Below the seam's own import of run_in_embed_pool, so no runner name is rebound.
+    monkeypatch.setattr("kiro_crew.executors._run_admitted", admitted)
     await getattr(chat_runner, name)(object(), "hello", workspace=None, memory_store=None)
     assert seen == [PRIORITY_INTERACTIVE]
     assert trips == []
