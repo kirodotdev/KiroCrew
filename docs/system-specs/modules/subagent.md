@@ -2688,8 +2688,8 @@ discard does not take them: they stay held for the next turn. They live in memor
 `quiescence` counts them, and a synthesis the hold keeps armed, as queued messages, as
 it counts a paused crew's send, until their delivery is settled (on a tab bound since
 the Stop too), and the idle sweep does not archive a tab that holds them. Past
-`MAX_LIVE_QUEUE_ENTRIES` held reports, or `MAX_DURABLE_QUEUE_BYTES` of them (each whole
-entry, measured as the saved queue measures one), the hold ends and they queue as
+`MAX_LIVE_QUEUE_ENTRIES` held reports, or `HELD_REPORTS_MAX_BYTES` of them
+(each whole entry, measured as the saved queue measures one), the hold ends and they queue as
 before. The
 children keep running. A tab bound to another session (`linked_session_key`: a channel
 thread, a cron or workflow run) is not held, because that session's turns can start on
