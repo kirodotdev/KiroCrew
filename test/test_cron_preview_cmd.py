@@ -128,6 +128,49 @@ class TestCronPreviewError:
         assert "ValueError" in out
 
 
+class TestCronPreviewEndsTheProcess:
+    """A script that ends the process previews as the failed run a scheduled run makes of it.
+
+    A scheduled run's launcher child ends with the script, before its status line, so
+    the gateway files a failed run: ``Bad output:`` (``test_cron_script_status_line.py``)
+    or ``Script exited with code N``, whose ``Next:`` line names this preview.
+    """
+
+    @pytest.mark.parametrize(
+        "ending",
+        ["sys.exit(0)", "sys.exit()", "raise SystemExit", "sys.exit(3)", "sys.exit('stop')"],
+    )
+    def test_a_function_that_ends_the_process_is_reported_and_audited(
+        self, tmp_path: Path, capsys, ending: str
+    ):
+        p = _write_script(tmp_path, "s.py", f"import sys\ndef run(ctx):\n    {ending}\n")
+        with _patch_resolve(tmp_path), patch("kiro_crew.cli_commands.sel") as sel:
+            with pytest.raises(SystemExit) as exc:
+                _cron_preview(_make_args(f"{p}:run"))
+        out = capsys.readouterr().out
+        assert out.count("❌ Error: the function ended the process (SystemExit: ") == 1, out
+        assert "Completed" not in out
+        assert exc.value.code == 1
+        sel.return_value.log_api_access.assert_called_once()
+        assert sel.return_value.log_api_access.call_args.kwargs["outcome"] == "error"
+
+    def test_a_script_that_ends_the_process_on_import_is_reported_and_audited(
+        self, tmp_path: Path, capsys
+    ):
+        # Not named s.py: the bytecode fixture checks only s.py.
+        _write_script(tmp_path, "exits.py", "import sys\nsys.exit(0)\ndef run(ctx): pass\n")
+        with _patch_resolve(tmp_path, name="exits.py"), patch("kiro_crew.cli_commands.sel") as sel:
+            with pytest.raises(SystemExit) as exc:
+                _cron_preview(_make_args(f"{tmp_path / 'exits.py'}:run"))
+        out = capsys.readouterr()
+        assert out.err.startswith(f"Error: cannot load {tmp_path / 'exits.py'}: SystemExit: 0\n")
+        assert out.out == ""
+        assert exc.value.code == 1
+        sel.return_value.log_api_access.assert_called_once()
+        assert sel.return_value.log_api_access.call_args.kwargs["outcome"] == "error"
+        assert "_cron_preview_module" not in sys.modules
+
+
 class TestCronPreviewValidation:
     def test_invalid_format_no_colon(self):
         with pytest.raises(SystemExit):

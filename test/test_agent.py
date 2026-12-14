@@ -713,7 +713,7 @@ class TestResolveKirocrewBin:
         import kiro_crew.agent as agent_mod
         from kiro_crew.agent import _kirocrew_bin_subpath, _resolve_kirocrew_bin
 
-        # Create env/runtime/.envroot + env/runtime/bin/kirocrew (Apollo)
+        # Apollo layout: env/runtime/.envroot + env/runtime/bin/kirocrew.
         runtime = tmp_path / "env" / "runtime"
         (runtime / "lib" / "python3.10" / "site-packages" / "kiro_crew").mkdir(parents=True)
         (runtime / "lib" / "python3.10" / "site-packages" / "kiro_crew" / "__init__.py").write_text(
@@ -841,7 +841,7 @@ class TestResolveKirocrewBin:
         import kiro_crew.agent as agent_mod
         from kiro_crew.agent import _kirocrew_bin_subpath, _resolve_kirocrew_bin
 
-        # Simulate pip-into-venv: .venv/lib/python3.x/site-packages/kiro_crew/
+        # pip-into-venv layout: .venv/lib/python3.x/site-packages/kiro_crew/
         venv_root = tmp_path / ".venv"
         pkg_dir = venv_root / "lib" / "python3.13" / "site-packages" / "kiro_crew"
         pkg_dir.mkdir(parents=True)
@@ -1067,7 +1067,18 @@ class TestKirocrewMcpInvocation:
         ):
             assert _kirocrew_mcp_invocation("mcp-core") == (
                 str(python),
-                ["-s", "-OO", "-X", f"pycache_prefix={cache}", "-P", "-m", "kiro_crew", "mcp-core"],
+                [
+                    "-s",
+                    "-OO",
+                    "-X",
+                    "no_debug_ranges",
+                    "-X",
+                    f"pycache_prefix={cache}",
+                    "-P",
+                    "-m",
+                    "kiro_crew",
+                    "mcp-core",
+                ],
             )
             assert _kirocrew_mcp_invocation("mcp-secrets") == (str(script), ["mcp-secrets"])
             with patch(resolve, return_value=str(wrapper)):

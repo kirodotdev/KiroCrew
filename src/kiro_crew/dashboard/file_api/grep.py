@@ -52,6 +52,8 @@ if TYPE_CHECKING:
         cgroup_scope_argv,
         extract_pdf_segments,
         extract_text,
+        gate_expands_spelling,
+        is_sensitive_canonical_path,
         is_sensitive_path,
         logger,
         platform_compat,
@@ -73,29 +75,47 @@ def _grep_resolve_root(raw: str) -> tuple[str, bool]:
     """Validate and canonicalize the search root; say whether it is a directory.
 
     Blocking (``realpath``, ``isdir``, the sensitive-path fence) -- reached only
-    through :func:`_run_path_probe`. ``is_sensitive_path`` belongs off the loop
-    too: one call resolves the path and walks its ancestors, tens of syscalls on
-    whatever mount the caller named.
+    through :func:`_run_path_probe`. The fence (:func:`_grep_fenced`) belongs off
+    the loop too: one call resolves the path and walks its ancestors, tens of
+    syscalls on whatever mount the caller named.
 
     An empty path means REFUSED, for either reason -- the validator rejected the
     name, or it is a credential store. The endpoint answers both with the same
     403, so nothing downstream needs to tell them apart. A 403 rather than a 404
     because "not found" would invite probing for the allowed spelling.
     """
-    validated = _validate_dashboard_path(raw)
+    validated = _validate_dashboard_path(raw, canonical_gate=True)
     if validated is None:
         return "", False
     root = os.path.realpath(os.path.expanduser(validated))
-    if is_sensitive_path(root):
+    if _grep_fenced(root):
         return "", False
     return root, os.path.isdir(root)
+
+
+def _grep_fenced(path: str) -> bool:
+    """The sensitive-path verdict on *path*, asked from a search worker.
+
+    A path that is its own strict ``realpath`` and that the gate reads through no
+    ``~`` or variable expansion gives both gates the same candidates, so the
+    canonical gate answers, inline: a resolver stall cooldown over the path's
+    prefix, or over the home directory's own key, does not read as a match. Any
+    other path keeps the bounded :func:`is_sensitive_path`.
+    """
+    try:
+        canonical = os.path.realpath(path, strict=True) == path
+    except OSError:
+        canonical = False
+    if canonical and not gate_expands_spelling(path):
+        return is_sensitive_canonical_path(path)
+    return is_sensitive_path(path)
 
 
 def _grep_sensitive_globs(root: str) -> list[str]:
     """ripgrep exclusions for the credential stores ``is_sensitive_path`` fences.
 
     An optimisation (do not read those bytes at all); the authority stays the
-    per-hit ``is_sensitive_path`` filter both engines apply. DERIVED from
+    per-hit :func:`_grep_fenced` filter both engines apply. DERIVED from
     :func:`kiro_crew.security.sandbox_credential_targets`, never a second list:
     that function already includes the env-override re-anchors
     (``KIROCREW_HOME``, ``CLAUDE_CONFIG_DIR``, ...), which a ``$HOME`` projection
@@ -314,7 +334,7 @@ def _grep_rg_hit_of(record_line: str, query: str = "") -> dict | None:
     data = record.get("data") or {}
     path = (data.get("path") or {}).get("text") or ""
     # The authoritative gate; the argv's globs only save ripgrep the read.
-    if not path or is_sensitive_path(path):
+    if not path or _grep_fenced(path):
         return None
     text = (data.get("lines") or {}).get("text") or ""
     return _grep_hit(path, int(data.get("line_number", 0)), text, query=query)
@@ -462,7 +482,7 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
 def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bool]:
     """Text pass without ripgrep. Same answer shape, same one-hit-per-file rule.
 
-    The explicit ``is_sensitive_path`` call is what makes the two engines
+    The explicit :func:`_grep_fenced` call is what makes the two engines
     visibly symmetric; :func:`kiro_crew.hooks.safe_read_prefix` is the authority
     behind it (it re-resolves through ``realpath``) and bounds the bytes read.
     """
@@ -478,7 +498,7 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not is_sensitive_path(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             if len(out) >= _GREP_MAX_RESULTS:
@@ -492,7 +512,7 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
             # this walk -- and a link can point outside the root the caller named.
             if os.path.islink(full):
                 continue
-            if is_sensitive_path(full):
+            if _grep_fenced(full):
                 continue
             # Never opened here: closing this process's descriptor would drop the
             # memory store's locks on it. It is binary, so ripgrep (a child process,
@@ -500,7 +520,7 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
             if _is_live_memory_store_file(full):
                 continue
             try:
-                raw = safe_read_prefix(full, _GREP_MAX_FILE_BYTES + 1)
+                raw = safe_read_prefix(full, _GREP_MAX_FILE_BYTES + 1, canonical_gate=True)
             except (OSError, FileTooLargeError):
                 continue
             # A NUL anywhere, not only in a header sniff: ripgrep considers the
@@ -592,6 +612,7 @@ def _grep_doc_segments(data: bytes, path: str, ext: str, deadline: float) -> _Do
         filename=os.path.basename(path),
         max_chars=_GREP_DOC_MAX_CHARS + 1,
         fileobj=io.BytesIO(data),
+        canonical_gate=True,
     )
     whole = len(text) <= _GREP_DOC_MAX_CHARS
     if not text:
@@ -637,7 +658,7 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not is_sensitive_path(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
@@ -649,14 +670,14 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
             # not an ordinary out-of-root document.
             if os.path.islink(full):
                 continue
-            if is_sensitive_path(full):
+            if _grep_fenced(full):
                 continue
             if taken + len(out) >= _GREP_MAX_RESULTS:
                 return out, skipped, True
             if time.monotonic() >= deadline:
                 return out, skipped + 1, True
             try:
-                data = safe_read_prefix(full, _GREP_DOC_MAX_BYTES + 1)
+                data = safe_read_prefix(full, _GREP_DOC_MAX_BYTES + 1, canonical_gate=True)
             except (OSError, FileTooLargeError):
                 continue
             if data is None:

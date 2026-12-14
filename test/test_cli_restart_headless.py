@@ -388,7 +388,7 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
         patch("kiro_crew.cli.GatewayLock", lock_cls),
         patch("kiro_crew.cli_server._gateway"),
         patch("kiro_crew.cli.asyncio.run", side_effect=run),
-        patch("kiro_crew.cli.faulthandler.enable"),
+        patch("faulthandler.enable"),
     ):
         from kiro_crew.cli import main
 

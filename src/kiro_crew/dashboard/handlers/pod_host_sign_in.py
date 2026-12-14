@@ -2,7 +2,8 @@
 
 * ``POST /api/pods/host-sign-in/token``: ``{"pod": <name>}`` -> the access token,
   its expiry and its account metadata (``pod_host_sign_in.ANSWER_KEYS``) from this
-  host's own Crew vault, refreshed here.
+  host's own Crew vault, refreshed here, plus the vault's identity fingerprint
+  (``pod_host_sign_in.IDENTITY_KEY``) the pod keys its model catalog by.
 * ``POST /api/pods/host-sign-in/refused``: ``{"pod": <name>, "servedDigest"?: <hex>}``
   -> ``{"refused": bool}``, the host's answer to ``kas_host_auth.sign_in_refused``
   for a token it lent.
@@ -29,7 +30,8 @@ decided here, fail closed, in this order:
    does not select the budget.
 
 Every decision is written to the Security Event Log. The answer is cut to
-``pod_host_sign_in.ANSWER_KEYS``: no refresh token, client secret or other field leaves.
+``pod_host_sign_in.ANSWER_KEYS`` and the identity digest: no refresh token, client
+secret or other field leaves.
 """
 
 from __future__ import annotations
@@ -189,6 +191,11 @@ async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
     # (``KasHarness.resolve_spawn``), so a pod's engine is not lent it either.
     if await asyncio.to_thread(stored_sign_in_registered):
         return _refuse("token", name, 403, "host_sign_in_not_lendable", LOCAL_AGENT_UNAVAILABLE)
+    from kiro_crew.auth.bridge import vault_identity_fingerprint
+
+    # Read on both sides of the answer: the pod keys its model catalog by the account
+    # lent, and only an account the vault named before and after is the token's.
+    identity = await asyncio.to_thread(vault_identity_fingerprint)
     try:
         answer = phs.filter_answer(await answer_from_vault())
     except HostNotSignedIn:
@@ -204,8 +211,14 @@ async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
         return _refuse("token", name, 403, "host_sign_in_not_lendable", LOCAL_AGENT_UNAVAILABLE)
     if not all(k in answer for k in phs.REQUIRED_KEYS):
         return _refuse("token", name, 503, "host_sign_in_failed", "refresh failed")
+    # A switch while the vault answered names no account: the pod then records no
+    # catalog for this lend, rather than one under the wrong account.
+    # shortcut: two reads, so a switch away and back inside one answer passes; bind
+    # to the answer's own identity if the vault answer ever carries it.
+    if await asyncio.to_thread(vault_identity_fingerprint) != identity:
+        identity = ""
     _audit("token", name, "granted", f"expires {answer['expiresAt']}")
-    return web.json_response(answer)
+    return web.json_response({**answer, phs.IDENTITY_KEY: identity} if identity else answer)
 
 
 async def api_pod_host_sign_in_refused(request: web.Request) -> web.Response:

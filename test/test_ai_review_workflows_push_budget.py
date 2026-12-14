@@ -546,6 +546,7 @@ class TestTheSecurityFenceSurvivesThePushBudgetText:
             "harness-parity",
             "no-test-side-effects",
             "yolo-and-trust-stay-unbound",
+            "built-in-deny-rules-stay-opt-in",
         ],
     )
     def test_a_recurring_dangerous_class_item_stays_fenced(self, tmp_path: Path, anchor: str):

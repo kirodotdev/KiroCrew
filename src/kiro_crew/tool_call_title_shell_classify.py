@@ -22,6 +22,7 @@ from kiro_crew.tool_call_title_shell_parse import (
     ENV_ASSIGN_RE,
     ToolAction,
     _at,
+    _split_value_bundles,
     awk_data_file_operand,
     cd_target,
     find_mutates,
@@ -561,6 +562,57 @@ def classify_curl(tokens: list[str]) -> ToolAction:
     return unknown(tokens)
 
 
+# ``rg`` options whose value is the next word; a value is neither the pattern nor a
+# path. An option that runs a program (``--pre``) is not here:
+# skipping its value would hide that program from the title.
+_RG_VALUE_FLAGS = (
+    "-g",
+    "--glob",
+    "--iglob",
+    "-t",
+    "--type",
+    "--type-add",
+    "--type-not",
+    "-m",
+    "--max-count",
+    "-A",
+    "-B",
+    "-C",
+    "--context",
+    "--max-depth",
+    "-d",
+    "-e",
+    "--regexp",
+    "-T",
+    "-j",
+    "--threads",
+    "-M",
+    "--max-columns",
+    "-r",
+    "--replace",
+    "--sort",
+    "--sortr",
+    "--color",
+    "--colors",
+    "-E",
+    "--encoding",
+    "--engine",
+    "--max-filesize",
+    "--path-separator",
+    "--context-separator",
+    "--ignore-file",
+    "--after-context",
+    "--before-context",
+    "--type-clear",
+    "--dfa-size-limit",
+    "--regex-size-limit",
+    "--field-match-separator",
+    "--field-context-separator",
+    "--hyperlink-format",
+    "--maxdepth",
+)
+
+
 def summarize_segment(segment: list[str], single: bool) -> ToolAction:
     """Classify one pipeline segment. ``single`` is True when the whole script
     is this one segment (gates the Print rule: a chained ``echo`` is noise, a
@@ -594,31 +646,13 @@ def summarize_segment(segment: list[str], single: bool) -> ToolAction:
         # ``--pre <cmd>`` runs a command over every file; the search title would hide it.
         if rg_has_preprocessor(tail):
             return unknown(tokens)
+        # Read before the words are written apart: a pattern spelled ``-e--files``
+        # is one word here, so it is not taken for the option that lists files.
         has_files = "--files" in tail
+        # ``-nC 3`` reads as ``-n -C 3``, and ``-ne PATTERN`` as ``-n -e PATTERN``.
+        tail = _split_value_bundles(tail, _RG_VALUE_FLAGS)
         non_flags = [
-            a
-            for a in skip_flag_values(
-                tail,
-                [
-                    "-g",
-                    "--glob",
-                    "--iglob",
-                    "-t",
-                    "--type",
-                    "--type-add",
-                    "--type-not",
-                    "-m",
-                    "--max-count",
-                    "-A",
-                    "-B",
-                    "-C",
-                    "--context",
-                    "--max-depth",
-                    "-e",
-                    "--regexp",
-                ],
-            )
-            if not a.startswith("-")
+            a for a in skip_flag_values(tail, list(_RG_VALUE_FLAGS)) if not a.startswith("-")
         ]
         if has_files:
             first = _at(non_flags, 0)

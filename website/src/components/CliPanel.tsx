@@ -327,6 +327,22 @@ export function remeasureAndFit(term: Terminal, fit: FitAddon): void {
   fit.fit()
 }
 
+/**
+ * A browser resets the scrollTop of a detached or display:none element to 0,
+ * but xterm keeps its own line position (ydisp). After a hide and show the view
+ * still shows line N while the scroll bar sits at 0, so the first native scroll
+ * makes xterm jump about N lines up, to the top. Scroll to the top and back so
+ * xterm writes its line position into the viewport again. Does nothing when
+ * the DOM and xterm already agree (scrollTop above 0, or viewport at line 0).
+ */
+export function resyncViewportScroll(term: Terminal): void {
+  const viewport = term.element?.querySelector('.xterm-viewport')
+  const line = term.buffer?.active.viewportY
+  if (!viewport || !line || viewport.scrollTop !== 0) return
+  term.scrollToTop()
+  term.scrollToLine(line)
+}
+
 /** What each terminal's cell metrics were last measured against. */
 const measuredWith = new WeakMap<Terminal, string>()
 
@@ -532,7 +548,10 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
     const active = document.activeElement
     const movedDuringLoad = focusMovedDuringLoad()
     const movedAway = movedDuringLoad || (fromHold && !!active && active !== document.body && !wrapperRef.current?.contains(active))
-    const raf = requestAnimationFrame(doRefit)
+    const raf = requestAnimationFrame(() => {
+      doRefit()
+      resyncViewportScroll(term)
+    })
     const input = term.textarea
     if (input && !input.style.left) {
       input.style.left = '0px'

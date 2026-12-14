@@ -55,11 +55,17 @@ from kiro_crew.dashboard.handlers.change_cards_closure import (  # noqa: F401 --
     _slot_is_open,
     slot_closure_recorded,
 )
+from kiro_crew.dashboard.handlers.change_cards_frames import (  # noqa: F401 -- served here
+    WS_CARD_UPDATE,
+    send_card_update,
+)
+from kiro_crew.dashboard.handlers.change_cards_step_keys import (  # noqa: F401 -- served here
+    _CRON_FINGERPRINT_MISSING,
+    _arm_card_undo_cron_guard,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
-
-WS_CARD_UPDATE = "card_update"
 
 HEADER_CARD_ID = "X-Card-Id"
 HEADER_CARD_REVISION = "X-Card-Revision"
@@ -159,14 +165,7 @@ async def _broadcast(state: Any, card: dict[str, Any]) -> int:
     full_chat_waits.push_slot_list(state)
     # A finished import card has no use for the file it was raised from.
     await _release_staged_copy(state, card)
-    deliver = getattr(state, "deliver_ws_owners", None)
-    if deliver is None:
-        return 0
-    try:
-        return int(await deliver(WS_CARD_UPDATE, {"card": card}))
-    except Exception:
-        logger.debug("card_update delivery failed", exc_info=True)
-        return 0
+    return await send_card_update(state, card)
 
 
 async def _settle(request: web.Request) -> None:
@@ -489,18 +488,6 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
         return _refusal(
             CardError(400, "invalid_param", "'origins' is set by the gateway, not the caller")
         )
-    if kind == catalog.KIND_CREWMATE_CAPABILITIES and await asyncio.to_thread(
-        _crewmate_drives_capabilities_off, request.app["state"], slot_key, sk
-    ):
-        _audit(sk, "cards.propose", "denied", "dynamic_capabilities_off")
-        return _refusal(
-            CardError(
-                403,
-                "dynamic_capabilities_off",
-                "a Bot asks for its worker's capabilities with request_capabilities, "
-                "which offers the user the Preview first; use that instead",
-            )
-        )
     if kind == catalog.KIND_MEMORY_SEND:
         from kiro_crew.dashboard.memory_send_caller import memory_send_params
 
@@ -543,46 +530,6 @@ def _crewmate_caller(state: Any, slot_key: str, sk: str) -> bool:
     if is_crewmate_thread(state.get_slot(slot_key)):
         return True
     return members.is_crewmate_worker_session(slot_key) or members.is_crewmate_worker_session(sk)
-
-
-def _crewmate_drives_capabilities_off(state: Any, slot_key: str, sk: str) -> bool:
-    """A crewmate (its chat or its worker) asking for a capability card it may not raise.
-
-    While that crewmate's Dynamic capabilities preview is off
-    (``kiro_crew.crewmate_dynamic_capabilities``) the crewmate-driven capability
-    path is withheld, ``propose_change`` included. A worker whose crewmate
-    cannot be named counts as off. Any other caller -- the main assistant asked
-    to add a tool to a crewmate -- proposes the card as before. Blocking.
-    """
-    from kiro_crew import crewmate_dynamic_capabilities as dyn
-    from kiro_crew import members
-    from kiro_crew.dashboard.mate_thread_wakes import is_crewmate_thread
-
-    slot = state.get_slot(slot_key)
-    if is_crewmate_thread(slot):
-        return dyn.restricted_for(slot.agent)
-    if members.is_crewmate_worker_session(slot_key) or members.is_crewmate_worker_session(sk):
-        return dyn.restricted_for(_worker_crewmate(slot))
-    return False
-
-
-def _worker_crewmate(slot: Any) -> str:
-    """The crewmate a worker *slot* runs for, from its execution record, else ``""``."""
-    if slot is None:
-        return ""
-    try:
-        from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.dashboard.chat_utils import slot_history_key
-        from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
-        from kiro_crew.execution_context import read_session_execution
-
-        record = read_session_execution(slot_history_key(slot))
-        if record is None:
-            return ""
-        return crewmate_name_for(KiroCrewConfig.load(), record) or ""
-    except Exception:  # noqa: BLE001 - an unnamed crewmate counts as off
-        logger.debug("worker Bot unreadable for %s", getattr(slot, "key", ""), exc_info=True)
-        return ""
 
 
 async def propose_for_caller(
@@ -833,7 +780,7 @@ async def api_members_import(request: web.Request) -> web.Response:
     from kiro_crew.crewmate_bundle import crewmate_import_params, read_crewmate_file
 
     def _vet(data: bytes) -> dict[str, Any]:
-        files = read_crewmate_file(data)
+        files = read_crewmate_file(data, allow_agent_file=_agent_files_on())
         return crewmate_import_params(files.bundle, files)
 
     params: dict[str, Any] = {}
@@ -869,6 +816,17 @@ async def api_members_import(request: web.Request) -> web.Response:
         _unhold(held)
     delivered = await _broadcast(request.app["state"], card)
     return web.json_response({**card, "delivered_clients": delivered})
+
+
+def _agent_files_on() -> bool:
+    """``dashboard.import_agent_files``, read per import; off when the read fails."""
+    try:
+        from kiro_crew.config import KiroCrewConfig
+
+        return bool(KiroCrewConfig.load().dashboard.import_agent_files)
+    except Exception:
+        logger.debug("import_agent_files lookup failed; reading zips only")
+        return False
 
 
 def _unhold(sha: str) -> None:
@@ -1311,153 +1269,6 @@ def _deny(status: int, code: str, message: str) -> web.Response:
     return web.json_response({"error": message, "code": code}, status=status)
 
 
-#: A fingerprint value no live cron job can ever produce (``cron_job_revision``
-#: returns a 16-char hex digest). Armed when an Undo issues a cron DELETE for
-#: which the card recorded NO schedule fingerprint, so the compare-and-delete
-#: fails closed — a missing fingerprint refuses the delete rather than removing a
-#: schedule unconditionally.
-_CRON_FINGERPRINT_MISSING = "__card_undo_missing_fingerprint__"
-
-
-def _arm_card_undo_cron_guard(
-    request: web.Request, rec: dict[str, Any], op: str, plan_step: dict[str, Any]
-) -> None:
-    """Arm an Undo's name-addressed writes with the identity the card recorded.
-
-    Each route re-checks it under the lock it writes under and answers 409
-    ``changed_since_apply`` when it differs:
-
-    * a cron DELETE in a ``schedule.create`` or ``crewmate.create`` Undo, against
-      ``after["revision"]`` / ``after["schedule"]``; with no recorded fingerprint
-      it fails closed on an impossible sentinel;
-    * a crewmate DELETE in a ``crewmate.create`` Undo, against the ``member_id``
-      the create returned;
-    * a crewmate PUT in a ``crewmate.update`` Undo, against
-      ``after["member_id"]``;
-    * the rules clear in a ``crewmate.import`` Undo, against ``after["rules"]``.
-
-    A ``folder.steering`` Apply or Undo carries the list it replaces: the
-    folder's list before the card for Apply, the list the card wrote for Undo.
-
-    Only the owner-authed card step carries these keys; no public HTTP
-    parameter is added.
-    """
-    kind = rec["kind"]
-    if kind == catalog.KIND_MEMORY_SEND and op == catalog.OP_UNDO:
-        from kiro_crew.dashboard.handlers.memory_copy_jobs import REQ_CARD_MEMORY_SEND_UNDO
-
-        request[REQ_CARD_MEMORY_SEND_UNDO] = True
-    if kind == catalog.KIND_MEMORY_SEND and op != catalog.OP_UNDO:
-        from kiro_crew.dashboard.handlers.memory_copy_jobs import REQ_CARD_MEMORY_SEND
-
-        # Only an admitted Send step records who sent the set, for the one notice
-        # the receiving bot gets when the copy ends.
-        params = rec.get("params") or {}
-        request[REQ_CARD_MEMORY_SEND] = {
-            "card_id": rec["id"],
-            "to": str(params.get("to") or ""),
-            "sender": str(params.get("sender") or ""),
-        }
-    if kind == catalog.KIND_CREWMATE_IMPORT and str(plan_step.get("path", "")).endswith(
-        "/import-files"
-    ):
-        from kiro_crew.dashboard.handlers.crewmate_import_files import REQ_CARD_IMPORT_FILES
-
-        # Only an admitted import card step may write (or take back) carried files.
-        request[REQ_CARD_IMPORT_FILES] = rec["id"]
-    if kind == catalog.KIND_CREWMATE_IMPORT and str(plan_step.get("path", "")).endswith(
-        "/dashboard/template"
-    ):
-        from kiro_crew.dashboard.handlers.member_import_dashboard import (
-            REQ_CARD_IMPORT_DASHBOARD,
-        )
-
-        # Only an admitted import card step may set the new Bot's dashboard.
-        request[REQ_CARD_IMPORT_DASHBOARD] = True
-    if kind == catalog.KIND_FOLDER_STEERING:
-        replaced = (rec.get("params") if op == catalog.OP_UNDO else rec.get("before")) or {}
-        request[REQ_CARD_FOLDER_STEERING_EXPECT] = catalog.string_items(
-            replaced.get("steering_dirs")
-        )
-        return
-    if op != catalog.OP_UNDO:
-        if kind == catalog.KIND_HOOK_CREATE:
-            # Only this card's admitted apply may create a hook as the card's.
-            from kiro_crew.dashboard.handlers.request_hook import REQ_CARD_HOOK_CREATE
-
-            request[REQ_CARD_HOOK_CREATE] = True
-        if kind == catalog.KIND_CREWMATE_KEY_RESULTS:
-            # The user just confirmed the crewmate's milestones: the route
-            # tells the crewmate so (:func:`goal_setup.schedule_milestones_nudge`).
-            request[REQ_CARD_KEY_RESULTS_APPLY] = True
-        elif kind == catalog.KIND_CREWMATE_DASHBOARD_PAGE:
-            # The person said yes on the page offer: only this step may start the
-            # crewmate's write-and-apply wake (``member_page_offer``).
-            from kiro_crew.dashboard.handlers.member_page_offer import (
-                REQ_CARD_PAGE_OFFER_APPLY,
-                REQ_CARD_PAGE_OFFER_PAGE,
-            )
-
-            request[REQ_CARD_PAGE_OFFER_APPLY] = True
-            # The page the person said yes over, as the card last previewed it: a
-            # refreshed card names the template in force at the refresh.
-            before = rec.get("before")
-            page = before.get("page") if isinstance(before, dict) else None
-            request[REQ_CARD_PAGE_OFFER_PAGE] = page if isinstance(page, dict) else None
-        return
-    if kind in (catalog.KIND_CREWMATE_GOAL, catalog.KIND_CREWMATE_KEY_RESULTS):
-        before = rec.get("before")
-        request[REQ_CARD_RAW_RESTORE] = before if isinstance(before, dict) else {}
-        return
-    path = str(plan_step.get("path", ""))
-    after = rec.get("after") or {}
-    method = str(plan_step.get("method", "")).upper()
-    crew_put = path == "/api/agents" or path.startswith("/api/agents/")
-    if method == "PUT" and crew_put and kind == catalog.KIND_CREWMATE_UPDATE:
-        from kiro_crew.dashboard.handlers.undo_identity_guard import (
-            REQ_CARD_UNDO_CREWMATE_EXPECT,
-        )
-
-        # The crewmate the apply wrote to; the update route refuses when the
-        # name now belongs to a different crewmate.
-        member_id = after.get("member_id")
-        request[REQ_CARD_UNDO_CREWMATE_EXPECT] = member_id if isinstance(member_id, str) else ""
-        return
-    if method == "PUT" and path.endswith("/rules") and kind == catalog.KIND_CREWMATE_IMPORT:
-        # Fail closed: with no recorded digest the sentinel never matches.
-        digest = after.get("rules")
-        request[REQ_CARD_UNDO_RULES_EXPECT] = (
-            digest if isinstance(digest, str) and digest else _CRON_FINGERPRINT_MISSING
-        )
-        return
-    if method != "DELETE":
-        return
-    if path.startswith("/api/crons/") and kind in (
-        catalog.KIND_SCHEDULE_CREATE,
-        catalog.KIND_CREWMATE_CREATE,
-        catalog.KIND_CREWMATE_IMPORT,
-    ):
-        if kind == catalog.KIND_CREWMATE_IMPORT:
-            # One fingerprint per cron the import made, keyed by the id in this path.
-            job_id = urllib.parse.unquote(path[len("/api/crons/") :])
-            revision = (after.get("crons") or {}).get(job_id)
-        else:
-            revision = after.get("revision" if kind == catalog.KIND_SCHEDULE_CREATE else "schedule")
-        # Fail closed: a cron DELETE in an Undo with no recorded fingerprint must
-        # not delete unconditionally, so an impossible sentinel forces the 409.
-        request[REQ_CARD_UNDO_CRON_EXPECT] = (
-            revision if isinstance(revision, str) and revision else _CRON_FINGERPRINT_MISSING
-        )
-    elif path.startswith("/api/agents/") and kind in catalog.CREWMATE_CREATING_KINDS:
-        from kiro_crew.dashboard.handlers.undo_identity_guard import (
-            REQ_CARD_UNDO_CREWMATE_EXPECT,
-        )
-
-        evidence = rec.get("evidence") or []
-        member_id = evidence[0].get("member_id") if evidence else None
-        request[REQ_CARD_UNDO_CREWMATE_EXPECT] = member_id if isinstance(member_id, str) else ""
-
-
 def _is_host_owner_browser(request: web.Request) -> bool:
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
@@ -1499,9 +1310,12 @@ async def change_card_middleware(
         if 200 <= resp.status < 300:
             _record_memory(route, route_match_info(request), body, before, "via settings page")
         return resp
+    from kiro_crew.dashboard.handlers.agent_capabilities import one_catalog_walk
+
     resp_status = 0
     try:
-        resp = await _run_card_step(request, handler, route, card_id)
+        with one_catalog_walk():
+            resp = await _run_card_step(request, handler, route, card_id)
         resp_status = resp.status
         return resp
     finally:
@@ -1688,6 +1502,9 @@ async def _run_card_step(
                         exc.status, exc.code, "the change card could not be saved; nothing changed"
                     )
                 )
+            # Every owner view learns the step runs before it does, so none offers
+            # a press over it; the step's end publishes its result.
+            await send_card_update(state, store.public(rec))
         handler_started = True
         request[_REQ_CARD_STEP_RAN] = True
         _arm_card_undo_cron_guard(request, rec, op, plan_step)
@@ -1915,16 +1732,10 @@ async def _complete(request: web.Request, rec: dict[str, Any], *, partial: bool)
         undo_reason=reason,
         status=cards.STATUS_PARTIAL if partial else cards.STATUS_APPLIED,
     )
-    from kiro_crew import crewmate_dynamic_capabilities
-
-    # The nudge is the crewmate-driven capability path: that
-    # crewmate's Dynamic capabilities preview
-    # (``kiro_crew.crewmate_dynamic_capabilities``). The card names its crewmate.
+    # The card names its crewmate.
     raw_params = rec.get("params")
     params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
-    if rec["kind"] == catalog.KIND_CREWMATE_CAPABILITIES and await asyncio.to_thread(
-        crewmate_dynamic_capabilities.enabled_for, str(params.get("member") or "")
-    ):
+    if rec["kind"] == catalog.KIND_CREWMATE_CAPABILITIES:
         # A card press starts no turn: tell the crewmate, so the work that waited
         # on the capability moves to a worker that has it.
         from kiro_crew.dashboard import goal_setup, mate_user_actions
@@ -1934,22 +1745,6 @@ async def _complete(request: web.Request, rec: dict[str, Any], *, partial: bool)
             rec["slot_key"],
             str(rec.get("title") or ""),
             card_member=str(params.get("member") or ""),
-        ):
-            request[mate_user_actions.REQ_CARD_OWN_WAKE] = True
-    from kiro_crew import mate_tool_access
-
-    if rec["kind"] == catalog.KIND_CREWMATE_UPDATE and mate_tool_access.is_tool_access_card(params):
-        # The user turned the crewmate's preview on (Turn on): the request that
-        # raised this card becomes its own capabilities card, and the conductor
-        # is reloaded onto the request tools and told.
-        from kiro_crew.dashboard import goal_setup, mate_user_actions
-
-        if goal_setup.schedule_tool_access_nudge(
-            request.app.get("state"),
-            rec["slot_key"],
-            app=request.app,
-            session_key=str(rec.get("session_key") or ""),
-            card_member=str(params.get("name") or ""),
         ):
             request[mate_user_actions.REQ_CARD_OWN_WAKE] = True
 

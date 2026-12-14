@@ -451,7 +451,16 @@ def _autonudge_loop_reading(loop: Any) -> dict[str, Any]:
         "watch": (
             None
             if watched is None
-            else _project_field("watch", {"kind": watched.kind, "target": watched.target})
+            else _project_field(
+                "watch",
+                {
+                    "kind": watched.kind,
+                    "target": watched.target,
+                    # What a re-arm is judged by (``_stopped_row_is_replaceable``).
+                    "outcome": None if watched.outcome is None else watched.outcome.value,
+                    "stopped_reason": watched.stopped_reason,
+                },
+            )
         ),
     }
 

@@ -313,9 +313,10 @@ def detect_network_filesystem(path: Path) -> bool | None:
     macOS asks ``statfs`` for the type name and the ``MNT_LOCAL`` flag. Windows
     has no mount table, so it asks the volume ROOT's drive type
     (``platform_compat.path_volume_is_remote``), which reports a UNC path and a
-    mapped network drive alike as remote. Any failure answers None: the caller
-    keeps WAL and records nothing, because a detector that cannot see the mount
-    table has no evidence either way.
+    mapped network drive alike as remote. Any failure answers None, because a
+    detector that cannot see the mount table has no evidence either way.
+
+    Each caller decides the journal mode for each answer.
     """
     try:
         if sys.platform.startswith("linux"):
@@ -1214,9 +1215,9 @@ class TaskStore:
                 raise TaskStoreUnavailable(f"task transition failed: {exc}") from exc
         self._note_state(task_id, new_state)
         if new_state in TERMINAL:
-            # The completion-rate series: the one funnel every terminal write
-            # crosses (finish/cancel route here). ``outcome`` is a state name
-            # -- a closed set.
+            # The completion-rate series: every terminal write but ``cancel``
+            # crosses this funnel (``cancel`` emits its own after its write).
+            # ``outcome`` is a state name -- a closed set.
             emit_counter(TASKQ_COMPLETIONS, {"outcome": new_state})
         return True
 

@@ -349,18 +349,25 @@ def warn_unset_env_placeholders(
     kiro-cli starts itself, against *child_env*, the names the launch tail put in
     the kiro-cli child's environment (``agent.env`` and the scrub included); every
     other one against ``rewriter._placeholder_source_env``, which the routed and
-    session-array paths expand from. Names only, never a value: a
+    session-array paths expand from. Both look a name up by the one rule of
+    ``rewriter._placeholder_value``: exact, then in any letter case on Windows,
+    as that platform's environment does. Names only, never a value: a
     reference that is not a plain identifier, such as ``${NAME:-default}``, is
     skipped, because its text can carry one. Returns ``(entries, omitted)``
     exactly as :func:`warn_remote_header_secret_refs` does.
     """
     from kiro_crew.mcp_gateway.rewriter import (
         _ENV_VAR_PLACEHOLDER,
+        _placeholder_key,
         _placeholder_source_env,
         _placeholder_value,
     )
 
     routed_view = _placeholder_source_env()
+    # The kiro-cli child's names, held the way the routed view holds them, so one
+    # lookup rule answers as the child's own environment does: on Windows kiro-cli
+    # resolves ``${SystemRoot}`` against ``SYSTEMROOT`` in any case.
+    child_view = {_placeholder_key(name): "" for name in child_env}
     found: list[str] = []
     logged: list[str] = []
     seen: set[str] = set()
@@ -378,11 +385,7 @@ def warn_unset_env_placeholders(
             if isinstance(value, str)
             for ref in _ENV_VAR_PLACEHOLDER.findall(value)
             if ref.isidentifier()
-            and (
-                ref not in child_env
-                if by_kiro_cli
-                else _placeholder_value(routed_view, ref) is None
-            )
+            and _placeholder_value(child_view if by_kiro_cli else routed_view, ref) is None
         )
         server = sanitize_sink_text(name, NAME_CAP)
         names = [n for n in (sanitize_sink_text(ref, NAME_CAP) for ref in unset) if n]

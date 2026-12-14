@@ -12,7 +12,7 @@ export function renderThCells(cols: { h: string; w: string }[]) {
   return cols.map(c => <th key={c.h} className={`${TH_CLS} ${c.w}`}>{c.h}</th>)
 }
 
-const DOW_NAMES: Record<string, number> = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
+export const DOW_NAMES: Record<string, number> = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
 
 /** Resolve a single token (numeric or named) to a cron DOW number, or -1 if invalid */
 function parseDowToken(t: string): number {

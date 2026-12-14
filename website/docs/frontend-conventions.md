@@ -68,7 +68,8 @@ comment anchors cannot resolve it.
 hand-rolling:
 
 `Card`, `CardTitle`, `Btn`, `SendBtn`, `IconButton`, `IconButtonGroup`, `Input`,
-`SearchInput`, `Badge`, `SourceBadge`, `StatCard`, `Skeleton`,
+`Textarea` (text that may hold line breaks), `SearchInput`, `Badge`,
+`SourceBadge`, `StatCard`, `Skeleton`,
 `ContentSkeleton`, `SkeletonToggleRow`, `SkeletonField`, `SkeletonInfoRow`,
 `FormSkeleton`, `EmptyState`, `PanelSectionHeader`, `PageHeader`, `Toggle`,
 `Slider`, `Checkbox`, `FilteredEmpty`.
@@ -373,9 +374,10 @@ own, and reading it through the facade would hand the Office preview the
 renderer's stub in every spec that mocks the renderer. Three things must stay in the facade's own text, or
 beside it: the seven remark/rehype package imports, split between the facade and
 `markdown/remarkBase.ts` (`test/test_source_providers.py` reads both files and pins
-that set against the backend converter), `import '../utils/hljs'`
-(`hljsCoreOnly.test.ts`), and the two lines the i18n added-line gate counts, in
-`MdAnchor` and `stripStrayToolUseTags`.
+that set against the backend converter), and the two lines the i18n added-line
+gate counts, in `MdAnchor` and `stripStrayToolUseTags`. The renderer imports no
+highlight.js: code blocks highlight in the worker (`utils/highlightClient.ts`),
+and `hljsCoreOnly.test.ts` fails if an app module imports `utils/hljs` again.
 
 ### The file panel, the chat pane and the browser panel
 

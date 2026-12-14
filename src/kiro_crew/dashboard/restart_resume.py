@@ -37,7 +37,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
@@ -146,6 +146,108 @@ def _resume_order(item: tuple[str, object]) -> tuple[int, float, str]:
     return (1, 0.0, name)
 
 
+def cut_slots(
+    state: DashboardState | None,
+) -> tuple[list[tuple[str, Any]], list[tuple[str, Any]]]:
+    """``(resumed, lost)``: the chat slots a restart now would cut, by whether it resumes them.
+
+    The one predicate :func:`record_running_slots` records by, so the overnight
+    restart's count of work nothing resumes reads the same answer. A slot is cut
+    when it carries the turn-in-flight marker, when a resume-all run still holds
+    it behind its bound (``chat_resume_all.waiting_names``), or when its turn task
+    runs before it set the marker (it still waits on memory preparation, say).
+    *resumed* is the marked or held slots the next start can resume
+    (``chat_resume_all.restart_can_resume``), in resume order, less the
+    one-request ``/v1/responses`` turns, whose caller is gone after the restart;
+    every other cut slot is *lost*. Reads on the loop; raises what the reads raise.
+    """
+    from kiro_crew.dashboard.chat_resume_all import restart_can_resume, waiting_names
+
+    # A resume still held behind its run's bound has no turn marker yet,
+    # and this restart cuts it as surely as a running one.
+    waiting = waiting_names(state)
+    resumed: list[tuple[str, Any]] = []
+    lost: list[tuple[str, Any]] = []
+    for name, slot in list(getattr(state, "_slots", {}).items()):
+        if getattr(slot, "_turn_in_flight_generation", 0) > 0 or name in waiting:
+            back = restart_can_resume(slot) and not _one_request_api_turn(name, slot)
+            (resumed if back else lost).append((name, slot))
+        elif _task_running(slot):
+            lost.append((name, slot))
+    return sorted(resumed, key=_resume_order), lost
+
+
+def removed_install_slots(state: DashboardState | None, skip: set[str]) -> list[str]:
+    """The idle chats an update cut earlier by removing the install this process runs from.
+
+    No agent could start since, so the restart (or the stop) about to run is
+    what lets their turns run again: they resume with the turns it cuts itself.
+    The chats in *skip* (already recorded) are left out. Same predicate as the
+    next start's resume (``chat_resume_all.restart_can_resume``). Only a card
+    this process wrote counts: one from an earlier process already had its
+    restart, so its chat is left to the person.
+    """
+    from kiro_crew.dashboard.chat_resume_all import restart_can_resume
+
+    since = getattr(state, "start_time", None)
+    if not isinstance(since, (int, float)):
+        return []
+    return [
+        name
+        for name, slot in list(getattr(state, "_slots", {}).items())
+        if name not in skip
+        and restart_can_resume(slot)
+        and cut_by_removed_install(slot, since=since)
+    ]
+
+
+def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
+    """Whether *slot*'s last turn ended on the "install removed" card, unanswered.
+
+    With *since*, the card must also be stamped at or after that epoch time; a
+    card whose stamp cannot be read does not count.
+
+    The card a turn gets when an update removed the folder this gateway runs
+    from (``acp.install_removed``, ``GATEWAY_NOTICE_INSTALL_REMOVED``): the
+    transcript shows an interrupted turn and its newest error row carries that
+    token. Reads the rows the sidebar reads, so nothing is loaded from disk.
+    """
+    from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.slot_projection import summary_rows
+    from kiro_crew.dashboard.state import is_turn_interrupted
+    from kiro_crew.history_schema import transcript_sort_key
+
+    try:
+        rows = summary_rows(slot)
+    except AttributeError:
+        # A slot with no transcript (a duck-typed one) shows no such card.
+        return False
+    if not isinstance(rows, list) or not rows or not is_turn_interrupted(rows):
+        return False
+    for row in reversed(rows):
+        if not isinstance(row, dict):
+            continue
+        if row.get("role") == "error":
+            meta = row.get("meta")
+            if not (
+                isinstance(meta, dict)
+                and meta.get(gn.GATEWAY_NOTICE_META_KEY) == gn.GATEWAY_NOTICE_INSTALL_REMOVED
+            ):
+                return False
+            if since is None:
+                return True
+            bucket, at = transcript_sort_key(str(row.get("ts") or ""))
+            return bucket == 0 and at >= since
+        if row.get("role") in ("user", "assistant"):
+            return False
+    return False
+
+
+def _task_running(slot: Any) -> bool:
+    task = getattr(slot, "task", None)
+    return task is not None and not task.done()
+
+
 async def record_running_slots(state: DashboardState | None, *, stop: bool = False) -> None:
     """Record the chats a restart or stop is about to cut. Call right before ``close_all()``.
 
@@ -159,24 +261,9 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     skips the approval-write wait: the stop runs its own after the closes.
     """
     try:
-        from kiro_crew.dashboard.chat_resume_all import waiting_names
-
-        # A resume still held behind its run's bound has no turn marker yet,
-        # and this restart cuts it as surely as a running one.
-        waiting = waiting_names(state)
         slots = list(getattr(state, "_slots", {}).items())
-        names = [
-            n
-            for n, _s in sorted(
-                (
-                    (n, s)
-                    for n, s in slots
-                    if (getattr(s, "_turn_in_flight_generation", 0) > 0 or n in waiting)
-                    and not _one_request_api_turn(n, s)
-                ),
-                key=_resume_order,
-            )
-        ]
+        names = [n for n, _s in cut_slots(state)[0]]
+        names += removed_install_slots(state, set(names))
         write = write_last_stop if stop else write_intent
         await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
     except Exception:
@@ -268,6 +355,32 @@ def record_resumes(
     if current - mtime > _INTENT_MAX_AGE_SECS:
         return False
     return stop_build is None or stop_build != build
+
+
+def recorded_slot_names() -> frozenset[str]:
+    """The chats this start's records would resume, read without consuming them. BLOCKING.
+
+    The open-tab restore builds these past its budget: a recorded chat it left in
+    History would be dropped by the resume, which acts only on built tabs. Same
+    freshness rules as the takes; an unreadable record names nothing.
+    """
+    names: list[str] = []
+    try:
+        found = _read(intent_path())
+        if found is not None and record_resumes(found[0]):
+            names += _names(found[1])
+        stop = _stop_record()
+        if stop is not None and stop[1].get("boot_seen") is not True:
+            stop_build = stop[1].get("build")
+            if record_resumes(
+                stop[0],
+                stop_build=stop_build if isinstance(stop_build, str) else "",
+                build=running_build(),
+            ):
+                names += _names_of(stop[1])
+    except OSError:
+        logger.warning("Could not read the restart records for the restore", exc_info=True)
+    return frozenset(names)
 
 
 def take_stop_cut_by_update() -> frozenset[str]:
@@ -381,8 +494,7 @@ async def resume_after_restart(state: DashboardState) -> None:
         names = frozenset(ordered)
         if not names:
             return
-        from kiro_crew.dashboard.chat_resume_all import CHAT_PAGE_MODES, start_resume_all
-        from kiro_crew.members import DM_SLOT_MODE
+        from kiro_crew.dashboard.chat_resume_all import RESTART_RESUME_MODES, start_resume_all
 
         # crew_mode off: a Crew Mode worker the restart cut resumes too. The button
         # leaves a listed conductor's worker to its conductor, but nothing wakes a
@@ -397,7 +509,7 @@ async def resume_after_restart(state: DashboardState) -> None:
             crew_mode=False,
             only=names,
             order=ordered,
-            modes=CHAT_PAGE_MODES | {DM_SLOT_MODE},
+            modes=RESTART_RESUME_MODES,
             user_origin=False,
         )
         logger.info(

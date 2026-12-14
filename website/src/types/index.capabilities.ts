@@ -459,6 +459,21 @@ export interface McpServer {
   /** The entry's own `oauth` block reaches no KAS engine: it names a client
    *  secret, or keeps nothing Crew sends. Absent means false. */
   oauthWithheld?: boolean
+  /** Where a remote server with a `clientId` gets its OAuth client secret: its own
+   *  config (`config`), the MCP sign-in vault (`vault`) or nowhere (`none`);
+   *  `unavailable` when no session would read a saved one, with the reason in
+   *  `clientSecretUnavailable`. Absent on rows with no client id. Never the value. */
+  clientSecret?: 'config' | 'vault' | 'none' | 'unavailable'
+  /** Why a `clientSecret: 'unavailable'` row offers no field: MCP sign-in saving
+   *  is off (`storage_off`). */
+  clientSecretUnavailable?: 'storage_off'
+  /** The server signs in with `client-credentials`, so it cannot connect without
+   *  a client secret. Absent means the client may be a public one that needs none. */
+  clientSecretRequired?: boolean
+  /** Which OAuth client (url, client id and issuer) a save or removal from the row
+   *  is for, a digest that is not secret; a request for a client the config has
+   *  since changed is refused. Present with `clientSecret`. */
+  clientSecretTarget?: string
   status: string; error?: string; tools?: string[]
   source: string; enabled: boolean; disabledTools?: string[]
   /** How status/tools were established: "handshake" (real spawn + tools/list)

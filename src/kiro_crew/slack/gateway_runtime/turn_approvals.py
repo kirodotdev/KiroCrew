@@ -216,10 +216,36 @@ def _interactive_approval(
         # the person's prompt may answer it, as for a held Bot limit.
         from kiro_crew import person_ask
 
-        _web_ask = await person_ask.needs_person(event)
+        # A cloud command that cannot be undone asks too, but not under YOLO and not
+        # for a background source (cron, task runner, app, loop) or a sub-agent whose
+        # parent is not a dashboard chat, which run it as before and leave an audit
+        # row. The sub-agent scope is the one ``subagent_manager.run`` holds under.
+        _root_key = parent_session_key
+        if _root_key.startswith("subagent:") and self.dashboard_state is not None:
+            # A nested run: the chat its spawn tree started from decides.
+            from kiro_crew.dashboard.handlers.files import _subagent_parent_session_key
+
+            _root_key = _subagent_parent_session_key(self.dashboard_state, _root_key)
+        from kiro_crew.security.soft_confirm import person_drives
+
+        _unattended = is_background or (source == "subagent" and not person_drives(_root_key))
+        _soft = not (_unattended or safety_override().is_active() or self._approval_mode == "yolo")
+        _web_ask = await person_ask.needs_person(event, soft_confirm=_soft)
+        if _unattended:
+            from kiro_crew.security import soft_confirm as _soft_confirm
+
+            await _soft_confirm.audit_unattended(
+                event, session_key=parent_session_key, agent=source, surface=source or "background"
+            )
         # Passed only when set, so every other request is made exactly as before.
         _person_only: dict[str, Any] = (
-            {"person_only": True, **person_ask.aws_card_mark(_web_ask)} if _web_ask else {}
+            {
+                "person_only": True,
+                **person_ask.aws_card_mark(_web_ask),
+                **await person_ask.soft_card_mark(_web_ask, event),
+            }
+            if _web_ask
+            else {}
         )
         _held_call = _held_call or bool(_web_ask)
         if _held_call:
@@ -565,7 +591,12 @@ def _interactive_approval(
                     _PendingApproval,
                 )
 
-                blocks = _build_approval_blocks(event, is_dm=is_dm, source=source)
+                blocks = _build_approval_blocks(
+                    event,
+                    is_dm=is_dm,
+                    source=source,
+                    notice=person_ask.soft_card_text(_person_only),
+                )
                 if requester_md:
                     blocks.append(
                         {"type": "context", "elements": [{"type": "mrkdwn", "text": requester_md}]}

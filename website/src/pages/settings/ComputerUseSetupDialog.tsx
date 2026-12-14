@@ -69,7 +69,11 @@ function DesktopFacts({ doc }: { doc: ComputerUseSetupDoc }) {
           {doc.session.detail ? <span className="text-muted"> ({doc.session.detail})</span> : null}
         </p>
       )}
-      {doc.session.kind === 'wayland' && <p className="m-0 text-muted">{i18nT('pages.settings.computerUseSetup.wayland_note')}</p>}
+      {doc.session.kind === 'wayland' && doc.driver.kind !== 'native' && (
+        // The built-in driver never captures a window on Wayland, which its own
+        // limitation below says, so no screen-sharing prompt follows from it.
+        <p className="m-0 text-muted">{i18nT('pages.settings.computerUseSetup.wayland_note')}</p>
+      )}
       {doc.limitations.length > 0 && (
         <div>
           <p className="m-0 font-medium text-text">{i18nT('pages.settings.computerUseSetup.limitations_title')}</p>
@@ -222,10 +226,10 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   /** The open-source driver was chosen on a Mac, where it is not offered. */
   const macosUpstream = doc?.platform === 'macos' && doc.driver.kind === 'upstream'
 
-  // The upstream driver was blocked at launch: where a built-in driver exists,
-  // offer it as the way forward (the error text names it).
+  // The upstream driver was blocked at launch: offer the built-in driver as the way
+  // forward (the error text names it).
   const builtinBtn =
-    blockedMessage && doc && doc.platform !== 'linux' ? (
+    blockedMessage ? (
       <Btn type="button" primary onClick={() => run('use_builtin_driver')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'use_builtin_driver'} data-testid="cu-use-builtin">
         {i18nT('pages.settings.computerUseSetup.use_builtin_action')}
       </Btn>
@@ -318,9 +322,13 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
     case 'verify': {
       const running = actionMut.isPending && actionMut.variables === 'verify'
       title = i18nT('pages.settings.computerUseSetup.verify_title')
+      // The built-in Linux driver checks only a window it may use, and takes no
+      // picture on Wayland, where it has no capture route.
       body = (
         <>
-          <p className="m-0">{i18nT('pages.settings.computerUseSetup.verify_body')}</p>
+          <p className="m-0" data-testid="cu-verify-body">
+            {i18nT(doc?.driver.kind === 'native' ? 'pages.settings.computerUseSetup.verify_body_native' : 'pages.settings.computerUseSetup.verify_body')}
+          </p>
           {running ? waitingLine(i18nT('pages.settings.computerUseSetup.verify_running')) : expired ? slowLine : null}
         </>
       )
@@ -409,11 +417,15 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       title = i18nT('pages.settings.computerUseSetup.error_title')
       body = <ErrorNotice askAgent message={problem || i18nT('pages.settings.computerUseSetup.error_body')} />
       bodyShowsProblem = true
+      // Reset removes the open-source driver's install; the built-in driver has
+      // none, so there it would change nothing.
       actions = (
         <>
-          <Btn type="button" onClick={() => run('reset')} disabled={busy}>
-            {i18nT('pages.settings.computerUseSetup.reset_action')}
-          </Btn>
+          {doc?.driver.kind !== 'native' && (
+            <Btn type="button" onClick={() => run('reset')} disabled={busy} data-testid="cu-reset">
+              {i18nT('pages.settings.computerUseSetup.reset_action')}
+            </Btn>
+          )}
           {checkAgainBtn}
         </>
       )

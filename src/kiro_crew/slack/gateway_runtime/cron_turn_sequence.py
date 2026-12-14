@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         _cron_end_run_session,
         _cron_failure_attribution,
         _cron_note_released_session,
+        _cron_quiet_end,
         _cron_reclaimed_first_turn,
         _cron_stopped_early,
         _cron_stream_with_posttoken_resume,
@@ -85,6 +86,7 @@ if TYPE_CHECKING:
         read_effective_agent,
         rearm_reinjection,
         record_interaction_event,
+        reinjection_landed,
         rollback_skill_bodies,
         run_in_embed_pool,
         settle_turn,
@@ -240,6 +242,8 @@ async def _cron_run_sequence(
         # client that wrote it, which deliver it, and that session's MCP report,
         # read before the step's own reset clears it.
         _seq_empty_reply = False
+        # The directive tools the last agent's turn completed (``_cron_quiet_end``).
+        _seq_reply_directives: set[str] = set()
         _seq_reply_key = ""
         _seq_reply_client: Any = None
         _seq_reply_mcp: dict[str, Any] | None = None
@@ -293,6 +297,9 @@ async def _cron_run_sequence(
                 # post-token resume's continuation is the turn that ended).
                 _seq_reinjection = False
                 _seq_landed = False
+                # Whether its context is in the conversation, which a capped
+                # turn also counts as (``reinjection_landed``); the re-arm reads it.
+                _seq_copy_landed = False
                 # None until a completion is observed: a stream that ends
                 # without one is not landed.
                 _seq_stop: dict[str, str | None] = {"reason": None}
@@ -484,11 +491,13 @@ async def _cron_run_sequence(
                     # the episodic-query embed above are setup, not the turn.
                     _turn_t0 = time.monotonic()
                     _seq_dispatched = True
+                    _seq_directives: set[str] = set()
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
                         job_name=job.name,
                         directive_refusals=_seq_directive_refusals,
+                        directives_completed=_seq_directives,
                         on_resume=lambda: settle_turn(self.sessions, agent_session_key),
                         # The gate resolves this session's governance profile, as it
                         # does for a chat turn, and refuses when it cannot evaluate.
@@ -537,6 +546,7 @@ async def _cron_run_sequence(
                     # the finally must NOT restore the re-injection flag --
                     # only for a succeeded stop reason.
                     _seq_landed = stop_reason_landed(_seq_stop["reason"])
+                    _seq_copy_landed = reinjection_landed(_seq_stop["reason"])
                     if _seq_landed:
                         # This step's release confirms what it received inline.
                         note_turn_landed(self.sessions, agent_session_key)
@@ -551,6 +561,7 @@ async def _cron_run_sequence(
                         result_text, client, stop_reason=_seq_stop["reason"]
                     )
                     _seq_reply_key, _seq_reply_client = agent_session_key, client
+                    _seq_reply_directives = _seq_directives
                     _seq_reply_mcp = provider_mcp_payload(client)
                     _seq_step_notes.append((agent, declared_mcp_not_ready_note(client)))
                     # The spec notices for this step's session, once per agent.
@@ -681,7 +692,7 @@ async def _cron_run_sequence(
                         self.sessions,
                         agent_session_key,
                         consumed=_seq_reinjection,
-                        landed=_seq_landed,
+                        landed=_seq_copy_landed,
                         compacted=_seq_compaction["completed"],
                     )
                     rollback_skill_bodies(self.ctx_builder, agent_session_key, landed=_seq_landed)
@@ -875,6 +886,13 @@ async def _cron_run_sequence(
             None,
             None,
             mcp_report=_seq_reply_mcp,
+            quiet_end=_cron_quiet_end(
+                empty_reply=_seq_empty_reply,
+                directives=_seq_reply_directives,
+                tally=_gate,
+                stopped_early=_seq_stopped,
+                directive_refusals=_seq_directive_refusals,
+            ),
         )
         _record_delivered_success(job, _gate, _seq_stopped)
         return stored_result

@@ -292,6 +292,8 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
             name=str(body.get("name") or ""),
             parent_id=parent_id,
             project_dir=project_dir,
+            # A project a mate's folder inherits was resolved when it was saved.
+            project_dir_resolved=project_dir != str(body.get("project_dir") or ""),
             default_agent=str(body.get("default_agent") or "").strip(),
             default_destination_crew=clean_crew_ref(body.get("default_destination_crew")),
             default_prompt=body.get("default_prompt"),

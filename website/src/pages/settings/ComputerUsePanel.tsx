@@ -24,10 +24,13 @@ const ComputerUseSetupDialog = lazy(() =>
 const QK = ['computer-use-config']
 /** The locked-by-policy note under the enable, which the switch's description points at. */
 const LOCKED_NOTE_ID = 'computer-use-locked-note'
+/** The locked-by-policy note under Keep the screen awake. */
+const KEEP_AWAKE_LOCKED_NOTE_ID = 'keep-screen-awake-locked-note'
 
 const GRANTED = 'granted'
 const DARWIN = 'macos'
 const WINDOWS = 'windows'
+const LINUX = 'linux'
 
 /** Grant states a re-probe cannot change: `granted` is done, and `unsupported`
  *  means there is nothing to grant on this host. `missing` flips when the user
@@ -222,6 +225,8 @@ export function ComputerUsePanel() {
   const locked = cfg?.locked_by_policy === true
   // No policy term can lift the lock: the note names the edition, not a policy.
   const editionLock = locked && cfg?.locked_by_edition === true
+  // A policy can forbid keeping the screen awake while Computer Use stays allowed.
+  const keepAwakeLocked = cfg?.keep_screen_awake_locked_by_policy === true
   const save = (patch: Partial<ComputerUseConfigSave>) => {
     setSaveError('')
     saveMut.mutate(patch)
@@ -244,9 +249,9 @@ export function ComputerUsePanel() {
   // Both supported platforms drive the full tool set, but they differ in a way the
   // operator has to know BEFORE enabling: on macOS an element-addressed action is
   // delivered per-process, while Windows has no per-process input at all — so a
-  // keystroke there takes the operator's keyboard focus and a coordinate click moves
-  // their real cursor. The badge names that, because it is the operator's own
-  // machine and nothing else on this panel would tell them.
+  // keystroke there takes the operator's keyboard focus, and only a click the agent
+  // names as a real-cursor one moves their cursor. The badge names that, because it
+  // is the operator's own machine and nothing else on this panel would tell them.
   //
   // Until `cfg` loads the platform is UNKNOWN, and no badge is shown for it. The
   // macOS-only wording is not a conservative fallback, it is a false statement on two
@@ -421,7 +426,27 @@ export function ComputerUsePanel() {
             {cfg.platform === WINDOWS && (
               <p className="m-0 pb-2 text-[13px] text-muted">{i18nT('pages.settings.computerUsePanel.on_windows_keystrokes_take_your_keyboard_focus')}</p>
             )}
-            {/* Purely visual, and only where it can draw (macOS). */}
+            {cfg.platform === LINUX && (
+              <p className="m-0 pb-2 text-[13px] text-muted">{i18nT('pages.settings.computerUsePanel.on_linux_keystrokes_take_your_keyboard_focus')}</p>
+            )}
+            {/* Owner-only, default off: it also holds off the screen saver and its lock. */}
+            {/* no-config-key: keystone computer_use.json field, not a config path */}
+            <SettingsToggle
+              label={i18nT('pages.settings.computerUsePanel.keep_the_screen_awake_while_computer_use_runs')}
+              description={i18nT('pages.settings.computerUsePanel.keeps_the_display_on_while_the_agent_drives_your_summary')}
+              hint={i18nT('pages.settings.computerUsePanel.keeps_the_display_on_while_the_agent_drives_your')}
+              checked={cfg.keep_screen_awake}
+              onChange={v => save({ keep_screen_awake: v })}
+              disabled={busy || keepAwakeLocked}
+              describedBy={keepAwakeLocked ? KEEP_AWAKE_LOCKED_NOTE_ID : undefined}
+            />
+            {keepAwakeLocked && (
+              <div id={KEEP_AWAKE_LOCKED_NOTE_ID} className="flex items-center gap-2 pb-2 text-[12px] text-muted" data-testid="keep-screen-awake-locked-note">
+                <LockedByPolicyBadge />
+                <span>{lockedNote()}</span>
+              </div>
+            )}
+            {/* Purely visual, and only where it can draw (macOS and Windows). */}
             {cfg.cursor_motion_supported && (
               <SettingsToggle
                 label={i18nT('pages.settings.computerUsePanel.show_cursor_motion')}

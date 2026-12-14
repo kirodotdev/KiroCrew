@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import locale
 import logging
 import os
 import subprocess
@@ -360,8 +361,8 @@ def run_provider_cli(
         decoded = subprocess.CompletedProcess(
             args,
             returncode,
-            stdout=stdout.decode("utf-8"),
-            stderr=stderr.decode("utf-8"),
+            stdout=_decode_output(executable, stdout),
+            stderr=_decode_output(executable, stderr),
         )
     except UnicodeDecodeError as exc:
         _audit_provider_cli(executable, "failed", reason="output_not_utf8")
@@ -371,6 +372,25 @@ def run_provider_cli(
     else:
         _audit_provider_cli(executable, "failed", reason="exit_nonzero")
     return decoded
+
+
+def _decode_output(executable: str, raw: bytes) -> str:
+    """Decode one provider CLI pipe as UTF-8, or Windows ``az`` output as the ANSI code page.
+
+    The Windows installer's ``az`` starts its bundled Python with ``-I``, which
+    ignores ``PYTHONUTF8`` and ``PYTHONIOENCODING``, so on a pipe it writes the
+    ANSI code page (cp1252 on a Western European install). ``locale.getencoding``
+    names that page even when this process runs in UTF-8 mode. Output that is
+    valid UTF-8 reads as UTF-8 first. ``glab`` is a Go program that writes UTF-8,
+    so it gets no fallback. A monitor parses stdout as JSON, so a byte neither
+    decode can read raises ``UnicodeDecodeError`` instead of being replaced.
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if executable != "az" or not platform_compat.IS_WINDOWS:
+            raise
+    return raw.decode(locale.getencoding())
 
 
 def _read_limited(

@@ -308,6 +308,17 @@ describe('the notice leaves', () => {
     expect(notices[0].textContent).toContain(i18nT('components.guideLinkNotice.unknown'))
   })
 
+  it('a guide engine load failure says to reload, with a Reload page button', async () => {
+    renderWith(<></>)
+    act(() => { announceGuideLinkNotice('load_failed', {}) })
+    const notice = await screen.findByTestId('guide-link-error')
+    expect(notice.textContent).toContain(i18nT('components.guideLayer.engine_load_failed_reload'))
+    expect(notice.textContent).not.toContain(i18nT('components.guideLinkNotice.refused'))
+    const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.errorBoundary.reload_page') }))
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
   it('goes away when the person leaves the page it appeared on', async () => {
     renderWith(<Nav />)
     act(() => { announceGuideLinkNotice('refused') })

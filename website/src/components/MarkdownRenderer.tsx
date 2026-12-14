@@ -26,7 +26,6 @@ import rehypeRaw from 'rehype-raw'
 import { rehypeKatexLazy, subscribeKatex, katexGeneration, mayHoldMath } from './markdown/lazyKatex'
 import type { PluggableList } from 'unified'
 import type { Element as HastElement } from 'hast'
-import '../utils/hljs'
 import { useBlockAssembler, maskInlineCode } from '../hooks/useBlockAssembler'
 import SegmentedControl from './SegmentedControl'
 import GoLink from '../guide/GoLink'
@@ -81,6 +80,7 @@ import {
   ParagraphNoticeSlotCtx,
   BasePathCtx,
   ChatProjectDirCtx,
+  GatewayPlatformCtx,
   PathActionCtx,
   PathProbeCtx,
   QuotedContentCtx,
@@ -91,6 +91,7 @@ import {
   type PathActions,
   type SessionActions,
 } from './markdown/contexts'
+import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
 import { artifactSlugFromHref, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
 import { dashboardPreviewRef, dashboardPreviewTargetFromHref } from '../utils/dashboardPreview'
 import { openInternalLink } from '../utils/internalNav'
@@ -1084,6 +1085,8 @@ const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLin
     () => ({ enabled: !!unfurl && !sourcePos, live: !!live }),
     [unfurl, sourcePos, live],
   )
+  // One platform read per block, handed to its code spans (`GatewayPlatformCtx`).
+  const gatewayPlatform = useGatewayPlatform()
   // Strip any <mcwidget> or <tool_use> tags that leak through during
   // streaming transitions or when the agent emits protocol markup as text.
   // Both passes preserve mentions inside inline-code spans.
@@ -1148,7 +1151,9 @@ const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLin
   // block when a fence or widget after it is the stream's tail.
   return (
     <PathProbeCtx.Provider value={!typing}>
-      <LinkUnfurlCtx.Provider value={unfurlCtx}>{body}</LinkUnfurlCtx.Provider>
+      <GatewayPlatformCtx.Provider value={gatewayPlatform}>
+        <LinkUnfurlCtx.Provider value={unfurlCtx}>{body}</LinkUnfurlCtx.Provider>
+      </GatewayPlatformCtx.Provider>
     </PathProbeCtx.Provider>
   )
 })

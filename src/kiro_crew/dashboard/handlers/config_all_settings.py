@@ -65,6 +65,9 @@ READONLY_REASONS: dict[str, str] = {
     # Off, a KAS web_fetch.blocked entry it cannot apply refuses no fetch
     # (acp/kas_unread_commands.py:237-249, acp/kas_permissions.py:1904-1905).
     "agent.kas_fail_closed_web_fetch_blocked": WHY_SAFETY,
+    # On, a codex command Codex counts as safe runs without reaching Crew's gate
+    # (agent_sdk/backends_routing.permission_value_for).
+    "agent.codex_external_sandbox": WHY_SAFETY,
     # The loader's _clamp_security_bounds raises a non-zero value below
     # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the table range alone
     # (0..SUBAGENT_TIMEOUT_MAX) would let this page save one.
@@ -79,7 +82,7 @@ READONLY_REASONS: dict[str, str] = {
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,
     "dashboard.terminal.shell": WHY_SAFETY,
-    # Reads, a new chat runs read-only commands without asking. Its own Settings row
+    # Reads or Trust, a new chat runs tools without asking. Its own Settings row
     # links here; kept read-only too so a missing registry cannot make it a generic write.
     "dashboard.default_approval_mode": WHY_SAFETY,
     # Sign-ins, credentials and governance.
@@ -594,7 +597,7 @@ def _sso_region_error(value: str) -> str | None:
     """Refuse a region outside the AWS region-name grammar; ``""`` clears it."""
     from kiro_crew.auth.service import _REGION_RE
 
-    if value == "" or _REGION_RE.match(value):
+    if value == "" or _REGION_RE.fullmatch(value):
         return None
     return "must be an AWS region name such as us-east-1"
 

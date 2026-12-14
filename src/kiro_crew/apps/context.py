@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
     from kiro_crew.apps.pods_sdk import AppPodsSDK
     from kiro_crew.apps.slack_sdk import AppSlackSDK
+    from kiro_crew.apps.source_sdk import AppSourceSDK
     from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
@@ -232,6 +233,11 @@ class AppContext:
     # the manifest declares ``permissions.pods``; every call re-reads that declaration,
     # the owner's approval and the owner's enable.
     pods: AppPodsSDK | None = None
+    # A pull request, and its checks, read through core's own provider cache for a URL
+    # the app names (seam level 97, ``source_sdk``). None unless the manifest declares
+    # ``permissions.pullRequests``; every call re-reads that declaration, the owner's
+    # approval and the owner's enable.
+    source: AppSourceSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -288,6 +294,19 @@ class AppContext:
         from kiro_crew.dashboard.token_auth import issue_in_process_app_token
 
         return await asyncio.to_thread(issue_in_process_app_token, self.name)
+
+    async def crew_api_token(self) -> str:
+        """A 5-minute Crew API access token of this app's installed grant, or ``""``.
+
+        The token the exchange gives for ``{"audience": "crew-api"}``: it calls the
+        ``/v1`` routes with the scopes the owner approved in ``permissions.crewApi``.
+        ``""`` when the owner has not enabled the app, it has no grant, or the grant is
+        paused. Ask again when it runs out; there is no refresh token.
+        """
+        from kiro_crew.dashboard.app_crew_api_token import issue_in_process_crew_api_token
+
+        origin = self.gateway_origin()
+        return await asyncio.to_thread(issue_in_process_crew_api_token, self.name, origin)
 
     def gateway_origin(self) -> str:
         """The gateway's origin for this app's own calls to it, or ``""``.
@@ -754,6 +773,13 @@ def build_app_context(
 
         pods = AppPodsSDK(app_name)
 
+    source = None
+    if perms.get("pullRequests") is True:
+        # Deferred: only an app that declares the grant imports the pull request seam.
+        from kiro_crew.apps.source_sdk import AppSourceSDK
+
+        source = AppSourceSDK(app_name)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -786,4 +812,5 @@ def build_app_context(
         host_exports=host_exports,
         slack=slack,
         pods=pods,
+        source=source,
     )

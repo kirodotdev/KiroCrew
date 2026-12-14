@@ -494,6 +494,11 @@ async def test_a_final_desktop_refusal_removes_the_layout_files_that_appeared(
     result = await registry.install_from_registry("demoapp", log_lines=log_lines)
 
     assert result["code"] == "desktop_build_step_unsupported"
+    # The final pass names both files the script created.
+    assert result["error"].startswith(
+        "When this app's build and its setup.onInstall script, if it has one, had run, the "
+        "top of its app directory had pyproject.toml and setup.py and no package.json."
+    )
     assert _ThreadCheckedLog.off_loop == []
     # The checkout is as it was before the script: neither new file wedges the
     # build gate on the next attempt, and what predates the script is untouched.

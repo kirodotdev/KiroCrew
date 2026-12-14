@@ -157,6 +157,9 @@ vi.mock('react-router-dom', async (importOriginal) => {
 
 import { api } from '../../api/client'
 import MembersPage, { CREW_SCHEDULES_TAB_ID } from './MembersPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once.
+import '../chat/SidePanel'
 import { wakesCrew } from '../../components/crew/wakesCrew'
 
 /** Wide enough to dock the panel beside the thread — see `panelSitsBeside`. */
@@ -303,7 +306,8 @@ beforeEach(() => {
 describe('MembersPage Profile card Schedules tab', () => {
   it('the side panel carries no Schedules chip and no count badge — the strip is Dashboard and Sessions', async () => {
     await openCrewmate()
-    await waitFor(() => expect(strip()).toEqual(['Dashboard', 'Sessions']))
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    await waitFor(() => expect(strip()).toEqual(['Dashboard', 'Sessions']), { timeout: 5000 })
     expect(screen.queryByTestId(`side-panel-leading-tab-${CREW_SCHEDULES_TAB_ID}`)).toBeNull()
     expect(screen.queryByTestId('member-schedules-count')).toBeNull()
     // Nor is the editor's pane mounted anywhere before the card asks for it.
@@ -777,7 +781,8 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
 
   it('panel-only actions keep a dirty Profile draft mounted without asking to discard it', async () => {
     await openDraft()
-    expect(screen.getByTestId('side-panel-root')).toBeInTheDocument()
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    expect(await screen.findByTestId('side-panel-root', {}, { timeout: 5000 })).toBeInTheDocument()
 
     // The desktop panel chord hides only the side panel.
     act(() => { window.dispatchEvent(new Event('toggle-activity-panel')) })
@@ -955,7 +960,8 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     // nothing unmounts, so there is no draft to ask about. The old code asked
     // anyway, and "keep my draft" then blocked Files for a draft never at risk.
     await openDraft()
-    expect(screen.getByTestId('side-panel-root')).toBeInTheDocument()
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    expect(await screen.findByTestId('side-panel-root', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByTestId('crew-profile-modal')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-profile-docked')).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: 'Profile', hidden: true }))

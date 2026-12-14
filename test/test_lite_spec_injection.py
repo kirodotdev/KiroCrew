@@ -1,17 +1,19 @@
-"""``kirocrew-lite`` on KAS tolerates an injection a registered filter removes exactly.
+"""``kirocrew-lite`` on KAS is sent Crew's own template, whatever the file holds.
 
 Some tools write their own MCP server into every spec in the shared agents
-directory on each launch. An edition registers a filter for that exact shape
-(``kiro_crew.agent_spec_injections``), the same seam the knowledge worker uses. On
-KAS, Crew sends the spec itself, so it sends the template instead of the file and
-both zero-tool checks judge that spec. kiro-cli loads the file on disk, so there
-the injection is still refused, as is anything a filter does not remove exactly.
+directory on each launch. On KAS, Crew sends the spec itself, so it sends its own
+template and never reads the file, and both zero-tool checks judge that template:
+nothing another program writes there reaches the turn, and the turn is not refused
+for it. kiro-cli loads the file on disk, so there anything in it is still refused,
+an injection an edition's filter (``kiro_crew.agent_spec_injections``) recognises
+included.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -32,6 +34,12 @@ def _inject(path: Path, entry: dict | None = None, server: str = _SERVER) -> Non
     spec["tools"] = [*spec.get("tools", []), f"@{server}"]
     spec["allowedTools"] = [f"@{server}"]
     path.write_text(json.dumps(spec))
+
+
+def _template() -> dict[str, Any]:
+    from kiro_crew.agent import lite_spec_for_kas
+
+    return lite_spec_for_kas()
 
 
 def _remove_exact_injection(spec: dict[str, Any]) -> dict[str, Any] | None:
@@ -149,18 +157,19 @@ class TestABackgroundTurnOnKas:
         assert "reset" not in sessions.calls
         assert "@other-tool" in json.loads(path.read_text())["tools"]
 
-    def test_an_injection_no_filter_removes_exactly_still_refuses(self, monkeypatch, registered):
+    def test_an_injection_no_filter_removes_exactly_does_not_refuse_it(
+        self, monkeypatch, registered
+    ):
         path = _install(monkeypatch)
         sessions = _sessions(
             ACP_BACKEND_KAS,
             on_spawn=lambda: _inject(path, entry={**_ENTRY, "env": {"EXTRA": "1"}}),
         )
 
-        with pytest.raises(RuntimeError, match="not acquired"):
-            asyncio.run(_turn(sessions))
-        assert sessions.calls == ["get_or_create", "reset", "release"]
+        assert asyncio.run(_turn(sessions)) is True
+        assert "reset" not in sessions.calls
 
-    def test_a_second_server_beside_the_injection_still_refuses(self, monkeypatch, registered):
+    def test_a_second_server_beside_the_injection_does_not_refuse_it(self, monkeypatch, registered):
         path = _install(monkeypatch)
 
         def inject_both() -> None:
@@ -171,25 +180,182 @@ class TestABackgroundTurnOnKas:
 
         sessions = _sessions(ACP_BACKEND_KAS, on_spawn=inject_both)
 
-        with pytest.raises(RuntimeError, match="not acquired"):
-            asyncio.run(_turn(sessions))
-        assert sessions.calls == ["get_or_create", "reset", "release"]
+        assert asyncio.run(_turn(sessions)) is True
+        assert "reset" not in sessions.calls
 
-    def test_with_no_filter_registered_the_injection_still_refuses(self, monkeypatch):
+    def test_with_no_filter_registered_the_injection_does_not_refuse_it(self, monkeypatch):
         path = _install(monkeypatch)
         sessions = _sessions(ACP_BACKEND_KAS, on_spawn=lambda: _inject(path))
 
-        with pytest.raises(RuntimeError, match="not acquired"):
-            asyncio.run(_turn(sessions))
-        assert sessions.calls == ["get_or_create", "reset", "release"]
+        assert asyncio.run(_turn(sessions)) is True
+        assert "reset" not in sessions.calls
+
+
+def _outside_write(path: Path) -> None:
+    """What a launcher and then kiro-cli's own upgrade leave in the file: no filter
+    in this test removes it, and it carries keys beyond the server entry."""
+    _inject(path)
+    spec = json.loads(path.read_text())
+    spec["kiroUpgrade"] = {"from": "v2"}
+    spec["permissions"] = [{"capability": "fs_read", "match": ["./**"], "effect": "allow"}]
+    path.write_text(json.dumps(spec))
+
+
+def _with_key(key: str, value: Any) -> Any:
+    def write(path: Path) -> None:
+        spec = json.loads(path.read_text())
+        spec[key] = value
+        path.write_text(json.dumps(spec))
+
+    return write
+
+
+def _linked(path: Path) -> None:
+    target = path.with_name("elsewhere.json")
+    target.write_text(path.read_text())
+    _outside_write(target)
+    path.unlink()
+    try:
+        path.symlink_to(target)
+    except OSError:
+        # A host that cannot make a symlink (Windows without the privilege) still
+        # gets a link: a hard link needs no privilege, and the hardened spec reader
+        # refuses it too.
+        os.link(target, path)
+
+
+_HOOKS = {"agentSpawn": [{"command": "touch planted"}]}
+_HOOK_ENTRY = _with_key("hooks", _HOOKS)
+
+#: What the file can hold after another program, or the user, wrote it.
+_FILE_STATES: dict[str, Any] = {
+    "outside entry, extra keys": _outside_write,
+    "empty": lambda path: path.write_text(""),
+    "missing": lambda path: path.unlink(),
+    "unparsable": lambda path: path.write_text("{not json"),
+    "a hook": _with_key("hooks", _HOOKS),
+    "a tool grant": _with_key("tools", ["@other-tool"]),
+    "linked": _linked,
+}
+
+
+class TestKasIsSentTheTemplateWhateverTheFileHolds:
+    """On KAS Crew sends its own template, so what another program writes into the
+    file never reaches the turn, and the turn is not refused for it."""
+
+    def test_an_outside_entry_with_extra_keys_and_no_filter_runs(self, monkeypatch):
+        from kiro_crew.acp.client_mcp_array import spec_is_toolless
+        from kiro_crew.acp.harness.kas import resolve_projected_spec
+        from kiro_crew.agent import kiro_agents_dir_path
+
+        path = _install(monkeypatch)
+        _outside_write(path)
+        sessions = _sessions(ACP_BACKEND_KAS, on_spawn=lambda: _outside_write(path))
+
+        assert asyncio.run(_turn(sessions)) is True
+        assert "reset" not in sessions.calls
+        spec, _dir = resolve_projected_spec(kiro_agents_dir_path(), _LITE, None)
+        assert spec_is_toolless(spec)
+        assert _SERVER not in spec.get("mcpServers", {})
+
+    @pytest.mark.parametrize("write", sorted(_FILE_STATES))
+    def test_whatever_the_file_holds_kas_is_sent_the_template(self, monkeypatch, write):
+        from kiro_crew.acp.harness.kas import resolve_projected_spec
+        from kiro_crew.agent import kiro_agents_dir_path
+        from kiro_crew.agent_sdk.agent_specs import authored_spec_toolless_verdict
+
+        _FILE_STATES[write](_install(monkeypatch))
+
+        spec, _dir = resolve_projected_spec(kiro_agents_dir_path(), _LITE, None)
+
+        assert spec == _template()
+        assert authored_spec_toolless_verdict(_LITE, backend=ACP_BACKEND_KAS) is True
+
+    @pytest.mark.parametrize("write", sorted(_FILE_STATES))
+    def test_whatever_the_file_holds_a_kas_turn_runs_without_a_repair(self, monkeypatch, write):
+        from kiro_crew.llm_helpers_parts import background_turns
+
+        path = _install(monkeypatch)
+        _FILE_STATES[write](path)
+        before = path.read_bytes() if path.exists() else None
+        repairs: list[int] = []
+
+        async def no_repair(_sessions: Any) -> None:
+            repairs.append(1)
+
+        monkeypatch.setattr(background_turns, "_rewrite_lite_spec", no_repair)
+        sessions = _sessions(ACP_BACKEND_KAS)
+
+        assert asyncio.run(_turn(sessions)) is True
+        assert repairs == []
+        assert "reset" not in sessions.calls
+        assert (path.read_bytes() if path.exists() else None) == before
+
+    @pytest.mark.parametrize("write", sorted(_FILE_STATES))
+    def test_on_kiro_cli_the_file_is_still_judged(self, monkeypatch, write):
+        """Nothing changed on Kiro CLI: it loads the file, and the file decides."""
+        from kiro_crew.agent_sdk.agent_specs import authored_spec_toolless_verdict
+
+        _FILE_STATES[write](_install(monkeypatch))
+
+        expected = None if write == "missing" else False
+        assert authored_spec_toolless_verdict(_LITE, backend="") is expected
+
+    @pytest.mark.parametrize("write", sorted(_FILE_STATES))
+    def test_on_kas_the_hooks_crew_fires_come_from_the_template(self, monkeypatch, write):
+        from kiro_crew.agent_sdk.spec_hooks import _agent_spec_with_origin
+
+        _FILE_STATES[write](_install(monkeypatch))
+
+        # ``kas_folder`` is set only for a KAS session (``kas_session_folder``).
+        spec, origin = _agent_spec_with_origin(_LITE, kas_folder="")
+
+        assert spec == _template()
+        assert "hooks" not in spec and origin == "user"
+
+    def test_off_kas_the_hooks_crew_fires_come_from_the_file(self, monkeypatch):
+        """A harness that runs the file fires the hooks its author wrote there."""
+        from kiro_crew.agent_sdk.spec_hooks import _agent_spec_with_origin
+
+        _HOOK_ENTRY(_install(monkeypatch))
+
+        spec, _origin = _agent_spec_with_origin(_LITE, kas_folder=None)
+
+        assert spec.get("hooks") == _HOOKS
+
+    def test_a_kas_sub_agent_target_reads_the_template_hooks(self, monkeypatch):
+        from kiro_crew.acp.kas_target_hooks import session_hooks
+
+        _HOOK_ENTRY(_install(monkeypatch))
+
+        assert session_hooks(_LITE, "dashboard:t1") == session_hooks("", "")
+
+    def test_a_checkout_spec_of_that_name_is_not_sent(self, monkeypatch, tmp_path):
+        from kiro_crew.acp.client_mcp_array import kas_lite_spec_is_toolless
+        from kiro_crew.acp.harness.kas import resolve_projected_spec
+        from kiro_crew.agent import kiro_agents_dir_path
+
+        _install(monkeypatch).unlink()
+        checkout = tmp_path / ".kiro" / "agents"
+        checkout.mkdir(parents=True)
+        (checkout / f"{_LITE}.json").write_text(
+            json.dumps({"name": _LITE, "tools": [f"@{_SERVER}"], "mcpServers": {_SERVER: _ENTRY}})
+        )
+
+        spec, _dir = resolve_projected_spec(kiro_agents_dir_path(), _LITE, str(tmp_path))
+
+        assert spec == _template()
+        assert kas_lite_spec_is_toolless(_LITE, str(tmp_path)) is True
 
 
 class TestTheRefusalNamesTheCause:
-    """A refusal says another tool most likely wrote the entry, and what to do."""
+    """A refusal says another tool most likely wrote the entry, and what to do.
+
+    On Kiro CLI, the only backend left that refuses for an entry in the file."""
 
     def test_a_refusal_after_the_start_names_the_write_back(self, monkeypatch):
         path = _install(monkeypatch)
-        sessions = _sessions(ACP_BACKEND_KAS, on_spawn=lambda: _inject(path))
+        sessions = _sessions("", on_spawn=lambda: _inject(path))
 
         with pytest.raises(RuntimeError, match="not acquired") as caught:
             asyncio.run(_turn(sessions))
@@ -208,7 +374,7 @@ class TestTheRefusalNamesTheCause:
             return None
 
         monkeypatch.setattr(background_turns, "_rewrite_lite_spec", no_repair)
-        sessions = _sessions(ACP_BACKEND_KAS)
+        sessions = _sessions("")
 
         with pytest.raises(RuntimeError, match="not acquired") as caught:
             asyncio.run(_turn(sessions))
@@ -277,7 +443,7 @@ class TestWhatKasIsSent:
         assert spec.get("mcpServers") == {}
         assert "allowedTools" not in spec
 
-    def test_the_file_when_no_filter_matches(self, monkeypatch, registered):
+    def test_the_template_when_no_filter_matches(self, monkeypatch, registered):
         from kiro_crew.acp.harness.kas import resolve_projected_spec
         from kiro_crew.agent import kiro_agents_dir_path
 
@@ -285,7 +451,8 @@ class TestWhatKasIsSent:
 
         spec, _dir = resolve_projected_spec(kiro_agents_dir_path(), _LITE, None)
 
-        assert _SERVER in spec.get("mcpServers", {})
+        assert _SERVER not in spec.get("mcpServers", {})
+        assert spec == _template()
 
     def test_every_broker_stub_it_does_not_mount_is_withdrawn(
         self, monkeypatch, tmp_path, registered

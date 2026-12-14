@@ -262,7 +262,12 @@ class TeamsDispatcher:
         # Owner-only dashboard-session picker + the durable resume binding. Constructed
         # here (not in the gateway) so `handle_message` can route every message through
         # it; the gateway only attaches `dashboard_state` afterwards.
-        self._session_resume = TeamsSessionResume(sessions, conv_log, set(allowed_emails or ()))
+        self._session_resume = TeamsSessionResume(
+            sessions,
+            conv_log,
+            set(allowed_emails or ()),
+            owner_id=getattr(getattr(cfg, "teams", None), "owner_id", ""),
+        )
         # The dispatcher's own copy of the roster, kept so the applier can hand
         # the same normalized set to every holder from one place.
         self._allowed_emails: frozenset[str] = frozenset(allowed_emails or ())
@@ -313,7 +318,9 @@ class TeamsDispatcher:
         emails = allowed_emails_from_config(getattr(section, "allowed_emails", None))
         if emails is not None:
             self._allowed_emails = frozenset(emails)
-            self._session_resume.reconfigure(set(self._allowed_emails))
+            self._session_resume.reconfigure(
+                set(self._allowed_emails), getattr(section, "owner_id", "")
+            )
         if self.transport is not None:
             self.transport.reconfigure(section)
 
@@ -362,7 +369,9 @@ class TeamsDispatcher:
         async def _refused_turn_restricted() -> bool:
             return await refused_resume_is_restricted(
                 native_session_key,
-                resolve=lambda: self._session_resume.route(inbound.conversation_id),
+                resolve=lambda: self._session_resume.route(
+                    inbound.conversation_id, self._identities(inbound)
+                ),
                 is_restricted=self._session_restricted,
             )
 
@@ -420,7 +429,9 @@ class TeamsDispatcher:
         # structural rather than a thing each handler has to remember.
         route = RoutingDecision()
         if cmd not in _RESUME_EXEMPT_COMMANDS:
-            route = await self._session_resume.route(inbound.conversation_id)
+            route = await self._session_resume.route(
+                inbound.conversation_id, self._identities(inbound)
+            )
             if route.refusal is not None:
                 # Settle only once the refusal actually LANDED: an unsettled record owes
                 # the same refusal again, which is the safe direction -- settling a
@@ -439,6 +450,7 @@ class TeamsDispatcher:
                     inbound.service_url,
                     command_argument(text),
                     native_key=self._session_key(email),
+                    identities=self._identities(inbound),
                 )
                 return
             if cmd == "new":
@@ -1055,6 +1067,7 @@ class TeamsDispatcher:
                 payload["nonce"],
                 int(payload["index"]),
                 native_key=self._session_key(identity),
+                identities=self._identities(inbound),
             )
             return
         # An option chip: resolve the label from what this turn actually offered,
@@ -1554,7 +1567,10 @@ class TeamsDispatcher:
         counterpart of the ``release_conversation_location`` that ``/unlink``
         already used; only Teams' spelling of "this conversation" is ours.
         """
-        reply = rebind_conversation_location(
+        # Off the loop: the batched whole-map write skips its rename retry on
+        # the loop, so a short Windows file hold would lose the change on disk.
+        reply = await asyncio.to_thread(
+            rebind_conversation_location,
             self.sessions,
             key=self._session_key(self._identity(inbound)),
             location=self._origin_mirror_link(inbound),
@@ -1579,14 +1595,22 @@ class TeamsDispatcher:
             await self._reply(inbound, _RELEASE_FAILURE)
             return
         key = self._session_key(self._identity(inbound))
-        with self.sessions.batched_save():
-            self.sessions.set_mirror_opt_out(key, True)
-            reply, _swept = release_conversation_location(
-                self.sessions,
-                key=key,
-                location=self._origin_mirror_link(inbound),
-                channel="teams",
-            )
+        location = self._origin_mirror_link(inbound)
+
+        # Off the loop, as for /link: on the loop the whole-map write skips its
+        # rename retry, so a short Windows file hold would lose the opt-out.
+        def _unbind() -> str:
+            with self.sessions.batched_save():
+                self.sessions.set_mirror_opt_out(key, True)
+                reply, _swept = release_conversation_location(
+                    self.sessions,
+                    key=key,
+                    location=location,
+                    channel="teams",
+                )
+            return reply
+
+        reply = await asyncio.to_thread(_unbind)
         if left_resumed is not None:
             reply = f"{reply}\nAlso left the resumed dashboard session."
         await self._reply(inbound, reply)
@@ -1691,10 +1715,15 @@ class TeamsDispatcher:
         (:func:`is_channel_owner`), matched on either form Teams attests. Read live.
         """
         return is_channel_owner(
-            (inbound.resolved_identity, inbound.user_email, inbound.aad_object_id),
+            self._identities(inbound),
             owner=getattr(self._live_cfg().teams, "owner_id", ""),
             allowed=self._allowed_emails,
         )
+
+    @staticmethod
+    def _identities(inbound: "TeamsInbound") -> tuple[str, ...]:
+        """Every form Teams attests for the sender, for an owner check."""
+        return (inbound.resolved_identity, inbound.user_email, inbound.aad_object_id)
 
     async def _reply(self, inbound: "TeamsInbound", body: str) -> bool:
         """Send a command/notice reply into the inbound conversation; did it land?

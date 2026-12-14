@@ -405,7 +405,8 @@ SESSION_START_FAILED_KIND = "session_start_failed"
 #: the fix that ends it: a fresh native conversation on the same slot
 #: (``reset-conversation``), which Crew seeds from the transcript's TEXT -- the
 #: replay strips image references, so the pictures that usually fill the
-#: window are not carried over.
+#: window are not carried over. A request the model service could not parse
+#: (the ``malformed_request`` tag) takes this kind too: its fix is the same.
 CONTEXT_OVERFLOW_KIND = "context_overflow"
 
 #: Row-level kind for the terminal `error` row the provider's MANY-IMAGE PIXEL
@@ -677,6 +678,16 @@ TEXT_INJECTED_META_KEY = "textInjected"
 #: trailing words as the person's. An edit drops it: the edited text is the
 #: editor's own.
 MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
+
+#: Queue-entry and row meta key: the one user segment of a message its producer
+#: marked as partly context (an API request's last user message), as a string. A
+#: recovery requeue and a Resume record of such a turn write it, and so does the
+#: API route on the request's row, because the text they keep is a plain string
+#: that does not say where that segment is. The drain runs the entry, and
+#: Regenerate the row, with ``_carried_user_segment``, which ``_turn_dispatch_prep``
+#: reads as what the person asked, so a replay of the request reads the earlier
+#: messages for no ``$skill`` and no skill trigger. An edit drops it.
+CARRIED_USER_SEGMENT_META_KEY = "carriedUserSegment"
 
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's

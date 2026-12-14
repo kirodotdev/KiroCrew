@@ -89,6 +89,10 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("acp/launch_tuning.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("config/loader_config.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
     ("dashboard/handlers/agents.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 2,
+    # The spawn route takes a provider-qualified id from the backends whose models
+    # the picker lists, by the models route's own test above. That is a fact of
+    # the id's spelling; no handshake field states it, and Strands advertises none.
+    ("dashboard/messaging_api/spawn.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("llm_helpers_parts/model_fallback.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("providers/acp_lifecycle.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
     ("providers/acp.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
