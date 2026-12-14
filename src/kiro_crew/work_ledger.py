@@ -156,7 +156,14 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
             _stored_view(raw) for raw in (folded.get("items") or ()) if isinstance(raw, dict)
         ]
         omitted = folded.get("omitted")
-        if len(fold_items) >= WORK_ITEM_LIMIT and (not isinstance(omitted, int) or omitted > 0):
+        ceiling = WORK_ITEM_LIMIT
+        from kiro_crew import edition_locks
+
+        if edition_locks.runtime_fabric_on():
+            from kiro_crew.work_vocab import work_stored_item_limit  # noqa: PLC0415
+
+            ceiling = work_stored_item_limit()  # the fold's lifted bound, read per call
+        if len(fold_items) >= ceiling and (not isinstance(omitted, int) or omitted > 0):
             # The fold holds at most ``WORK_ITEM_LIMIT`` items and counts creates past
             # that in ``omitted``. A board the writer admits (at most 32 open; with the
             # runtime fabric on, no open bound where chats share and 32 where they do
@@ -165,7 +172,7 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
             # open ones included, so it is refused. An unreadable count counts as full.
             raise WorkLedgerError(
                 f"the crew log's fold holds {len(fold_items)} items for this board, its "
-                f"ceiling of {WORK_ITEM_LIMIT}, and omitted {omitted!r}; a board that "
+                f"ceiling of {ceiling}, and omitted {omitted!r}; a board that "
                 "minted more than the fold retains cannot be rebuilt from the record -- "
                 "keep the cache as it stands",
                 code=CODE_CREW_LOG_INCOMPLETE,
