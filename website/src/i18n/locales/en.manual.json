@@ -9074,7 +9074,7 @@
         "armed_why_host": "Only someone on the gateway host can approve this update. Once it is approved, progress appears here.",
         "overnight_update": "Update overnight",
         "overnight_update_description": "When an update is ready, {{productName}} restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
-        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight, so it is not tried overnight again. It installs the next time you quit {{productName}}."
+        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight. It is tried again the next night, or it installs the next time you quit {{productName}}."
       },
       "crewmatesSection": {
         "reply_threads": "Reply threads on bot chat messages",

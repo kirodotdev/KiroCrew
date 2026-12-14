@@ -726,50 +726,44 @@ task, so the check, a staging build and the restart never overlap:
   hands the signed installer to the silent helper (the boot hand-off below), which
   installs it and starts the gateway again, and that start resumes the cut chats.
   `overnight_update_applies` answers true there (decision entry of 2026-12-13).
-- guards: a version other than the running one; at most one restart a night and
-  never a version that did not come in before (`overnight_update.json` in the
-  data home; `settle_last_night` at the coordinator's first cycle marks a restart
-  that came back on the old version and posts the one bell entry); a
+- guards: a version other than the running one; at most one restart a night
+  (`overnight_update.json` in the data home; `settle_last_night` at the
+  coordinator's first cycle marks a restart that came back on the old version and
+  posts the one bell entry, and the next night tries that version again); a
   `restart_refusal()` or a `_resolve_restart_target` refusal ends the night.
-- the restart: a checkpoint grace of at most `GRACE_SECS` (60 s) for running work
-  to settle (the quiescence census and `overnight_busy()`), then
-  `_restart_gateway(state, force=True)`. It does not wait for idle (the
-  maintainer's ruling: the resume carries the work), except for work the next
-  start is not proven to resume. That count is an allowlist
-  (`_unresumable_work`): every holder of the in-flight census (chat turns of
-  every kind, channel turns and handlers, workflow runs, script
-  crons, the TaskRunner, update builds, callbacks, anything the census cannot
-  read or does not name) plus every cron fire for its whole span (`_cron_fires_in_flight`, which `_init_cron` fills around each callback, a reminder's send included), message cron runs (`_cron_runs_holding`) and every claimed cron run (`CronService.claimed_run_count`, one still waiting out its jitter included), less only
-  the turns of the dashboard chats the restart record resumes
-  (`restart_resume.cut_slots`, with `chat_resume_all.restart_can_resume`: the
-  chat page's modes and a Bot's DM thread, persistent tabs only, no
-  `/v1/responses` turn, no relay archive or cron-run row), and none of those
-  once the open tabs reach the next start's restore budget
-  (`RESTORE_SLOT_BUDGET`). Sub-agent work is left out of the census sum too,
-  and only what `SubagentManager.restart_unresumable_count` names waits: every
-  item `pending_work_count` counts except a run executing its turn with a parent
-  and persistent memory, the runs the next start resumes or announces to their
-  parent (a run with no parent or no persistent record waits too, like a queued
-  spawn, a run parked at its spawn approval or done and still finishing, follow-up
-  watchers, terminal reports, the orphan reconciliation, abandoned state
-  writers). Once the restart's admission pause closes, `spawn_steer`'s follow-up
-  mode refuses (`shutting_down`), so no follow-up is accepted after the last
-  count. Such a sub-agent is
-  cut, and the next start resumes it or tells its parent it was
-  interrupted (`subagent_restart_resume`; the maintainer's ruling, "Restart no
-  matter what"). The census lists a run's own
-  `subagent:<id>` session as sub-agent work, not a chat turn
-  (`work_holders.subagent_providers`), and an unreadable sub-agent count waits. A one-request API session (the card-exempt mark, a `/v1/chat/completions` one included) waits even when the record resumes its chat, because its HTTP response is not resumed. Every cut chat the record does not resume waits as well, a resume-all continuation still held behind its bound included. A notify-only reminder, like a command or script job, defers while admission is closed, and an approved in-app update refuses to start its build then (`updates_step_up._apply`), so neither starts after the last count. A kind of work nothing names therefore waits. It
-  waits that out up to
-  the window's end, then leaves the night unspent (`channel_turns`). Before the
-  restart it re-reads the target (`waiting_version` or `relaunch_first`) and
-  stops when it moved during the grace (`changed`), and re-reads the zone: it
+- looking again: a night whose `run_night` found nothing to restart onto
+  (`nothing`, or `changed`: `update_overnight.look_again_tonight`) runs it again
+  every `RECHECK_SECS` (15 minutes) until the window ends
+  (`_look_again_tonight`, through `retry_in_window`), so a version an install
+  manager installs after the night's first look (a Builder Toolbox sweep at 01:46,
+  say) still comes in that night. A look runs no update check, so it adds no
+  network call: `run_night` reads what is installed (the edition's
+  `overnight_target()`) or staged. A restart, a refusal, the switch off or a
+  closed window ends the looks; the once-a-night guard is unchanged. A look that
+  finds the same nothing logs below the default level, so a night still logs one
+  line. A night whose staging build was put off keeps its short retry instead.
+- the restart waits for nothing (decision entry
+  `2026-12-13-the-overnight-restart-waits-for-nothing-and-resumes-every-chat.md`,
+  superseding the grace and the waits of 2026-12-08): it reads why the gateway is busy for the
+  log (the quiescence census and `overnight_busy()`), then
+  `_restart_gateway(state, force=True)`. Work the next start is not proven to
+  resume (`_unresumable_work`, an allowlist: every holder of the in-flight census,
+  every cron fire, message cron run and claimed cron run, less the turns of the
+  dashboard chats the restart record resumes, `restart_resume.cut_slots`, and
+  sub-agent work as `SubagentManager.restart_unresumable_count` names it) is
+  counted once admission is closed and logged as cut; it is never waited on.
+  Before the restart it re-reads the target (`waiting_version` or
+  `relaunch_first`) and stops when it moved (`changed`), and re-reads the zone: it
   restarts only while it is between midnight and the window's end in the zone in
-  force then, so a timezone changed during the check or the waits moves the
-  window (`window_closed`). The pause, the bounded
-  callback drain and the fence still run; `restart_resume.record_running_slots`
-  records every chat with a running turn in the order its run started, and the
-  next start resumes them in that order.
+  force then (`window_closed`). The pause, the bounded callback drain and the
+  fence still run; `restart_resume.record_running_slots` records every chat with
+  a running turn in the order its run started, then every chat whose last turn
+  ended on the "install removed" card (`restart_resume.cut_by_removed_install`:
+  an update deleted the folder the gateway runs from, so no agent could start
+  until this restart; only a card stamped after this process started counts, so
+  a card an earlier process wrote is left to the person), and the next start
+  resumes them in that order. A desktop
+  app's stop records the same set in the last-stop record.
 
 `test_update_overnight.py` pins the zone, the trigger, the guards and the route
 table. A person's click on Update only ARMS the update, which applies at the next

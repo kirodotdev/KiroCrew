@@ -16030,7 +16030,7 @@
         "armed_why_host": "只有网关主机上的人才能批准此更新。批准后，进度会显示在这里。",
         "overnight_update": "夜间自动更新",
         "overnight_update_description": "有更新可用时，{{productName}} 会在你所在时区的午夜后不久重启并切换到新版本。正在运行的对话会从中断处继续，每个对话都保留自己的设置。关闭后，更新会等你自己重启时再生效。",
-        "overnight_update_did_not_come_in": "版本 {{version}} 未能在夜间装上，因此夜间不会再尝试。下次退出 {{productName}} 时会安装。"
+        "overnight_update_did_not_come_in": "版本 {{version}} 未能在夜间装上。下一个夜里会再试一次，或在下次退出 {{productName}} 时安装。"
       },
       "botChannelPanel": {
         "allowed_user_ids": "允许的用户 ID",
