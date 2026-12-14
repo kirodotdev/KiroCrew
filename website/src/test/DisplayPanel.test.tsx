@@ -25,6 +25,7 @@ const renderGeneral = () => renderWithProviders(<GeneralSettings />, { route: '/
 const zoomCtx = {
   zoom: 100,
   zoomSupported: true,
+  pageZoom: false,
   zoomIn: vi.fn(),
   zoomOut: vi.fn(),
   reset: vi.fn(),
@@ -768,6 +769,27 @@ describe('DisplayPanel – zoom setting', () => {
     await user.clear(zoomInput())
     await user.type(zoomInput(), '113{Enter}')
     expect(zoomCtx.setZoom).toHaveBeenCalledWith(113)
+  })
+
+  it('touch browser: renders the page-scale stepper (100–200%) with no keyboard hint', async () => {
+    const user = userEvent.setup()
+    zoomCtx.pageZoom = true
+    zoomCtx.zoom = 100
+    try {
+      renderPanel()
+      expect(zoomInput().value).toBe('100')
+      expect(zoomInput().min).toBe('100')
+      expect(zoomInput().max).toBe('200')
+      // A phone has no Cmd/Ctrl +/- to point at, and no browser-zoom hint either.
+      expect(screen.queryByTitle(/Native window zoom/)).not.toBeInTheDocument()
+      expect(screen.queryByTitle(/Use your browser's zoom/)).not.toBeInTheDocument()
+      // At 100% there is nothing smaller to step to.
+      expect(zoomRow().getByLabelText('Decrease')).toBeDisabled()
+      await user.click(zoomRow().getByLabelText('Increase'))
+      expect(zoomCtx.zoomIn).toHaveBeenCalledTimes(1)
+    } finally {
+      zoomCtx.pageZoom = false
+    }
   })
 
   it('browser: shows the shortcut hint instead of a stepper', () => {

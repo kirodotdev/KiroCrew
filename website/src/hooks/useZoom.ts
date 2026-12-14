@@ -1,5 +1,7 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback } from 'react'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { isTouchFirst } from '../lib/touchLayoutForm'
+import { VIEWPORT_SCALE_KEY, applyViewportScale, clampViewportScale, stepViewportScale } from '../utils/viewportScale'
 import { OPENDYSLEXIC_BODY_STACK, OPENDYSLEXIC_MONO_STACK } from '../utils/fontFamilyOptions'
 import { resolveCustomFontFamily, CUSTOM_FONT_STORAGE_KEY, CUSTOM_FONT_LIGATURES_STORAGE_KEY } from '../utils/customFont'
 
@@ -36,7 +38,9 @@ const FAMILY_MAP: Record<Exclude<FontFamily, 'custom'>, string> = {
 // the desktop app exposes read/write access to it over IPC, and Chromium
 // itself persists the factor per-origin across launches. In a plain browser
 // the bridge is absent — a web page cannot drive the browser's native zoom —
-// so the UI falls back to a keyboard-shortcut hint (`zoomSupported: false`).
+// so a desktop browser falls back to a keyboard-shortcut hint
+// (`zoomSupported: false`) and a touch browser scales through the viewport meta
+// (`pageZoom`, utils/viewportScale.ts).
 const zoomAPI = (): ZoomAPI | undefined => window.zoomAPI
 
 // Legacy page-side scaling (removed): a CSS `zoom` on #root ('mc-zoom') and an
@@ -62,11 +66,32 @@ function migrateLegacyScale(api: ZoomAPI | undefined) {
   void api.set(Math.min(3, Math.max(0.5, combined))).catch(() => {})
 }
 
+/** The saved touch-browser scale, clamped to the ladder (100 when unset or unreadable). */
+function readViewportScale(): number {
+  const raw = safeGetItem(VIEWPORT_SCALE_KEY)
+  return raw === null ? 100 : clampViewportScale(parseInt(raw, 10))
+}
+
 export function useZoom() {
-  // Percent view of the native zoom factor (100 = 1.0). In browsers this
-  // stays 100 and zoomSupported is false — the value is never shown there.
-  const [zoom, setZoomPct] = useState(100)
-  const zoomSupported = !!zoomAPI()
+  // A touch browser has no zoom a page can drive, so Zoom Level scales the page
+  // through the viewport meta instead (utils/viewportScale.ts). Only when the
+  // native bridge is absent, so it never stacks with the desktop app's zoom. A
+  // desktop browser keeps its own Cmd/Ctrl +/- and ignores the viewport meta.
+  const [pageZoom] = useState(() => !zoomAPI() && isTouchFirst())
+  // Percent view of the native zoom factor (100 = 1.0), or of the page scale on
+  // a touch browser. Elsewhere in a browser it stays 100 and zoomSupported is
+  // false, so the value is never shown there.
+  const [zoom, setZoomPct] = useState(() => (pageZoom ? readViewportScale() : 100))
+  const zoomSupported = !!zoomAPI() || pageZoom
+
+  useLayoutEffect(() => {
+    if (pageZoom) applyViewportScale(zoom)
+  }, [pageZoom, zoom])
+  const setPageZoom = useCallback((pct: number) => {
+    const next = clampViewportScale(pct)
+    safeSetItem(VIEWPORT_SCALE_KEY, String(next))
+    setZoomPct(next)
+  }, [])
   const [family, setFamily] = useState<FontFamily>(
     () => (safeGetItem('mc-font-family') as FontFamily) || 'sans'
   )
@@ -106,21 +131,25 @@ export function useZoom() {
   const zoomIn = useCallback(() => {
     const api = zoomAPI()
     if (api) applyResult(api.step(1))
-  }, [applyResult])
+    else if (pageZoom) setPageZoom(stepViewportScale(zoom, 1))
+  }, [applyResult, pageZoom, setPageZoom, zoom])
   const zoomOut = useCallback(() => {
     const api = zoomAPI()
     if (api) applyResult(api.step(-1))
-  }, [applyResult])
+    else if (pageZoom) setPageZoom(stepViewportScale(zoom, -1))
+  }, [applyResult, pageZoom, setPageZoom, zoom])
   const reset = useCallback(() => {
     const api = zoomAPI()
     if (api) applyResult(api.set(1))
-  }, [applyResult])
+    else if (pageZoom) setPageZoom(100)
+  }, [applyResult, pageZoom, setPageZoom])
   // Direct percent (e.g. 113). The main process clamps the factor, and the
-  // readout shows the factor it returns.
+  // readout shows the factor it returns. The page scale clamps to its ladder.
   const setZoom = useCallback((pct: number) => {
     const api = zoomAPI()
     if (api) applyResult(api.set(pct / 100))
-  }, [applyResult])
+    else if (pageZoom) setPageZoom(pct)
+  }, [applyResult, pageZoom, setPageZoom])
 
   useEffect(() => {
     // Apply --font-body from the user's Font Family preference, with one
@@ -218,5 +247,5 @@ export function useZoom() {
     setFamily(next)
   }, [family])
 
-  return { zoom, zoomSupported, zoomIn, zoomOut, reset, setZoom, family, setFontFamily, cycleFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures }
+  return { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, reset, setZoom, family, setFontFamily, cycleFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures }
 }

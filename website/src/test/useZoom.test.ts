@@ -1,6 +1,7 @@
 import { test, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useZoom } from '../hooks/useZoom'
+import { VIEWPORT_SCALE_KEY, __resetViewportScaleForTests } from '../utils/viewportScale'
 
 // The hook talks to the native zoom bridge (window.zoomAPI, injected by
 // electron/preload.js). Tests install a mock bridge to simulate the desktop
@@ -56,6 +57,106 @@ test('browser: never applies page-side scaling (no CSS zoom, no html font-size)'
   } finally {
     setSpy.mockRestore()
     root.remove()
+  }
+})
+
+// ── touch browser (no bridge, coarse pointer that cannot hover) ──
+
+const SHIPPED_VIEWPORT = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no'
+
+function withViewportMeta() {
+  __resetViewportScaleForTests()
+  const meta = document.createElement('meta')
+  meta.name = 'viewport'
+  meta.content = SHIPPED_VIEWPORT
+  document.head.appendChild(meta)
+  return meta
+}
+
+function touchFirst(on: boolean) {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) => ({
+      matches: on && (query === '(pointer: coarse)' || query === '(hover: none)'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }) as unknown as MediaQueryList,
+  )
+}
+
+test('touch browser: Zoom Level scales the page through the viewport meta and saves it', () => {
+  touchFirst(true)
+  const meta = withViewportMeta()
+  try {
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.zoomSupported).toBe(true)
+    expect(result.current.pageZoom).toBe(true)
+    expect(result.current.zoom).toBe(100)
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+    act(() => result.current.zoomIn())
+    expect(result.current.zoom).toBe(110)
+    act(() => result.current.setZoom(150))
+    expect(meta.content).toContain('initial-scale=1.5')
+    expect(meta.content).not.toContain('width=device-width')
+    expect(localStorage.getItem(VIEWPORT_SCALE_KEY)).toBe('150')
+    act(() => result.current.reset())
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
+  }
+})
+
+test('touch browser: a saved scale is applied on load, and never through CSS zoom', () => {
+  touchFirst(true)
+  const meta = withViewportMeta()
+  const root = document.createElement('div')
+  root.id = 'root'
+  document.body.appendChild(root)
+  const setSpy = vi.spyOn(root.style, 'setProperty')
+  try {
+    localStorage.setItem(VIEWPORT_SCALE_KEY, '125')
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.zoom).toBe(125)
+    expect(meta.content).toContain('initial-scale=1.25')
+    expect(setSpy).not.toHaveBeenCalledWith('zoom', expect.anything())
+  } finally {
+    root.remove()
+    meta.remove()
+    vi.restoreAllMocks()
+  }
+})
+
+test('desktop browser: no page scale, the viewport meta is left alone', () => {
+  touchFirst(false)
+  const meta = withViewportMeta()
+  try {
+    localStorage.setItem(VIEWPORT_SCALE_KEY, '150')
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.pageZoom).toBe(false)
+    expect(result.current.zoomSupported).toBe(false)
+    act(() => result.current.zoomIn())
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
+  }
+})
+
+test('desktop app on a touch screen: native zoom only, so the two never stack', async () => {
+  touchFirst(true)
+  const meta = withViewportMeta()
+  const api = installZoomAPI(1)
+  try {
+    localStorage.setItem(VIEWPORT_SCALE_KEY, '150')
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.pageZoom).toBe(false)
+    await act(async () => { result.current.zoomIn() })
+    expect(api.step).toHaveBeenCalledWith(1)
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
   }
 })
 
