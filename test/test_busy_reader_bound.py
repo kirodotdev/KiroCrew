@@ -134,7 +134,7 @@ def _runtime(pid: int = 4242) -> MagicMock:
 
 @pytest.mark.asyncio
 async def test_the_runtime_probe_reads_the_tree_cpu_only_once_a_window_is_flat(monkeypatch):
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     reads: list[int] = []
     samples = iter([100, 200, 200])
@@ -154,7 +154,7 @@ async def test_the_runtime_probe_reads_the_tree_cpu_only_once_a_window_is_flat(m
 @pytest.mark.asyncio
 async def test_the_tree_walk_runs_off_the_event_loop(monkeypatch):
 
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     loop_thread = threading.get_ident()
     seen: list[int] = []
@@ -172,7 +172,7 @@ async def test_the_tree_walk_runs_off_the_event_loop(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_writers_on_one_runtime_share_one_tree_reading_per_window(monkeypatch):
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     reads: list[int] = []
     clock = [1000.0]
@@ -201,7 +201,7 @@ async def test_writers_waiting_on_a_slow_walk_hold_no_thread_and_walk_once(monke
     the whole tree in a default-pool thread of its own, 13-23 of the 32 at once, and every route's
     ``to_thread`` queued behind them. One walk at a time; the rest await it."""
 
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
@@ -257,7 +257,7 @@ async def test_writers_waiting_on_a_slow_walk_hold_no_thread_and_walk_once(monke
 async def test_a_slow_walk_is_fresh_from_when_it_started(monkeypatch):
     """A reading is fresh from when its walk started reading the tree: a walk longer
     than the reuse window does not serve the writer that asks after it ends."""
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     clock = [1000.0]
     walks: list[int] = []
@@ -282,7 +282,7 @@ async def test_a_slow_walk_is_fresh_from_when_it_started(monkeypatch):
 async def test_a_writer_is_never_answered_with_its_own_baseline(monkeypatch):
     """Inside the reuse window a writer asking again gets a NEW walk, so a moving tree
     is never read as flat against the reading it already holds."""
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     clock = [1000.0]
     walks: list[int] = []
@@ -312,7 +312,7 @@ async def test_a_kept_reading_too_close_to_the_baseline_never_reads_a_moving_tre
     """The review's first sequence: A's baseline at t=0, B's walk reads at t=1.1 and
     ends at t=4.6, A asks at t=5.1. A reading started at t=1.1 is too close to A's
     baseline to show the movement A's own reading at t=5.1 would show."""
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     clock = [0.0]
     durations = iter([0.1, 3.5, 0.1])
@@ -339,7 +339,7 @@ async def test_a_kept_reading_too_close_to_the_baseline_never_reads_a_moving_tre
 async def test_a_running_walk_started_too_early_is_waited_for_not_joined(monkeypatch):
     """The review's second sequence: B's walk read the root at t=1.1 and is still
     running when A asks at t=5.1. A waits for it on the loop and reads again."""
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     loop = asyncio.get_running_loop()
     clock = [0.0]
@@ -433,7 +433,7 @@ async def test_a_probe_that_never_answers_is_held_to_the_busy_bound(monkeypatch)
 @pytest.mark.asyncio
 async def test_a_tree_whose_cpu_total_falls_still_reads_busy(monkeypatch):
     """A CPU-heavy child exited between two reads: the engine still moved."""
-    from kiro_crew.acp import runtime_wire
+    from kiro_crew.acp import runtime_wire_fabric as runtime_wire
 
     samples = iter([1100, 110])
     monkeypatch.setattr(runtime_wire, "_tree_cpu", lambda _pid: next(samples))
@@ -442,3 +442,21 @@ async def test_a_tree_whose_cpu_total_falls_still_reads_busy(monkeypatch):
     assert busy is not None
     assert await _ask(busy) is True  # baseline
     assert await _ask(busy) is True
+
+
+@pytest.mark.parametrize("on", ["0", "1"])
+def test_the_writes_get_a_busy_probe_only_with_the_fabric_on(monkeypatch, on):
+    """Off, both bounded writes keep main's no-progress bound (row 4.82/4.83): a flat
+    window is a stall at the window, not after the 120 s busy bound."""
+    import sys
+
+    from kiro_crew.acp import runtime_wire
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", on)
+    monkeypatch.delitem(sys.modules, "kiro_crew.acp.runtime_wire_fabric", raising=False)
+    probe = runtime_wire._busy_probe(_runtime())
+    if on == "1":
+        assert callable(probe)
+    else:
+        assert probe is None
+        assert "kiro_crew.acp.runtime_wire_fabric" not in sys.modules
