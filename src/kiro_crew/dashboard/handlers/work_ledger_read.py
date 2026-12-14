@@ -212,7 +212,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     # Read off the loop: it consults the config file.
     depth_cap = await asyncio.to_thread(work_ledger.max_depth)
     conductor = dict(
-        record.client_dict(),
+        record.to_dict(),
         goal_items_used=record.goal_items_used,
         max_depth=depth_cap,
     )

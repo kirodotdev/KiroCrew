@@ -374,6 +374,17 @@ class ConductorRecord:
         return max(0, self.created_total - self.goal_items_base)
 
     def to_dict(self) -> dict[str, Any]:
+        """The record as a reader gets it: the cap mark only with the runtime fabric on."""
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        return self._as_dict(runtime_fabric_on())
+
+    def to_stored_dict(self) -> dict[str, Any]:
+        """The record as the store writes it: the cap mark whenever it is set, so a
+        mark an on write stored survives an off write and binds again once on."""
+        return self._as_dict(True)
+
+    def _as_dict(self, with_mark: bool) -> dict[str, Any]:
         return {
             "schema": self.schema,
             "slot_key": self.slot_key,
@@ -387,21 +398,12 @@ class ConductorRecord:
             "recorded_at": self.recorded_at,
             "created_total": self.created_total,
             "concurrency_cap": self.concurrency_cap,
-            **({"concurrency_cap_set": True} if self.concurrency_cap_set else {}),
+            **({"concurrency_cap_set": True} if with_mark and self.concurrency_cap_set else {}),
             "goal_items_base": self.goal_items_base,
             "goal_id": self.goal_id,
             "round_started_at": self.round_started_at,
             **({"worker_guidance": dict(self.worker_guidance)} if self.worker_guidance else {}),
         }
-
-    def client_dict(self) -> dict[str, Any]:
-        """:meth:`to_dict` as a client reads it: off, without the fabric's cap mark."""
-        from kiro_crew.edition_locks import runtime_fabric_on
-
-        out = self.to_dict()
-        if not runtime_fabric_on():
-            out.pop("concurrency_cap_set", None)
-        return out
 
     @classmethod
     def from_dict(cls, raw: Any) -> ConductorRecord:

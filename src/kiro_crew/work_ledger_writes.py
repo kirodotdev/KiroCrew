@@ -239,7 +239,7 @@ def ensure_conductor(
             goal_id=secrets.token_hex(8),
         )
         record.round_started_at = record.created_at
-        _write_record(directory / _CONDUCTOR_FILE, record.to_dict())
+        _write_record(directory / _CONDUCTOR_FILE, record.to_stored_dict())
         try:
             atomic_write(directory / _KEY_FILE, slot_key + "\n", mode=0o600)
         except OSError:
@@ -256,7 +256,7 @@ def set_worker_guidance(slot_key: str, settings: dict[str, Any]) -> ConductorRec
     with _existing_conductor_lock(slot_key):
         current = _header_under_lock(slot_key, "its worker guidance cannot be set")
         current.worker_guidance = dict(settings)
-        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_dict())
+        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_stored_dict())
         return current
 
 
@@ -448,7 +448,7 @@ def _write_goal(
                 # Kept by a later goal write that omits the cap, new_goal included.
                 current.concurrency_cap_set = True
         current.goal_version += 1
-        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_dict())
+        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_stored_dict())
         return current
 
 
@@ -514,7 +514,7 @@ def _create_item(
         header_path = conductor_dir(slot_key) / _CONDUCTOR_FILE
         header_before = _read_text_or_none(header_path)
         live.created_total += 1
-        _write_record(header_path, live.to_dict())
+        _write_record(header_path, live.to_stored_dict())
         try:
             with item_lock(slot_key, item_id):
                 event = _commit_item_locked(slot_key, item, "create", checked_title)
@@ -726,7 +726,7 @@ def create_bound_item(
             _refuse_if_worker_holds_open_item(checked_worker)
             header_before = _read_text_or_none(header_path)
             live.created_total += 1
-            _write_record(header_path, live.to_dict())
+            _write_record(header_path, live.to_stored_dict())
             try:
                 # Binding before item, as ``bind`` orders them: a failure between
                 # the two leaves a stale binding, never an item naming a worker
