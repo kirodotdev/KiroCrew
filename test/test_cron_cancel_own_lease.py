@@ -43,7 +43,7 @@ def _leased(session_key: str, runtime: _Runtime) -> None:
     async def spawn() -> _Runtime:
         return runtime
 
-    asyncio.run(ro.RUNTIME_OWNERSHIP.acquire(runtime, session_key, spawn))
+    asyncio.run(ro.table().acquire(runtime, session_key, spawn))
 
 
 async def _cancel_reset(handle: ProcessHandle) -> AsyncMock:

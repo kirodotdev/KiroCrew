@@ -248,7 +248,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
 #: The model-read files a person or the Guide reads in either state, by sha256 of
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
-# B=41b3bb88f3c value: sha256 of `git show 41b3bb88f3c:src/kiro_crew/<path>`
+# B=fea283d6d34 value: sha256 of `git show fea283d6d34:src/kiro_crew/<path>`
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "77e0155443fb47f5982d5d175a3d00e0f9aef1409c82a9708b63929e352a68ed",
     "builtin_skills/goal-conductor/SKILL.md": "e04e9284d59c37af2fa96cb7f10503dab858418d72476d17a1ed560c3a695a9e",
@@ -258,12 +258,12 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "ba0dc14248c528610f5e57fa83761a1a84ae6009ecfbf483e7c0e58505d13d6a",
-    "docs/configuration.md": "22070c390af6cf6272a4d88d79c44dcead2bfbdc46526020bf165dc3efc16d0c",
+    "docs/configuration.md": "97b1c01c6c318f1a4aff1a25dc58180e1d5bc0f4879e125adef7dd43beeb676c",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "0f8428d9912da7066763b29379302ccbecacce35a61600dc0f88c544b690fbf2",
-    "docs/session-control.md": "59be411ad0750c240b1515ac65eda8fe0680f17d2de104d3878f05690244bab6",
+    "docs/session-control.md": "8ef5d2abb255f934e8e2f80c1ea3a4ab3189559b0dfb47bbd45f0dcfa48dde74",
     "docs/subagents.md": "8c16e441c3f5d3e3d1f7112b95ea314059e04de834015b4344fa3fa3639036b9",
-    "docs/work-ledger.md": "d9394ab57ece04bc44a085086d2e2a7bb99bba9016f6e3ed2a101b846b06fe1c",
+    "docs/work-ledger.md": "55188d89fb34caaa2b4cb6dcbbae9f8e9d51a4fc2b4d585af0f18fb7a77fbf7d",
 }
 
 

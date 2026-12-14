@@ -376,11 +376,19 @@ class TestOneSpawnReadsEachInstalledAppOnce:
     ):
         from kiro_crew import build_reuse
 
+        start, app_reads = spawn
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+            from kiro_crew.apps import declared_agents_fabric as memo
+
+            noted = memo._noted_declared_agents
+            monkeypatch.setattr(
+                memo,
+                "_noted_declared_agents",
+                lambda entry, note: app_reads.append(entry.name) or noted(entry, note),
+            )
         else:
             monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-        start, app_reads = spawn
         real_reuse = build_reuse.reuse
         monkeypatch.setattr(build_reuse, "reuse", lambda key, compute, **_: compute())
         before = await start()

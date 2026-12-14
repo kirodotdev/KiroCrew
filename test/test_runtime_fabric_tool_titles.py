@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from test_mcp_tool_titles import _SERVERS, _install_builtins_that_declare_agent_tools
 
 from kiro_crew import mcp_tool_titles
 
@@ -33,3 +34,25 @@ def test_on_the_listed_grant_row_carries_its_title(monkeypatch):
         ("work_grant_mcp", "Grant worker MCP servers"),
         ("session_run_queued", None),
     ]
+
+
+@pytest.mark.parametrize("server", sorted(_SERVERS))
+def test_on_every_listed_tool_has_a_title_from_mains_table_or_the_fabrics(server, monkeypatch):
+    """On, a listed tool is titled by main's table or by the fabric's own titles."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    from kiro_crew import fabric_fields_on, remote_dispatch
+    from kiro_crew.mcp_tools import app_tools
+    from kiro_crew.mcp_tools import code_channels as code_channel_tools
+
+    # Every tool listed, as in main's title test: the gates are held open.
+    _install_builtins_that_declare_agent_tools()
+    monkeypatch.setattr(app_tools, "app_enabled_state", lambda _name: True)
+    monkeypatch.setattr(code_channel_tools, "_toggle_on", lambda: True)
+    monkeypatch.setattr(remote_dispatch, "remote_dispatch_enabled", lambda: True)
+    listed = {t["name"]: t.get("title") for t in _SERVERS[server]._list_tools()}
+    titles = {
+        **fabric_fields_on.TOOL_TITLES.get(server, {}),
+        **mcp_tool_titles._table()[server],
+    }
+    assert set(listed) <= set(titles), sorted(set(listed) - set(titles))
+    assert listed == {name: titles[name] for name in listed}

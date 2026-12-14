@@ -42,6 +42,9 @@ from kiro_crew.session_pid_sig import read_session_pid_mapping
 from kiro_crew.session_token_sig import verify_session_token
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 
+#: Every test here pins the runtime fabric's shared process: on only.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 CHATS = ("dashboard:chat-a", "dashboard:chat-b")
 
 
