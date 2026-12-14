@@ -67,7 +67,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.metrics.chat_runtime_share import record_process_died
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+from kiro_crew.runtime_ownership import table
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +121,7 @@ def _chat_leases_at_death(runtime: object, death: RuntimeDeath) -> int:
     identity, alive or not. Never raises: telemetry must not break the death path.
     """
     try:
-        return max(death.leases, RUNTIME_OWNERSHIP.held_leases_on_runtime(runtime))
+        return max(death.leases, table().held_leases_on_runtime(runtime))
     except Exception:
         return death.leases
 

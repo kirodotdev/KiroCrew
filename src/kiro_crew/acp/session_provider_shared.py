@@ -1,6 +1,6 @@
 """A chat session on a SHARED runtime: how it leaves.
 
-Chat runtime sharing (with the ``runtime_fabric`` feature preview on) places
+Chat runtime sharing (the ``chat_runtime_sharing`` feature preview) places
 several dashboard chats on one KAS engine process. A provider built for that
 carries ``shared_runtime=True``, and its shutdown leaves the process rather than
 ending it, unless it held the last lease (:func:`shutdown_shared`). Its turns are
@@ -25,11 +25,13 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.acp.types import ACP_BACKEND_KAS
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, claim_runtime_tenancy
+from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, claim_runtime_tenancy, table
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
     from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 #: The provider's logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.session_provider")
@@ -285,7 +287,7 @@ def close_after_unconfirmed_close(runtime: Any) -> None:
     try:
         from kiro_crew.metrics.chat_runtime_share import record_reclaimed
 
-        if RUNTIME_OWNERSHIP.close_to_joins(pid):
+        if table().close_to_joins(pid):
             record_reclaimed("unconfirmed_close")
     except Exception:  # noqa: BLE001 - teardown never raises
         logger.debug("AcpSessionProvider.shutdown: close to joins failed", exc_info=True)
@@ -361,11 +363,15 @@ async def shutdown_shared(self: AcpSessionProvider) -> None:
             # The session may still be resident, so the lease returned below frees
             # no room: the process takes no new chat and drains instead. A handle
             # with no id never had a session there.
-            if sid:
+            if runtime_fabric_on() and sid:
                 close_after_unconfirmed_close(self._runtime)
         lease = self._runtime_lease
         if lease is not None:
-            release_task = asyncio.ensure_future(RUNTIME_OWNERSHIP.release(lease, keep_spare=True))
+            if runtime_fabric_on():
+                fabric = cast("FabricRuntimeOwnership", table())
+                release_task = asyncio.ensure_future(fabric.release(lease, keep_spare=True))
+            else:
+                release_task = asyncio.ensure_future(RUNTIME_OWNERSHIP.release(lease))
             while not release_task.done():
                 try:
                     await asyncio.shield(release_task)

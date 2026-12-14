@@ -17,6 +17,7 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
 from kiro_crew.metrics.sessions import (
     END_REASON_RETIRED,
@@ -389,13 +390,14 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         ]
         owner._bg_runtime = None
         owner._draining_bg_runtimes = []
-    from kiro_crew import runtime_spare
-    from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+    if runtime_fabric_on():
+        from kiro_crew import runtime_spare  # noqa: PLC0415 -- on only
+        from kiro_crew.runtime_ownership import table  # noqa: PLC0415
 
-    try:
-        await runtime_spare.kill_spares(RUNTIME_OWNERSHIP)
-    except Exception:
-        logger.debug("close_all: warm spare kill failed", exc_info=True)
+        try:
+            await runtime_spare.kill_spares(table())
+        except Exception:
+            logger.debug("close_all: warm spare kill failed", exc_info=True)
     for bg_runtime in bg_doomed:
         try:
             await bg_runtime.kill(expected=True, reason="graceful shutdown")

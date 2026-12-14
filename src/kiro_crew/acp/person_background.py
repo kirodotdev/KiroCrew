@@ -20,11 +20,12 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import Hashable
-from typing import Any
+from typing import Any, cast
 
 from kiro_crew.acp.chat_runtime_sharing import share_principal_of
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+from kiro_crew.runtime_ownership import table
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ async def release_lease(runtime: Any, lease: str | None) -> None:
     """Give *lease* back; end *runtime* only when it was the last holder."""
     if lease is None:
         return
-    last = await RUNTIME_OWNERSHIP.release(lease)
+    last = await table().release(lease)
     if last is not None:
         with contextlib.suppress(Exception):
             await runtime.kill(expected=True, reason="person background task (last holder)")
@@ -132,7 +133,7 @@ async def open_person_background(
             and getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
         )
 
-    placed = RUNTIME_OWNERSHIP.join_holder_runtime(
+    placed = cast(FabricRuntimeOwnership, table()).join_holder_runtime(
         owner_session_key, _lease_key(owner_session_key), accept
     )
     if placed is None:

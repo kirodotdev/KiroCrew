@@ -95,7 +95,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from kiro_crew import _facade_mirror
-from kiro_crew.runtime_ownership_leases import RUNTIME_OWNERSHIP, _pid_of
+from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.runtime_ownership_leases import RUNTIME_OWNERSHIP, RuntimeOwnership, _pid_of
 
 logger = logging.getLogger(__name__)
 
@@ -663,7 +664,7 @@ def session_keys_bound_to_pid(pid: int) -> frozenset[str]:
     here says the tables cannot speak about the pid, never that the caller does
     not belong on it.
     """
-    return RUNTIME_OWNERSHIP.lease_keys_on_pid(pid) | RUNTIME_TENANCY.tenant_keys_on_pid(pid)
+    return table().lease_keys_on_pid(pid) | RUNTIME_TENANCY.tenant_keys_on_pid(pid)
 
 
 def outstanding_leases(target: object) -> int:
@@ -674,13 +675,13 @@ def outstanding_leases(target: object) -> int:
     before a spawn and can name a different process after an exit.
     """
     if not isinstance(target, int):
-        held = RUNTIME_OWNERSHIP.leases_on_runtime(target)
+        held = table().leases_on_runtime(target)
         if held:
             return held
     pid = _pid_of(target)
     if pid is None:
         return 0
-    return RUNTIME_OWNERSHIP.leases_on_pid(pid)
+    return table().leases_on_pid(pid)
 
 
 def note_runtime_kill(target: object, *, reason: str, caller: str) -> None:
@@ -764,7 +765,7 @@ def release_runtime_teardown(target: object) -> None:
 def authorize_runtime_kill(target: object, *, reason: str, caller: str) -> bool:
     """The ONE ownership gate a runtime kill passes, and where the shot is logged.
 
-    False means REFUSED for a live warm spare (the table's to end), or on these:
+    False means REFUSED, on either of two grounds:
 
     * a live runtime still has LEASES outstanding, so the caller holds a pid it
       does not own. A caller that legitimately ends this runtime releases its
@@ -790,12 +791,13 @@ def authorize_runtime_kill(target: object, *, reason: str, caller: str) -> bool:
             reason,
         )
         return False
-    from kiro_crew.runtime_spare import spares_on_pid
+    if runtime_fabric_on():
+        from kiro_crew.runtime_spare import spares_on_pid  # noqa: PLC0415 -- on only
 
-    pid = _pid_of(target)
-    if spares_on_pid(RUNTIME_OWNERSHIP, pid):
-        logger.warning("runtime_ownership REFUSED kill pid=%s spare caller=%s", pid, caller)
-        return False
+        pid = _pid_of(target)
+        if spares_on_pid(table(), pid):  # type: ignore[arg-type]  # on: the fabric's table
+            logger.warning("runtime_ownership REFUSED kill pid=%s spare caller=%s", pid, caller)
+            return False
     # One call, because the count and the debt it justifies must be one act: a
     # count read here and a debt recorded in a second call can straddle the last
     # tenant's departure, and the debt left behind then belongs to a process that
@@ -935,8 +937,28 @@ async def release_session_lease(provider: object) -> None:
         await holder.release_runtime_lease()  # type: ignore[attr-defined]
 
 
-def table() -> "RuntimeOwnership":
-    """The lease table callers use: :data:`RUNTIME_OWNERSHIP`, the one per gateway."""
+#: The fabric's lease table, built on the first call of :func:`table` with the
+#: switch on. A one-item list so the build needs no ``global``.
+_FABRIC_TABLE: list[RuntimeOwnership] = []
+_FABRIC_TABLE_LOCK = threading.Lock()
+
+
+def table() -> RuntimeOwnership:
+    """The lease table callers use, chosen per call.
+
+    Off it is :data:`RUNTIME_OWNERSHIP`, main's table. On it is the runtime fabric's
+    subclass, one per gateway, built on first use. The switch is frozen at gateway
+    start, so a gateway uses one of the two for its whole life.
+    """
+    if runtime_fabric_on():
+        with _FABRIC_TABLE_LOCK:
+            if not _FABRIC_TABLE:
+                from kiro_crew.runtime_ownership_leases_fabric import (  # noqa: PLC0415 -- on only
+                    FabricRuntimeOwnership,
+                )
+
+                _FABRIC_TABLE.append(FabricRuntimeOwnership())
+            return _FABRIC_TABLE[0]
     return RUNTIME_OWNERSHIP
 
 
@@ -947,14 +969,15 @@ def _reset_for_tests() -> None:
     runtime_spare = sys.modules.get("kiro_crew.runtime_spare")
     if runtime_spare is not None:
         runtime_spare._state["closing"] = False
-    for entry in RUNTIME_OWNERSHIP._entries:
-        if entry.spare_timer is not None:
-            entry.spare_timer.cancel()
+    for fabric in _FABRIC_TABLE:
+        for entry in fabric._entries:
+            timer = getattr(entry, "spare_timer", None)
+            if timer is not None:
+                timer.cancel()
+    _FABRIC_TABLE.clear()
     RUNTIME_OWNERSHIP._entries.clear()
     RUNTIME_OWNERSHIP._by_lease.clear()
     RUNTIME_OWNERSHIP._last_for_session.clear()
-    RUNTIME_OWNERSHIP._reaping.clear()
-    RUNTIME_OWNERSHIP._floor_at = None
     RUNTIME_TENANCY._reset()
 
 
@@ -999,25 +1022,9 @@ _EXPORTS.update(
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.runtime_ownership_leases import (  # noqa: F401
-        _REAP_RETRY_SECS,
         CHAT_RUNTIME_CAP,
-        ENGINE_FOUND_MB,
-        ENGINE_MEMORY_SHARE,
-        ENGINE_MIB,
-        PLACE_RECHECK_SECS,
-        REAP_BOUND_SECS,
-        START_BURST,
-        START_BURST_WINDOW_SECS,
         Acquisition,
         OwnedRuntime,
-        RuntimeOwnership,
         _Entry,
         _Founding,
-        _note_place_wait,
-        _now,
-        _person_start,
-        burst_processes,
-        engine_ceiling,
-        spread_processes,
-        start_burst,
     )
