@@ -13,6 +13,7 @@ resolve second, close every connection at teardown.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import json
 from pathlib import Path
@@ -334,6 +335,17 @@ class TestAFailedImportLeavesNoDatabaseBehind:
         assert "could not be read as JSON" in capsys.readouterr().err
         assert not db_path.exists()
 
+    def test_a_utf16_export_is_named_and_creates_nothing(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Windows PowerShell 5.1's `memory export > rows.json` saves UTF-16 with a mark."""
+        db_path = self._deleted_db_store()
+        dump = tmp_path / "rows.json"
+        dump.write_bytes(codecs.BOM_UTF16_LE + '{"semantic": []}'.encode("utf-16-le"))
+        err = _refused(capsys, mem_action="import", file=str(dump), store=_ACME)
+        assert err == f"Error: {dump}: it is saved as UTF-16; re-save it as UTF-8\n"
+        assert not db_path.exists()
+
     def test_a_non_object_payload_creates_nothing(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -540,6 +552,17 @@ class TestImportWritesToTheStoreItWasGiven:
         # The degraded resolution's target, checked explicitly: a refusal that
         # still wrote would have put the row here.
         assert _semantic_keys(DEFAULT_MEMORY_STORE) == [_GLOBAL_KEY]
+
+    def test_an_export_saved_with_a_utf8_byte_order_mark_imports(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Windows PowerShell 5.1's `Set-Content -Encoding UTF8` writes the mark."""
+        dump = tmp_path / "rows.json"
+        rows = json.dumps({"semantic": [{"key": _BETA_KEY, "value": "x"}]})
+        dump.write_bytes(codecs.BOM_UTF8 + rows.encode("utf-8"))
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert "Import complete" in capsys.readouterr().out
+        assert _semantic_keys(_BETA) == [_BETA_KEY]
 
 
 class TestTheMarkdownLayerIsRefusedRatherThanReportedEmpty:
