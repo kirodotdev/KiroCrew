@@ -10,7 +10,7 @@ conductor and team-lead specs' and the member patrol's main add36d38c6d's (its f
 paragraph in the conductor's, its time sentence and its wake-check wording in all three,
 carried as written into the on text too), and every hash main 41b3bb88f3c's (one worker
 per independent line, and the plan check when an item closes), and the worker spec's
-and ``crewmate:worker.principles`` main d4fa08b4e84's (#52694's report-and-end-the-turn
+and ``crewmate:worker.principles`` main d4fa08b4e84's (report-and-end-the-turn
 rule, carried as written into the on text too).
 """
 
@@ -251,7 +251,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # B=fea283d6d34 value: sha256 of `git show fea283d6d34:src/kiro_crew/<path>`;
-# docs/session-control.md is d4fa08b4e84's (#52691).
+# docs/session-control.md is d4fa08b4e84's.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "77e0155443fb47f5982d5d175a3d00e0f9aef1409c82a9708b63929e352a68ed",
     "builtin_skills/goal-conductor/SKILL.md": "e04e9284d59c37af2fa96cb7f10503dab858418d72476d17a1ed560c3a695a9e",

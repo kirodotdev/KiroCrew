@@ -720,7 +720,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
 
 #: With the runtime fabric on: the specs whose bytes the fabric changes (its texts and the
 #: ``work_grant_mcp`` grant). Every other byte, and every spec off, is main's ``GOLDEN``.
-#: The ``kirocrew-worker.json`` ones carry main d4fa08b4e84's ``reply_ends_turn`` (#52694).
+#: The ``kirocrew-worker.json`` ones carry main d4fa08b4e84's ``reply_ends_turn``.
 GOLDEN_ON: dict[str, dict[str, str]] = {
     "clean_over_customized": {
         "kirocrew-conductor.json": "d19610e5f5d0abecd1caeeeadba62215ea0c19c64f7fb3eda05e8971f1442089",
