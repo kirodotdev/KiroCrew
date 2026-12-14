@@ -531,8 +531,8 @@ Request flow:
    `token-issued basis=<leg>` for a host process and
    `token-issued app=<name> basis=spawned-app` for an app backend; the response
    body is unchanged. `<leg>` names the host-process leg that admitted the caller:
-   `linux-namespace-match`, `darwin-unsandboxed` or `win32-unverified` (Windows
-   has no positive host-process check). The Linux leg compares the caller's user
+   `linux-namespace-match`, `darwin-unsandboxed` or `win32-same-user-outside-agents` (Windows
+   checks that the caller runs as the gateway's user and is neither a live agent runtime nor inside one's process tree, `member_memory_auth._windows_host_process`; an unreadable answer refuses). The Linux leg compares the caller's user
    and mount namespaces with the gateway's; on a kernel with no user namespaces
    (no `/proc/self/ns/user`) it compares the mount namespace alone, under the
    same basis name. The basis is recorded, never minted into

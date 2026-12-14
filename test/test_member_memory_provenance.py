@@ -1,13 +1,17 @@
 """Lost ancestry cannot turn an isolated process into a host owner.
 
-All process trees and kernel responses here are synthetic. No process detaches,
-enters a namespace, starts a gateway or mints an owner token.
+The process trees and kernel responses here are synthetic, except one
+Windows-only test that starts three short-lived Python processes of its own to
+run the real ancestry walk. No process detaches, enters a namespace, starts a
+gateway or mints an owner token.
 """
 
 from __future__ import annotations
 
 import ctypes
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -16,6 +20,7 @@ import pytest
 
 from kiro_crew import member_memory_auth as auth
 from kiro_crew import platform_compat as pc
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
 # so the shared macOS handle caches are put back after each one (see conftest.py).
@@ -121,13 +126,243 @@ def test_macos_unknown_ancestry_needs_positive_unsandboxed_state(
     assert auth.local_owner_bootstrap_allowed(provenance.request) is expected
 
 
-@pytest.mark.parametrize("platform,expected", [("win32", True), ("unsupported", False)])
-def test_native_windows_v1_and_unknown_platform_contract(
-    provenance, monkeypatch, platform, expected
-):
-    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform=platform))
-    provenance.parent[45] = 1
-    assert auth.local_owner_bootstrap_allowed(provenance.request) is expected
+def test_unknown_platform_refuses(provenance, monkeypatch):
+    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="unsupported"))
+    assert auth.local_owner_bootstrap_allowed(provenance.request) is False
+
+
+_AGENT = UNALLOCATABLE_PID  # a live agent runtime the gateway (pid 100) started
+_SHELL = UNALLOCATABLE_PID + 1  # a process between the agent and the peer
+
+
+@pytest.fixture
+def windows_peer(provenance, monkeypatch):
+    """Peer 45 on Windows, a child of gateway 100; agent runtime _AGENT is its sibling.
+
+    ``parents`` is the Toolhelp snapshot and ``starts`` the creation times
+    (decimal FILETIME text, so the real ``created_after`` orders them).
+    """
+    from kiro_crew import session_pid_tracking
+
+    state = SimpleNamespace(
+        sids={100: "S-1-5-21-1", 45: "S-1-5-21-1"},
+        parents={45: 100, _AGENT: 100, 100: 1},
+        starts={1: "10", 100: "20", _AGENT: "30", _SHELL: "35", 45: "40"},
+        shield=set(),
+        spawned={_AGENT: "30"},
+    )
+    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(pc, "process_owner_sid", lambda pid: state.sids.get(pid))
+    monkeypatch.setattr(pc, "get_process_start_id", lambda pid: state.starts.get(pid))
+    monkeypatch.setattr(pc, "_windows_process_parent_map", lambda: dict(state.parents))
+    monkeypatch.setattr(session_pid_tracking, "_protected_pids", lambda: set(state.shield))
+    monkeypatch.setattr(session_pid_tracking, "live_agent_roots", lambda: dict(state.spawned))
+    state.request = provenance.request
+    return state
+
+
+def test_windows_admits_a_same_user_process_outside_every_agent(windows_peer):
+    """The dashboard terminal's shell or a managed-environment ssh ProxyCommand.
+
+    Both are gateway children outside every agent runtime's tree, so the owner
+    CLI they run still mints.
+    """
+    assert auth.local_owner_bootstrap_provenance(windows_peer.request) == (
+        auth.LocalOwnerProvenance(basis="win32-same-user-outside-agents")
+    )
+
+
+def test_windows_admits_the_gateway_itself(windows_peer, monkeypatch):
+    monkeypatch.setattr(auth, "_request_peer_pid", lambda request: 100)
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is True
+
+
+@pytest.mark.parametrize("depth", ["child", "grandchild"])
+def test_windows_refuses_a_process_inside_an_agent_tree(windows_peer, depth):
+    if depth == "child":
+        windows_peer.parents[45] = _AGENT
+    else:
+        windows_peer.parents.update({45: _SHELL, _SHELL: _AGENT})
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_refuses_the_agent_runtime_itself(windows_peer, monkeypatch):
+    monkeypatch.setattr(auth, "_request_peer_pid", lambda request: _AGENT)
+    windows_peer.sids[_AGENT] = "S-1-5-21-1"
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_refuses_a_shell_under_a_sweep_shielded_runtime(windows_peer):
+    windows_peer.spawned = {}
+    windows_peer.shield = {_AGENT}
+    windows_peer.parents[45] = _AGENT
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_refuses_a_shell_under_a_live_script_cron(windows_peer, monkeypatch):
+    """A cron body is agent-writable, so a live script cron child is an agent root."""
+    from kiro_crew import cron_script
+
+    windows_peer.spawned = {}
+    windows_peer.parents[45] = _AGENT
+    live = SimpleNamespace(pid=_AGENT, poll=lambda: None)
+    monkeypatch.setattr(cron_script, "_RUNNING_PROCS", {"job": live})
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_skips_a_script_cron_that_has_exited(windows_peer, monkeypatch):
+    from kiro_crew import cron_script
+
+    windows_peer.spawned = {}
+    windows_peer.parents[45] = _AGENT
+    done = SimpleNamespace(pid=_AGENT, poll=lambda: 0)
+    monkeypatch.setattr(cron_script, "_RUNNING_PROCS", {"job": done})
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is True
+
+
+def test_windows_refuses_under_an_agent_process_whose_creation_time_is_unreadable(windows_peer):
+    """An agent's intermediate that denies query access does not hide its children."""
+    windows_peer.parents.update({45: _SHELL, _SHELL: _AGENT})
+    del windows_peer.starts[_SHELL]
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_refuses_a_child_created_in_the_same_tick_as_its_agent_parent(windows_peer):
+    windows_peer.parents.update({45: _SHELL, _SHELL: _AGENT})
+    windows_peer.starts[45] = windows_peer.starts[_SHELL]
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_a_recycled_parent_number_ends_the_walk(windows_peer):
+    """The peer's real parent exited and a younger agent took its number."""
+    windows_peer.parents[45] = _AGENT
+    windows_peer.starts[_AGENT] = windows_peer.spawned[_AGENT] = "50"
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is True
+
+
+def test_windows_a_root_with_another_creation_time_is_not_that_agent(windows_peer):
+    windows_peer.parents[45] = _AGENT
+    windows_peer.spawned = {_AGENT: "25"}
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is True
+
+
+def test_windows_refuses_when_the_peer_creation_time_is_unreadable(windows_peer):
+    del windows_peer.starts[45]
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_refuses_when_the_process_table_is_unreadable(windows_peer, monkeypatch):
+    def unreadable():
+        raise OSError("Windows process snapshot creation failed")
+
+    monkeypatch.setattr(pc, "_windows_process_parent_map", unreadable)
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_admits_a_spawned_app_backend_by_name(windows_peer, monkeypatch):
+    windows_peer.parents[45] = _AGENT
+    _register_spawned_backend(monkeypatch, 45)
+    provenance = auth.local_owner_bootstrap_provenance(windows_peer.request)
+    assert provenance.basis == "spawned-app"
+
+
+@pytest.mark.parametrize("peer_sid", ["S-1-5-21-2", None])
+def test_windows_refuses_another_user_or_an_unreadable_owner(windows_peer, peer_sid):
+    windows_peer.sids[45] = peer_sid
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_windows_refuses_when_the_gateway_user_is_unreadable(windows_peer):
+    windows_peer.sids[100] = None
+    assert auth.local_owner_bootstrap_allowed(windows_peer.request) is False
+
+
+def test_agent_roots_are_recorded_at_spawn_and_dropped_once_gone(monkeypatch):
+    from kiro_crew import session_pid_tracking as spt
+
+    starts = {70: "start-70", 71: "start-71"}
+    monkeypatch.setattr(pc, "get_process_start_id", lambda pid: starts.get(pid))
+    monkeypatch.setattr(pc, "pid_exists", lambda pid: pid in starts)
+    spt._record_agent_root(70, "start-70")
+    spt._record_agent_root(71, "start-71")
+    assert spt.live_agent_roots() == {70: "start-70", 71: "start-71"}
+    starts[71] = "a recycled number"
+    assert spt.live_agent_roots() == {70: "start-70"}
+    assert 71 not in spt._AGENT_ROOTS
+
+
+def test_a_late_tracker_does_not_replace_a_live_successor(monkeypatch):
+    from kiro_crew import session_pid_tracking as spt
+
+    monkeypatch.setattr(pc, "get_process_start_id", lambda pid: "successor")
+    spt._record_agent_root(70, "successor")
+    spt._record_agent_root(70, "predecessor")
+    spt._record_agent_root(70, None)
+    assert spt._AGENT_ROOTS == {70: "successor"}
+
+
+def test_a_root_pruned_by_a_concurrent_reader_is_not_an_error(monkeypatch):
+    from kiro_crew import session_pid_tracking as spt
+
+    monkeypatch.setattr(spt, "_AGENT_ROOTS", {70: None})
+
+    def gone(pid):
+        spt._AGENT_ROOTS.clear()  # the other reader removed it first
+        return False
+
+    monkeypatch.setattr(pc, "pid_exists", gone)
+    assert spt.live_agent_roots() == {}
+
+
+def test_an_unreadable_identity_of_a_live_root_keeps_it(monkeypatch):
+    from kiro_crew import session_pid_tracking as spt
+
+    monkeypatch.setattr(spt, "_AGENT_ROOTS", {70: "start-70"})
+    monkeypatch.setattr(pc, "get_process_start_id", lambda pid: None)
+    monkeypatch.setattr(pc, "pid_exists", lambda pid: True)
+    assert spt.live_agent_roots() == {70: "start-70"}
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="runs the real Toolhelp walk and access-token SID read; the Windows shard runs it",
+)
+def test_windows_real_process_tree_refuses_under_an_agent_and_admits_beside_it(monkeypatch):
+    """Real processes on Windows: a stand-in agent's child is refused, a sibling is not."""
+    from kiro_crew import session_pid_tracking as spt
+
+    grandchild = "import time; time.sleep(60)"
+    agent_program = (
+        "import subprocess, sys, time\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
+        "print(p.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    agent = subprocess.Popen(
+        [sys.executable, "-c", agent_program],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    sibling = subprocess.Popen([sys.executable, "-c", grandchild])
+    shell_pid = None
+    try:
+        shell_pid = int(agent.stdout.readline())
+        monkeypatch.setattr(spt, "live_agent_roots", lambda: {agent.pid: None})
+        monkeypatch.setattr(spt, "_protected_pids", lambda: set())
+        assert auth._windows_host_process(shell_pid) is False
+        assert auth._windows_host_process(agent.pid) is False
+        assert auth._windows_host_process(sibling.pid) is True, (
+            pc.process_owner_sid(os.getpid()),
+            pc.process_owner_sid(sibling.pid),
+            auth._windows_inside_agent_tree(sibling.pid, {agent.pid: None}),
+        )
+    finally:
+        if shell_pid is not None:
+            pc.kill_pid(shell_pid)
+        for proc in (agent, sibling):
+            proc.kill()
+            proc.wait(timeout=30)
 
 
 @pytest.mark.parametrize("different", [None, "user", "mnt"])

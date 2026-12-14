@@ -282,7 +282,7 @@ def _host_process_basis() -> str:
     return {
         "linux": "linux-namespace-match",
         "darwin": "darwin-unsandboxed",
-        "win32": "win32-unverified",
+        "win32": "win32-same-user-outside-agents",
     }.get(sys.platform, "unknown")
 
 
@@ -302,7 +302,121 @@ def _verified_host_process(pid: int) -> bool:
         return match is True
     if sys.platform == "darwin":
         return platform_compat.process_is_sandboxed(pid) is False
-    return sys.platform == "win32"
+    if sys.platform == "win32":
+        return _windows_host_process(pid)
+    return False
+
+
+def _windows_host_process(pid: int) -> bool:
+    """Whether the Windows peer *pid* is the gateway's user and outside every agent.
+
+    Windows has no OS sandbox to ask, so the check uses what the kernel does
+    record. The peer must run as the gateway's own user (access-token SID), and
+    it must be neither a live agent runtime this gateway started nor one of its
+    descendants. Agent shells and tools run under an agent runtime. The owner's
+    terminal, CLI and desktop app do not, and neither do the gateway's own
+    helpers (an ssh ProxyCommand that mints for a managed environment runs under
+    ssh, which the gateway starts directly). Gateway-spawned app backends never
+    reach here: the backend registry admits them first.
+
+    The agent runtimes are every root this gateway recorded at spawn
+    (``session_pid_tracking.live_agent_roots``: per-session clients and shared
+    runtimes both record there), the pids it shields from its orphan sweep, and
+    its live script cron children (:func:`_windows_agent_roots`). All are held
+    in this process's memory, so an agent cannot edit them.
+
+    Each root's process tree is walked down through one process-table snapshot
+    (:func:`_windows_inside_agent_tree`). Every unreadable answer refuses: a SID,
+    the table, the peer's creation time, or the creation time of a process in
+    an agent's tree.
+
+    shortcut: this is ancestry, not confinement. A process that leaves its
+    agent's tree (its parent exits first, or another service starts it) reads
+    as outside every agent. Upgrade when Windows agents run under a job
+    object or restricted token.
+    """
+    own_pid = os.getpid()
+    own_sid = platform_compat.process_owner_sid(own_pid)
+    if not own_sid or platform_compat.process_owner_sid(pid) != own_sid:
+        return False
+    if pid == own_pid:
+        return True
+    roots = _windows_agent_roots()
+    roots.pop(own_pid, None)
+    if pid in roots:
+        return False
+    return not _windows_inside_agent_tree(pid, roots)
+
+
+def _windows_inside_agent_tree(pid: int, roots: dict[int, str | None]) -> bool:
+    """Whether *pid* is in the process tree of one of *roots*, from one snapshot.
+
+    Walks down from each root. Toolhelp records a parent as a bare pid that
+    Windows keeps after the parent exits, so an edge is dropped only when the
+    child provably predates the parent (:func:`_created_before`): the orphan of
+    a number a younger process recycled is left out. An equal creation time, or
+    one that cannot be read, keeps the process in, with everything under it,
+    because nothing proves it is outside. A root whose creation time differs from the one
+    recorded for it (``None`` matches any) is not that agent. True when the
+    peer's own creation time cannot be read, so the caller refuses.
+    """
+    if not platform_compat.get_process_start_id(pid):
+        return True
+    parents = platform_compat._windows_process_parent_map()
+    children_of: dict[int, list[int]] = {}
+    for child, parent in parents.items():
+        children_of.setdefault(parent, []).append(child)
+    seen: set[int] = set()
+    for root, recorded in roots.items():
+        root_start = platform_compat.get_process_start_id(root)
+        if root_start and recorded and root_start != recorded:
+            continue
+        frontier: list[tuple[int, str | None]] = [(root, root_start)]
+        while frontier:
+            node, node_start = frontier.pop()
+            for child in children_of.get(node, ()):
+                if child in seen or child == node:
+                    continue
+                child_start = platform_compat.get_process_start_id(child)
+                if _created_before(child_start, node_start):
+                    continue
+                if child == pid:
+                    return True
+                seen.add(child)
+                frontier.append((child, child_start))
+    return False
+
+
+def _created_before(child_start: str | None, parent_start: str | None) -> bool:
+    """Whether the child provably predates the parent (decimal FILETIME text).
+
+    Equal, unreadable or unparseable times prove nothing, so they answer False
+    and the edge stays in the agent's tree.
+    """
+    try:
+        return int(child_start or "") < int(parent_start or "")
+    except ValueError:
+        return False
+
+
+def _windows_agent_roots() -> dict[int, str | None]:
+    """Every process this gateway runs agent-controlled code in, from its own memory.
+
+    Maps each root to the creation time recorded for it, or ``None`` when none
+    was recorded. Agent runtime roots recorded at spawn, the pids shielded from
+    the orphan sweep, and live script cron children (a cron body is
+    agent-writable, so a script cron is refused the owner token on every
+    platform).
+    """
+    from kiro_crew import cron_script_procs
+    from kiro_crew.session_pid_tracking import _protected_pids, live_agent_roots
+
+    roots: dict[int, str | None] = dict.fromkeys(_protected_pids())
+    for proc in tuple(cron_script_procs._RUNNING_PROCS.values()):
+        if proc.poll() is None:
+            roots[proc.pid] = None
+    roots.update(live_agent_roots())
+    return roots
 
 
 def _gateway_spawned_app_backend(pid: int) -> str | None:

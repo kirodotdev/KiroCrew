@@ -455,7 +455,7 @@ def test_verified_unix_peer_can_authenticate_without_token(monkeypatch):
     [
         ("linux", "linux-namespace-match"),
         ("darwin", "darwin-unsandboxed"),
-        ("win32", "win32-unverified"),
+        ("win32", "win32-same-user-outside-agents"),
     ],
 )
 def test_owner_bootstrap_provenance_names_the_host_leg_that_admitted(monkeypatch, platform, basis):
