@@ -6525,8 +6525,8 @@ The lifetimes and limits are proposals to be confirmed: a request waits 10 minut
 
 The update check's release-feed fetch and official MCP registry share
 `http_proxy.resolve_proxy(url)`: the environment's HTTPS, HTTP or ALL
-entry, else, when no proxy variable is set, the Windows or macOS system settings,
-read on every request; a lone `NO_PROXY` keeps the fetch direct. A host
+entry, else, when no proxy variable besides `NO_PROXY` is set, the Windows or
+macOS system settings, read on every request. A host
 matched by the environment or OS bypass list, by bare host or by `host:port`
 with the scheme's default port, is fetched directly. No configured proxy also
 means direct. A configured route whose scheme is not HTTP or HTTPS raises a

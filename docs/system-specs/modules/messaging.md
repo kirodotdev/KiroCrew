@@ -6638,8 +6638,8 @@ so an over-budget activity delivers its head instead of dying as a Connector 413
 check (`_validate_teams_app_credentials` in `dashboard/messaging_api/teams_settings.py`)
 each pass `proxy=kiro_crew.http_proxy.resolve_proxy(url)`, so all
 three use the environment's HTTPS, HTTP or ALL route, else, when no proxy
-variable is set, the Windows/macOS system route, unless the destination is
-bypassed; a lone `NO_PROXY` keeps them direct. No configured route is direct;
+variable besides `NO_PROXY` is set, the Windows/macOS system route, unless the
+destination is bypassed. No configured route is direct;
 a configured unsupported scheme fails through the caller's existing transport
 contract instead of routing around it. The sessions keep
 aiohttp's default `trust_env=False`, so `~/.netrc` is never read. Attachment downloads are excluded on purpose. They dial the address
