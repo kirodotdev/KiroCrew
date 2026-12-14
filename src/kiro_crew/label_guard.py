@@ -95,9 +95,10 @@ _CLOSERS = "\"'\u201d\u2019\u300d\u300f\u300b\u00bb)\uff09"
 #: a name; four or more words closed by a terminator is a sentence.
 SENTENCE_MIN_WORDS = 4
 
-# Openers that mark the reply as prose about the model rather than a name, such
-# as "I cannot access external URLs..." in answer to a pasted link.
-PROSE_OPENERS = (
+#: Openers that state a refusal in the first person ("I cannot access external
+#: URLs"). A reply may open with one, or put one after an apology (see
+#: ``_APOLOGY_OPENERS``).
+_REFUSAL_OPENERS = (
     "i cannot",
     "i can not",
     "i can't",
@@ -112,6 +113,11 @@ PROSE_OPENERS = (
     "i was unable",
     "i will not",
     "i won't",
+)
+
+# Openers that mark the reply as prose about the model rather than a name, such
+# as "I cannot access external URLs..." in answer to a pasted link.
+PROSE_OPENERS = _REFUSAL_OPENERS + (
     "i need ",
     "i would need",
     "unable to",
@@ -133,6 +139,26 @@ PROSE_OPENERS = (
     "the conversation",
     "this conversation",
     "note:",
+)
+
+#: The first-person apology a refusal opens with ("I'm sorry, but I can't open
+#: that link"). Unlike a ``PROSE_OPENERS`` prefix it marks a refusal only when
+#: one of ``_REFUSAL_OPENERS`` follows it, past any commas, sentence
+#: terminators, dashes and spaces and a "but" ("I'm sorry I can't open links",
+#: "My apologies, I cannot open that URL"). So a name that quotes the phrase is
+#: left to the other signals, as on main ("I'm Sorry", "I'm Sorry I Haven't a
+#: Clue", "I'm Sorry - Here's Why"), unless a refusal follows it that way ("I'm
+#: Sorry But I Can't Help You"), which is refused, as a name that opens with
+#: the refusal is. The typographic apostrophe reads as "'". Every path runs
+#: the check, whatever ``openers`` it passes, since each path's openers already
+#: refuse a reply that opens with one of ``_REFUSAL_OPENERS``.
+_APOLOGY_OPENERS = (
+    "i'm sorry",
+    "im sorry",
+    "i am sorry",
+    "my apologies",
+    "i apologize",
+    "i apologise",
 )
 
 #: Korean refusal/prose shape. Hangul spaces its words, so the word ceiling
@@ -163,6 +189,20 @@ KO_SENTENCE_ENDINGS = (
 def unspaced_script_chars(s: str) -> int:
     """Count characters belonging to a script written without word spaces."""
     return sum(1 for ch in s if any(lo <= ord(ch) <= hi for lo, hi in _UNSPACED_SCRIPT_RANGES))
+
+
+def _opens_with_apology(lowered: str) -> bool:
+    """True when *lowered* opens with an apology that a refusal follows."""
+    lowered = lowered.replace("\u2019", "'")
+    for apology in _APOLOGY_OPENERS:
+        if lowered.startswith(apology):
+            rest = lowered[len(apology) :].lstrip(
+                _COMMAS + _SENTENCE_TERMINATORS + "-\u2013\u2014 "
+            )
+            if rest.startswith("but "):
+                rest = rest[len("but ") :]
+            return rest.startswith(_REFUSAL_OPENERS)
+    return False
 
 
 def ends_like_sentence(text: str) -> bool:
@@ -209,7 +249,8 @@ def looks_like_prose(
 
     Five signals, each independently sufficient:
 
-    - a refusal/narration opener (see ``PROSE_OPENERS``);
+    - a refusal/narration opener (see ``PROSE_OPENERS``), or an apology that
+      a refusal follows (see ``_APOLOGY_OPENERS``);
     - more words than the path's contract carries (``max_words``);
     - more unspaced-script characters than the contract carries
       (``max_unspaced_chars``). Chinese, Japanese and Thai put no spaces
@@ -248,7 +289,7 @@ def looks_like_prose(
     if not stripped:
         return False
     lowered = stripped.lower()
-    if lowered.startswith(openers):
+    if lowered.startswith(openers) or _opens_with_apology(lowered):
         return True
     if stripped.startswith(KO_PROSE_OPENERS):
         return True
