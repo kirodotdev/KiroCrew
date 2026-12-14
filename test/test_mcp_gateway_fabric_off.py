@@ -27,6 +27,7 @@ from kiro_crew.mcp_gateway import stub as stub_mod
 from kiro_crew.mcp_gateway import stub_register
 from kiro_crew.mcp_gateway.daemon import identity
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
@@ -273,7 +274,7 @@ def test_the_daemon_spawn_holds_no_http_socket(
 
     async def _spawn(*argv: str, **kwargs: object) -> object:
         seen.append((argv, kwargs))
-        return types.SimpleNamespace(pid=4242)
+        return types.SimpleNamespace(pid=UNALLOCATABLE_PID)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn)
     manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
