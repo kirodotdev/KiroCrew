@@ -211,8 +211,8 @@ by one test:
 | `BH_TAB_MARKER` | `0` | no badge painted on the page |
 | `BH_UPDATE_CHECK` | `0` | the CLI's PyPI probe never runs |
 | `BROWSER_USE_OFFLINE`, `BROWSER_USE_ZDR` | `1` | the feedback and run-report events (`report.py`) post to their own PostHog host, which `BH_POSTHOG_HOST` does not move; offline sends neither, and ZDR withholds their texts |
-| `BH_OWNER` | `kirocrew` | every helper call is one tab owner: the gateway binds each chat to its tab and switches before each op, and the tabs the daemon reloads after a restart stay this owner's |
-| `BH_OWNER_IDLE`, `BH_OWNER_FORGET` | `inf` | the one owner's tabs are never given back for being idle |
+| `BH_OWNER` | `kirocrew` | the gateway's own worker (status reads, tab lists); each chat window's worker is started with its own owner instead (`windows.owner_for`: `kc-` plus a hash of the hub key), so the daemon keeps one current tab per window and refuses one window's helpers on another's tab (`tab-taken`) |
+| `BH_OWNER_IDLE`, `BH_OWNER_FORGET` | `inf` | an owner's tabs are never given back for being idle, so no other window's owner can take them; the gateway closes a window's tabs itself (Chat windows) |
 | `BH_IPC_TIMEOUT` | `5` | navigation and JS evaluation wait 5 s, like every other call, so a page an open dialog holds answers `dialog_open` in 5 s |
 | `BU_CDP_URL` | the relay's URL, `http://127.0.0.1:<port>/<secret>` | connects to the relay, not the browser; the per-start secret is the only credential that opens it |
 | `BU_NAME` | the gateway's daemon name | a named daemon creates its OWN tab instead of attaching the first page it finds (the person's) |
@@ -582,7 +582,7 @@ level before any tab exists is read by a tab created after it, as a session cook
 | Trigger | What happens |
 |---|---|
 | Every launch and relaunch | `_start` applies before the daemon starts |
-| An agent `navigate` or `tabs` op | the op route (`dashboard/handlers/browser_ops.py`, under the gateway-wide op lock) calls `refresh_credentials_if_source_changed()`: one `fingerprint()` call bounded at 2 s and a config read. When the fingerprint or the resolved `browser.credentials` settings differ from the last apply, or the earliest `expires` of a cookie the gateway set has passed (`PlacedCookies.next_expiry()`, a memory read), the provider is re-pulled before the page loads. A `None` fingerprint means "cannot tell" and is not a change. The re-pull is bounded at 8 s (`NAV_REFRESH_BUDGET_SECS`): past it the page loads with what the browser holds, `reason` reads `refresh_timeout` (while the settings are unchanged; after a settings change the block reads `pending`), and the old key is kept so the next navigation retries. The three bounds sum to `budgets.CREDENTIAL_WORST_S` (15 s), which the gateway's worst case and so the shim's HTTP timeout include. A failure never fails the op |
+| An agent `navigate` or `tabs` op | the op route (`dashboard/handlers/browser_ops.py`, under the chat window's lock) calls `refresh_credentials_if_source_changed()`: one `fingerprint()` call bounded at 2 s and a config read. When the fingerprint or the resolved `browser.credentials` settings differ from the last apply, or the earliest `expires` of a cookie the gateway set has passed (`PlacedCookies.next_expiry()`, a memory read), the provider is re-pulled before the page loads. A `None` fingerprint means "cannot tell" and is not a change. The re-pull is bounded at 8 s (`NAV_REFRESH_BUDGET_SECS`): past it the page loads with what the browser holds, `reason` reads `refresh_timeout` (while the settings are unchanged; after a settings change the block reads `pending`), and the old key is kept so the next navigation retries. The three bounds sum to `budgets.CREDENTIAL_WORST_S` (15 s), which the gateway's worst case and so the shim's HTTP timeout include. A failure never fails the op |
 | A sign-in bounce the background signer does not sign, or a main-frame `401` | the sign-in guard (Signing one origin in, below) calls the same `refresh_credentials_if_source_changed()` before the request goes on, bounded by `budgets.CREDENTIAL_WORST_S`, so a session the person renewed on this machine is in the browser before it signs in by itself. A failure only skips it |
 
 The navigation trigger is what both a person re-running their sign-in tool (the
@@ -965,13 +965,22 @@ it to be single-use.
 - **Private sessions.** The relay attaches its own flat sessions for screencast
   and input. Replies and events on those sessions stay in the relay and never
   reach the daemon's shared event buffer.
-- **Agent tabs stay live.** Every target the daemon creates gets focus emulation,
+- **The gateway opens every agent tab.** A daemon client's `Target.createTarget` is
+  answered with a CDP error (`relay.CREATE_REFUSED_TEXT`) and sent nowhere: the
+  daemon opens tabs on the relay's one connection, where nothing says which chat a
+  create is for. An agent tab is opened only by `CdpRelay.open_agent_tab(context)`
+  (`windows.open_tab`: a blank tab with `newWindow` and `background`, in the
+  chat's browser context, then `switch_tab` by the chat's own worker and a `goto`),
+  which records it in the ledger and returns once the relay's own session holds it,
+  so the sign-in guard's interception covers its first navigation. A raw `cdp`
+  `Target.createTarget` is refused the same way.
+- **Agent tabs stay live.** Every agent tab the relay opens gets focus emulation,
   so a tab behind another tab keeps painting and Harness's input calls on it do
   not hang. The user's own tabs are never attached. That one relay-owned session
   per agent tab (attached once, `_adopt_once`) also carries the `set_appearance`
   and `resize` overrides (`CdpRelay.emulate`, only `EMULATE_METHODS`, refused for
   a target outside the ledger).
-- **Tab ledger.** Each target the agent creates is recorded at the create reply,
+- **Tab ledger.** Each agent tab is recorded as the relay opens it,
   whether or not the page then loads; `tabs` lists only those and session end
   closes only those. A chat whose session ends -- its tab closed, archived as
   idle, or its open conversation deleted -- closes the ledgered tabs it owned, in
@@ -988,9 +997,9 @@ it to be single-use.
   relay's own connection, seeds it (`HarnessSupervisor.seed_context`, Credentials
   above; bounded by `NAV_REFRESH_BUDGET_SECS` like a re-pull, past which the
   context is kept unseeded rather than fail every first op on a hung provider) and
-  sets `CdpRelay.create_context`; the bind calls `ensure()` BEFORE reading the
+  the bind calls `ensure()` BEFORE reading the
   relay, since a helper call restarts a dead daemon onto a fresh relay that has no
-  context and no `create_context` (the tab would open in the default context with
+  context (the tab would open in the default context with
   isolation on), and records that relay on the session (`LiveHub.bind_context`,
   `bound_relay`) as the PIN every helper of the op passes to
   `HarnessSupervisor.call(relay=)` (`caller_checked_call`): a restart between any
@@ -1000,11 +1009,11 @@ it to be single-use.
   before its `current_tab`, so an op whose own steps read the restart as a failed
   step still answers `browser_restarted` instead of streaming the new browser's
   default-context tab on the chat's card; the chat's next op makes a new context;
-  the relay adds that `browserContextId` to every
-  daemon `Target.createTarget` naming none, so the chat's first tab and each
-  `tabs new` open in its context, and the ledger records each tab with the context
-  it opened in (`CdpRelay.context_of`). The op route clears `create_context` when
-  the op ends, so a tab the daemon opens on its own lands in the default context.
+  the chat's first tab and each `tabs new` open in its context
+  (`browser_windows.window_call` turns the `new_tab` helper into
+  `windows.open_tab` with `LiveHub.context_of`), and the ledger records each tab
+  with the context it opened in (`CdpRelay.context_of`). A tab the daemon would
+  open on its own is refused (above), so none lands in a context no chat asked for.
   A chat's tabs are the ledgered ones it owns IN THE CONTEXT ITS BIND PUT IT IN
   (`LiveHub.context_of`, recorded by `_bind_target`: its own under `per_session`,
   the default under `shared`; the setting is read once per op, at the bind, so a
@@ -1013,7 +1022,7 @@ it to be single-use.
   a new tab rather than carry one over, and a chat that chose isolation never
   slides back into the shared cookie jar through a tab it held before (the other
   side's tabs stay owned and are closed at session end). Under isolation
-  `_bind_target` never adopts the daemon's current tab. `KiroCrewConfig.load`
+  `_bind_target` never adopts its window's current tab. `KiroCrewConfig.load`
   answers a present but unparseable file with defaults (a missing file is a
   clean default, `shared`), so `per_session()` reads the load's
   `_base_unreadable` / `_overlay_unreadable` marks and answers such a read with
@@ -1046,6 +1055,126 @@ it to be single-use.
   from the other side is still claimed (session end closes it) but never switched
   to, streamed or described.
 - Late `screencastFrameAck` errors after a stop are swallowed; close is clean.
+
+### Chat windows
+
+Each chat browses in a browser window of its own, and chats run at the same time
+(`browser_harness/windows.py`, `dashboard/handlers/browser_windows.py`; the owner's
+decision `docs/decisions/2026-12-13-each-chat-browses-in-its-own-window-at-the-same-time.md`).
+A window is keyed by the chat's hub key: continuing the chat reuses it, a new chat
+(a sub-agent's `subagent:<id>` and a cron job's `cron:<id>` included) gets a new one.
+
+- **One owner and worker per window.** `windows.owner_for(key)` is the window's
+  daemon owner (`kc-` plus 20 hex characters of the key's SHA-256, so the daemon's
+  state file names no chat). `HarnessSupervisor.call(owner=)` runs the helper on
+  that owner's own worker (`HarnessHandle.workers`, started with `BH_OWNER` set to
+  it, each with its own lock), so a helper acts on that window's current tab and
+  calls of different windows run at the same time. The daemon keeps one current tab
+  per owner and refuses a switch, attach or close on a tab another owner holds
+  (`tab-taken`). `browser_windows.window_call` is the call every op context uses
+  (`build_context`, `follow_current_tab`, the media routes); `owner=""` is the
+  gateway's own worker (status reads, `supervisor.test`).
+- **One op at a time per window.** `windows.window_lock(key)` replaces the old
+  gateway-wide op lock: an op, a media request and a window close of one chat run
+  one at a time and in arrival order (FIFO); different chats never wait on each
+  other. A native sub-agent of the harness that posts under its parent's key shares
+  the parent's window and lock, so the two never act in it at once; a `spawn_run`
+  sub-agent posts under its own key and browses in its own window. Each lock is a
+  `retiring_lock.RetiringLock`: it counts the ops holding or awaiting it and leaves
+  its dict when that count reaches zero, so a queued op and the next arrival share
+  one lock and a key done browsing keeps nothing (stateless cron runs bring a fresh
+  key each time). The media gates (`browser_media._MEDIA_GATES`) and the window
+  workers' locks (`HarnessSupervisor._owner_locks`) are the same kind; a busy probe
+  (`windows.busy`, `browser_media.gate_busy`) reads the dict and adds no entry. The
+  media hold count lives on the window entry and goes when it closes.
+- **Tabs open through the relay.** `windows.open_tab` (the `new_tab` helper,
+  turned into it by `window_call`) asks `CdpRelay.open_agent_tab` for a blank tab
+  in a new window and the chat's context, then the chat's worker takes it
+  (`switch_tab`) and loads the URL (`goto`). The relay refuses every
+  `Target.createTarget` a daemon client sends (The relay), so no tab lands in a
+  context or window no chat asked for. Every agent tab opens in a window of its own:
+  CDP cannot add a tab to a chosen window, and a tab in the last-focused window
+  could land in another chat's or the person's.
+- **The cap.** `browser.windows.max_open` (default 4) windows may be open at once.
+  `browser_windows.enter` admits the chat's window (`windows.admit`) and takes its
+  lock, under one deadline from arrival, `LOCK_WAIT_S`; past it the op answers
+  `browser_busy` with `windows.FULL_TEXT` (the cap, and how a slot frees) or
+  `windows.BUSY_TEXT` (its own chat's earlier op still holds the window). A window
+  counts from its first admitted op until it closes; one on a relay that is not the
+  running browser's no longer counts, and one admitted before the browser was up is
+  recorded on the browser its op ran on (`windows.touch`, or the next
+  `windows.admit`); until then it keeps its slot, so chats that start before the
+  browser is up all count under the cap. `enter` passes `windows.admit` a reader of
+  the supervisor's relay (`current`), read again on every pass, so an op that waited
+  across a browser restart judges the windows against the new browser and never
+  drops the windows recorded on it. A window that closed while an op waited for its lock is admitted
+  again before the op runs. `browser.run.max_ops` stays per chat.
+- **Closing.** A window closes when its chat ends (`close_chat_tabs`) and after
+  `browser.windows.idle_minutes` with no op (`windows.arm_idle`, re-armed after each
+  op; `_close_idle` skips a window in use or held by the person and re-arms). A
+  successful media request from a player page counts as use (`windows.touch`); the
+  app media watch's own reads do not, and the idle close asks first whether any tab the chat owns
+  plays media a person can hear (`browser_windows._playing`, any chat, app or not:
+  `CdpRelay.media_playing` evaluates one fixed read on the relay's own session of
+  each tab, so the chat's current tab does not move; muted, volume 0, paused or
+  ended media does not count). Playback holds the window for at most
+  `MEDIA_HOLD_MAX` idle periods in a row, counted again from the next op, so a page
+  that plays on with nobody there cannot keep a slot for good. `close_window`
+  holds the takeover fence (`LiveHub.op_fence`) for the whole close, marking the
+  session `window_gone` (`LiveHub.window_closing`, cleared by the next
+  `bind_target`): a claim that waited on the fence is refused `turn_over` instead
+  of acknowledging a tab that is gone, and the idle close re-checks the person's
+  hold under the fence and keeps a held window. A quick ask still waiting for its
+  answer also keeps the window (`_asking`). An idle or ended-run close keeps the
+  chat's `browser.run` count; only the chat's end starts it again
+  (`browser_ops._close_tabs_of` calls `LiveHub.reset_run`). An op cancelled while it
+  waits to be admitted again lets its window lock go. A tab `tabs new` opens is the
+  chat's (`LiveHub.bind_target`, through the `on_open` that `windows.open_tab` hands
+  `CdpRelay.open_agent_tab`) the moment the browser names it, before its adoption
+  and its load, so a step that fails or is cancelled there leaves a tab its window
+  close still closes. The create and that naming run as one task the op's cancel
+  does not stop (`_name_agent_tab` under `asyncio.shield`), and a create whose reply
+  comes after its wait timed out is closed when the reply lands (`send(on_late=)`,
+  `_close_late_tab`; the late handler is set before the wait, so a reply that lands
+  as the wait times out reaches it), so no window the relay asked for is left
+  without an owner; a reply set in the same loop turn the wait times out is handed
+  to it too. The claim is `LiveHub.tab_claimer`: taken when the open begins, it
+  refuses a tab when the chat's window closed after that (`window_closes` moved, or
+  the session forgotten or replaced), and the relay then closes that tab. A close
+  before the open began is the window the open replaces, so an idle-closed chat
+  opens its next tab. The
+  window of a sub-agent or cron run that has ended closes at the next `enter` of
+  any chat (`browser_windows.reap_ended`), unless an op of it holds its lock, so a
+  finished run never holds a slot until it idles. A window an op holds or awaits is
+  skipped, read again with no await just before each close, so the caller never waits
+  on another chat's op. Once the reaper holds a window's
+  lock it judges it again (`_still_ended`): a window no longer open, used since the
+  reaper picked it (its op count `windows.uses` moved; a count, since two clock reads
+  can be equal), or whose run is in flight again (the run registry and the cron
+  markers read anew) is kept, so the next run of the same job that entered while the
+  reaper waited keeps its pages and cookies. A close that fails there, or in
+  the idle timer, is logged and its slot is still freed; the waiting chat's op runs. A run has ended when no run in
+  flight browses on its window key: a sub-agent by the session it runs on
+  (`SubagentManager.running`, `conversation_key` or `subagent:<id>`, so a
+  continuation keeps the window of the run it continues), a cron run by its job
+  (`cron_inflight.running_since_by_job`; `cron:<job>` and every `cron:<job>:...`
+  session under it). A key the slot fold shortened cannot be matched to its run and
+  is left to its idle timer, and with no sub-agent registry to read none is reaped.
+  `browser_windows.close_window` stops its stream, closes its ledgered tabs and
+  popups, disposes its `per_session` context, stops its worker
+  (`HarnessSupervisor.release_owner`) and frees its slot. A browser restart stops
+  every window worker with the handle.
+- **What a chat sees.** A chat's `tabs` list, switch and close cover only its own
+  tabs. A parent's `tabs list` also names its running sub-agents' tabs under
+  `reporting` (`browser_windows.reporting_tabs`: read from `Target.getTargets` for
+  tabs the ledger holds as theirs, each URL through the caller's gate), never
+  switched to or closed. No chat ever sees or drives another chat's window, a
+  cron job's included.
+- **Takeover is per window.** A person's claim holds only that chat's ops (the
+  hold, `HOLD_TIMEOUT_S`); other chats keep running in their own windows.
+- **Login.** `browser.isolation: shared` (the default) keeps one profile and
+  cookie jar for every window, so a site signed in once is signed in for every chat
+  and cron; `per_session` gives each window its own context, also in parallel.
 
 ### The stream
 
@@ -1181,12 +1310,15 @@ so the card stays theirs and the hand-back itself folds it), every op is a step,
 after each op the card follows the daemon's current tab -- one cheap
 `current_tab` helper call; a new target (first op, `tabs new`, `tabs switch`)
 starts or restarts the screencast on it, the same target only refreshes the
-address pill. One daemon serves every chat, so every op runs under one
-gateway-wide lock and is preceded by a tab bind: the session keeps the agent tab
-it was bound to while the browser still has it (`switch_tab` back to it if the
-daemon moved), adopts the daemon's current tab when no other session owns it,
-and otherwise opens a tab of its own; a daemon whose current tab was closed (an
-ended chat's, or one the person closed) counts as having none. The ledger alone
+address pill. One daemon serves every chat, at the same time: each chat browses
+in a window of its own (Chat windows, below), every op runs under that window's
+lock and is preceded by a tab bind: the session keeps the agent tab it was bound
+to while the browser still has it (`switch_tab` back to it if its window moved),
+adopts its window's current tab when that is an agent tab no other session owns,
+and otherwise opens a tab of its own in a new window. A fresh window has no
+current tab (the relay refuses the blank tab the daemon would open for a new
+owner), so a new chat never lands on another chat's tab or the person's; a window
+whose current tab was closed (one the person closed) counts as having none. The ledger alone
 does not prove the browser still has the bound tab: when the `switch_tab` back
 to it fails, the bind asks the browser (`Target.getTargets` through the relay,
 `browser_ops._browser_has_target`), and a tab the browser no longer lists -- a
@@ -1322,9 +1454,10 @@ frames to ack.
 It is checked wherever the agent side asks who holds the browser
 (`in_control`, the hand-back poll, a new turn's first op), so the next op frees
 the chat. A claim inside its own running turn is bounded by the hold instead. A
-held claim never sits on the gateway-wide op lock, so other chats keep
-browsing; one waiting behind another chat's op answers `browser_busy` after
-`LOCK_WAIT_S`. Keystrokes typed into the
+held claim never sits on a window lock, so other chats keep browsing in their
+own windows; only the claimed chat's ops wait (the hold). One waiting behind its
+own chat's earlier op, or for a free window under the cap, answers
+`browser_busy` after `LOCK_WAIT_S`. Keystrokes typed into the
 frame stop at the canvas (`stopPropagation`): the dashboard's window-level
 shortcuts (Alt+digit switches session) never fire mid-takeover. A pointer
 release outside the drawn frame is clamped to its edge, never dropped, so the
@@ -1541,7 +1674,7 @@ supervisor's relay (read, never started: a browser that is not running has no su
 tab), under the session's op fence, and the SAME card goes `live` again under the
 SAME `turn_id`, with the fit-to-view of the live form, Take over and Hand back
 exactly as during a turn. It runs no op and moves no daemon tab, so it does not
-take the gateway-wide op lock; the url gate is untouched (the person's own input
+take the chat window's lock; the url gate is untouched (the person's own input
 was never behind it). Refused: a `turn_id` that is not the session's newest card
 (409 `stale_turn`; only the newest card shows Open live), a running turn (409
 `turn_running`, the agent's ops own the stream), `browser.live.enabled` off (409
@@ -1774,8 +1907,9 @@ in this order: the `capabilities.browse` check for that key; the navigate gate
 on the address the op asks to open (`navigate`, and `tabs new` with a URL), which
 answers `url_blocked` before the browser starts, so a refused address is never
 requested even by a caller inside the gateway that skips the shim; an app slot's
-approved `browserSites`; the takeover hold; the gateway-wide lock (an app's op queues
-behind the Bot's); the second browse check; the per-session
+approved `browserSites`; the takeover hold; the chat's window (a slot under
+`browser.windows.max_open`, then the window's lock: an app's op queues behind the
+Bot's of the same slot, never behind another chat's); the second browse check; the per-session
 fence; the tab binding; the chat's `browser.run` step limits (`run_budget.check`, refusal code `run_budget`); and the per-caller checks of every helper and frame send.
 
 An in-gateway caller is audited as a `GatewayCaller` (`app:<name>`, path
@@ -1913,8 +2047,10 @@ A refusal is a value (`{ok: false, code}`); a transport
 failure is the route's `browser_error`; `timeout` is the route's budget (20 s, 75 s
 for the slow ops, each plus the decision hooks' 12 s headroom, and a `navigate`
 also plus the 35 s a sign-in completion may take, `budgets.SIGN_IN_WORST_S`; see
-Credentials); `browser_busy` is the bounded wait for another chat's op on the
-gateway-wide lock (75 s plus the sign-in's 35 s plus the hooks' 12 s headroom); `not_installed` comes from `browsing_available(home)`.
+Credentials); `browser_busy` is the bounded wait, from arrival, for a free chat
+window under `browser.windows.max_open` (`windows.FULL_TEXT`) and then for this
+chat's own earlier op on its window lock (`windows.BUSY_TEXT`), together at most
+`LOCK_WAIT_S` (75 s plus the sign-in's 35 s plus the hooks' 12 s headroom); `not_installed` comes from `browsing_available(home)`.
 The budgets live in one module (`browser_harness/budgets.py`) that both the route
 and the tool shim import: the shim's HTTP timeout is DERIVED as the route's worst
 case (browser start + lock wait + credential re-pull + bind + op + the hooks' headroom) plus a margin, so the tool never
@@ -2406,7 +2542,9 @@ The config section is `browser`: `choice`, `isolation`, `report_changes`, `task_
 `recording.max_session_mb`, `recording.max_total_mb`, and `run.max_ops` /
 `run.max_repeats` / `run.max_minutes` (0, the default, sets no limit; past a limit the
 chat's next op is refused `run_budget`, and a takeover or a new chat counts again from
-zero; the minutes run from the run's first op on a monotonic clock).
+zero; the minutes run from the run's first op on a monotonic clock), and
+`windows.max_open` (default 4, 1 to 16) / `windows.idle_minutes` (default 15, 1 to
+1440), read fresh at each op (Chat windows).
 `dashboard.browser_local_origins` stays where it is.
 
 #### Retired keys
@@ -2506,7 +2644,9 @@ modifies it, and the row is silent when the directory is absent.
 | Another local process uses the relay | loopback, ephemeral port, AND a per-start secret on every path (404 without it); the URL with the secret is given only to the daemon. The sandbox does not fence loopback, so the secret, not the port, is the control |
 | Another local process reaches the browser's own debugging endpoint | Kiro's Chromium on macOS/Linux has none: it speaks CDP over `--remote-debugging-pipe`. **Accepted residual, Windows:** Kiro's Chromium keeps `--remote-debugging-port=0` (Python cannot hand a Windows child fds 3 and 4), so any local process can drive it. **Accepted residual, the user's own Chrome/Edge:** its debugging port is the user's, enabled by them; Chrome 144+ raises a fresh "Allow remote debugging?" sheet for every new connection, so a second client needs a second click the person would see |
 | The daemon's socket leaves the hidden leaf | a data home too deep for the AF_UNIX path limit is refused, never relocated to system temp |
-| Another chat drives the tab a person has taken over | every op binds to the calling session's own tab under one gateway-wide lock; a takeover fences that session's tab, and a tab another session owns is never streamed to this session's card |
+| Another chat drives the tab a person has taken over | every op binds to the calling session's own tab in its own window, with its own daemon owner (the daemon refuses one owner's helpers on another's tab, `tab-taken`), under that window's lock; a takeover fences that session's tab, and a tab another session owns is never streamed to this session's card |
+| One chat drives or reads another chat's window, a cron job's included | a chat's ops see only its own tabs (`agent_targets`); `tabs switch`/`close`, `js target_id` and a `cdp` `targetId` refuse any other tab (`not_agent_tab`); each window's worker is its own daemon owner, so the daemon refuses a switch, attach or close on another owner's tab too; the one widening is read-only: a parent's `tabs list` names its running sub-agents' tabs under `reporting` |
+| Windows pile up and leak memory | at most `browser.windows.max_open` are open (an op past it waits `LOCK_WAIT_S`, then `browser_busy`); a window closes when its chat ends and after `browser.windows.idle_minutes` with no op (`browser_windows._close_idle`: stream, tabs, per-chat context, worker, slot); a window on a browser that went away no longer counts |
 | A takeover lands inside an agent op | the claim and the op route share a per-session fence: the claim cancels the op in flight and is confirmed only once the route has left it |
 | An agent-written `pip/` or `venv/` package in the gateway's cwd runs on Install or the startup auto-install | the venv and pip spawns run `python -I` with `PYTHON*`/`PIP_*` scrubbed (`PIP_CONFIG_FILE` the null device; the first pip attempt adds only whichever of the five index keys the user's pip settings set) and the prefix as cwd; the `pip config list` read that finds those keys runs `-I` with `PYTHON*` scrubbed, so a package in the cwd cannot shadow pip there either |
 | An agent writes a pip config file the owner's pip reads | **Accepted residual, both in-app installers (the browser harness and the Feishu SDK).** A sandboxed agent can write a pip config file (pip's user files `~/.config/pip/pip.conf`, `~/.pip/pip.conf`, macOS `~/Library/Application Support/pip/pip.conf`, Windows `%APPDATA%\pip\pip.ini`, and an unsealed site file `<interpreter prefix>/pip.conf`; pip also reads global files such as `/etc/pip.conf`) and so choose, for the first attempt of an install that runs as the owner outside the sandbox (the startup auto-install too), the index host, extra indexes, `trusted-host`, the CA bundle and the client-certificate path. It cannot change what is installed or run: every file is checked against the shipped hash lock, that attempt installs wheels only, and the fallback is the run with no settings. For the harness installer it can make the first attempt fail (one wasted attempt) or stall it until the 15-minute timeout (then the fallback: a delay, never a failure the run with no settings would not also have; on a network that reaches only the user's mirror, a config pointed elsewhere leaves only that run, which cannot reach pypi.org); point `cert`/`client-cert` at owner files, which the owner's pip loads without printing; with a `client-cert`, make the owner's pip authenticate as the owner (mutual TLS) to a host and URL path the agent picks, for the GET requests pip makes for index pages and files, which the hash lock does not limit (this matters where the agent cannot read that certificate itself, such as a folder the sandbox hides); and with a `file://` index whose link is named like a locked wheel, make the owner's pip hash a file the agent cannot read and print that sha256 in pip's hash-mismatch line ("Got <sha256>"), which reaches the gateway log for both installers (never the harness's install error). The OS sandbox does not fence network egress, so the index host is not a new egress path. The Feishu SDK installer differs in one way: `sdk_extras._lay_down` falls back only on a download failure and not after its 10-minute timeout, so the same settings can make its install fail outright (a hash mismatch, a stall); the harness installer reading the same settings does not change that. [Agents ask before changing gateway-trusted files](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md) covers other files the gateway launches from or trusts; this residual does not supersede it, for the reasons [the decision](../../decisions/2026-11-24-the-browser-harness-installer-tries-the-users-pip-index-first.md) gives |

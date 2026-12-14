@@ -28,6 +28,7 @@ from test_browser_ops_route import _no_stream, _request, _Supervisor
 from kiro_crew.apps import browser_page_port as port_mod
 from kiro_crew.apps.browser_page_port import PagePort
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness import windows
 from kiro_crew.dashboard.handlers import browser_ops as mod
 from kiro_crew.dashboard.handlers import browser_policy as policy
 from kiro_crew.testing.wait import await_until, until_parked
@@ -114,13 +115,14 @@ async def test_an_sdk_click_waits_for_the_lock_a_bot_op_holds(monkeypatch):
     sup = _Supervisor()
     _sup(monkeypatch, sup)
     _no_stream(monkeypatch)
-    await mod._OP_LOCK.acquire()  # the Bot's op, mid-run
+    lock = windows.window_lock("foo-1")
+    await lock.acquire()  # the Bot's op on the same slot's window, mid-run
     try:
         click = asyncio.ensure_future(_port().click("e1"))
-        await until_parked(mod._OP_LOCK, describe=lambda: "the SDK click awaits the lock")
+        await until_parked(lock, describe=lambda: "the SDK click awaits the window lock")
         assert sup.calls == [], "nothing of the SDK op ran inside the Bot's"
     finally:
-        mod._OP_LOCK.release()
+        lock.release()
     out = await await_until(click, what="the SDK click")
     assert sup.calls, "it ran once the lock was free"
     assert isinstance(out, dict) and "ok" in out
