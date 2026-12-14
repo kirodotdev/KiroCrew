@@ -1251,7 +1251,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "work_dispatch",
-        "description": "Dispatch ONE work item in one call: work_ledger_record action=create, "
+        "description": "Dispatch one work item per call (several go in one block): "
+        "work_ledger_record action=create, "
         "then session_create, then work_ledger_record action=bind, then "
         "session_send the seed. The seed is sent only after the bind succeeded, "
         "and only to the session this call opened, so no id is carried between "

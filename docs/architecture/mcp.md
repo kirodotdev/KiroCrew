@@ -170,7 +170,9 @@ Onto that base:
    name without a `/` that no app and no scope global declares (a stub that only
    turns tools off declares nothing) has its `command`, `args` and `env` projected
    the same way: deleting the last argument or variable in the MCP tab's editor,
-   or switching to another program or to a URL, reaches the agent too.
+   or switching to another program or to a URL, reaches the agent too. A name
+   with a `/` whose launch was edited is mounted afresh instead (*A raw store
+   key adopts its own rendering* below).
    Edition-supplied names are skipped, and so is every name in a pass where a
    scope global file was ignored or held other keys but no `mcpServers` object,
    since that file says nothing about what it declares (an absent file or a
@@ -218,7 +220,10 @@ removed while one of those files is there but was not read as an object holding
 an object `mcpServers` in that pass (unreadable, malformed, a dangling link, other
 keys under a misspelt one), since it then states nothing about what it declares;
 an absent file and a readable `{}` (the store Kiro Crew seeds) declare none
-(`user_json.read_user_json_object`). The stamp only ever lets the
+(`user_json.read_user_json_object`). A stamped entry under the alias of a slashed
+store name is removed the same way once that store entry no longer launches what
+the entry launches (*A raw store key adopts its own rendering* below). The stamp
+only ever lets the
 rebuild remove an entry: one the user wrote (a hand edit, `kiro-cli mcp add
 --agent kirocrew`) carries none and stays, and so does a copy an older build made,
 a slashed name's mount included (a raw key folding onto equal entries leaves the
@@ -251,7 +256,30 @@ moves that rendering back under the raw key, so the server mounts once, switched
 off, rather than running beside a muted `playwright-mcp-2`. It adopts only when the
 store holds one raw key for the alias, the rendering launches the store entry's own
 program, and no app and no scope global declares a server (a `command` or `url`)
-under the alias. The stub a tool toggle leaves there (`{"disabledTools": [...]}`,
+under the alias. An edit to the store entry's launch (its command, an argument, an
+environment variable, its URL, a header or its transport) leaves a rendering that
+no longer launches the store entry's program, so it is not adopted. When that
+rendering is Kiro Crew's own copy (stamped `x-kirocrew-copied`) and the only mount
+in the alias family (no `playwright-mcp-<n>` sibling, and no other raw key in the
+pass that renders as the alias), and no scope file holds the alias key itself, not
+even a stub, and the two differ in more than `env.PATH`
+(`mcp_aliases.stale_copy`), it is a copy no file
+launches any more: the store loop removes it, and the copy cleanup after step 4
+drops every ref to it, as for any removed copy. The store entry is then added
+fresh and mounts once under the alias, as edited, exactly as after a remove and
+add again: nothing written on the old mount (an `autoApprove`, an `oauth` block)
+and no grant given to it reaches the edited launch, which gets the `tools` and
+`allowedTools` refs a new server gets. This waits for a pass that read every scope
+global, since a file that was not read may declare the alias itself, and it skips
+an edition-supplied name. An entry without the stamp (a server the agent spec
+alone declares under the alias, or a copy an older build made) is never removed,
+and neither is a copy with a sibling in the family, whose owner is not
+recoverable, or one a scope stub adjusts: the edited server mounts beside those
+as `playwright-mcp-2`, until the server is removed and added again. A mount that
+differs from the store entry only in `env.PATH` is left alone as well: the mount
+holds the expanded `PATH`, whose gateway part moves with the host
+(`env.gateway_spec_path`), so that difference alone does not show an edit.
+The stub a tool toggle leaves there (`{"disabledTools": [...]}`,
 or `{}` once the tool is back on) declares nothing, so it does not block adoption.
 The `timeout` and `disabled` it reconciled onto the rendering stay, and a switch
 written onto the stub mutes that one mount. The adopted entry is then reconciled as

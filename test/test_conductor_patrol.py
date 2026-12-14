@@ -886,6 +886,7 @@ SHIPPED_PATROL_FINGERPRINTS = (
     "4e646a98e7e0110a2ce2b34d3320984fcae6fbf547e5416383b816bcb2d1054a",
     "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5",
     "0f3ef4bc582e521c6754c13a77664d49a4196fc146c0734eca404136b28b1546",
+    "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
     # What a gateway with the runtime fabric on arms (fabric_texts "patrol_message").
     "a2d44d14fae34daf6ec08899a1a9ddeabb173943707ff370235228afc8f26373",
     # What it armed with the 7-day backstop wording.

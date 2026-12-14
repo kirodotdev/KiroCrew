@@ -134,11 +134,18 @@ class _Default(enum.Enum):
 
 
 def _subscribed_slot_keys(session_keys: Iterable[str]) -> set[str]:
+    """The tab showing each of *session_keys*, by the name its frames carry.
+
+    Asked of the published name, never derived by folding the key: a Task Runner
+    result chat and a workflow result tab are named apart from their key's fold.
+    Where two tabs show one session this keeps one of them, and closing the
+    other leaves the subscription with the session that is still open.
+    """
     from kiro_crew.dashboard.chat_utils import (  # circular: chat_utils -> state
-        dashboard_slot_key,
+        subagent_event_slot,
     )
 
-    return {dashboard_slot_key(key) or key.removeprefix("dashboard:") for key in session_keys}
+    return {subagent_event_slot(key) for key in session_keys}
 
 
 def _subscription_service() -> Any:
