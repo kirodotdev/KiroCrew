@@ -800,13 +800,20 @@ an anchor with no content are targets, not links, and keep the plain span
 
 One deliberate, key-scoped exception exists: a Windows absolute path
 (`WINDOWS_ABS_PATH_RE` — a drive-letter path) is passed through **for image
-`src` only**, because `defaultUrlTransform` parses `C:` as an unknown scheme and
-would blank the sender's own uploaded image. The invariant that
-makes it safe: `ImgWithFallback` (`components/markdown/ImgWithFallback.tsx`)
-routes every local path to the same-origin `/api/file-raw` endpoint, so the raw
-filesystem path never reaches the DOM, and
-the shape (single letter + separator) cannot express `javascript:`/`data:`
-payloads. Widening that regex or its key scope is a security change — the same
+`src` and link `href` only**, because `defaultUrlTransform` parses `C:` as an
+unknown scheme and would blank the sender's own uploaded image, or turn a link
+to a file on a Windows gateway into inert text. On `href` the shape is tested on
+the decoded form, because a backslash destination arrives as `C:%5C…`. Each key
+rests on its own invariant. For `src`: `ImgWithFallback`
+(`components/markdown/ImgWithFallback.tsx`) routes every local path to the
+same-origin `/api/file-raw` endpoint, so the raw filesystem path never reaches
+the DOM. For `href`: `MdAnchorBody` (`components/MarkdownRenderer.tsx`) probes
+the decoded path and opens it in the file panel, and it roots the DOM href on
+the dashboard origin (`/C:/…`), so a raw `c:` destination never reaches the DOM
+and a click the probe does not take stays a same-origin navigation, never an
+external protocol. A change that drops that rooting puts a `c:` destination in
+the DOM and breaks this contract. For both keys, the shape (single letter +
+separator) cannot express `javascript:`/`data:` payloads. Widening that regex or its key scope is a security change — the same
 constant also decides which paths are treated as local file reads, so the two
 decisions must stay on the one exported copy in `urlTransform.ts`.
 
