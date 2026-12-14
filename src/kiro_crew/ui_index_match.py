@@ -396,13 +396,15 @@ def _one_word(t: _Text) -> bool:
     return len(t.tokens) <= 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _Text:
     """One searchable form (a label or a curated search term) in one locale.
 
     ``content`` is the token set minus that locale's question words and
     ``core`` the CJK compact form minus question phrases: what coverage is
-    measured on.
+    measured on. The index holds about 12,000 of them for its whole life, so
+    they keep no ``__dict__``, and the index's forms share equal tokens, token
+    tuples and content sets (*shared* in :meth:`of`).
     """
 
     norm: str
@@ -417,14 +419,28 @@ class _Text:
 
     @classmethod
     def of(
-        cls, raw: str, locale: str = DEFAULT_LOCALE, *, term: bool = False, key: str | None = None
+        cls,
+        raw: str,
+        locale: str = DEFAULT_LOCALE,
+        *,
+        term: bool = False,
+        key: str | None = None,
+        shared: dict[object, Any] | None = None,
     ) -> _Text:
+        """The form of *raw*. *shared*, when given, maps each token, token tuple and
+        content set already made to itself, so equal ones are one object; the index
+        passes one while it parses and drops it after. A question passes none."""
         norm = normalize(raw)
         compact = norm.replace(" ", "")
         cjk = any(_is_cjk(c) for c in compact)
         tokens = tuple(_stem(t) for t in norm.split(" ") if t)
+        if shared is not None:
+            tokens = tuple(shared.setdefault(t, t) for t in tokens)
+            tokens = shared.setdefault(tokens, tokens)
         stop = _stopwords(locale)
         content = frozenset(t for t in tokens if t not in stop)
+        if shared is not None:
+            content = shared.setdefault(content, content)
         core = _strip_cjk(compact)
         return cls(norm, compact, cjk, tokens, content, core, term, key)
 
