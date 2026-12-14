@@ -53,7 +53,7 @@ from pathlib import Path
 
 from kiro_crew import member_records
 from kiro_crew.apps.execution import APP_NAME_RE
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_lock_compat import acquire_lock, open_create_or_existing, release_lock
 
@@ -213,11 +213,17 @@ def owner_disabled(app_name: str) -> bool:
 
 
 def set_owner_disabled(app_name: str, disabled: bool) -> None:
-    """Record, or end, the owner's disable of *app_name*."""
+    """Record, or end, the owner's disable of *app_name*.
+
+    A disable is synced to disk before this returns, its folder's entry included (the
+    folder may be created here), so a power loss cannot turn the app back on.
+    """
     path = _disabled_path(app_name)
     if disabled:
         mkdirs_owner_only(path.parent)
-        atomic_write(path, "1\n")
+        atomic_write(path, "1\n", fsync=True)
+        fsync_dir(path.parent)
+        fsync_dir(path.parent.parent)
     else:
         path.unlink(missing_ok=True)
     from kiro_crew.apps.hidden_sessions import request_hiding_refresh
