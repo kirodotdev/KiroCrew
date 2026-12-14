@@ -75,8 +75,8 @@ function homeHolder({
     snapshotGatewayPortPids: async () => (port.held ? [4242] : []),
     psCommand: async () => OTHER_TREE_COMMAND,
     psPpid: async () => "99",
-    // Leads its own group with no terminal: no supervisor would start it again.
-    psGroup: async (pid) => `${pid} 0`,
+    // Leads its own group: no supervisor would start it again.
+    psGroup: async (pid) => `${pid}`,
     sameHomeGatewayPid: async () => (dialogShown && lockPidAfterDialog !== null ? lockPidAfterDialog : lockPid),
     async askGatewayIdle(options = {}) { idleAsks.push(options); return idle; },
     async postShutdown() { stops.push("shutdown"); return false; },

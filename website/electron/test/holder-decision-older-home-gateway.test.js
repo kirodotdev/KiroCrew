@@ -483,9 +483,10 @@ test("an older gateway that is not local is never asked or stopped", async () =>
 });
 
 test("an older gateway a supervisor may start again is never asked or stopped", async () => {
-  // In its parent's process group with no terminal: a shell-script loop or a
-  // runit-style supervisor; and a group that cannot be read counts the same.
-  for (const group of ["900 0", "900 -1", ""]) {
+  // In its parent's process group: a runit-style supervisor (no terminal) or a
+  // script loop in a terminal tab, under nohup or in tmux (a terminal); and a
+  // group that cannot be read counts the same.
+  for (const group of ["900 0", "900 -1", "900 900", ""]) {
     const state = olderHomeGateway({ group });
     assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", JSON.stringify(group));
     assert.strictEqual(state.dialogs.length, 0, JSON.stringify(group));
@@ -493,8 +494,8 @@ test("an older gateway a supervisor may start again is never asked or stopped", 
   }
 });
 
-test("a gateway with a terminal, or in a group of its own, or an orphan, is not taken for a supervised one", async () => {
-  for (const options of [{ group: "900 900" }, { group: `${OLD_PID} 0` }, { group: "900 0", orphan: true }]) {
+test("a gateway in a group of its own, with or without a terminal, or an orphan, is not taken for a supervised one", async () => {
+  for (const options of [{ group: `${OLD_PID} 0` }, { group: `${OLD_PID} 4300` }, { group: "900 0", orphan: true }]) {
     const state = olderHomeGateway(options);
     assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn", JSON.stringify(options));
     assert.deepStrictEqual(state.stops(), ["port-stop"], JSON.stringify(options));

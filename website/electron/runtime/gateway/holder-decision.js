@@ -85,7 +85,7 @@ function createHolderDecision({
   snapshotGatewayPortPids,
   psCommand,
   psPpid,
-  // A pid's `pgid tpgid` from ps, raw (port-holders.js psGroup).
+  // A pid's process group from ps, raw (port-holders.js psGroup).
   psGroup = async () => "",
   unverifiedIncumbent,
   waitForIncumbentExit,
@@ -227,7 +227,7 @@ function createHolderDecision({
     const pid = await sameHomeGatewayPid();
     if (!pid) return 0;
     if (await maySupervise(pid)) {
-      glog(`older gateway: pid ${pid} on :${PORT} runs in its parent's process group with no terminal, so a supervisor may start it again; not replacing it`);
+      glog(`older gateway: pid ${pid} on :${PORT} runs in its parent's process group, so a supervisor may start it again; not replacing it`);
       return 0;
     }
     if (processObj.platform !== "linux") return pid;
@@ -238,22 +238,24 @@ function createHolderDecision({
   }
 
   /**
-   * Whether `pid` has the shape of a supervisor's child, the shape the gateway's
-   * own restart-in-place check reads (platform_compat_liveness.py
+   * Whether `pid` has the shape of a supervisor's child, the group half of the
+   * gateway's own restart-in-place check (platform_compat_liveness.py
    * supervision_shape_failure): a shell-script loop or a runit or daemontools
-   * service runs its child in the supervisor's own process group with no
-   * terminal. Such a child would be started again after a stop. A process with
-   * a terminal, one that leads its own group, or one whose parent is outside its
-   * group does not have it. A shape that cannot be read counts as one.
+   * service runs its child in the supervisor's own process group. Such a child
+   * would be started again after a stop. A process that leads its own group, an
+   * orphan, or one whose parent is outside its group does not have it. A shape
+   * that cannot be read counts as one.
    */
   async function maySupervise(pid) {
     const parent = parseInt(String(await psPpid(pid)).trim(), 10);
     if (!Number.isInteger(parent) || parent <= 0) return true;
     // An orphan: nothing that started it is left to start it again.
     if (parent === INIT_PPID) return false;
-    const [pgid, tpgid] = String(await psGroup(pid)).trim().split(/\s+/).map((v) => parseInt(v, 10));
-    if (!Number.isInteger(pgid) || !Number.isInteger(tpgid)) return true;
-    if (tpgid > 0 || pgid === pid) return false;
+    // The group alone decides: a terminal on the session says nothing, since a
+    // script loop run in a terminal tab, under nohup or in tmux still has one.
+    const [pgid] = String(await psGroup(pid)).trim().split(/\s+/).map((v) => parseInt(v, 10));
+    if (!Number.isInteger(pgid)) return true;
+    if (pgid === pid) return false;
     const [parentGroup] = String(await psGroup(parent)).trim().split(/\s+/).map((v) => parseInt(v, 10));
     if (!Number.isInteger(parentGroup)) return true;
     return parentGroup === pgid;

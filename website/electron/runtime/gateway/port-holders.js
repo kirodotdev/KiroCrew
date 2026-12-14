@@ -281,13 +281,12 @@ function createPortHolders({
     });
   }
 
-  // A pid's process group and its terminal's foreground group (`pgid tpgid`,
-  // tpgid 0 or -1 with no terminal), raw; "" when ps fails.
+  // A pid's process group, raw; "" when ps fails.
   function psGroup(pid) {
     return new Promise((resolve) => {
       execFile(
         "/bin/ps",
-        ["-p", String(pid), "-o", "pgid=,tpgid="],
+        ["-p", String(pid), "-o", "pgid="],
         { timeout: 5000 },
         (_error, stdout) => resolve(String(stdout || "")),
       );
