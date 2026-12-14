@@ -13,8 +13,11 @@ import time
 
 import pytest
 
-from kiro_crew import turn_timing, turn_timing_probe
+from kiro_crew import turn_timing, turn_timing_fabric, turn_timing_probe
 from kiro_crew.testing.wait import async_wait_until
+
+#: These lines are the runtime fabric's: its timing points run only with the switch on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 def _records(caplog) -> list[str]:
@@ -450,7 +453,7 @@ async def test_after_the_line_a_late_build_writes_nothing(monkeypatch, fresh_pro
 @pytest.mark.asyncio
 async def test_a_segment_past_the_cap_is_counted_as_dropped(monkeypatch, fresh_probe, caplog):
     monkeypatch.setattr(turn_timing, "ENABLED", True)
-    monkeypatch.setattr(turn_timing, "_MAX_STEPS", 1)
+    monkeypatch.setattr(turn_timing_fabric, "_MAX_STEPS", 1)
     caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
     turn_timing.ensure("chat-cap", "sse")
 
