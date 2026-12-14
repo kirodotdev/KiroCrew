@@ -550,89 +550,6 @@ async function askGatewayIdle({
   }
 }
 
-// A job list is a few kilobytes a job. A body past this is not held in memory:
-// the answer is then "unknown", which asks the person rather than stopping.
-const CRON_LIST_MAX_BYTES = 8 * 1024 * 1024;
-
-/**
- * GET /api/crons: whether this gateway has a cron job that could run. For a
- * gateway whose idle answer does not count claimed cron runs (every release
- * before `cron_claims`), only "none" proves no cron run is cut by a stop.
- *
- * The secret is chosen as askGatewayIdle chooses it, and goes in
- * `X-Internal-Secret`, which the route accepts from the gateway host.
- *
- * Resolves to `{state: "none"}` when every job is disabled and none is running,
- * `{state: "some"}` when any job is enabled or running, and `{state: "unknown"}`
- * for anything else (no secret, no answer, a refusal, a body it cannot read).
- * Never rejects.
- *
- * @returns {Promise<{state: "none"|"some"|"unknown"}>}
- */
-async function askGatewayCronJobs({
-  backendUrl,
-  kirocrewHome,
-  httpMod = http,
-  fsMod = fs,
-  pathMod = path,
-  timeoutMs = 5000,
-}) {
-  const unknown = { state: "unknown" };
-  try {
-    const target = dialTarget(backendUrl);
-    if (!target || !kirocrewHome) return unknown;
-    const secretList = listenerSecretsFor({
-      target, home: kirocrewHome, path: pathMod, fs: fsMod,
-    });
-    if (!secretList || !secretList.length) return unknown;
-    const u = new URL(`${target.origin}/api/crons`);
-    const attempt = (secret) => new Promise((resolve) => {
-      const req = httpMod.request(
-        {
-          hostname: u.hostname,
-          port: u.port,
-          path: u.pathname,
-          method: "GET",
-          headers: { "X-Internal-Secret": secret },
-          timeout: timeoutMs,
-        },
-        (res) => {
-          try { read(req, res, resolve); } catch { resolve(unknown); }
-        },
-      );
-      req.on("error", () => resolve(unknown));
-      req.on("timeout", () => { req.destroy(); resolve(unknown); });
-      req.end();
-    });
-    const read = (req, res, resolve) => {
-      if (res.statusCode !== 200) { res.resume(); resolve(unknown); return; }
-      const chunks = [];
-      let size = 0;
-      res.on("data", (chunk) => {
-        size += chunk.length;
-        if (size > CRON_LIST_MAX_BYTES) { req.destroy(); resolve(unknown); return; }
-        chunks.push(chunk);
-      });
-      res.on("error", () => resolve(unknown));
-      res.on("end", () => {
-        let jobs = null;
-        try { jobs = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.jobs; } catch { /* unreadable */ }
-        if (!Array.isArray(jobs)) { resolve(unknown); return; }
-        // Only an explicit false is a disabled job that is not running.
-        const quiet = (job) => job?.enabled === false && job?.is_running !== true;
-        resolve({ state: jobs.every(quiet) ? "none" : "some" });
-      });
-    };
-    for (const secret of secretList) {
-      const answer = await attempt(secret);
-      if (answer.state !== "unknown") return answer;
-    }
-    return unknown;
-  } catch {
-    return unknown;
-  }
-}
-
 function pidIsAlive(pid, signalPidFn) {
   try { signalPidFn(pid, 0); return true; } catch { return false; }
 }
@@ -1407,7 +1324,6 @@ async function isServiceManaged(pid, getPpid, isLaunchdJob = null) {
 }
 
 module.exports = {
-  askGatewayCronJobs,
   askGatewayIdle,
   confirmedFree,
   markUserStop,

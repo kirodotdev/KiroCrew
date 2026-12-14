@@ -77,8 +77,6 @@ function homeHolder({
     psPpid: async () => "99",
     sameHomeGatewayPid: async () => (dialogShown && lockPidAfterDialog !== null ? lockPidAfterDialog : lockPid),
     async askGatewayIdle(options = {}) { idleAsks.push(options); return idle; },
-    // No cron job: the idle answer alone decides here.
-    async askGatewayCronJobs() { return { state: "none" }; },
     async postShutdown() { stops.push("shutdown"); return false; },
     async runPortStop() { stops.push("port"); port.held = false; return true; },
     async runGatewayStop() { throw new Error("an older gateway is stopped through its port, not its pid"); },
@@ -115,7 +113,8 @@ test("Keep lasts while the app runs: the same decision reuses the kept gateway w
 
 test("this home's idle older gateway is replaced on macOS and Linux with the port stop", async () => {
   for (const platform of ["darwin", "linux"]) {
-    const { decision, dialogs, stops } = homeHolder({ idle: { state: "idle" }, platform });
+    // A gateway that counts cron runs and has none.
+    const { decision, dialogs, stops } = homeHolder({ idle: { state: "idle", cronClaims: 0 }, platform });
     assert.strictEqual(await decision.resolveGatewayConflict(), "spawn", platform);
     assert.strictEqual(dialogs.length, 0, platform);
     assert.deepStrictEqual(stops, ["port"], platform);
@@ -147,7 +146,7 @@ test("an unproven, service-owned, same-version or unpackaged holder is reused wi
     { platform: "linux", cgroup: USER_UNIT_CGROUP },
     { platform: "linux", cgroup: null },
   ]) {
-    const { decision, dialogs, stops, idleAsks } = homeHolder({ choose: "stop", idle: { state: "idle" }, ...options });
+    const { decision, dialogs, stops, idleAsks } = homeHolder({ choose: "stop", idle: { state: "idle", cronClaims: 0 }, ...options });
     assert.strictEqual(await decision.resolveGatewayConflict(), "reuse", JSON.stringify(options));
     assert.strictEqual(dialogs.length, 0, JSON.stringify(options));
     assert.deepStrictEqual(idleAsks, [], JSON.stringify(options));

@@ -95,9 +95,6 @@ function createHolderDecision({
   fetchGatewayReadiness,
   resolveFamilyConflict,
   askGatewayIdle,
-  // Whether the gateway has a cron job that could run (gateway-stop.js
-  // askGatewayCronJobs); without it no older gateway is proven cron-free.
-  askGatewayCronJobs = async () => ({ state: "unknown" }),
   isLaunchdJob = null,
   windowsCommand = null,
   windowsStopPid = null,
@@ -333,7 +330,7 @@ function createHolderDecision({
       const sentAt = now();
       answer = await askGatewayIdle({ commit: true });
       mayHold = answer.state === "idle" || answer.state === "down";
-      if (answer.state === "idle" && !answer.heldOff) answer = await provenCronFree(answer);
+      if (answer.state === "idle" && !answer.heldOff) answer = provenCronFree(answer);
       if (answer.state === "idle") silentStopUntil = sentAt + SILENT_STOP_BUDGET_MS;
     }
     // The gateway takes new turns again when it stays, but only the one that
@@ -385,20 +382,19 @@ function createHolderDecision({
 
   /**
    * A committed idle answer stops a gateway with no dialog only when no cron
-   * run would be cut, which `idle` does not count. A gateway that sends
-   * `cron_claims` proves it with 0, and a count above 0 is running work. An
-   * older one proves it only by a job list with no enabled or running job.
-   * Anything else is an answer the person is asked about.
+   * run would be cut, which `idle` does not count. Only a gateway that sends
+   * `cron_claims` can prove it, with 0; a count above 0 is running work. An
+   * older gateway's answer proves nothing: its job list (`GET /api/crons`)
+   * leaves out the goal check-ins and the stale-wake job its store still runs.
+   * Anything but 0 is an answer the person is asked about.
    */
-  async function provenCronFree(answer) {
-    if (answer.cronClaims !== undefined) {
-      if (answer.cronClaims === 0) return answer;
+  function provenCronFree(answer) {
+    if (answer.cronClaims === 0) return answer;
+    if (answer.cronClaims > 0) {
       glog(`older gateway: ${answer.cronClaims} cron run(s) claimed or firing, asking`);
       return { state: "busy", turns: 0, background: answer.cronClaims };
     }
-    const crons = await askGatewayCronJobs();
-    if (crons.state === "none") return answer;
-    glog(`older gateway: no proof that no cron run would be cut (cron jobs: ${crons.state}), asking`);
+    glog("older gateway: its idle answer does not count cron runs, asking");
     return { state: "unproven" };
   }
 

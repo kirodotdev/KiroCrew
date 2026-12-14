@@ -960,11 +960,11 @@ again. The gateway's idle answer does not count a cron run that is claimed
 a stop cuts such a run with nothing to rerun it. So a committed idle answer
 must also prove that no cron run would be cut. A gateway that sends
 `cron_claims` on its `commit` answer proves it with 0; a count above 0 is
-running work and gets the dialog with that count as background jobs. An older
-gateway, which sends no such count, proves it only when its job list (`GET
-/api/crons`, same secret) has no enabled and no running job; any other list,
-or a list it cannot read, gets the dialog in its could-not-tell form, with the
-hold released if the person keeps the old gateway. Only a committed idle
+running work and gets the dialog with that count as background jobs. A gateway
+that sends no such count (every release before it) cannot prove it: its job
+list (`GET /api/crons`) leaves out the goal check-ins and the stale-wake job its
+store still runs. It gets the dialog in its could-not-tell form, with the hold
+released if the person keeps the old gateway. Only a committed idle
 answer with that proof replaces the gateway with no dialog, and
 only while that hold can still be in force: the shell starts such a stop no
 later than 80 seconds after it sent the `commit`, which leaves a stop it
