@@ -97,6 +97,14 @@ export function AgentNotReadyDetail({
         </p>
       )
     case 'sandbox_blocked':
+      // Native Windows cannot run this harness at all, so a host check or a
+      // host fix is no next step: the sentence names the ones there are.
+      if (probe.sandbox_refusal === 'platform')
+        return (
+          <p className="text-[13px] leading-relaxed text-text" role="status">
+            {i18nT('components.kiroPrerequisiteGate.sandbox_windows_agent_detail', { name })}
+          </p>
+        )
       return (
         <div className="space-y-2 text-[13px] leading-relaxed text-text" role="status">
           <p>

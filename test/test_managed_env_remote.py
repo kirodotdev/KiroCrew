@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -180,7 +181,7 @@ def _run_install_head(tmp_path, curl_body: str, good: bool = True) -> subprocess
         path.chmod(0o755)
     head = install.install_script("insider").split("printf %s ", 1)[0]
     return subprocess.run(
-        ["/bin/sh", "-c", head.replace(remote.ROOT, str(tmp_path))],
+        ["/bin/sh", "-c", head.replace(remote.ROOT, shlex.quote(str(tmp_path)))],
         env={
             "PATH": str(tools),
             "HOME": str(tmp_path),
@@ -259,6 +260,15 @@ def test_the_ssh_block_escapes_interpreter_percent_tokens():
     proxy = next(line for line in block.splitlines() if line.startswith("  ProxyCommand "))
     assert host_abs("opt", "crew%%", "bin", "python") in proxy
     assert proxy.endswith(" %n")
+
+
+@pytest.mark.parametrize("os_name, quote", [("nt", '"'), ("posix", "'")])
+def test_the_ssh_block_quotes_the_interpreter_for_the_hosts_ssh(monkeypatch, os_name, quote):
+    # Windows OpenSSH starts the ProxyCommand with CreateProcessW, which reads no single quotes.
+    python, written = host_abs("crew test%", "python"), host_abs("crew test%%", "python")
+    monkeypatch.setattr(ssh_config.os, "name", os_name)
+    block = ssh_config.render_block(python)
+    assert f"  ProxyCommand {quote}{written}{quote} -P -m {ssh_config._MODULE} %n\n" in block
 
 
 def test_a_percent_interpreter_block_is_current_and_idempotent(tmp_path):

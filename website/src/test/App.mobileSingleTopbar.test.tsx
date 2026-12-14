@@ -20,7 +20,8 @@
  * ChatPage.mobileSingleTopbar.test.tsx) and renders whatever rail it is handed.
  */
 import { useLayoutEffect, useState } from 'react'
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useLocation } from 'react-router-dom'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
@@ -125,6 +126,11 @@ const header = () => document.querySelector('header.topbar') as HTMLElement
 /** Ceiling for a wait behind App's React.lazy route boundary. */
 const LAZY_ROUTE = { timeout: 5000 }
 const flowChildren = (el: HTMLElement) => [...el.children].filter(c => !c.className.includes('absolute'))
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('phone chat page: one top bar', () => {
   it('renders the single-bar variant with the chat page portal targets and none of the old shell controls', async () => {

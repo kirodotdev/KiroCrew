@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react'
 import PastedChip from '../components/PastedChip'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { PASTE_MARKDOWN_MAX_CHARS } from '../components/pastePreviewConstants'
 import { i18next } from '../i18n/all'
 import type { PasteBlock } from '../utils/pasteTokens'
@@ -19,6 +20,12 @@ const block: PasteBlock = {
 }
 
 afterEach(() => { cleanup(); touchEnv.touch = false })
+
+/** A lower Escape layer, as the sidebar flyout registers one (issue #25202). */
+function FlyoutBelow({ log }: { log: string[] }) {
+  useEscapeLayer(true, () => { log.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+  return null
+}
 
 describe('PastedChip', () => {
   it('renders the collapsed label with line count', () => {
@@ -201,6 +208,20 @@ describe('PastedChip hover preview', () => {
     expect(btn).toHaveAttribute('aria-describedby')
     act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(btn).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('one Escape closes only the preview over a lower layer; the next reaches it', () => {
+    const log: string[] = []
+    render(<FlyoutBelow log={log} />)
+    render(<PastedChip block={longBlock} />)
+    const btn = screen.getByRole('button')
+    hover(btn)
+    expect(btn).toHaveAttribute('aria-describedby')
+    act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(btn).not.toHaveAttribute('aria-describedby')
+    expect(log).toEqual([])
+    act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['flyout'])
   })
 
   it('dismisses the preview on pointerdown outside', () => {

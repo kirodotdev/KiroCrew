@@ -1110,6 +1110,57 @@ class TestSameSecondRunCollapse:
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == state
 
+    @pytest.mark.parametrize(
+        ("twins", "state"),
+        [
+            # The max-id run is cancelled while it waits for an earlier-started
+            # twin that runs on and decides the lane.
+            ([(400, "success", "00:01:55", "00:03:00", "a")], "success"),
+            ([(400, "failure", "00:01:55", "00:03:00", "a")], "failure"),
+            (
+                [
+                    (300, "success", "00:01:40", "00:01:45", "a"),
+                    (400, "failure", "00:01:55", "00:03:00", "a"),
+                ],
+                "failure",
+            ),
+            ([(400, "in_progress", "00:01:55", "00:03:00", "a")], "pending"),
+            # A twin that finished before the cancel: a cancelled re-run.
+            ([(400, "success", "00:01:50", "00:01:58", "a")], "failure"),
+            ([(400, "cancelled", "00:01:55", "00:03:00", "a")], "failure"),
+            # Another head's run never answers for this head.
+            ([(400, "success", "00:01:58", "00:03:00", "b")], "failure"),
+            ([(400, "success", "00:01:55", None, "a")], "failure"),
+        ],
+    )
+    def test_cancelled_max_id_yields_to_a_twin_in_flight_at_the_cancel(
+        self, runner: Runner, twins: list, state: str
+    ):
+        runs = [
+            {
+                "id": 500,
+                "head_sha": "a" * 40,
+                "status": "completed",
+                "conclusion": "cancelled",
+                "run_started_at": "2026-08-11T00:01:57Z",
+                "updated_at": "2026-08-11T00:01:59Z",
+            }
+        ] + [
+            {
+                "id": run_id,
+                "head_sha": sha * 40,
+                "status": "in_progress" if outcome == "in_progress" else "completed",
+                "conclusion": None if outcome == "in_progress" else outcome,
+                "run_started_at": f"2026-08-11T{start}Z",
+                "updated_at": updated and f"2026-08-11T{updated}Z",
+            }
+            for run_id, outcome, start, updated, sha in twins
+        ]
+        (runner.fixtures / "ci_runs.json").write_text(_runs_json("ci.yml", runs))
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["status_state"] == state
+
     def test_all_runs_cancelled_still_reads_failure_class(self, runner: Runner):
         # When every run of the workflow was cancelled there is no verdict,
         # and the lane must stay a blocking red -- not report "(not started)"

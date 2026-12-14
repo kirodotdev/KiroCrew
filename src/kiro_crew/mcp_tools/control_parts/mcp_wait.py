@@ -2,9 +2,12 @@
 
 A server that is still connecting when a turn needs it is not in the model's tool
 list yet. The turn's prompt says so (``context_assembly/mcp_servers.py``) and points here: the
-model tells the user the tool is still starting, calls this once, and the call
+model calls this once, before it says anything about the server, and the call
 returns the moment the server has connected, so the turn can load the tool and
-finish the task without spending a model round trip per look.
+finish the task without spending a model round trip per look. What the model
+does and says afterwards is this call's answer, and only that: the prompt adds
+one thing, that a server which has connected is not described as having been
+starting.
 
 The answer is the calling session's own MCP report, read by the gateway
 (``agent_sdk.mcp_problems.mcp_server_state``) on the keepalive route every parked

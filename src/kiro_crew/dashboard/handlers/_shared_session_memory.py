@@ -346,7 +346,7 @@ def _persisted_session_memory_mode(slot_name: str) -> str | None:
     This is the recovery path for a session whose in-memory state is gone but
     whose transcript is still on disk. Both in-memory signals a restricted
     session normally carries are dropped when a tab is archived
-    (``api_chat_slot_close`` removes the slot from ``state._slots`` *and*
+    (``api_chat_slot_delete`` removes the slot from ``state._slots`` *and*
     discards its key from ``state._restricted_keys``), while the transcript —
     including its ``memory_mode`` marker — persists. Without reading that
     marker back, an archived incognito session whose MCP subprocess is still

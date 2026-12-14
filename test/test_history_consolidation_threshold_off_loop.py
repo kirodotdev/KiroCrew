@@ -493,7 +493,9 @@ async def test_the_idle_sweep_never_parses_the_transcript_on_the_loop(tmp_path, 
         assert counts.calls == [], "the sweep read the transcript before returning"
         await _settle(c)
 
-    assert counts.calls == [False]
+    # The sweep's count, then the drain's position reads around the pass: every
+    # one off the loop and without the writer lock.
+    assert counts.calls and not any(counts.calls)
     run.assert_awaited_once_with(KEY, include_history=True, defer_unattended=True)
     assert KEY in c._history_consolidated
     assert not c._counting

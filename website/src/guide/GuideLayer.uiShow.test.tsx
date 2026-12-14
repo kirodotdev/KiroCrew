@@ -1454,7 +1454,10 @@ describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', ()
       const now = gateway(offered)
       renderGuide('/apps/library', <LibraryHost />)
       fireEvent.click(await screen.findByTestId('guide-start'))
-      fireEvent.click(await screen.findByTestId('menu-Command Bar'))
+      // The choice is on screen before the pick: a pick already made when the
+      // step starts is held for a confirm instead of completing it.
+      expect(await screen.findByText(L('select_app'))).toBeTruthy()
+      fireEvent.click(screen.getByTestId('menu-Command Bar'))
       await waitFor(() => expect(outlineTop()).toBe('396px'))
       expect(screen.getByTestId('guide-step-caution')).toBeTruthy()
       // The press closes the menu: the item is gone, the confirm stays open.

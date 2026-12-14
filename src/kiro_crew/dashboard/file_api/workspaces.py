@@ -303,7 +303,12 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
 
             skip: set[str] = set()
             for entry in entries:
-                full = str(_Path(directory, entry).resolve())
+                try:
+                    full = str(_Path(directory, entry).resolve())
+                except RuntimeError:
+                    # A link that loops on itself cannot be judged: leave it out.
+                    skip.add(entry)
+                    continue
                 if is_sensitive_path(full):
                     skip.add(entry)
             return skip

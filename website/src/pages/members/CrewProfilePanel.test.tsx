@@ -41,6 +41,7 @@ import { useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { i18nT } from '../../i18n/t'
 import CrewProfilePanel, { PROFILE_TABS, ProfilePagePushContext } from './CrewProfilePanel'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
 /** The export view is `React.lazy`: the first open waits on its import. */
 const EXPORT_VIEW_WAIT_MS = 5000
@@ -412,7 +413,7 @@ describe('CrewProfilePanel Schedules tab', () => {
     const order = Array.from(pane.querySelectorAll('[data-testid]')).map((el) => el.getAttribute('data-testid'))
     const at = (id: string) => order.indexOf(id)
     expect(at('crew-schedule-heading-self')).toBeGreaterThanOrEqual(0)
-    // The Heartbeat keeps the first row (decided 2026-10-22); the patrol follows it.
+    // The Heartbeat and check-ins lead the Proactive section (decided 2026-12-02); the patrol follows.
     expect(at('crew-schedule-heading-self')).toBeLessThan(at('host-heartbeat-row'))
     expect(at('host-heartbeat-row')).toBeLessThan(at('host-self-row'))
     expect(at('host-self-row')).toBeLessThan(at('crew-schedule-heading-yours'))
@@ -420,7 +421,7 @@ describe('CrewProfilePanel Schedules tab', () => {
     expect(within(pane).getByTestId('crew-schedule-empty')).toHaveTextContent('No schedules yet.')
     expect(within(pane).getByTestId('crew-schedule-empty')).not.toHaveTextContent('Nothing wakes')
     expect(at('crew-schedule-heading-yours')).toBeLessThan(at('crew-schedule-list'))
-    expect(within(pane).getByTestId('crew-schedule-heading-self')).toHaveTextContent('On its own')
+    expect(within(pane).getByTestId('crew-schedule-heading-self')).toHaveTextContent('Proactive')
     expect(within(pane).getByTestId('crew-schedule-heading-yours')).toHaveTextContent('Your schedules')
   })
 
@@ -489,6 +490,27 @@ describe('CrewProfilePanel closing', () => {
     expect(h.onClose).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(h.onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('one Escape inside the card pops or closes only the card, not a layer under it (#25202)', async () => {
+    const below: string[] = []
+    // A lower layer on the Escape stack, as the sidebar flyout registers one.
+    function Below() {
+      useEscapeLayer(true, () => { below.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    render(<Below />)
+    const h = setup()
+    fireEvent.click(screen.getByTestId('crew-profile-read-more'))
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-page-about')).toBeNull())
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    expect(h.onClose).toHaveBeenCalledTimes(1)
+    expect(below).toEqual([])
+    // A press outside the card is not the card's: it reaches the layer below.
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(below).toEqual(['flyout'])
+    expect(h.onClose).toHaveBeenCalledTimes(1)
   })
 
   it('pushing Notes lands focus on the back control, so Escape still pops; popping returns focus to the opener', async () => {

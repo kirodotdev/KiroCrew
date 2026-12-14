@@ -96,6 +96,17 @@ class ChannelTurn:
 
     ``None`` keeps the previous behavior exactly, so channels that do not set it
     are unaffected."""
+    honor_auto_approve: bool = True
+    """Whether the operator's auto-approve grants apply to this turn's sender.
+
+    ``False`` for a sender the channel admits but does not treat as its owner. The
+    process-wide YOLO grant, a trusted session and the ``spawn_run`` hook all
+    approve ahead of the approval ladder, so leaving them in place would hand the
+    owner's grant to every allow-listed peer. With it off, ``auto_approve_session``
+    and the hook predicate are not passed to ``TurnDriver`` and the ladder alone
+    decides: no decider means the tool is denied. ``tool_gate`` is unaffected.
+    Defaults True, so every existing adopter is byte-identical."""
+
     minimal_context: bool = False
     """Assemble the prompt WITHOUT the operator's private context.
 
@@ -160,6 +171,14 @@ class ChannelTurn:
     turn, so a failure here degrades that one feature rather than dropping an
     answer the user is waiting for.
     """
+
+    prepare: Optional[Callable[[Any, str], Awaitable[str]]] = None
+    """``(provider, text) -> prompt``, awaited once the session is held.
+
+    An attachment fetch that runs here keeps the person's own order: the session is
+    busy while the file downloads, so a message sent after it is folded in behind
+    it instead of starting a turn first. An empty return ends the turn with
+    nothing sent. ``None`` leaves ``user_text`` as it was."""
 
     persist: Optional[Callable[[str, str, bool], None]] = None
     """``(user_text, reply_text, is_new) -> None``, called off the event loop."""
@@ -402,8 +421,10 @@ class TurnRecord:
     after it acquired its session. ``user_text`` is the prompt as prepared;
     ``reply_text`` is exactly what the driver accumulated (the partial text when
     ``failed``), so an adapter that files whitespace as no reply normalizes it
-    itself. ``is_new`` is whether THIS message opened the conversation (the first
-    acquire, never a replay's, never a resumed session). ``notice`` is the
+    itself; a turn the handle cut at its time limit also carries the
+    ``UNFINISHED_TURN_NOTICE`` the chat was sent after that text. ``is_new`` is
+    whether THIS message opened the conversation (the first acquire, never a
+    replay's, never a resumed session). ``notice`` is the
     driver's empty-turn verdict; ``error`` the exception a ``failed`` turn died
     with, unredacted: the adapter that writes it owns its redaction.
     """

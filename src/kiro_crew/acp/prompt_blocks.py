@@ -35,6 +35,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from kiro_crew import model_registry
 from kiro_crew.acp.sheet_digest import sheet_digests
 from kiro_crew.hooks import (
     is_unc_shape,
@@ -56,6 +57,7 @@ from kiro_crew.image_refs import (  # noqa: F401 -- re-exported, see comment
     _POSIX_PATH_RE,
     _WINDOWS_PATH_RE,
     STRIPPED_IMAGE_MARKER,
+    last_token_path_start,
     mask_literal_spans,
     mask_user_literal_text,
     strip_image_refs,
@@ -115,6 +117,10 @@ IMAGE_SIZE_NOTE = "[image not attached: image size limit]"
 #: ``promptCapabilities.image``, so the picture is never sent and never taken
 #: as seen.
 IMAGE_UNSUPPORTED_NOTE = "[image not attached: this agent does not accept images]"
+#: Written after a readable picture's path when the selected MODEL cannot read
+#: images even though the harness can carry them (Amazon Ergo). The harness's
+#: handshake flag alone would send a block the model rejects.
+IMAGE_MODEL_UNSUPPORTED_NOTE = "[image not attached: this model does not accept images]"
 #: Written after a picture's path when the session's conversation already holds
 #: the same bytes, so the model knows it has the picture without a second copy.
 ALREADY_SENT_NOTE = "[image not attached: already sent earlier in this conversation]"
@@ -250,6 +256,7 @@ def build_prompt_blocks(
     *,
     allow_image: bool = True,
     agent_accepts_image: bool = True,
+    model: str | None = None,
     max_image_bytes: int = MAX_IMAGE_BYTES,
     max_image_edge: int = MAX_IMAGE_EDGE_PX,
     max_image_b64_bytes: int = MAX_IMAGE_B64_BYTES,
@@ -272,8 +279,8 @@ def build_prompt_blocks(
     block, marked both places with the first name. Past ``max_prompt_image_blocks``
     blocks or ``max_prompt_image_b64_bytes`` of base64 in one prompt, a further
     picture stays a path in the text. A path written as literal text -- in
-    fenced or inline code, on a 4-space-indented line, or inside escaped
-    ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
+    fenced or inline code, on a 4-space-indented line that is not a list
+    item's content, or inside escaped ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
     nothing (:func:`~kiro_crew.image_refs.mask_literal_spans`). Each user segment
     is judged on its own, so a fence that injected text in front of it leaves
     open cannot pair with the user's next fence line.
@@ -298,10 +305,13 @@ def build_prompt_blocks(
     attachment) leaves the path in the text untouched. ``agent_accepts_image=False``
     (the agent did not advertise ``promptCapabilities.image``) sends no image
     block either, but follows each readable picture's path with
-    ``IMAGE_UNSUPPORTED_NOTE`` so the model knows it was not attached; the path
-    stays, so a tool-capable agent can still open the file. The result is always
-    at least one text block, so a caller can pass it straight to
-    ``session/prompt``.
+    ``IMAGE_UNSUPPORTED_NOTE`` so the model knows it was not attached. *model*
+    answers the separate per-model question: a harness can carry an image to a
+    model that cannot read it (Amazon Ergo), and ``model_registry.supports_image``
+    then turns ``agent_accepts_image`` off for this prompt and uses
+    ``IMAGE_MODEL_UNSUPPORTED_NOTE``. The path stays in either case, so a
+    tool-capable agent can still open the file. The result is always at least
+    one text block, so a caller can pass it straight to ``session/prompt``.
 
     Inlined images are downscaled so their longest edge is at most
     ``max_image_edge`` px -- the server-side backstop for Anthropic's many-image
@@ -323,6 +333,15 @@ def build_prompt_blocks(
     user_spans = _user_spans(message)
     # sha256 of each picture this call inlined, staged on *sent_images* below.
     inlined_digests: list[str] = []
+
+    if not agent_accepts_image:
+        unsupported_note = IMAGE_UNSUPPORTED_NOTE
+    elif model_registry.supports_image(model or "") is False:
+        # The harness can carry images, the selected model cannot read them.
+        agent_accepts_image = False
+        unsupported_note = IMAGE_MODEL_UNSUPPORTED_NOTE
+    else:
+        unsupported_note = IMAGE_UNSUPPORTED_NOTE
 
     if allow_image:
         seen: set[str] = set()
@@ -358,19 +377,40 @@ def build_prompt_blocks(
         except Exception:  # pragma: no cover - defensive: a scan must never break a turn
             logger.debug("acp prompt: literal-span mask failed", exc_info=True)
             scan = message
-        for match in _PATH_RE.finditer(scan):
-            if _MASKED in match.group(1):
+        # The grammar's matches in text order, as a stack of (start, end, the raw
+        # of the span this one is the last token of, or None). A span's last
+        # token is pushed while the span is read, so it is read next.
+        pending: list[tuple[int, int, str | None]] = [
+            (match.start(1), match.end(1), None) for match in _PATH_RE.finditer(scan)
+        ]
+        pending.reverse()
+        # The spans that named a file this builder may read: the last token of
+        # such a span is part of its name, not a reference of its own.
+        read_whole: set[str] = set()
+        while pending:
+            span_start, span_end, whole = pending.pop()
+            if whole in read_whole:
+                continue
+            group = scan[span_start:span_end]
+            if _MASKED in group:
                 # Only reachable through a Windows UNC host segment, whose
                 # negated class admits the sentinel: a span touching literal
                 # text is not a reference.
                 continue
-            group = match.group(1)
             raw = group.strip()
-            start = match.start(1) + (len(group) - len(group.lstrip()))
+            start = span_start + (len(group) - len(group.lstrip()))
             end = start + len(raw)
             if not _inside(user_spans, start, end):
                 continue
             candidates.append((start, end, raw))
+            # Prose holding a path-like word can run into a picture's path as one
+            # spaced span. The span's last token, when it is a path on its own (the
+            # reference the replay scrubber takes from the same span), is read next
+            # unless the span itself is read whole below: refused by a probe gate or
+            # naming no file, it is not. A span skipped above pushes no token.
+            last = last_token_path_start(scan, start, end)
+            if last is not None:
+                pending.append((last, end, raw))
             if raw in seen:
                 continue
             seen.add(raw)
@@ -421,11 +461,12 @@ def build_prompt_blocks(
                     continue
             except OSError:
                 continue
+            read_whole.add(raw)
             if not agent_accepts_image:
                 # Never inlined. A bounded sniff decides whether the note is
                 # true, so the whole file is never read just to refuse it.
                 if _sniffs_as_raster(path):
-                    notes[raw] = IMAGE_UNSUPPORTED_NOTE
+                    notes[raw] = unsupported_note
                 continue
             try:
                 size = path.stat().st_size

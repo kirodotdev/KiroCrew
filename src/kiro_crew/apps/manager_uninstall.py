@@ -673,6 +673,14 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             )
         return AppResult(ok=False, name=name, error=f"failed to remove app: {exc}{restore_note}")
 
+    # Committed: its Crew API grant goes now, so a failed uninstall, which keeps the
+    # App, keeps its grant too. A reinstall under this name gets a new one; a revoke
+    # that cannot be written is audited and never fails the uninstall.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    crew_api_grant.after_uninstall(name)
+
     # Committed: only now does the owner's disable go, so the app was never seen
     # enabled while its tree was on disk. A failure leaves it for a later app
     # under this name, which then starts disabled (fail closed).
@@ -696,6 +704,14 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         app_turn_transcripts.forget_app(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's turn transcripts", exc_info=True)
+    # Deferred like the transcripts: the Slack messages posted for it go too, so none is
+    # a later app's to edit or thread (each also names this install's ``installedAt``).
+    from kiro_crew.apps import app_slack_posts
+
+    try:
+        app_slack_posts.forget_app(name)
+    except (OSError, ValueError):
+        logger.warning("could not clear an uninstalled app's Slack post records", exc_info=True)
     # The Bots the owner ticked go only once the uninstall committed, so a failed one
     # keeps them. A record left by a failure here grants nothing to a later install:
     # it names this install's ``installedAt`` (``bot_grant_store.read_granted_bots``).

@@ -7,7 +7,7 @@ WebSocket/coroutine on the gateway.
 
 The fix routes the lesson count and the cron count through
 ``asyncio.to_thread`` via ``_load_status_counts``. The lesson count uses
-``DashboardState._count_lessons`` — the same JSONL + vector-store total that
+``DashboardState._count_lessons`` — the same one-tier lesson total that
 ``/api/status`` and the SSE updates path report — NOT ``lessons.load_all()``
 alone, whose JSONL-only result made the Overview card show 0 on hosts whose
 lessons live in the vector store. Crucially, the cron count
@@ -52,12 +52,10 @@ async def test_load_status_counts_runs_off_event_loop_thread():
 
     def blocking_count_enabled_from_disk():
         seen["jobs"] = threading.get_ident()
-        time.sleep(0.05)
         return 3  # 3 enabled jobs
 
     def blocking_count_lessons():
         seen["lessons"] = threading.get_ident()
-        time.sleep(0.05)
         return 2  # 2 lessons
 
     state = SimpleNamespace(
@@ -77,15 +75,20 @@ async def test_load_status_counts_does_not_block_the_loop():
     """While the blocking count-load is in flight, an independent coroutine
     keeps making progress — proving the loop is not stalled."""
     ticks = 0
+    loop_ticked = threading.Event()
 
     async def _ticker():
         nonlocal ticks
         while True:
             await asyncio.sleep(0.01)  # flake-ok: measurement; the ticker counts free-loop turns
             ticks += 1
+            if ticks >= 2:
+                loop_ticked.set()
 
     def slow_count():
-        time.sleep(0.1)
+        # Stays busy until the loop has ticked. On the loop thread no tick can
+        # come, so the wait runs out and the count fails.
+        assert loop_ticked.wait(timeout=30), "the loop never ticked while the count ran"
         return 1
 
     state = SimpleNamespace(
@@ -106,8 +109,6 @@ async def test_load_status_counts_does_not_block_the_loop():
         await ticker
 
     assert (crons, lessons, error) == (1, 0, None)
-    # 0.1s of blocking load at a 0.01s tick interval leaves ample room; the floor is
-    # low because Windows rounds sleeps up to the ~15.6ms timer tick.
     assert (
         ticks_during_load >= 2
     ), f"event loop appears stalled during blocking load (ticks={ticks_during_load})"
@@ -123,8 +124,9 @@ async def test_ws_lesson_count_includes_vector_store_lessons():
 
     POST-FIX: ``_load_status_counts`` routes through the REAL
     ``DashboardState._count_lessons`` (driven here against fake stores), which
-    sums the JSONL half (empty) and the vector-store half (70), so the WS
-    status path reports the same total as the other two consumers.
+    reads the vector store's count (70) because the store holds lessons that
+    decode, so the WS status path reports the same total as the other two
+    consumers.
     """
     from kiro_crew.dashboard.state import DashboardState
 
@@ -134,7 +136,11 @@ async def test_ws_lesson_count_includes_vector_store_lessons():
         lessons=SimpleNamespace(load_all=lambda: []),  # no lessons.jsonl
         context_builder=SimpleNamespace(
             memory=SimpleNamespace(
-                vector_store=SimpleNamespace(count_lessons=lambda: len(vector_lessons))
+                vector_store=SimpleNamespace(
+                    count_lessons=lambda: len(vector_lessons),
+                    algorithm_version="v1",
+                    has_any_decodable_lesson=lambda: True,
+                )
             )
         ),
     )

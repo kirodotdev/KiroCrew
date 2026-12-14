@@ -76,6 +76,18 @@
   --diffs-font-size: calc(var(--mc-message-font-size, 14px) * 0.9286);
   --diffs-line-height: calc(var(--mc-message-font-size, 14px) * 1.4286);
 }
+/* CodeBlock stops its sticky header one code line plus its 8px bottom padding
+ * short of the block's bottom (`pb-7` / `-mb-7`, 28px at the default 20px
+ * line). The line grows with the setting, so the reserve grows with it.
+ * `:has(> .pierre-surface)` keeps the padding to CodeBlock's card: other
+ * `.code-block` hosts (RedactedCodeBlock, EditResendCodeView) have no surface
+ * whose negative margin would take the padding back. */
+.mc-message-font-scope.msg-content .code-block:has(> .pierre-surface) {
+  padding-bottom: calc(var(--mc-message-font-size, 14px) * 1.4286 + 8px);
+}
+.mc-message-font-scope.msg-content .code-block > .pierre-surface {
+  margin-bottom: calc(-1 * (var(--mc-message-font-size, 14px) * 1.4286 + 8px));
+}
 
 /* Tables. MarkdownRenderer's <table> carries Tailwind `text-sm`, a fixed 14px
  * that would otherwise become the anchor for every `em` below it, so it is

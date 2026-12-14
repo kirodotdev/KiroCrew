@@ -47,6 +47,30 @@ describe('sendTurn receipt contract', () => {
     })
   })
 
+  it.each([undefined, 'software' as const])('only a send of text the person did not type carries launch_origin=%s on the wire', async (launchOrigin) => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true }))
+    await sendTurn({ message: 'hello', slot: 'chat-1', meta: { sendId: 's-fixed' }, launchOrigin })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/chat?ws=1')
+    expect(JSON.parse(init.body)).toEqual({
+      message: 'hello', slot: 'chat-1', meta: { sendId: 's-fixed' },
+      ...(launchOrigin ? { launch_origin: 'software' } : {}),
+    })
+  })
+
+  it('a launch keeps its race fields, steer and responsive flag beside launch_origin', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true }))
+    await sendTurn({
+      message: 'hello', slot: 'member-radar', steer: true, responsive: true, launchOrigin: 'software',
+      race: { baseRevision: 4, idempotencyKey: 'k-1' },
+    })
+    const [, init] = fetchMock.mock.calls[0]
+    expect(JSON.parse(init.body)).toEqual({
+      message: 'hello', slot: 'member-radar', steer: true, responsive: true, base_revision: 4, launch_origin: 'software',
+    })
+    expect(init.headers['Idempotency-Key']).toBe('k-1')
+  })
+
   it('normalizes an immediate dispatch: the HTTP response IS the delivery receipt', async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { ok: true }))
     const receipt = await sendTurn({ message: 'hi', slot: 'chat-1' })

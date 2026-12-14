@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from aiohttp import web
@@ -16,6 +17,9 @@ from kiro_crew.platform import redact_log_via_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.session import BACKGROUND_KEY
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.source_providers.contract import SourceRef
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +67,7 @@ def _normalize_link(raw: object) -> dict[str, str]:
 #: nothing they hold grows with the request.
 _LINK_URL_MAX = 500
 _LINK_CONTEXT_MAX = 300
+_MAX_LINKS_PER_REQUEST = 20
 
 
 def _bounded_link(link: dict) -> dict[str, str]:
@@ -131,6 +136,109 @@ _PREAMBLE_RE = re.compile(
     r")[:\uff1a]$",
     re.IGNORECASE,
 )
+
+
+#: Most characters of one label, the same cut a model-written label gets.
+_LINK_LABEL_MAX_CHARS = 80
+
+#: The word a parsed source link's label uses for its kind of object, by provider.
+_CHANGE_KIND_WORDS = {
+    "github": "pull request",
+    "gitlab": "merge request",
+    "bitbucket_server": "pull request",
+}
+#: Providers whose ref carries no identifier a person reads (a ServiceNow record
+#: is named by its sys_id), so a label from the ref alone could not tell two of
+#: their objects apart; the model labels them from the link's context.
+_PROVIDERS_WITHOUT_A_READABLE_ID = frozenset({"servicenow"})
+
+
+def _source_ref_link_label(ref: SourceRef) -> str | None:
+    """A short label naming the object a parsed source link points at, or None.
+
+    Built only from the parsed ref's fields, never from the raw URL text: the
+    object's scope, a word for its kind and the provider's own identifier
+    (``acme/widgets pull request #12``, ``Jira issue PROJ-7``). A label that runs
+    past the cut drops its scope before it drops the identifier. None when the
+    ref has no readable identifier, so the link goes to the model.
+    """
+    from kiro_crew.dashboard.handlers.source_providers import source_ref_label
+
+    if ref.provider in _PROVIDERS_WITHOUT_A_READABLE_ID:
+        return None
+    if ref.provider == "jira":
+        return f"Jira issue {source_ref_label(ref)}"
+    if ref.provider == "linear":
+        return f"Linear issue {source_ref_label(ref)}"
+    if ref.kind == "change":
+        kind_word = _CHANGE_KIND_WORDS.get(ref.provider, "change")
+    else:
+        kind_word = "issue"
+    identified = f"{kind_word} {source_ref_label(ref)}"
+    full_scope = (
+        ref.project
+        if ref.provider == "gitlab"
+        else "/".join(part for part in (ref.owner, ref.repo) if part)
+    )
+    for scope in (full_scope, ref.repo):
+        labeled = f"{scope} {identified}"
+        if scope and len(labeled) <= _LINK_LABEL_MAX_CHARS:
+            return labeled
+    return identified[:_LINK_LABEL_MAX_CHARS]
+
+
+def _parsed_link_labels(links: list[dict]) -> list[str | None]:
+    """The label of each link the source-link parser accepts, else None, by position.
+
+    A link the parser refuses (an unknown shape, a lookalike or unlisted host) and
+    any failure while labeling one is None, so that link is labeled by the model.
+    Every label gets the credential redaction and the cut a model label gets,
+    redacted before it is cut so a cut cannot split a credential.
+    """
+    from kiro_crew.dashboard.handlers.source_providers import parse_source_url
+
+    labels: list[str | None] = []
+    for link in links:
+        try:
+            label = _source_ref_link_label(parse_source_url(link["url"]))
+            if label:
+                label = redact_credentials(label)[0][:_LINK_LABEL_MAX_CHARS]
+            labels.append(label or None)
+        except Exception:
+            labels.append(None)
+    return labels
+
+
+async def _parsed_link_labels_off_loop(links: list[dict]) -> list[str | None]:
+    """:func:`_parsed_link_labels` in one worker-thread pass over the whole batch.
+
+    The host allowlists are refreshed first, as every async entry point that
+    validates a URL does, so an allowlisted instance's link parses on a cold
+    snapshot. The parser may run a registered provider's code, so it stays off
+    the event loop. A failed refresh parses against the snapshot already held,
+    and a failed parse leaves every link to the model.
+    """
+    from kiro_crew.dashboard.source_providers import hosts
+
+    try:
+        await hosts.ensure_gitlab_hosts_loaded()
+    except Exception:
+        logger.debug("Source-link host allowlist refresh failed", exc_info=True)
+    try:
+        return await asyncio.to_thread(_parsed_link_labels, links)
+    except Exception:
+        logger.warning("Parsing nav links as source links failed", exc_info=True)
+        return [None] * len(links)
+
+
+def _merge_link_labels(parsed: list[str | None], model_labels: list[str]) -> list[str]:
+    """Each link's label by position: its parsed label, else the model's next one.
+
+    The model was asked about the unparsed links only, in request order, so its
+    labels fill the unparsed positions in that order; a missing one is ``""``.
+    """
+    remaining = iter(model_labels)
+    return [label if label is not None else next(remaining, "") for label in parsed]
 
 
 async def _shared_link_summaries(state: DashboardState, links: list[dict]) -> list[str]:
@@ -233,12 +341,16 @@ async def _resolve_link_summaries(state: DashboardState, links: list[dict]) -> l
             logger.info("Link summary reply is prose, discarding: %r", shown)
             results.append("")
             continue
-        results.append(ln[:80])
+        results.append(ln[:_LINK_LABEL_MAX_CHARS])
     return results
 
 
 async def api_chat_nav_resolve_links(request: web.Request) -> web.Response:
-    """POST /api/chat/nav/resolve-links — batch resolve link summaries via LLM."""
+    """POST /api/chat/nav/resolve-links — batch resolve link summaries.
+
+    Source links (pull requests, issues, tickets) are labeled from their parsed
+    ref; the rest share one LLM call.
+    """
     state: DashboardState = request.app["state"]
     try:
         body = await request.json()
@@ -256,13 +368,19 @@ async def api_chat_nav_resolve_links(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "links array required", "code": "links_required"}, status=400
         )
-    # Cap at 20 links per request, then normalize each entry to a string
-    # url/context at this boundary — a non-dict entry or non-string field would
-    # otherwise raise during prompt construction and surface as a spurious 500.
-    links = [_normalize_link(x) for x in links[:20]]
+    # Normalize each entry to a string url/context at this boundary — a non-dict
+    # entry or non-string field would otherwise raise during prompt construction
+    # and surface as a spurious 500.
+    links = [_normalize_link(x) for x in links[:_MAX_LINKS_PER_REQUEST]]
 
+    # A pull request, issue or ticket link is labeled from its parsed ref; only
+    # the other links cost a model turn, and none at all when every link parses.
+    parsed = await _parsed_link_labels_off_loop(links)
+    unparsed = [link for link, label in zip(links, parsed, strict=True) if label is None]
+    model_labels: list[str] = []
     try:
-        summaries = await _shared_link_summaries(state, links)
+        if unparsed:
+            model_labels = await _shared_link_summaries(state, unparsed)
     except Exception as exc:
         # Cosmetic link-label enrichment must never emit a 5xx: a resolver
         # failure (e.g. an LLM/provider error on the shared background session)
@@ -279,10 +397,7 @@ async def api_chat_nav_resolve_links(request: web.Request) -> web.Response:
         except Exception:
             # Best-effort audit: a SEL emit failure must not defeat fail-soft.
             logger.warning("Failed to emit SEL event for link summary failure", exc_info=True)
-        summaries = []
+        model_labels = []
 
-    # Pad if the resolver returned fewer lines than expected (or failed soft).
-    while len(summaries) < len(links):
-        summaries.append("")
-
-    return web.json_response({"summaries": summaries[:len(links)]})
+    # The merge pads a short (or failed-soft) model reply with "" and drops extra lines.
+    return web.json_response({"summaries": _merge_link_labels(parsed, model_labels)})

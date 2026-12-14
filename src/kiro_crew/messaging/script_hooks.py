@@ -75,7 +75,8 @@ class ScriptHookTurn:
         Takes the session's Stop generation at once, so call it after the session
         is acquired and before anything awaits.
         """
-        from kiro_crew.messaging.dispatch_recovery import session_stop_generation
+        # circular import: messaging.dispatch imports this module
+        from kiro_crew.messaging.dispatch import session_stop_generation
 
         at_entry = session_stop_generation(sessions, session_key)
         return cls(

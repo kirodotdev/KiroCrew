@@ -6,11 +6,12 @@
  * so Radix would not close the menu by itself).
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { captureMockDefaults } from './mockDefaults'
 import { ThemeProvider } from '../hooks/useTheme'
 
 vi.mock('../api/client', () => ({
@@ -43,6 +44,7 @@ import type { RootState } from '../store'
 import { api } from '../api/client'
 import { sendTurn } from '../chat-core/transport/sendTurn'
 import { ChatHeaderMenu } from '../pages/chat/ChatHeaderMenu'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 
 const dashboardState = {
   status: {}, connected: true, slots: [], approvalMode: 'normal',
@@ -72,7 +74,13 @@ function renderMenu(slot: Record<string, unknown> = { key: 'chat-1-100' }) {
   return utils
 }
 
-beforeEach(() => vi.clearAllMocks())
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(() => {
+  vi.clearAllMocks()
+  restoreApiDefaults()
+})
 
 describe('ChatHeaderMenu — MCP submenu and colour-pick close', () => {
   it('fetches the MCP server lists only once the submenu opens', async () => {
@@ -110,6 +118,47 @@ describe('ChatHeaderMenu — MCP submenu and colour-pick close', () => {
     const again = await screen.findByText('MCP servers')
     fireEvent.keyDown(again.closest('[role="menuitem"]')!, { key: 'ArrowRight' })
     await waitFor(() => expect(api.mcpActive).toHaveBeenCalledTimes(2))
+  })
+
+  it("re-reads each server's tools on each open, so a disabled tool leaves the count", async () => {
+    // Tool Search on, so each server row shows its loaded/total tool count.
+    vi.mocked(api.kirocrewConfig).mockResolvedValueOnce({ agent: { tool_search: true } } as never)
+    vi.mocked(api.mcpServers)
+      .mockResolvedValueOnce([{ name: 'github', tools: ['search_issues', 'create_issue'], disabledTools: [] }] as never)
+      // Meanwhile the person disables one of the server's tools on the MCP Servers page.
+      .mockResolvedValueOnce([
+        { name: 'github', tools: ['search_issues', 'create_issue'], disabledTools: ['create_issue'] },
+      ] as never)
+    const utils = renderMenu()
+    const sub = await screen.findByText('MCP servers')
+    fireEvent.keyDown(sub.closest('[role="menuitem"]')!, { key: 'ArrowRight' })
+    expect(await screen.findByText('0/2')).toBeInTheDocument()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByText('MCP servers')).not.toBeInTheDocument())
+    fireEvent.keyDown(utils.container.querySelector('button')!, { key: 'Enter' })
+    const again = await screen.findByText('MCP servers')
+    fireEvent.keyDown(again.closest('[role="menuitem"]')!, { key: 'ArrowRight' })
+    expect(await screen.findByText('0/1')).toBeInTheDocument()
+    expect(api.mcpServers).toHaveBeenCalledTimes(2)
+  })
+
+  it("says a failed re-read of the servers' tools failed instead of keeping the old count", async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValueOnce({ agent: { tool_search: true } } as never)
+    vi.mocked(api.mcpServers)
+      .mockResolvedValueOnce([{ name: 'github', tools: ['search_issues', 'create_issue'], disabledTools: [] }] as never)
+      .mockRejectedValueOnce(new Error('mcp_config_busy'))
+    const utils = renderMenu()
+    const sub = await screen.findByText('MCP servers')
+    fireEvent.keyDown(sub.closest('[role="menuitem"]')!, { key: 'ArrowRight' })
+    expect(await screen.findByText('0/2')).toBeInTheDocument()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByText('MCP servers')).not.toBeInTheDocument())
+    fireEvent.keyDown(utils.container.querySelector('button')!, { key: 'Enter' })
+    const again = await screen.findByText('MCP servers')
+    fireEvent.keyDown(again.closest('[role="menuitem"]')!, { key: 'ArrowRight' })
+    expect(await screen.findByText("Couldn't load the MCP servers")).toBeInTheDocument()
+    expect(screen.queryByText('0/2')).not.toBeInTheDocument()
+    expect(screen.queryByText('None loaded')).not.toBeInTheDocument()
   })
 
   it('says a refused server read failed instead of staying on Loading', async () => {
@@ -185,6 +234,14 @@ describe('ChatHeaderMenu — MCP submenu and colour-pick close', () => {
         expect(sendTurn).toHaveBeenCalledTimes(1)
       },
     )
+
+    it("speaks the sign-in message in this chat's transcript, as a composer send is", async () => {
+      const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'chat-1-100', undefined, 0, { speaker: 'You', own: true }, true))
+      renderMenu(waitingSlot)
+      fireEvent.click(await openSubmenu())
+      await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(1))
+      expect(thread.result.current.announcement).toBe('You: Sign in to github')
+    })
 
     it.each([
       ['refused', 'busy', 'Send failed: busy'],

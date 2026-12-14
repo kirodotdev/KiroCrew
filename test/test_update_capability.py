@@ -10,6 +10,7 @@ that is itself a dotfiles repo, would classify as a git install.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 
 import pytest
@@ -595,7 +596,11 @@ class TestTheProbeDoesNotTrustPath:
         shim = planted / "git"
         # If this ever runs, it leaves evidence rather than failing silently.
         shim.write_text(
-            "#!/bin/sh\ntouch " + str(marker) + "\necho " + str(tmp_path) + "\n",
+            "#!/bin/sh\ntouch "
+            + shlex.quote(str(marker))
+            + "\necho "
+            + shlex.quote(str(tmp_path))
+            + "\n",
             encoding="utf-8",
         )
         shim.chmod(0o755)

@@ -13,13 +13,22 @@ from pathlib import Path
 
 from push_guard_helpers import _fixture_git_env
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 
 def build_repo_template(base: Path) -> None:
     """Write ``base/remote.git`` (bare) and ``base/proj`` (a clone of it)."""
     env = _fixture_git_env()
 
     def git(*args: str, cwd: Path) -> None:
-        subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     remote = base / "remote.git"
     git("init", "-q", "--bare", "-b", "main", str(remote), cwd=base)

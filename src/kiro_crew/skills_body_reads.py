@@ -14,17 +14,20 @@ Instance fields read: ``_dir``, ``_extra_paths``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import hashlib
 import logging
 import re
 import time
 from pathlib import Path
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
 from kiro_crew.bounded_read import bounded_read
+from kiro_crew.feature_days import record_feature
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
@@ -707,13 +710,33 @@ def _read_global_skill_text(
     return None if _html_skill_refused(self._parse_frontmatter_text(text), path) else text
 
 
+#: ``False`` while a body is read for something other than a load: ``skill_search``
+#: reads bodies only to match its query terms, and delivers none of them.
+_READ_IS_LOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "skill_read_is_load", default=True
+)
+
+
+@contextlib.contextmanager
+def reads_are_not_loads() -> Iterator[None]:
+    """Read skill bodies inside this block without counting them as loads."""
+    token = _READ_IS_LOAD.set(False)
+    try:
+        yield
+    finally:
+        _READ_IS_LOAD.reset(token)
+
+
 def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) -> None:
     """Best-effort OTEL emit for on-demand skill body loads.
 
     The counter also carries ``skill``: the skill's id when Kiro Crew ships it,
     ``custom`` for any other name (``metrics.feature_usage.skill_label``). The
-    duration histogram keeps ``hit`` alone.
+    duration histogram keeps ``hit`` alone. Nothing is emitted inside
+    :func:`reads_are_not_loads`.
     """
+    if not _READ_IS_LOAD.get():
+        return
     try:
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         attrs: dict[str, str | int | bool | float] = {"hit": hit}
@@ -723,7 +746,10 @@ def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) ->
             unit="ms",
             attrs=attrs,
         )
-        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": skill_label(skill)})
+        label = skill_label(skill)
+        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": label})
+        if hit and label == "custom":
+            record_feature("skill_custom")
     except Exception:  # never let telemetry break skill loading
         pass
 

@@ -45,9 +45,7 @@ def _clear_shim_cache():
     sandbox._SHIM_ARGV_CACHE.clear()
 
 
-# --------------------------------------------------------------------------
 # The flag reaches the shim
-# --------------------------------------------------------------------------
 
 
 class TestCttyArgvContract:
@@ -147,9 +145,7 @@ def exec_stop() -> None:
     raise OSError(2, "stop here")
 
 
-# --------------------------------------------------------------------------
 # The property the ioctl exists for, against a real PTY
-# --------------------------------------------------------------------------
 
 
 async def _read_until(fd: int, needle: bytes, seen: bytearray, deadline: float) -> bool:

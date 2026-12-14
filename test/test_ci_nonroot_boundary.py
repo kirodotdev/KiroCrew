@@ -104,9 +104,22 @@ def test_fast_gate_static_ratchets_run_behind_the_boundary():
         assert steps[index]["shell"] == _CI_SHELL
 
 
+#: Backend Lint's first step decides whether the diff needs the lint, and every
+#: later step carries this guard (test_backend_lint_scope.py).
+_LINT_SCOPE = "steps.scope.outputs.lint == 'true'"
+
+
 def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
-    for name in ("backend-test", "backend-lint", "bundle-size"):
+    for name in ("backend-test", "bundle-size"):
         assert jobs[name]["runs-on"] == _LARGE
+    # Backend Lint needs no job, so it takes the inline route `changes` runs on,
+    # at large compute (test_backend_lint_scope.py holds it to `changes`' own
+    # route, event by event).
+    inline_large = jobs["changes"]["runs-on"].replace(
+        "format('codebuild-kirocrew-gha-linux-{0}-{1}'",
+        "format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large'",
+    )
+    assert jobs["backend-lint"]["runs-on"] == inline_large != jobs["changes"]["runs-on"]
     backend = jobs["backend-test"]
     assert backend["strategy"] == {
         "max-parallel": "${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && 8 || 4 }}",
@@ -130,7 +143,8 @@ def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
     assert lint["run"] == (
         "python3 scripts/ci_black_diagnostics.py scripts/check_black_formatting.py"
     )
-    assert "if" not in lint
+    # Its only condition is the job's own scope decision.
+    assert lint["if"] == _LINT_SCOPE
     assert "continue-on-error" not in lint
     # flake8 and mypy share one step, where each is the command a script line
     # hands to its `timed` wrapper rather than the whole `run:`.
@@ -363,3 +377,26 @@ def test_docs_contract_tests_hands_over_the_workspace_last(jobs):
     assert after
     for step in after:
         assert step.get("shell") == _CI_SHELL, step.get("name")
+
+
+def test_after_the_hand_over_only_named_inline_steps_skip_ci_shell(jobs):
+    # Once a ci-shell step has run, any file in the checkout may be the tests'
+    # user's, so every later `run` step goes through ci-shell too: a step of the
+    # runner identity, which holds the job's file commands, would run that file.
+    # These run no file at all; a later local action would.
+    inline = {("backend-test", "Report peak memory")}
+    visited = []
+    for name, job in jobs.items():
+        steps = job.get("steps") or []
+        default = ((job.get("defaults") or {}).get("run") or {}).get("shell", "")
+        users = [_CI_SHELL in str(step.get("shell") or default) for step in steps]
+        handed = [i for i, step in enumerate(steps) if "run" in step and users[i]]
+        if not handed or not any(step.get("uses") == _ACTION_REF for step in steps):
+            continue
+        visited.append(name)
+        for i in range(handed[0] + 1, len(steps)):
+            step = steps[i]
+            assert not str(step.get("uses", "")).startswith("./"), (name, step.get("uses"))
+            if "run" in step and not users[i]:
+                assert (name, step.get("name")) in inline, (name, step.get("name"))
+    assert {"backend-test", "real-adapter-contract", "e2e"} <= set(visited)

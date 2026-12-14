@@ -13,6 +13,8 @@
 
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 import { CodeBlock } from '../components/CodeBlock'
 
@@ -53,6 +55,35 @@ describe('CodeBlock: one sticky header carries every action', () => {
     // header would stick to the block instead of to the page's scroller.
     expect(block.className).toContain('overflow-clip')
     expect(block.className).not.toContain('overflow-hidden')
+  })
+
+  it('stops the header one code line short of the block bottom, so a one-line block keeps its code in view', () => {
+    const { container } = render(<CodeBlock code="echo hi" complete />)
+    const block = container.querySelector('.code-block') as HTMLElement
+    const body = block.querySelector('.pierre-surface') as HTMLElement
+    // The block's bottom padding is what shortens the header's travel; the
+    // body's matching negative margin keeps the block's height unchanged.
+    expect(block.classList.contains('pb-7')).toBe(true)
+    expect(body.classList.contains('-mb-7')).toBe(true)
+    expect(block.lastElementChild).toBe(body)
+  })
+
+  it('gives the chat-sized reserve only to a block whose surface takes it back', () => {
+    // message-font-size.css re-derives `pb-7` in chat. A `.code-block` with no
+    // `.pierre-surface` (RedactedCodeBlock, EditResendCodeView) has no negative
+    // margin to cancel that padding, so the rule must not match it.
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/message-font-size.css'), 'utf-8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = css.split('}').find(r => r.includes('padding-bottom'))!
+    const selector = rule.slice(0, rule.indexOf('{')).trim()
+    const { container } = render(
+      <div className="mc-message-font-scope msg-content">
+        <CodeBlock code="echo hi" complete />
+        <div className="code-block" data-testid="bare"><pre>x</pre></div>
+      </div>,
+    )
+    expect(container.querySelector('.pierre-surface')!.parentElement!.matches(selector)).toBe(true)
+    expect(screen.getByTestId('bare').matches(selector)).toBe(false)
   })
 })
 

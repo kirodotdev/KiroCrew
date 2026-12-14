@@ -2,6 +2,7 @@ import { AlarmClock, ChevronRight, ExternalLink, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { CronJob } from '../../types'
 import { isAutoPaused as autoPaused, isHealthSignal } from '../../appRunState'
+import { isCancelledByUser } from '../../utils/cronCancelled'
 import { fmtDateTimeNumeric, fmtDuration } from '../../i18n/format'
 import { timeAgo } from '../../utils/timeAgo'
 import { cn } from '../../lib/utils'
@@ -34,6 +35,7 @@ function lastRunFailed(job: CronJob): boolean {
     && job.last_status !== 'ok'
     && job.last_status !== 'success'
     && job.last_status !== 'pending'
+    && !isCancelledByUser(job)
 }
 
 /** Whether a paused Bot skips *job*, one this list already attributes to it: it
@@ -52,7 +54,7 @@ function runsAsBotAlone(job: CronJob): boolean {
  * opens that job's detail on the Schedule page (`/schedule?job=<id>`), where it
  * is edited, paused or run; the footer opens the create form.
  */
-export default function CrewScheduleList({ jobs, loading, error = false, nowTs, onOpenAll, onOpenJob, onCreate, selfWaking = false, checkInsOn = false, botPaused = false }: {
+export default function CrewScheduleList({ jobs, loading, error = false, nowTs, onOpenAll, onOpenJob, onCreate, selfWaking = false, botPaused = false }: {
   jobs: CronJob[]
   loading: boolean
   error?: boolean
@@ -61,12 +63,9 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
   /** Open one job's detail on the Schedule page; `logs` opens its run log. */
   onOpenJob: (id: string, tab?: 'logs') => void
   onCreate: () => void
-  /** The mate already wakes on its own (its Heartbeat is on, the row above
-   *  this list): the empty line then says only that there are no schedules. */
+  /** The mate already wakes on its own (a Proactive row above this list is
+   *  on): the empty line then says only that there are no schedules. */
   selfWaking?: boolean
-  /** A goal check-in is on. It wakes the mate but is listed only on the Goals
-   *  tab, so the empty line points there. */
-  checkInsOn?: boolean
   /** The Bot is paused: a schedule that runs as it alone skips, so it reads Paused. */
   botPaused?: boolean
 }) {
@@ -110,9 +109,7 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
       ) : jobs.length === 0 ? (
         !error && (
           <div className="rounded-2xl border border-dashed border-border-strong bg-bg px-4 py-8 text-center text-[13px] text-muted" data-testid="crew-schedule-empty">
-            {t(checkInsOn
-              ? 'pages.membersPage.schedule_none_check_ins'
-              : selfWaking ? 'pages.membersPage.schedule_none_self_waking' : 'pages.membersPage.schedule_none')}
+            {t(selfWaking ? 'pages.membersPage.schedule_none_self_waking' : 'pages.membersPage.schedule_none')}
           </div>
         )
       ) : (

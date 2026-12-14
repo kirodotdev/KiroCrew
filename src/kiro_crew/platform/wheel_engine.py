@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import asset_downloader  # noqa: F401 - re-export
+from kiro_crew import step_progress  # noqa: F401 - re-export
 from kiro_crew import extras as _extras
 from kiro_crew.config.paths import data_home  # noqa: F401 - re-export
 from kiro_crew.extras import dist_name as _dist_name
@@ -410,9 +411,9 @@ def parse_and_validate_manifest(
         )
     version = manifest["version"]
     check_release_version(version)
-    if not _SHA256_RE.match(manifest["sha256"]):
+    if not _SHA256_RE.fullmatch(manifest["sha256"]):
         raise WheelUpdateError("manifest sha256 fails validation")
-    if not _PUB_DATE_RE.match(manifest["pub_date"]):
+    if not _PUB_DATE_RE.fullmatch(manifest["pub_date"]):
         raise WheelUpdateError("manifest pub_date fails validation")
     requires = manifest["python_requires"]
     if len(requires) > 128 or any(not (0x20 <= ord(c) <= 0x7E) for c in requires):

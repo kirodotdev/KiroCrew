@@ -446,8 +446,8 @@ schema. Unbuilt, and deliberately not described above as behaviour:
 - Five RFC decisions remain open.
 
 Related but separate: `issue_radar_crew_read` / `issue_radar_crew_record` are the
-**Issue Radar** app's own repository crew ledger, owned by
-[issue-radar.md](issue-radar.md). The pipeline conductor does not mount them and
+**Issue Radar** app's own repository crew ledger, owned by that app's
+repository. The pipeline conductor does not mount them and
 is not granted them; its durable state is the session work ledger
 ([session-work-ledger.md](session-work-ledger.md)) plus
 `conductor-status/v1`. The work-ledger tool family generalized from the Issue
@@ -460,8 +460,9 @@ pipeline conductor auto-approves `work_ledger_read`, `work_ledger_record` and
 `work_ask_record` (the shared protocol's relay step: a person wait counts on any
 surface only once its ask is recorded); the
 worker verbs stay gated. The shared protocol block ends with the goal conductors'
-`user_times` rule, the same copy: the work-ledger, GitHub and log stamps the
-conductor reads are UTC, so a time it writes for the person is converted to the zone
+`user_times` rule, the same copy: the GitHub and CI run log stamps the conductor
+reads are UTC and the work-ledger stamps carry the gateway host's own offset (its
+wake times UTC), so a time it writes for the person is converted by its own offset to the zone
 `[CURRENT DATE]` names.
 
 One sibling agent shares this one's installer mechanics and nothing else:

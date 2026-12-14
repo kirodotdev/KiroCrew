@@ -120,6 +120,43 @@ def test_logs_zero_lines_reaches_tail_as_zero(
     assert seen == [["tail", "-n", "0", "-f", str(tmp_path / "gateway.log")]]
 
 
+def _cron_parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(prog="kirocrew")
+    cli_parser_agent.register_cron_parser(root.add_subparsers(dest="command"))
+    return root
+
+
+@pytest.mark.parametrize(
+    ("raw", "secs"),
+    [
+        pytest.param("3600", 3600, id="bare-seconds"),
+        pytest.param("0", 0, id="bare-zero"),
+        pytest.param("90s", 90, id="seconds"),
+        pytest.param("30m", 1800, id="minutes"),
+        pytest.param("1h", 3600, id="hours"),
+        pytest.param("1H", 3600, id="upper-case"),
+        pytest.param("2d", 172800, id="days"),
+    ],
+)
+def test_cron_every_takes_seconds_or_the_unit_cron_list_prints(raw: str, secs: int) -> None:
+    """``cron list`` shows ``every 1h``; ``--every 1h`` reads back as the same interval."""
+    add = _cron_parser().parse_args(["cron", "add", "job", "hi", "--every", raw])
+    update = _cron_parser().parse_args(["cron", "update", "abc", "--every", raw])
+    assert add.every == secs
+    assert update.every_secs == secs
+
+
+@pytest.mark.parametrize("raw", ["1x", "h", "", "1.5h", "one"])
+@pytest.mark.parametrize("cmd", [["add", "job", "hi"], ["update", "abc"]])
+def test_a_bad_cron_every_names_seconds_and_an_example(
+    raw: str, cmd: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _cron_parser().parse_args(["cron", *cmd, "--every", raw])
+    assert exc.value.code == 2
+    assert "must be a number of seconds or a number with s, m, h or d" in capsys.readouterr().err
+
+
 def test_the_parser_modules_share_one_positive_int_type() -> None:
     """A second copy would refuse the same bad count with different wording."""
     from kiro_crew import cli_arg_types

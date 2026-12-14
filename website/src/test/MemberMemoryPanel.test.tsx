@@ -11,6 +11,7 @@ import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '.
 import SidePanelLayout from '../components/SidePanelLayout'
 import CrewAvatar, { seededTraits } from '../components/CrewAvatar'
 import { useLocation } from 'react-router-dom'
+import { useState } from 'react'
 
 /** Copy lives in the page's ⋯ menu. */
 async function openCopy() {
@@ -30,12 +31,12 @@ const { api } = vi.hoisted(() => ({ api: {
   themes: vi.fn(), themeDetail: vi.fn(), themeBoot: vi.fn(),
   // The header's embedded-count line: no provider, so it stays hidden.
   vectorEmbeddingStatus: vi.fn(), vectorStats: vi.fn(),
+  memoryCopyJobs: vi.fn(),
+  memoryCopyJobsOutgoing: vi.fn(),
 } }))
 vi.mock('../api/client', () => ({ api }))
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="global-embedding-card" /> }))
 
-const withUsers = (name: string) => `${name} ${i18nT('memoryPage.bot_users', { name })}`
-const GLOBAL_ROW = () => `${i18nT('memoryPage.global_memory')} ${i18nT('memoryPage.global_users')}`
 const MEMBER_STORE = 'member-reviewer-abc'
 const OTHER_STORE = 'member-writer-def'
 const LEGACY_STORE = 'shared-legacy-notes'
@@ -80,6 +81,8 @@ beforeEach(() => {
   api.memoryStores.mockResolvedValue({ stores, active: 'default' })
   api.vectorEmbeddingStatus.mockResolvedValue({ provider: 'none' })
   api.vectorStats.mockResolvedValue({})
+  api.memoryCopyJobs.mockResolvedValue({ jobs: [] })
+  api.memoryCopyJobsOutgoing.mockResolvedValue({ store: '', targets: [] })
   api.memberMemoryPage.mockImplementation(async (store: string, table: string, offset: number) => ({ entries: offset ? [] : store === 'default' ? table === 'semantic' ? [
     { key: 'global.selected', value_json: 'Selected source knowledge' },
     { key: 'global.unselected', value_json: 'Unselected source knowledge' },
@@ -140,7 +143,7 @@ async function rowAction(text: string, action: 'Edit' | 'Forget' | 'View details
 
 async function chooseWriter() {
   fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
-  fireEvent.click(await screen.findByRole('option', { name: withUsers('writer') }))
+  fireEvent.click(await screen.findByRole('option', { name: 'writer' }))
 }
 
 describe('private member memory lifecycle', () => {
@@ -210,15 +213,15 @@ describe('private member memory lifecycle', () => {
   })
 
   it.each([
-    ['a bot-owned store', 2, ''],
-    ['Global memory', 0, '_legacy'],
-    ['a named store with no owner', 1, '_legacy'],
-  ] as const)('asks for the Profile and Recovery hints that fit %s', async (_case, row, suffix) => {
+    ['a bot-owned store', 2],
+    ['Global memory', 0],
+    ['a named store with no owner', 1],
+  ] as const)('opens Profile and Recovery straight onto their cards for %s', async (_case, row) => {
     renderWithProviders(<MemberMemoryPanel store={stores[row].name} summary={stores[row]} />)
     pressMouse(await screen.findByRole('tab', { name: i18nT('memoryV2.tab_profile') }), { button: 0, ctrlKey: false })
-    expect(await screen.findByText(i18nT(`memoryV2.profile_hint${suffix}`))).toBeVisible()
+    expect(await screen.findByDisplayValue(`Preferences for ${stores[row].name}`)).toBeVisible()
     pressMouse(screen.getByRole('tab', { name: i18nT('memoryV2.tab_recovery') }), { button: 0, ctrlKey: false })
-    expect(await screen.findByText(i18nT(`memoryV2.recovery_hint${suffix}`))).toBeVisible()
+    expect(await screen.findByRole('button', { name: /Back up now/i })).toBeVisible()
   })
 
   it('names a named store with no owner by its declared name and offers no copy action', async () => {
@@ -304,6 +307,12 @@ describe('private member memory lifecycle', () => {
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
   })
 
+  it('draws the switcher\'s line with the switcher when the identity is unavailable', () => {
+    const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
+    renderWithProviders(<MemberMemoryPanel store={MEMBER_STORE} summary={summary} switcher={<div data-testid="the-switcher" />} switcherLine={<p data-testid="the-switcher-line" />} />)
+    expect(screen.getByTestId('the-switcher').nextElementSibling).toBe(screen.getByTestId('the-switcher-line'))
+  })
+
   it('keeps the standalone invalid-identity fallback navigable without exposing records', () => {
     const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
     renderWithProviders(<><MemberMemoryPanel store={MEMBER_STORE} summary={summary} /><RouteLocation /></>)
@@ -353,12 +362,13 @@ describe('private member memory lifecycle', () => {
     expect(trigger).toContainElement(switcher.querySelector('img'))
     expect(trigger).toContainElement(within(switcher).getByText('reviewer'))
     expect(within(switcher).queryByText('Bot memory')).toBeNull()
-    expect(within(switcher).getByTestId('memory-store-users')).toHaveTextContent(i18nT('memoryPage.bot_users', { name: 'reviewer' }))
+    // The pill names the store only: no other row reads "reviewer".
+    expect(within(switcher).queryByTestId('memory-store-users')).toBeNull()
     expect(switcher).toHaveClass('cursor-pointer', 'hover:bg-bg-hover')
     for (const part of [switcher.querySelector('img')!, within(switcher).getByText('reviewer')]) {
       fireEvent.pointerDown(part, { button: 0, ctrlKey: false, pointerType: 'mouse' })
       fireEvent.click(part)
-      expect(await screen.findByRole('option', { name: withUsers('writer') })).toBeInTheDocument()
+      expect(await screen.findByRole('option', { name: 'writer' })).toBeInTheDocument()
       fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
       await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
     }
@@ -374,7 +384,7 @@ describe('private member memory lifecycle', () => {
     expect(switcher).toHaveClass('rounded-lg')
     expect(switcher).not.toHaveClass('rounded-xl')
     fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
-    const option = await screen.findByRole('option', { name: withUsers('writer') })
+    const option = await screen.findByRole('option', { name: 'writer' })
     const list = option.closest('.w-max')
     expect(list).not.toBeNull()
     expect(list).toHaveClass('min-w-[var(--radix-select-trigger-width)]')
@@ -549,9 +559,9 @@ describe('private member memory lifecycle', () => {
     const picker = screen.getByRole('combobox', { name: 'Memory store' })
     expect(screen.getByTestId('memory-store-switcher').querySelector('img')).toHaveAttribute('src', '/api/agents/reviewer/avatar?v=17')
     fireEvent.click(picker)
-    const writer = await screen.findByRole('option', { name: withUsers('writer') })
+    const writer = await screen.findByRole('option', { name: 'writer' })
     expect(writer.querySelector('img')).toHaveAttribute('src', writerSrc)
-    expect(screen.getByRole('option', { name: GLOBAL_ROW() }).querySelector('img')).toBeNull()
+    expect(screen.getByRole('option', { name: i18nT('memoryPage.global_memory') }).querySelector('img')).toBeNull()
     fireEvent.click(writer)
     await screen.findByRole('tablist', { name: 'Memory for writer' })
     expect(headerAvatar('writer')).toHaveAttribute('src', writerSrc)
@@ -658,7 +668,7 @@ describe('private member memory lifecycle', () => {
     expect(api.memorySeed).not.toHaveBeenCalled()
     await openCopy()
     const dialog = screen.getByRole('dialog', { name: /^Copy memories to/ })
-    await waitFor(() => expect(within(dialog).getByText('Copy selected memories here without changing existing or source memories. Each copy records its origin.')).toBeVisible())
+    await waitFor(() => expect(within(dialog).getByText('Copies are added here. The source and existing memories do not change.')).toBeVisible())
     expect(within(dialog).getByText('Search memory', { exact: true })).toBeVisible()
     expect(within(dialog).getByRole('textbox', { name: 'Search memory' })).toBeVisible()
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'Selected source knowledge' }))
@@ -1050,5 +1060,113 @@ describe('private member memory lifecycle', () => {
     await waitFor(() => expect(within(detail).getAllByText(EPISODE.source, { exact: true })[0]).toBeVisible())
     expect(within(detail).getByRole('button', { name: 'Forget' })).toBeEnabled()
     expect(api.vectorEpisodicDelete).not.toHaveBeenCalled()
+  })
+})
+
+describe('a store switch keeps the tab on screen', () => {
+  const shownTab = () => screen.getAllByRole('tab').find(tab => tab.getAttribute('aria-selected') === 'true')?.textContent
+  const pick = async (name: string) => {
+    fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
+    const option = await screen.findByRole('option', { name })
+    // Global's cards start their reads on mount: let the ones that answer at once land inside act.
+    await act(async () => { fireEvent.click(option) })
+  }
+
+  it('from one bot\'s store to another, without reading the Graph of a store nobody opened it on', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    await chooseWriter()
+    await screen.findByRole('tablist', { name: 'Memory for writer' })
+    expect(shownTab()).toBe('Recovery')
+    expect(await screen.findByRole('button', { name: /Back up now/i })).toBeVisible()
+    expect(api.memoryGraphOverview).not.toHaveBeenCalled()
+  })
+
+  it('from a bot\'s store to Global memory and back', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    await pick('Global memory')
+    await screen.findByRole('tablist', { name: 'Memory for Global memory' })
+    expect(shownTab()).toBe('Recovery')
+    pressMouse(screen.getByRole('tab', { name: 'Failures' }), { button: 0, ctrlKey: false })
+    await pick('reviewer')
+    await screen.findByRole('tablist', { name: 'Memory for reviewer' })
+    expect(shownTab()).toBe('Failures')
+    expect(screen.getByText(i18nT('memoryPage.failures_in_global'))).toBeVisible()
+  })
+
+  it('lets a deep link that lands later open its tab, and keeps that tab on the next switch', async () => {
+    const { rerender } = renderWithProviders(<MemoryTab refreshTrigger={0} selectedStore={MEMBER_STORE} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    rerender(<MemoryTab refreshTrigger={0} selectedStore={MEMBER_STORE} focus="failures" />)
+    await waitFor(() => expect(shownTab()).toBe('Failures'))
+    rerender(<MemoryTab refreshTrigger={0} selectedStore={OTHER_STORE} focus="failures" />)
+    await screen.findByRole('tablist', { name: 'Memory for writer' })
+    expect(shownTab()).toBe('Failures')
+  })
+
+  /** The Settings route's wiring: the store and the lesson live in the URL, and a link can change either. */
+  function Routed({ focus: startFocus, start }: { focus: string | null; start: string }) {
+    const [store, setStore] = useState(start)
+    const [focus, setFocus] = useState(startFocus)
+    const [lesson, setLesson] = useState<string | null>(null)
+    return <>
+      <button onClick={() => setStore('')}>follow a Global link</button>
+      <button onClick={() => setLesson('lesson.other')}>follow a lesson link</button>
+      {/* The settings search: another store and another focus in one navigation. */}
+      <button onClick={() => { setStore(''); setFocus('settings') }}>follow a Settings link</button>
+      <MemoryTab refreshTrigger={0} selectedStore={store} onStoreNavigate={setStore} focus={focus} focusLessonKey={lesson} />
+    </>
+  }
+
+  it('keeps the tab through its own pick on the routed page, and lets a link to another store open the link\'s tab', async () => {
+    renderWithProviders(<Routed focus="failures" start={MEMBER_STORE} />)
+    await screen.findByRole('tablist', { name: 'Memory for reviewer' })
+    expect(shownTab()).toBe('Failures')
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    await chooseWriter()
+    await screen.findByRole('tablist', { name: 'Memory for writer' })
+    expect(shownTab()).toBe('Recovery')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'follow a Global link' })) })
+    await screen.findByRole('tablist', { name: 'Memory for Global memory' })
+    expect(shownTab()).toBe('Failures')
+  })
+
+  it('opens Global memory on Settings when one link changes the store and the focus together', async () => {
+    renderWithProviders(<Routed focus={null} start={MEMBER_STORE} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'follow a Settings link' })) })
+    await screen.findByRole('tablist', { name: 'Memory for Global memory' })
+    expect(shownTab()).toBe('Settings')
+  })
+
+  it('lets a lesson link on the same store and focus open Memories again', async () => {
+    renderWithProviders(<Routed focus="lessons" start={MEMBER_STORE} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    expect(shownTab()).toBe('Recovery')
+    fireEvent.click(screen.getByRole('button', { name: 'follow a lesson link' }))
+    await waitFor(() => expect(shownTab()).toBe('Memories'))
+  })
+
+  it('still drops an unsaved draft on a confirmed switch, and holds tab and draft when the person keeps editing', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await loaded()
+    await openProfile()
+    fireEvent.change(screen.getByDisplayValue(`Preferences for ${MEMBER_STORE}`), { target: { value: 'Unsaved member draft' } })
+    await chooseWriter()
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Discard changes' })).getByRole('button', { name: 'Keep editing' }))
+    expect(shownTab()).toBe('Profile')
+    expect(screen.getByDisplayValue('Unsaved member draft')).toBeVisible()
+    await chooseWriter()
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Discard changes' })).getByRole('button', { name: 'Discard changes' }))
+    await screen.findByRole('tablist', { name: 'Memory for writer' })
+    expect(shownTab()).toBe('Profile')
+    expect(await screen.findByDisplayValue(`Preferences for ${OTHER_STORE}`)).toBeVisible()
+    expect(screen.queryByDisplayValue('Unsaved member draft')).toBeNull()
   })
 })

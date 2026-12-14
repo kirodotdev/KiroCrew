@@ -723,14 +723,14 @@ describe('ChatPage composer: Send waits for a snip in progress', () => {
     await screen.findByTestId('snip-surface')
     expect(isComposerSendHeld(slot)).toBe(true)
 
-    await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
     expect(screen.queryByTestId('snip-surface')).toBeNull()
     expect(isComposerSendHeld(slot)).toBe(false)
     await waitFor(() => expect(sendButton()).not.toBeDisabled())
     // A second release for the same snip must not under-count another
     // producer's hold on the slot.
     act(() => { holdComposerSend(slot) })
-    await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
     expect(isComposerSendHeld(slot)).toBe(true)
     act(() => { releaseComposerSend(slot) })
   })

@@ -65,23 +65,32 @@ READONLY_REASONS: dict[str, str] = {
     # Off, a KAS web_fetch.blocked entry it cannot apply refuses no fetch
     # (acp/kas_unread_commands.py:237-249, acp/kas_permissions.py:1904-1905).
     "agent.kas_fail_closed_web_fetch_blocked": WHY_SAFETY,
+    # On, a codex command Codex counts as safe runs without reaching Crew's gate
+    # (agent_sdk/backends_routing.permission_value_for).
+    "agent.codex_external_sandbox": WHY_SAFETY,
     # The loader's _clamp_security_bounds raises a non-zero value below
     # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the table range alone
     # (0..SUBAGENT_TIMEOUT_MAX) would let this page save one.
     "agent.subagent_timeout_secs": WHY_SAFETY,
     "mcp.honour_auto_approve": WHY_SAFETY,
     "mcp.protect_kiro_permission_rules": WHY_SAFETY,
+    # Which gh, glab and az a monitor runs with the owner's sign-in; turning it
+    # off loosens what the monitors run, so it is set outside the dashboard.
+    "monitoring.require_system_cli": WHY_SAFETY,
     "hooks.batch_write_guard": WHY_SAFETY,
     "skills.project_skills_enabled": WHY_SAFETY,
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,
     "dashboard.terminal.shell": WHY_SAFETY,
-    # Reads, a new chat runs read-only commands without asking; `PUT
-    # /api/dashboard/config` writes it with its own enum check.
+    # Reads or Trust, a new chat runs tools without asking. Its own Settings row
+    # links here; kept read-only too so a missing registry cannot make it a generic write.
     "dashboard.default_approval_mode": WHY_SAFETY,
     # Sign-ins, credentials and governance.
     # The browser spec keeps the live view's password cover on, with no control.
     "browser.live.mask_passwords": WHY_SIGN_IN,
+    # On, pages in Kiro's Chromium reach private-network addresses; its switch is
+    # Settings -> Security -> Browser.
+    "browser.local_network_access": WHY_REACH,
     "agent.kas_api_key_sign_in": WHY_SIGN_IN,
     "agent.kas_refuse_plain_http_mcp_headers": WHY_SIGN_IN,
     # Which credential Crew's engine runs on (machine mode reads a host token file).
@@ -120,6 +129,7 @@ READONLY_REASONS: dict[str, str] = {
     # Which direct messages share one session: one person's DM could read another's.
     "messaging.dm_scope": WHY_REACH,
     "instances.crew_reads_enabled": WHY_REACH,
+    "instances.pane_relay": WHY_REACH,
     "mcp_gateway.enabled": WHY_REACH,
     "mcp_gateway.forward_declared_env": WHY_REACH,
     "tunnel.enabled": WHY_REACH,
@@ -175,9 +185,10 @@ READONLY_PATHS: frozenset[str] = frozenset(READONLY_REASONS)
 #: Keys whose control lives on a Settings page that the settings registry does
 #: not tie to the key (no ``configKey`` on the control): the row links to that
 #: page instead of drawing a second control. ``highlight`` names the registry id
-#: of the exact control where one exists. Each row was checked against the
-#: page's own writer.
-_OWNING_PAGES: dict[str, dict[str, str]] = {
+#: of the exact control where one exists; ``params`` is the query the page reads
+#: to open the tab that holds it. Each row was checked against the page's own
+#: writer.
+_OWNING_PAGES: dict[str, dict[str, Any]] = {
     # Settings -> Agent Harness: the harness, the warm pool and subagent budgets.
     "agent.acp_backend": {"tab": "agent"},
     "session.pool_size": {"tab": "agent"},
@@ -186,9 +197,6 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
     "agent.subagent_max_turns": {"tab": "agent"},
     "agent.max_subagents": {"tab": "agent"},
     "agent.subagent_auto_max": {"tab": "agent"},
-    # The Strands setup card, shown when Strands is the harness.
-    "agent.strands_provider": {"tab": "agent"},
-    "agent.strands_model": {"tab": "agent"},
     # Settings -> Developer -> Configuration.
     "agent.approval_mode": {"tab": "developer", "sub": "config"},
     "agent.sandbox": {"tab": "developer", "sub": "config"},
@@ -211,8 +219,8 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
     "stt.dictation_panel": {"tab": "voice", "highlight": "voice.dictation-panel"},
     "stt.transcribe_region": {"tab": "voice", "highlight": "voice.aws-region-transcribe"},
     "stt.transcribe_profile": {"tab": "voice", "highlight": "voice.aws-profile-transcribe"},
-    # Settings -> Display, Computer Use, Remote Crew, Browser.
-    "dashboard.recent_tint_count": {"tab": "display"},
+    # Settings -> Chat -> Sessions (Session colors), Computer Use, Remote Crew, Browser.
+    "dashboard.recent_tint_count": {"tab": "chat", "sub": "sessions"},
     "computer_use.max_tree_nodes": {
         "tab": "computer-use",
         "highlight": "computer-use.max-tree-nodes",
@@ -229,7 +237,6 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
         "tab": "computer-use",
         "highlight": "computer-use.show-cursor-motion",
     },
-    "instances.warm_set_cap": {"tab": "instances"},
     "instances.default_destination": {"tab": "instances"},
     "browser.credentials.enabled": {"tab": "browser"},
     "browser.credentials.domains": {"tab": "browser"},
@@ -254,37 +261,20 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
     "dashboard.shared_crew.principal_concurrency": {"tab": "people"},
     "dashboard.shared_crew.crew_concurrency": {"tab": "people"},
     "dashboard.shared_crew.typing_idle_seconds": {"tab": "people"},
-    # Settings -> Developer -> Memory: the embedding-model card changes the model
+    # Settings -> Memory -> Settings: the embedding-model card changes the model
     # and its width together and re-embeds; a width alone breaks the loaded model.
-    "memory.embedding_dim": {"tab": "developer", "sub": "memory"},
-    "memory.embed_model_path": {"tab": "developer", "sub": "memory"},
-    # Settings -> Overview -> Memory: PUT /api/memory/settings keeps at least 7 days
+    "memory.embedding_dim": {"tab": "memory", "params": {"focus": "settings"}},
+    "memory.embed_model_path": {"tab": "memory", "params": {"focus": "settings"}},
+    # Settings -> Memory -> Settings: PUT /api/memory/settings keeps at least 7 days
     # and 0.5 hours. A generic 0 days would prune every past day's history.
-    "memory.history_max_days": {"tab": "overview"},
-    "memory.history_idle_hours": {"tab": "overview"},
-    # Settings -> Overview -> Memory: the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "overview"},
+    "memory.history_max_days": {"tab": "memory", "params": {"focus": "settings"}},
+    "memory.history_idle_hours": {"tab": "memory", "params": {"focus": "settings"}},
     # Settings -> Developer -> Logs: the level picker (POST /api/logs/level).
     "agent.log_level": {"tab": "developer", "sub": "logs"},
     # Settings -> Agent Harness, the KAS row's engine choice.
     "agent.kas_bundle": {"tab": "agent", "highlight": "agent.engine"},
     # Settings -> Developer -> Feature Previews.
-    "dashboard.crewmate_threads": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.reply-threads-on-bot-chat-messages",
-    },
     "decisions.bucket": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.decisions",
-    },
-    "decisions.nudge_wake.provider": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.decisions",
-    },
-    "decisions.nudge_wake.llm_model": {
         "tab": "developer",
         "sub": "feature-previews",
         "highlight": "developer.decisions",
@@ -345,7 +335,7 @@ def _registry_setting_ids() -> dict[str, str]:
     return out
 
 
-def owning_page(entry: Any) -> dict[str, str] | None:
+def owning_page(entry: Any) -> dict[str, Any] | None:
     """The Settings page that holds *entry*'s own control, or ``None``."""
     page = _OWNING_PAGES.get(entry.path)
     if page is not None:
@@ -474,7 +464,7 @@ def _dashboard_setting_ids() -> dict[str, str]:
 _THEME_ROUTE_SETTING_IDS = {
     "dashboard.theme_mode": "display.mode",
     "dashboard.translucent_panels": "display.translucent-panels",
-    "dashboard.language": "display.language",
+    "dashboard.language": "general.language",
 }
 
 
@@ -570,7 +560,7 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
         if curated["type"] not in _CURATED_CONTROLS or "values_fn" in curated:
             return {"mode": "readonly", "reason": WHY_COMPOUND}
         spec: dict[str, Any] = curated
-        resettable = False
+        resettable = curated.get("resettable") is True
     else:
         generic = generic_spec(entry.path)
         if generic is None:
@@ -607,7 +597,7 @@ def _sso_region_error(value: str) -> str | None:
     """Refuse a region outside the AWS region-name grammar; ``""`` clears it."""
     from kiro_crew.auth.service import _REGION_RE
 
-    if value == "" or _REGION_RE.match(value):
+    if value == "" or _REGION_RE.fullmatch(value):
         return None
     return "must be an AWS region name such as us-east-1"
 

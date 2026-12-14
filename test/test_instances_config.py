@@ -45,6 +45,7 @@ class TestConfig:
         assert d["instances"] == {
             "enabled": True,
             "crew_reads_enabled": False,
+            "pane_relay": False,
             "warm_set_cap": 0,
             "tunnel_base_port": 7778,
             "ssh_compression": True,

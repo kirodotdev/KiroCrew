@@ -25,7 +25,7 @@ from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp import session_mcp
+from kiro_crew.acp import client_claude_seed, session_mcp
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 from kiro_crew.providers.mirrors import claude_code as claude_mirror
@@ -1300,7 +1300,7 @@ class TestLocalSettingsSeed:
         assert not (elsewhere / "settings.local.json").exists()
 
     def test_a_sensitive_resolved_target_is_refused(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(client_mod, "is_sensitive_path", lambda _p: True)
+        monkeypatch.setattr(client_claude_seed, "is_sensitive_canonical_path", lambda _p: True)
         c = self._client(tmp_path)
         c._write_claude_local_settings()
         assert not (tmp_path / ".claude" / "settings.local.json").exists()

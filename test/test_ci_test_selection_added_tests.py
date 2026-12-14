@@ -1,10 +1,16 @@
-"""Contract tests for an added test file in the SHADOW selection.
+"""Contract tests for an added test file or module in the SHADOW selection.
 
 `ci_test_map.select` takes a test file a diff adds as it takes one the diff
 edits: the file runs, and nothing falls back for it. Pinned: that holds under
 every test path and beside any other row; every other added path keeps the
 fall-back; a test file that is deleted, renamed or copied keeps it too; and the
 verdict counts the added test files under `covered`, which the miss ledger keeps.
+
+A module the diff adds under `src/` selects the test files that need the files
+of the diff importing it, read from the map's import record ("An added module"
+in `ci_test_map.py`), and the verdict counts it under `covered`. The diff still
+falls back when no module of it imports the added one, when an importer is
+preloaded, when a file of it cannot be read, and with no record or no head.
 """
 
 from __future__ import annotations
@@ -142,3 +148,119 @@ def test_the_windows_block_runs_an_added_test_file() -> None:
         score=lambda part: _score("".join("\t".join([s, *ps]) + "\n" for s, ps in part)),
     )
     assert block["verdict"] == "select" and set(block["run"]) == {NEW[0], *GUARD}
+
+
+# An import record: test_a and hub.py import a.py, test_idle imports hub.py, the
+# conftest of test/sub/ imports c.py (which test_gate runs), and boot.py was
+# imported before the tests.
+EDGES: dict[str, Any] = {
+    "schema": 1,
+    "tests": {"test/sub/test_s.py": 1, **TESTS},
+    "files": {"src/kiro_crew/a.py": [1], "src/kiro_crew/boot.py": [3], "src/kiro_crew/c.py": [2]},
+    "import_edges": {
+        "src/kiro_crew/hub.py": ["src/kiro_crew/a.py"],
+        "test/sub/conftest.py": ["src/kiro_crew/c.py"],
+        "test/test_a.py": ["src/kiro_crew/a.py"],
+        "test/test_idle.py": ["src/kiro_crew/hub.py"],
+    },
+    "preloaded": ["src/kiro_crew/boot.py"],
+    "cochange": {},
+}
+ADD = "A\tsrc/kiro_crew/new.py\n"
+EDIT = "M\tsrc/kiro_crew/a.py\n"
+# The head text of each file a test does not give its own.
+HEADS = {"src/kiro_crew/new.py": "X = 1\n", "src/kiro_crew/new2.py": "Y = 2\n"}
+NEED = {"test/test_a.py", "test/test_idle.py"}
+NO_MODULE = "no module of the diff imports it"
+
+
+def _added(diff: str, heads: dict[str, str], test_map: dict[str, Any] = EDGES) -> Any:
+    return ctm.added_module_tests(ctm.parse_name_status(diff), test_map, {**HEADS, **heads}.get)
+
+
+@pytest.mark.parametrize(
+    ("module", "text"),
+    [
+        ("src/kiro_crew/new.py", "from kiro_crew import new\n"),
+        ("src/kiro_crew/new.py", "import kiro_crew.new as n\n"),
+        ("src/kiro_crew/new.py", "from . import new\n"),
+        ("src/kiro_crew/new.py", "from .new import thing\n"),
+        ("src/kiro_crew/new.py", "def f():\n    from kiro_crew.new import thing\n"),
+        # Importing a submodule imports its package.
+        ("src/kiro_crew/pkg/__init__.py", "from kiro_crew.pkg.mod import thing\n"),
+    ],
+)
+def test_each_import_of_an_added_module_makes_its_file_an_importer(module: str, text: str) -> None:
+    heads = {module: "", "src/kiro_crew/a.py": text}
+    assert _added(f"A\t{module}\n{EDIT}", heads) == {module: NEED}
+
+
+def test_an_added_module_selects_the_tests_that_need_its_importer() -> None:
+    diff = ctm.parse_name_status(ADD + EDIT)
+    added = _added(ADD + EDIT, {"src/kiro_crew/a.py": "from kiro_crew import new\n"})
+    result = ctm.select(diff, EDGES, GUARD, added=added)
+    assert not result.full and set(result.tests) == NEED | set(GUARD)
+    # test_idle needs a.py only through the import record; a.py's own link is test_a.
+    for reach, tier in ((20, "B"), (1, "C")):
+        verdict = cts.score(
+            diff,
+            EDGES,
+            sorted(EDGES["tests"]),
+            GUARD,
+            skippable={"G"},
+            narrow_reach_max=reach,
+            grep=lambda modules: set(),
+            added=added,
+        )
+        assert verdict["verdict"] == "select" and verdict["covered"] == {ctm.ADDED_SOURCE: 1}
+        assert "test/test_idle.py" in verdict["tiers"][tier]
+        assert verdict["would_skip"] == ["test/sub/test_s.py"]
+
+
+def test_an_added_module_reaches_through_an_added_importer_and_a_conftest() -> None:
+    diff = ADD + "A\tsrc/kiro_crew/new2.py\nM\tsrc/kiro_crew/c.py\n"
+    heads = {
+        "src/kiro_crew/new.py": "from . import new2\n",
+        "src/kiro_crew/c.py": "import kiro_crew.new\n",
+    }
+    # new2.py's importer is new.py, an added module, whose importer is c.py.
+    need = {"test/sub/test_s.py", "test/test_gate.py"}
+    assert _added(diff, heads) == {"src/kiro_crew/new.py": need, "src/kiro_crew/new2.py": need}
+
+
+@pytest.mark.parametrize(
+    ("rows", "heads", "reason"),
+    [
+        (EDIT, {"src/kiro_crew/a.py": "import kiro_crew.newer\n"}, NO_MODULE),
+        ("", {}, NO_MODULE),
+        # Only a test imports it: a loader may find it on disk by name.
+        ("A\ttest/test_new.py\n", {"test/test_new.py": "import kiro_crew.new\n"}, NO_MODULE),
+        ("M\tsrc/kiro_crew/boot.py\n", {"src/kiro_crew/boot.py": "from . import new"}, "preloaded"),
+        (EDIT, {"src/kiro_crew/a.py": "def broken(:\n"}, "src/kiro_crew/a.py cannot be read"),
+        (EDIT, {}, "src/kiro_crew/a.py cannot be read or parsed"),
+    ],
+)
+def test_an_added_module_falls_back_with_no_module_importing_it_or_an_unknown_one(
+    rows: str, heads: dict[str, str], reason: str
+) -> None:
+    added = _added(ADD + rows, heads)
+    result = ctm.select(ctm.parse_name_status(ADD + rows), EDGES, GUARD, added=added)
+    assert result.full and len(result.reasons) == 1
+    assert result.reasons[0].startswith("A src/kiro_crew/new.py: ") and reason in result.reasons[0]
+
+
+def test_without_an_import_record_or_a_head_an_added_module_is_a_changed_file_set() -> None:
+    heads = {"src/kiro_crew/a.py": "from kiro_crew import new\n"}
+    bare = {k: v for k, v in EDGES.items() if k != "preloaded"}
+    assert _added(ADD + EDIT, heads, bare) == {}
+    for added in ({}, None):
+        result = ctm.select(ctm.parse_name_status(ADD + EDIT), EDGES, GUARD, added=added)
+        assert result.reasons == ["A src/kiro_crew/new.py: file set changed"]
+    # A helper added to a built-in app's test folder is a test helper, not a module.
+    for folder in ("tests", "container_tests"):
+        helper = f"src/kiro_crew/apps/builtins/app/{folder}/helpers_x.py"
+        assert _added(f"A\t{helper}\n{EDIT}", {"src/kiro_crew/a.py": "import x\n"}) == {}
+    # A table of the wrong shape is corrupt, so the scorer gives `full`, never a smaller reach.
+    for table, bad in (("import_edges", {"src/kiro_crew/a.py": "test/a.py"}), ("preloaded", [1])):
+        with pytest.raises(ValueError, match=table):
+            cts.check_tables({**EDGES, table: bad})

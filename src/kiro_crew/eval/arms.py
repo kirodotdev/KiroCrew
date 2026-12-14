@@ -24,7 +24,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import model_registry, platform_compat
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 #: What a Crew headless ``--json`` status means for the scorer (§12.5): a status
@@ -32,6 +32,14 @@ from kiro_crew.subprocess_utf8 import UTF8_TEXT
 _CREW_VOID_STATUSES = frozenset({"not_signed_in", "sandbox_refused", "no_gateway", "interrupted"})
 #: Claude Code tools that wait on a person (§5, the ask detector's Claude column).
 _CLAUDE_ASK_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})
+#: The model every arm is pinned to unless ``--crew-model`` / ``--claude-model`` say
+#: otherwise; the ids live in the model registry.
+CREW_MODEL = model_registry.EVAL_CREW_MODEL
+CLAUDE_MODEL = model_registry.EVAL_CLAUDE_MODEL
+#: The alias that names no model: never a pin, never a served match.
+AUTO_MODEL = "auto"
+#: The reasoning effort every arm runs at unless ``--effort`` says otherwise.
+EFFORT = "xhigh"
 
 
 @dataclass
@@ -81,6 +89,11 @@ class Arm:
     #: ``HOME`` and existing sign-ins, instead of inside the eval-user fence.
     operator_credentials = False
     cost_unit = ""
+    #: Whether a continued run reports its session's running total (not the round's
+    #: own spend) as its cost, so a multi-round run's cost is its last round's.
+    cumulative_cost = False
+    #: The reasoning effort the run asks for ("" leaves the harness default).
+    effort = ""
 
     def unavailable(self) -> str:
         """Why this arm cannot run on this host at all, or "" when it can."""
@@ -94,8 +107,38 @@ class Arm:
         """With ``--use-operator-credentials``: why the operator's own sign-in fails, or ""."""
         return ""
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The command line of a run's first round.
+
+        *keep_open*: another round follows, so the run must leave what it needs to
+        be continued (a Crew chat stays open).
+        """
         raise NotImplementedError
+
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The command line that sends *seed* as the next turn of the run.
+
+        *previous* is what the round before printed; *caps* are what is left of
+        the run's own. Raises ValueError when *previous* names nothing to continue.
+        """
+        raise ValueError(f"{self.name} cannot continue a run")
 
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         raise NotImplementedError
@@ -121,15 +164,51 @@ class CrewChatArm(Arm):
         with tempfile.TemporaryDirectory() as kiro_home:
             return _probe([found], ["whoami"], {**env, "KIRO_HOME": kiro_home})
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
         from kiro_crew.platform_compat import isolated_python_argv
 
         cmd = isolated_python_argv("-P", "-m", "kiro_crew", "chat", "--headless", "-m", seed)
         cmd += [*self.mode_flags, "--approval-mode", "trust", "--cwd", repo]
-        cmd += ["--timeout", f"{caps.timeout_s:g}", "--budget", f"{caps.credits:g}", "--json"]
+        cmd += self._caps_flags(caps, keep_open)
         if model:
             cmd += ["--model", model]
         return cmd
+
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The next turn on the chat the round before left open (``--continue-slot``).
+
+        The chat keeps the project, model and Trust the first round gave it.
+        """
+        from kiro_crew.platform_compat import isolated_python_argv
+
+        slot = str((_last_json_object(previous) or {}).get("slot") or "")
+        if not slot:
+            raise ValueError("the round before named no chat to continue")
+        cmd = isolated_python_argv("-P", "-m", "kiro_crew", "chat", "--headless", "-m", seed)
+        cmd += [*self.mode_flags, "--continue-slot", slot]
+        return cmd + self._caps_flags(caps, keep_open)
+
+    @staticmethod
+    def _caps_flags(caps: Caps, keep_open: bool) -> list[str]:
+        cmd = ["--timeout", f"{caps.timeout_s:g}", "--budget", f"{caps.credits:g}", "--json"]
+        return cmd + (["--keep-open"] if keep_open else [])
 
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         payload = _last_json_object(stdout)
@@ -144,7 +223,7 @@ class CrewChatArm(Arm):
         # A chat the CLI could not close never saved its last turn's usage, so the
         # credits it counted are a floor, not the run's spend: unknown, not a number.
         unclosed = payload.get("unclosed")
-        outcome = ArmOutcome(
+        return ArmOutcome(
             "void" if status in _CREW_VOID_STATUSES or not_started else status,
             asks=int(payload.get("asks") or 0),
             ask_events=list(events) if isinstance(events, list) else [],
@@ -154,7 +233,6 @@ class CrewChatArm(Arm):
             agent=payload.get("agent") if isinstance(payload.get("agent"), dict) else None,
             note=str(payload.get("error") or ("" if status == "done" else status))[:500],
         )
-        return outcome
 
 
 class CrewConductorArm(CrewChatArm):
@@ -171,6 +249,8 @@ class ClaudeCodeArm(Arm):
         "AWS_REGION",
     )
     cost_unit = "usd"
+    # `total_cost_usd` carries the session's earlier cost across `--resume`.
+    cumulative_cost = True
 
     def binary(self) -> str:
         """``claude`` by its real path: a PATH shim may not work under the run's HOME.
@@ -200,14 +280,45 @@ class ClaudeCodeArm(Arm):
             "AWS_BEARER_TOKEN_BEDROCK is set (an eval-only key, §4.3)"
         )
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
         cmd = [self.binary() or "claude", "-p", seed, "--output-format", "stream-json", "--verbose"]
         cmd += ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
         cmd += ["--allowedTools", ",".join(tools), "--strict-mcp-config"]
         cmd += ["--max-budget-usd", f"{caps.usd:g}"]
         if model:
             cmd += ["--model", model]
+        if self.effort:
+            cmd += ["--effort", self.effort]
         return cmd
+
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The next turn of the session the round before ran (``--resume <session_id>``)."""
+        session = ""
+        for line in reversed(previous.splitlines()):
+            obj = _json_line(line)
+            if obj is not None and isinstance(obj.get("session_id"), str) and obj["session_id"]:
+                session = obj["session_id"]
+                break
+        if not session:
+            raise ValueError("the round before named no Claude Code session to resume")
+        return [*self.argv(seed, repo, caps, model, tools), "--resume", session]
 
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         events: list[dict[str, Any]] = []
@@ -287,6 +398,34 @@ ARMS: dict[str, Arm] = {
         NotBuiltArm("codex"),
     )
 }
+
+
+def model_fault(pin: str, served: list[str]) -> str:
+    """Why *served* (every model the run's turns name) is not the run's *pin*, or "".
+
+    A run with a pin must name a model on every turn, and only that one: ``auto``, a
+    turn with no model ("") or a fallback to another model means the arms did not run
+    the same model, so the run says nothing the comparison can use. A Bedrock id
+    (``global.anthropic.<pin>``) is the pin as Bedrock spells it, and a ``[1m]``
+    suffix names the same model's long-context window. No pin, no check.
+    """
+    if not pin:
+        return ""
+    if not served:
+        return f"no turn named the model it ran on (pin {pin})"
+    base = pin.removesuffix("[1m]")
+    bedrock = f"anthropic.{base}"
+
+    def same(m: str) -> bool:
+        m = m.removesuffix("[1m]")
+        # ``auto`` names no model, so it never matches, not even a pin of ``auto``.
+        return m != AUTO_MODEL and (m in (base, bedrock) or m.endswith(f".{bedrock}"))
+
+    other = [m for m in served if not same(m)]
+    if other:
+        shown = ", ".join(repr(m) for m in other)
+        return f"served {shown}, not the pinned {pin}"
+    return ""
 
 
 def operator_kiro_cli(env: dict[str, str]) -> str | None:

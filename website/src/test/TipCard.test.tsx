@@ -25,9 +25,9 @@ const mockTip = {
 
 vi.mock('../api/client', () => ({
   api: {
-    tipsFeedback: vi.fn().mockResolvedValue({ ok: true }),
-    tipsNext: vi.fn().mockResolvedValue(null),
-    tipsStatus: vi.fn().mockResolvedValue({ enabled_config: true, opted_out: false, cadence_hours: 6 }),
+    tipsFeedback: vi.fn(async () => ({ ok: true })),
+    tipsNext: vi.fn(async () => null),
+    tipsStatus: vi.fn(async () => ({ enabled_config: true, opted_out: false, cadence_hours: 6 })),
   },
 }))
 
@@ -67,11 +67,13 @@ function renderOpen(ui: React.ReactElement) {
   return result
 }
 
+// Every hook resets, not clears: a cleared mock keeps the answer an earlier test
+// set, so the next test would read it. A reset goes back to each vi.fn(impl) default.
 describe('TipCard (pill that opens into a card)', () => {
   const onDismiss = vi.fn()
 
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   it('starts as a one-line pill: lightbulb, title, close, no body or actions', () => {
@@ -347,7 +349,7 @@ describe('TipCard (pill that opens into a card)', () => {
 
 describe('useTipTrigger', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     localStorage.clear()
     vi.useFakeTimers()
   })
@@ -422,6 +424,47 @@ describe('useTipTrigger', () => {
     expect(mockApi.tipsNext).not.toHaveBeenCalled()
     expect(screen.getByTestId('tip-out').textContent).toBe('none')
     expect(localStorage.getItem('kirocrew.tips.lastShownAt')).toBeNull()
+  })
+
+  function ErrorHarness() {
+    const { tip, error } = useTipTrigger(true, false, 'slot-a')
+    return <div data-testid="tip-out">{tip ? tip.title : 'none'}|{error ?? 'no-error'}</div>
+  }
+
+  it('names a failed tips read instead of showing nothing', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockRejectedValue(Object.assign(new Error('tips are down'), { status: 500 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ErrorHarness />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none|tips are down')
+  })
+
+  it('does not name a 404, a gateway that predates the route', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ErrorHarness />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none|no-error')
   })
 
   it('10s running gate before fetching', async () => {
@@ -620,7 +663,7 @@ describe('TipCard action button', () => {
   const onDismiss = vi.fn()
 
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   function LocationProbe() {

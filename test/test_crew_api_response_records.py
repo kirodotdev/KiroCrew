@@ -158,6 +158,7 @@ async def test_a_directory_sync_failure_keeps_a_readable_record_and_does_not_esc
     store: ResponseStore, monkeypatch, caplog, parent: bool
 ) -> None:
     from kiro_crew.atomic_write import on_event_loop
+    from kiro_crew.dashboard.crew_api_conversations import OWNER
     from kiro_crew.dashboard.crew_api_responses import _record as keep
 
     path = _path(store)
@@ -182,7 +183,7 @@ async def test_a_directory_sync_failure_keeps_a_readable_record_and_does_not_esc
     monkeypatch.setattr(records, "fsync_dir", fail_off_loop)
     response = _response()
     with caplog.at_level("WARNING", logger="kiro_crew.dashboard.crew_api_responses"):
-        await keep(store, response, [_input()], _stream())
+        await keep(store, response, [_input()], _stream(), OWNER)
     expected = [path.parent, path.parent.parent] if parent else [path.parent]
     assert synced == expected * 2
     assert response == _response()
@@ -199,6 +200,7 @@ async def test_a_directory_sync_failure_keeps_a_readable_record_and_does_not_esc
 async def test_a_record_that_could_not_be_written_is_logged_as_not_recorded(
     store: ResponseStore, monkeypatch, caplog
 ) -> None:
+    from kiro_crew.dashboard.crew_api_conversations import OWNER
     from kiro_crew.dashboard.crew_api_responses import _record as keep
 
     def refused(*_args: Any, **_kwargs: Any) -> None:
@@ -206,7 +208,7 @@ async def test_a_record_that_could_not_be_written_is_logged_as_not_recorded(
 
     monkeypatch.setattr(records, "atomic_write", refused)
     with caplog.at_level("WARNING", logger="kiro_crew.dashboard.crew_api_responses"):
-        await keep(store, _response(), [_input()], _stream())
+        await keep(store, _response(), [_input()], _stream(), OWNER)
     assert store.load(ID) is None
     assert [r.getMessage() for r in caplog.records] == [
         f"Crew API response {ID} was not recorded: PermissionError"

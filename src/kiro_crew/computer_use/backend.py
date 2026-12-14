@@ -15,10 +15,10 @@ Two structural guarantees:
   ``platform_compat.IS_MACOS`` / ``IS_WINDOWS`` / ``IS_LINUX`` rather than
   reading ``sys.platform`` itself.
 * **No exception crosses the seam.** Every method returns a
-  :class:`DriverResult`; drivers convert their own failures into
-  ``ok=False``. A ``ComputerUseError`` escaping into the MCP stdio loop's worker
-  thread would take the tool call down, and an unhandled ctypes fault would take
-  the sidecar with it.
+  :class:`DriverResult`. The native drivers wrap each verb in
+  :func:`run_guarded`, the one place a failure becomes ``ok=False``. A
+  ``ComputerUseError`` escaping into the MCP stdio loop's worker thread would take
+  the tool call down, and an unhandled ctypes fault would take the sidecar with it.
 
 Nothing in this module imports ctypes, and the native drivers are imported
 lazily inside :func:`select_default_backend` — so importing this package on a
@@ -32,13 +32,15 @@ import logging
 import sys
 import threading
 import time
-from typing import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import index
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
+    ANCHOR_UNSET,
     DRIVER_AUTO,
-    DRIVER_NATIVE,
     DRIVER_UPSTREAM,
     ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_AMBIGUOUS,
@@ -61,15 +63,20 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
     LaunchIdentity,
     NoSuchLaunchTarget,
+    PartialPointerGesture,
     PermissionProbe,
     Snapshot,
     SnapshotRequest,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.point_click import PointHit
 
 logger = logging.getLogger(__name__)
 
@@ -81,13 +88,10 @@ logger = logging.getLogger(__name__)
 #: client will not build, so this is the fallback for a failed driver IMPORT —
 #: a partial install, not a missing implementation.
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
-LINUX_REASON = (
-    "Kiro Crew has no native Linux driver; set the computer-use driver to auto or "
-    "upstream to use the open-source driver"
-)
 MACOS_UPSTREAM_REASON = (
-    "the open-source driver is not offered on macOS yet; set the computer-use "
-    "driver to auto or native to use the built-in macOS driver"
+    "the open-source driver is not offered on macOS and will be removed in a coming "
+    "release; set the computer-use driver to auto or native to use the built-in macOS "
+    "driver"
 )
 UNKNOWN_PLATFORM_REASON = "this operating system has no computer-use driver"
 DRIVER_IMPORT_REASON = "the native computer-use driver could not be loaded ({detail})"
@@ -110,6 +114,15 @@ class ComputerUseBackend(abc.ABC):
       method), which the model must have NAMED explicitly — ``auto`` never resolves
       to it. A driver MUST NOT warp the cursor for any other method, and MUST NOT
       silently upgrade a refused app-scoped click into a pointer-moving one.
+    * **Report a focus take or a pointer move, never phrase it.** Set
+      ``DriverResult.took_focus`` when a keyboard verb moved the operator's own
+      keyboard focus, on a refusal that came after the focus write too (``None``
+      when the focus write landed but whether it moved the operator's focus cannot
+      be read, a refusal that follows it included). Set
+      ``DriverResult.moved_pointer`` on a refused pointer gesture whose delivered
+      part still moved the real pointer. The service adds the one sentence for each,
+      and for a pointer-moving request that succeeded, so a driver's ``text`` says
+      neither.
     * **Set ``ElementRec.secure`` from BOTH ``AXRole`` and ``AXSubrole``** (or
       the platform equivalent). A password box reports an innocuous role with a
       secure *subrole* and a readable value; a role-only check misses every one.
@@ -120,6 +133,11 @@ class ComputerUseBackend(abc.ABC):
       clock, so the TTL cannot be defeated by a clock adjustment.
     * **Be thread-safe.** The MCP loop dispatches on a worker thread while the
       main thread reads stdin.
+    * **Look an index up at the budget it was numbered at.** Every verb that takes
+      an :class:`ElementRec` also takes ``budget``, the :class:`SnapshotRequest` the
+      cached snapshot was walked at. A driver whose numbering depends on the budget
+      must re-walk at it, or index N can name a node the model was never shown.
+      ``None`` means the caller has no cached budget and the driver picks its own.
     """
 
     @property
@@ -178,7 +196,11 @@ class ComputerUseBackend(abc.ABC):
           those would make this "run an arbitrary program with attacker-chosen
           input" rather than "open an application" — and because computer use is
           deliberately not governance-gated, that program would also bypass the
-          ``BUILTIN_DENIED_RULES`` floor every ``bash`` call passes.
+          denied-command rules every ``bash`` call passes. The service
+          refuses a path, a flag or a URL (:func:`floors.check_launch_query`) before
+          calling this, so an implementation never sees one. Any other text still
+          resolves only through its catalog and is never run as a command line: an
+          installed app's name may hold shell syntax such as ``&``.
         * **Verify what the catalog returned.** A catalog can be agent-writable (on
           Windows, ``HKCU``'s ``App Paths`` and the per-user Start Menu both are), so
           the implementation must bound the RESOLVED executable rather than trusting
@@ -191,7 +213,8 @@ class ComputerUseBackend(abc.ABC):
         Returns ``ok=True`` with the resolved :class:`AppRef` once a window exists,
         and ``ok=True`` WITHOUT one when the process started but showed nothing
         within the timeout — the process really did start, so reporting failure would
-        invite the model to launch a second copy.
+        invite the model to launch a second copy. An app that already has a window is
+        not launched: the result is :func:`running_refusal`'s, carrying that window.
         """
 
     @abc.abstractmethod
@@ -209,6 +232,8 @@ class ComputerUseBackend(abc.ABC):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         """Click *rec* (accessibility press) or *req*'s point (mouse event).
 
@@ -233,42 +258,239 @@ class ComputerUseBackend(abc.ABC):
         """
 
     @abc.abstractmethod
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Type *text* into *rec*, or into the focused element when *rec* is None."""
 
     @abc.abstractmethod
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Send one key spec (``"cmd+shift+a"``) to *app*."""
 
     @abc.abstractmethod
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Set *rec*'s value directly (no keystrokes)."""
 
     @abc.abstractmethod
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Scroll *rec* by *pages* in *direction*."""
 
     @abc.abstractmethod
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Perform a named accessibility action on *rec*."""
 
     @abc.abstractmethod
     def close(self) -> None:
         """Release resources. Safe to call repeatedly."""
 
+    def session_refusal(self) -> "str | None":
+        """Why no call can run in this process's desktop session, or ``None``.
+
+        The dispatch chokepoint asks it of every backend, for every tool but
+        ``computer_end_turn``, right after the keystone enable and before the app is
+        resolved, so a refusal here comes before any window list, tree walk, capture
+        or input. It must never raise. A non-``None`` answer is the whole refusal,
+        returned to the model as final prose, so it names no desktop content. The
+        default is no refusal. The native Windows and macOS drivers answer it; the
+        native Linux driver and the upstream driver keep the default and refuse a
+        session they cannot drive inside each of their own calls, before they list a
+        window.
+        """
+        return None
+
+    def frontmost(self, app: AppRef) -> "bool | None":
+        """Whether *app* is the app the user's keystrokes go to, or ``None`` when unknown.
+
+        The probe ``focus_guard`` reads before and after a mutating call, and through a
+        launch's settle, to see the target come to the front by itself. Must never
+        raise. The default is unknown, which turns that guard off: the result then
+        claims nothing.
+        """
+        return None
+
     #: True when the driver itself refuses a point another window owns, with an
-    #: occlusion-aware OS hit test (the native macOS and Windows drivers). Every
-    #: other backend is held by the service to :meth:`window_bounds`, and refused
-    #: when it reports none: the default is the fail-closed one.
+    #: occlusion-aware OS hit test (the native macOS and Windows drivers), or by
+    #: refusing every point (the native Linux driver on a Wayland session with no
+    #: X server). Every other backend is held by the service to
+    #: :meth:`window_bounds`, and refused when it reports none: the default is the
+    #: fail-closed one.
     confines_points_natively: bool = False
+
+    #: True when a coordinate gesture must be aimed from this session's unexpired
+    #: snapshot of the window: it is refused with no snapshot, and once
+    #: :meth:`window_bounds` differs from the rect the snapshot recorded
+    #: (``service.check_point_frame``, run again inside the pointer lane right before
+    #: the driver call). Set by the native macOS and Windows drivers.
+    binds_points_to_snapshot: bool = False
+
+    #: True when a gesture that moves the real pointer must hold the process's one
+    #: pointer lane while this driver checks and posts it, so two sessions never
+    #: interleave events on the same cursor (``service._pointer_lane``). Set by the
+    #: native macOS and Windows drivers.
+    serializes_real_pointer: bool = False
+
+    #: True when every element verb's own lookup compares ``render.fingerprint`` of the
+    #: record it finds at the index with the addressed one before it acts, and on a
+    #: mismatch or a missing index performs nothing and returns
+    #: ``lookup_drift.refused`` (the native macOS and Windows drivers). The service
+    #: then skips its drift walk. The default keeps that walk, so a backend that makes no such check
+    #: is still checked.
+    lookup_checks_drift: bool = False
+
+    #: True when two walks of a window that did not change give each row the same
+    #: index, role, subrole and depth: the walk reads the window the snapshot names and
+    #: numbers rows in containment order (the native macOS and Windows drivers). With
+    #: ``computer_use.refresh_diff`` on, an action's refresh may then list only the rows
+    #: that changed (``refresh_diff``). The default always sends the whole tree.
+    diffs_refresh: bool = False
+
+    #: The roles a coordinate ``auto`` click may press BY ELEMENT: the dispatcher
+    #: resolves a left single or double click at a point to the indexed control of one
+    #: of these roles that :meth:`point_target` finds under it (``point_click``), and
+    #: the call then runs as an ``accessibility`` click with
+    #: ``ClickRequest.resolved_from`` set. Empty keeps the backend's own ``auto``
+    #: handling, and :meth:`point_target` is never asked. A backend that sets it must
+    #: check in ``click`` that its window still owns ``resolved_from``, and that the
+    #: control there is still the one resolved, before it acts: another window or
+    #: control may have come on top since.
+    point_click_roles: frozenset[str] = frozenset()
+
+    def point_target(
+        self,
+        app: AppRef,
+        point: "tuple[float, float]",
+        *,
+        origin: "tuple[float, float, float, float]",
+        text_limit: int,
+    ) -> "PointHit | str":
+        """The control a click at the screen *point* reaches in *app*, read LIVE, or a refusal.
+
+        Asked by ``point_click`` for a backend with :attr:`point_click_roles`, so it
+        answers in the snapshot's terms: the control of one of those roles the OS's own
+        hit test finds on top at the point, its title clipped at *text_limit* and its
+        frame window-local against *origin*. A string is the whole refusal, as final
+        model prose. Must never raise. The default refuses every point as having no
+        control under it, so a backend that names roles without answering this fails
+        closed.
+        """
+        # Imported here: the MCP servers load this module before their tool list, under a
+        # fixed module budget (test_mcp_listing_import_budget), and only a point click
+        # needs this.
+        from kiro_crew.computer_use.point_click import ERR_NO_CONTROL_AT_POINT
+
+        x, y = point
+        return ERR_NO_CONTROL_AT_POINT.format(app=app.bundle_id or app.name, x=int(x), y=int(y))
 
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
 
         Read by ``floors.check_point_in_window`` for a backend that does not confine
-        points natively. ``None`` means "unknown", which refuses the gesture.
+        points natively, and by ``point_click`` and ``service.check_point_frame`` to
+        refuse a point on a window that moved since its snapshot. ``None`` means
+        "unknown", which refuses the gesture.
         """
         return None
+
+    def window_bounds_refusal(self, app: AppRef) -> "str | None":
+        """Why a point on *app*'s window is refused once :meth:`window_bounds` reports no rect.
+
+        Asked by ``service.check_point_frame`` only after that ``None``, for a backend
+        that knows a window which never reports a rect and the route that reaches it (the
+        macOS driver: an app-modal dialog, reached by ``element_index``). A string is the
+        whole refusal, as final model prose. ``None``, the default, keeps the generic
+        ``floors.ERR_WINDOW_FRAME_UNKNOWN``. Must never raise.
+        """
+        return None
+
+    def app_windows(self, app: AppRef) -> DriverResult:
+        """*app*'s top-level windows on screen, front to back, as ``apps``.
+
+        Read before and after every mutating action by ``window_change``, which says
+        when the action closed the window it acted on or opened another one. Whose
+        windows they are is the platform's answer: on Windows the same program's, never
+        the same pid's, and on macOS the pid's. Each entry carries its ``window_id`` and
+        title, and the window acted on is listed while it is on screen. ``ok=False`` is
+        "unknown" and reports nothing. Must never raise. The default answers unknown, so
+        a backend that does not list its windows keeps its replies as they are.
+        """
+        return DriverResult(ok=False)
+
+    def blocking_window(self, app: AppRef) -> DriverResult:
+        """The dialog holding *app*'s input while *app*'s own window is disabled, as ``app``.
+
+        A modal dialog of the app (Save As, a message box) disables the window it belongs
+        to until it closes, so a click on that window is refused.
+        ``window_change.blocker`` names it on ``computer_get_state`` and after an action;
+        it is never read or acted on through *app*. ``ok=True`` with no ``app`` is "nothing
+        holds it"; ``ok=False`` is unknown. Must never raise. The default answers unknown,
+        so a backend that cannot tell keeps its replies as they are.
+        """
+        return DriverResult(ok=False)
+
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """Whether *app* may satisfy a non-empty ``allowed_apps`` it matched by name.
+
+        ``None`` allows; any string is the refusal's reason. Asked only after an entry
+        matched, through ``service.anchor_verifier``, which turns an exception here into
+        a refusal.
+
+        The default names the platforms that keep the plain name match, rather than
+        letting every platform it does not recognise keep it. A ref the driver did not
+        anchor, or a launch target, keeps the name match on macOS and Linux until their
+        drivers read a program's identity. On Windows the same ref comes from a driver
+        that reports names only, which cannot tell two programs of one file name apart,
+        so it is refused with the built-in driver named as the remedy. Any other
+        platform, and any anchor kind this default does not know, is refused: a driver
+        that anchors a ref says how by overriding this method.
+        """
+        # Imported here: the MCP servers load this module before their tool list, under a
+        # fixed module budget (test_mcp_listing_import_budget), and only a check needs these.
+        from kiro_crew.computer_use.app_identity import (
+            REASON_DOWNLOADED_DRIVER,
+            REASON_DRIVER_CANNOT_CHECK,
+        )
+
+        if app.anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
+            platform = self.platform_id
+            if platform in (PLATFORM_MACOS, PLATFORM_LINUX):
+                return None
+            if platform == PLATFORM_WINDOWS:
+                return REASON_DOWNLOADED_DRIVER
+        return REASON_DRIVER_CANNOT_CHECK
 
 
 class UnsupportedBackend(ComputerUseBackend):
@@ -310,6 +532,19 @@ class UnsupportedBackend(ComputerUseBackend):
             text=REFUSAL_UNSUPPORTED.format(platform=self._platform_id, reason=self._reason),
         )
 
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """The default's answer, with any refusal replaced by this backend's own.
+
+        The launch probe asks this before the launch verb refuses, so it is the one
+        answer an operator with a non-empty ``allowed_apps`` sees. On Windows this backend
+        is what a built-in driver that failed to load leaves behind, and the default's
+        downloaded-driver reason would name that same driver as the remedy. Where the
+        default keeps the name match, the verb that follows refuses with this text anyway.
+        """
+        if super().verify_anchor(app) is None:
+            return None
+        return self._refuse().text
+
     def list_apps(self) -> DriverResult:
         return self._refuse()
 
@@ -333,25 +568,63 @@ class UnsupportedBackend(ComputerUseBackend):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         return self._refuse()
 
     def drag(self, app: AppRef, req: DragRequest) -> DriverResult:
         return self._refuse()
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
     def close(self) -> None:
@@ -397,6 +670,50 @@ def await_launched_window(
         time.sleep(interval)
 
 
+#: Ends the already-running refusal when no read of that window follows it.
+READ_RUNNING = "Call {tool} to read it"
+
+
+@dataclass(frozen=True)
+class RunningResult(DriverResult):
+    """A launch not made because the app already has a window on screen.
+
+    ``running`` is that window, as the launch's own window lookup found it, and
+    ``fact`` is ``text`` without :data:`READ_RUNNING`, for the reply that reads the
+    window itself (``tools``). A subclass rather than fields on ``DriverResult``, as
+    ``lookup_drift.DriftResult`` is, so the shared result type stays as it is.
+    """
+
+    running: AppRef | None = None
+    fact: str = ""
+
+
+def running_refusal(name: str, running: AppRef) -> RunningResult:
+    """The refusal for a launch of *name* while *running* is already on screen."""
+    fact = ERR_LAUNCH_ALREADY_RUNNING.format(app=name, title=running.window_title)
+    return RunningResult(
+        ok=False,
+        text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",
+        running=running,
+        fact=fact,
+    )
+
+
+class AlreadyRunning(ComputerUseError):
+    """Raised by ``service.launch_app`` for a :class:`RunningResult`.
+
+    ``str()`` is the plain refusal. ``budget`` is ``None``: no snapshot of the window
+    was refused, so a read of it takes the configured budgets.
+    """
+
+    budget: "SnapshotRequest | None" = None
+
+    def __init__(self, text: str, *, fact: str, running: AppRef) -> None:
+        super().__init__(text)
+        self.fact = fact
+        self.running = running
+
+
 def run_launch(
     query: str,
     *,
@@ -407,6 +724,7 @@ def run_launch(
     identity: "Callable[[str, str], LaunchIdentity] | None" = None,
     refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
+    running_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -424,9 +742,9 @@ def run_launch(
 
     *resolve* raises :class:`NoSuchLaunchTarget` or :class:`AmbiguousLaunchTarget`; both
     are caught here so the refusal prose is composed in exactly one place. Every other
-    exception propagates to the driver's own ``_guarded`` seam, which is what keeps the
-    "no exception crosses the seam" contract a driver-level guarantee rather than
-    something this function has to re-implement.
+    exception propagates to the guard the calling driver wraps its ``launch_app`` in
+    (:func:`run_guarded` for the native drivers), so this function never has to
+    re-implement the "no exception crosses the seam" contract.
 
     *identity* names the resolved target for *permit*, given the resolved
     ``(target, display_name)``. A platform supplies it to add the identifiers the OS
@@ -440,6 +758,11 @@ def run_launch(
     different argument: a real ``AppRef``, whose ``window_title`` is the only place a
     packaged app's name appears. See the comment at the call site for why that cannot be
     folded into the pre-spawn check.
+
+    *running_unread* is asked, when no window of the resolved identity was found
+    before the spawn, whether that identity runs in an app the window list could not
+    read in full. Its answer is the refusal: such an app may hold the window, so a
+    spawn would make the second copy the already-running check exists to prevent.
 
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
@@ -501,13 +824,13 @@ def run_launch(
     if existing is not None:
         # Refused rather than re-launched: a second copy of an editor is a second
         # unsaved document, and the model's actual goal — a window to drive — is
-        # already met, so the useful reply names the window and points at the reader.
-        return DriverResult(
-            ok=False,
-            text=ERR_LAUNCH_ALREADY_RUNNING.format(
-                app=name, title=existing.window_title, tool=TOOL_GET_STATE
-            ),
-        )
+        # already met, so the reply names the window and carries it, for the
+        # dispatcher to read.
+        return running_refusal(name, existing)
+    if running_unread is not None:
+        refusal = running_unread(who)
+        if refusal:
+            return DriverResult(ok=False, text=refusal)
 
     try:
         spawn(target)
@@ -557,6 +880,38 @@ def run_launch(
         app=appeared,
         text=LAUNCH_RESULT.format(app=name, title=appeared.window_title, secs=waited),
     )
+
+
+def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
+    """Run *run*, converting every failure into ``DriverResult(ok=False, ...)``.
+
+    The one exception-to-refusal seam every native driver wraps each verb in, so the
+    "never raise" contract has one owner and the refusal wording cannot drift between
+    platforms. The gateway dispatches driver calls on a pooled worker thread, and an
+    exception escaping into it takes the tool call down rather than returning a
+    result the model can reason about.
+
+    A ``ComputerUseError`` message is written for a model, so it passes through
+    verbatim, WITHOUT the ``Error: `` prefix (the dispatch layer adds that exactly
+    once). A :class:`PartialPointerGesture` also carries whether its delivered part
+    moved the real pointer, which becomes ``moved_pointer`` so the service can say
+    so. Anything else is logged with a traceback and reported generically by *label*
+    and exception type only: an unexpected exception's ``str`` can carry internal
+    paths, and a model does not benefit from a stack-shaped message.
+
+    Stateless, so it is safe on any number of worker threads at once. A ctypes
+    fault (a segfault or an access violation) is NOT catchable here. The
+    ``argtypes`` discipline of the FFI modules exists to prevent that; this function
+    handles the failures that are representable.
+    """
+    try:
+        return run()
+    except ComputerUseError as exc:
+        moved = isinstance(exc, PartialPointerGesture) and exc.pointer_moved
+        return DriverResult(ok=False, text=str(exc), moved_pointer=moved)
+    except Exception as exc:
+        logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
+        return DriverResult(ok=False, text=f"{label} failed unexpectedly ({type(exc).__name__})")
 
 
 def unsupported_snapshot(app: AppRef) -> Snapshot:
@@ -744,12 +1099,16 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
             logger.warning("Windows computer-use driver unavailable: %s", exc)
             return UnsupportedBackend(PLATFORM_WINDOWS, WINDOWS_REASON)
     if platform_compat.IS_LINUX:
-        if choice != DRIVER_NATIVE:
+        if choice == DRIVER_UPSTREAM:
             return _upstream_backend(PLATFORM_LINUX)
-        # Deferred + circular: linux_driver subclasses UnsupportedBackend.
-        from kiro_crew.computer_use.linux_driver import LinuxBackend
+        try:
+            # Deferred + circular: linux_driver subclasses ComputerUseBackend.
+            from kiro_crew.computer_use.linux_driver import LinuxBackend
 
-        return LinuxBackend()
+            return LinuxBackend()
+        except Exception as exc:
+            logger.warning("Linux computer-use driver unavailable: %s", exc)
+            return UnsupportedBackend(PLATFORM_LINUX, DRIVER_IMPORT_REASON.format(detail=exc))
     return UnsupportedBackend(PLATFORM_UNSUPPORTED, UNKNOWN_PLATFORM_REASON)
 
 

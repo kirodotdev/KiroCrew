@@ -6,6 +6,7 @@ owner approves it on the app's page, like a new API path: it is a grant family o
 app's approved-grants file (:data:`GRANT_FAMILY`), registered explicit-only, so a stored
 set from before the family existed approves none of it. ``ctx.members`` reads the
 approval on every call (:func:`members_approved`, from ``app_members_sdk.grant_refusal``).
+The reading is ``flag_grant.FlagGrant``'s, which every ``permissions`` flag grant shares.
 
 Kept apart from ``app_members_sdk`` so the app list and the grant registry import nothing
 of the seam itself.
@@ -13,65 +14,37 @@ of the seam itself.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from kiro_crew.apps.flag_grant import FlagGrant
 
 #: The grant family in the app's approved-grants file, and its one entry.
 GRANT_FAMILY = "members"
 GRANT_ENTRY = "ownBots"
 MEMBERS_GRANT_FAMILIES = (GRANT_FAMILY,)
 
-
-def _declares(permissions: Any) -> bool:
-    """Whether a manifest's ``permissions`` (parsed or a raw dict) declare the grant."""
-    if isinstance(permissions, dict):
-        return permissions.get(GRANT_FAMILY) is True
-    return getattr(permissions, GRANT_FAMILY, False) is True
+MEMBERS = FlagGrant(GRANT_FAMILY, GRANT_ENTRY, "membersGrant")
 
 
 def members_grant_entries(permissions: Any) -> dict[str, list[str]]:
     """The :data:`GRANT_FAMILY` entries a manifest's ``permissions`` declare."""
-    return {GRANT_FAMILY: [GRANT_ENTRY] if _declares(permissions) else []}
+    return MEMBERS.entries(permissions)
 
 
 def members_approved(app: str) -> bool:
-    """Whether *app*'s approved-grants set holds the grant, read fresh. Blocking.
-
-    An install approves it; an update that added it waits for the owner. Callers check
-    the live manifest's declaration first, as every staged grant's reader does.
-    """
-    from kiro_crew.apps.manager import staged_app_grants  # noqa: PLC0415 - circular
-
-    return GRANT_ENTRY in staged_app_grants(app, GRANT_FAMILY, lambda: [GRANT_ENTRY])
+    """Whether *app*'s approved-grants set holds the grant, read fresh. Blocking."""
+    return MEMBERS.approved(app)
 
 
 def members_grant_row(name: str, manifest: Any) -> dict[str, Any]:
-    """The ``membersGrant`` key of an app row, absent when it is undeclared.
-
-    ``approved`` is whether the owner's approved set holds it; ``staged`` the opposite,
-    which the detail page offers for approval.
-    """
-    permissions = (
-        manifest.get("permissions")
-        if isinstance(manifest, dict)
-        else getattr(manifest, "permissions", None)
-    )
-    if not _declares(permissions):
-        return {}
-    try:
-        approved = members_approved(name)
-    except Exception:  # noqa: BLE001 - an unreadable approval is not an approval
-        # A constant line: nothing read from the approval store reaches the plain log.
-        logger.warning("an app's members grant could not be read; it reads as not approved")
-        approved = False
-    return {"membersGrant": {"approved": approved, "staged": not approved}}
+    """The ``membersGrant`` key of an app row, absent when it is undeclared."""
+    return MEMBERS.row(name, manifest)
 
 
 __all__ = [
     "GRANT_ENTRY",
     "GRANT_FAMILY",
+    "MEMBERS",
     "MEMBERS_GRANT_FAMILIES",
     "members_approved",
     "members_grant_entries",

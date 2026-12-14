@@ -13,7 +13,12 @@ import { isUnknownPrincipal } from '../../api/sharedCrewUi'
 import { sharedCrewKeys } from './sharedCrewSocket'
 
 export function cachedViewerIds(): string[] {
-  const mode = queryClient.getQueryData<CrewModeResponse>(sharedCrewKeys.mode)
+  return viewerIdsOf(queryClient.getQueryData<CrewModeResponse>(sharedCrewKeys.mode))
+}
+
+/** The ids *mode* names the viewer by (`viewer_ids`, else the viewer's own id);
+ *  empty when it names no identified viewer. */
+export function viewerIdsOf(mode: CrewModeResponse | undefined): string[] {
   const viewer = mode?.viewer
   if (!viewer || isUnknownPrincipal(viewer)) return []
   return mode.viewer_ids && mode.viewer_ids.length > 0 ? mode.viewer_ids : [viewer.id]

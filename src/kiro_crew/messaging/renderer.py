@@ -135,6 +135,8 @@ class OutputEvent:
     # done: the driver's empty-turn verdict (``driver.empty_turn_notice``) --
     # the sentence to post in place of a bare placeholder when the turn closed
     # with no assistant text, ``""`` when it produced text or was cancelled.
+    # prompt_choice: the high-risk line of a held irreversible cloud command
+    # (``person_ask.soft_card_line``), host-written; ``""`` for any other prompt.
     notice: str = ""
     # text_chunk: this text ENDS the text that came before the last tool call.
     # The driver's stream redactor holds a trailing run until it can see what
@@ -151,6 +153,10 @@ class OutputEvent:
     # tool_call / tool_title: the whole (redacted) command when ``title`` is its
     # raw fallback cut to one line, ``""`` when ``title`` is a derived action.
     raw_title: str = ""
+    # text_chunk: this text is only the adapter's control notices (claude's
+    # "Compacting..."), not the model's answer. Renderers show it as usual;
+    # the compaction replay guard does not count it as output.
+    control_notice: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -773,7 +779,7 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
     *hide_partial* is that question, and the channels genuinely answer it
     differently:
 
-    * ``True`` -- a STREAMING surface (Discord, Telegram, Teams, WeCom, and Webex's
+    * ``True`` -- a STREAMING surface's live frames (Discord, Telegram, WeCom and Webex's
       status frame). The text is still arriving, so a partial marker really may be
       a marker mid-flight, and showing reserved protocol as raw text is the cost
       being avoided. Safe there precisely because the frame is transient: the next
@@ -784,10 +790,10 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
       so it is quoted prose and is kept even here: cutting it would be the
       permanent loss described below, wearing a streaming excuse.
     * ``False`` -- a BUFFERED surface that sends once (Slack's extraction, Webex's
-      final answer, and this module's own zero-widget path). Such a caller cannot
-      tell a live fragment from the assistant's prose, and cutting prose is
-      PERMANENT data loss: a reply ending ``see the [OPTIONS section`` must keep
-      its last four words.
+      final answer, the final seal of Discord, Telegram, Teams and WeCom, and this
+      module's own zero-widget path). Such a caller cannot tell a live fragment
+      from the assistant's prose, and cutting prose is PERMANENT data loss: a reply
+      ending ``see the [OPTIONS section`` must keep its last four words.
 
     The default is ``False`` because the two failure directions are not
     symmetric -- a needless keep flashes reserved markup for one frame, a needless
@@ -813,10 +819,10 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
         # already pins for ASCII. Spelling it ASCII-only made that rule miss a
         # marker whose only closers are lookalikes (``[OPTIONS: 【重要】修复 |
         # 跳过】``), and the cut there is the permanent kind described below:
-        # WeCom's sealed frame and its persisted history entry, and the Discord
-        # and Telegram ``self._buf = [body]`` reseat, would show the leading
-        # prose with the entire option list deleted and no pills to recover it
-        # from. Widening here can only ever KEEP more text, never cut more.
+        # a Discord or Telegram steer seal's ``self._buf = [body]`` reseat
+        # would show the leading prose with the entire option list deleted and
+        # no pills to recover it from. Widening here can only ever KEEP more
+        # text, never cut more.
         #
         # Not the same question as ``split_trailing_protocol_suffix``'s probe,
         # which asks "is this tail COMPLETE?" and must stay ASCII-only (see the
@@ -831,7 +837,7 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
             # fragment is the assistant's PROSE and holding it back protects
             # nothing. It costs plenty: the trim point is wherever the quoted
             # token sits, everything after it to buffer end goes with it, and
-            # when no ``]`` ever arrives the sealed frame re-trims too, so the
+            # when no ``]`` ever arrives a steer seal re-trims too, so the
             # transient-frame consolation above does not apply. The directive
             # seam follows the same rule: a marker counts only if it READS as
             # one, not by substring. Only the tail-most occurrence can be
@@ -877,9 +883,9 @@ def render_options_as_text(text: str, capabilities: TransportCapabilities) -> st
     Parsing is :func:`split_options_trailer`, at its buffered default: these
     callers do not stream, they send whole text once, so an unfinished
     ``[OPTIONS`` tail is the assistant's prose here and is kept. The one
-    zero-widget channel that DOES stream (WeCom) asks for ``hide_partial=True`` in
-    its own ``wecom.renderer._render_options_as_text``, where the cost is a
-    transient flash whose next frame replaces the bubble anyway.
+    zero-widget channel that DOES stream (WeCom) asks for ``hide_partial=True`` on
+    its live frames, in its own ``wecom.renderer._render_options_as_text``, where
+    the cost is a transient flash whose next frame replaces the bubble anyway.
 
     A matched-but-EMPTY trailer (``[OPTIONS: ]``) still has the marker stripped:
     ``split_options_trailer`` returns the body without it and no choices. With no
@@ -916,6 +922,10 @@ class Renderer(ABC):
     #: for that one call and cleared after it, so a later direct call cannot show
     #: another tool's server. Never model-authored, unlike ``tool_title``.
     prompt_mcp_identity: tuple[str, str] = ("", "")
+    #: The high-risk line of the prompt ``on_prompt_choice`` is rendering
+    #: (``OutputEvent.notice`` on ``PROMPT_CHOICE``), set and cleared like
+    #: :attr:`prompt_mcp_identity`; ``""`` for an ordinary prompt.
+    prompt_notice: str = ""
     #: The driver's empty-turn verdict for the turn being finalized
     #: (``OutputEvent.notice`` on ``DONE``), set by :meth:`dispatch` before
     #: ``on_done`` runs. Non-empty means the turn closed with no assistant text
@@ -1034,6 +1044,15 @@ class Renderer(ABC):
         """
         return None
 
+    def localize_notice(self, notice: str) -> str:
+        """The words this surface shows for a driver *notice* it gets as text.
+
+        The driver states every notice in English and records that sentence; a
+        surface whose users read another language overrides this to word it for
+        them, as it already does for the ``DONE`` notice.
+        """
+        return notice
+
     @abstractmethod
     async def on_text_chunk(self, text: str) -> None:
         """Render a streamed assistant text chunk."""
@@ -1051,6 +1070,20 @@ class Renderer(ABC):
         """
         if text:
             await self.on_text_chunk(text)
+
+    async def retract_text(self) -> None:
+        """Take back the text this turn has written: its attempt is being replayed.
+
+        The shared pipeline calls this right before it replays a turn that a
+        transient compaction failure abandoned, into this same renderer. It
+        replays only when everything that attempt wrote was adapter control
+        notices (``OutputEvent.control_notice``: "Compacting...", "Compacting
+        failed: ..."), so the text taken back is those notices, which would
+        otherwise sit above the replay's answer. The default keeps it; a renderer
+        that buffers the forming reply, or shows it live, drops it here and keeps
+        whatever it has already made final.
+        """
+        return None
 
     @abstractmethod
     async def on_thinking(self, text: str) -> None:
@@ -1163,6 +1196,7 @@ class Renderer(ABC):
             await self.on_tool_title(event.tool_call_id, event.title, event.raw_title)
         elif event.kind == PROMPT_CHOICE:
             self.prompt_mcp_identity = (event.mcp_server, event.tool_name)
+            self.prompt_notice = event.notice
             try:
                 await self.on_prompt_choice(
                     event.options,
@@ -1173,6 +1207,7 @@ class Renderer(ABC):
                 )
             finally:
                 self.prompt_mcp_identity = ("", "")
+                self.prompt_notice = ""
         elif event.kind == COMPACTION:
             await self.on_compaction(event.context_usage_pct)
         elif event.kind == DONE:

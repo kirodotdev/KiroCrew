@@ -141,6 +141,33 @@ def session_activity_for_key(state: Any, session_key: str) -> tuple[SessionActiv
     return ()
 
 
+def session_background_launch_secs(state: Any, session_key: str) -> float | None:
+    """Seconds since *session_key*'s harness last launched background work, or None.
+
+    Read through the same slot spellings as :func:`session_activity_for_key`, then
+    the session that slot's turns run on. The harness reports a launch and never
+    its end, so this is the newest launch's age, not proof the work still runs.
+    Anything unreadable answers None.
+    """
+    getter = getattr(state, "get_slot", None)
+    get_provider = getattr(getattr(state, "sessions", None), "get_provider", None)
+    if not callable(getter) or not callable(get_provider) or not session_key:
+        return None
+    # deferred: the session package is not needed by this module's other readers.
+    from kiro_crew.session_parts.provider_probes import _provider_background_launch
+
+    for candidate in (session_key, f"dashboard_{session_key}"):
+        try:
+            slot = getter(candidate)
+            if slot is None:
+                continue
+            launch = _provider_background_launch(get_provider(effective_session_key(slot)))
+        except Exception:
+            return None
+        return launch[0] if launch is not None else None
+    return None
+
+
 def session_known_execution_active(activity: tuple[SessionActivity, ...]) -> bool:
     """Whether positive evidence says this session executes work now."""
     return any(kind in _KNOWN_EXECUTION for kind in activity)

@@ -17,7 +17,7 @@
         "resume": {}
       }
     },
-    "agent_version": "1.19.1",
+    "agent_version": "1.19.6",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -90,7 +90,6 @@
             "label": "Reject"
           }
         ],
-        "request_id": "opencode-permission-1",
         "shell_classified": true,
         "title": "probe_lookup",
         "tool_call_id": "call_live_1",
@@ -144,7 +143,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg-synthetic-a",
+        "message_id": "msg-1",
         "text": "done"
       }
     ],

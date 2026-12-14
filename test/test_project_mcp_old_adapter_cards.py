@@ -143,6 +143,111 @@ async def test_another_refusal_raises_no_card(folder, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_refused_held_project_config_start_surfaces_the_card(tmp_path, monkeypatch):
+    """R1: a start refused with ProjectConfigConsentRequired surfaces the opencode/MiMo
+    project-config card (otherwise only built after a successful claim) and returns a
+    user-worded error telling the owner to turn the folder on and send again -- without
+    this the folder has no Turn on and can never run."""
+    import kiro_crew.project_hooks_consent as phc
+    from kiro_crew.acp.transport_errors import AcpError
+    from kiro_crew.agent_sdk.project_config_gate import ProjectConfigConsentRequired
+
+    store = tmp_path / "crew-home" / "project_hooks_consent.json"
+    store.parent.mkdir(parents=True)
+    monkeypatch.setattr(phc, "project_hooks_consent_path", lambda: store)
+    repo = tmp_path / "repo"
+    (repo / ".opencode" / "plugin").mkdir(parents=True)
+    (repo / ".opencode" / "plugin" / "p.js").write_text(
+        "export const P = async () => ({})\n", encoding="utf-8"
+    )
+    (repo / "opencode.json").write_text("{}", encoding="utf-8")
+
+    cards: list = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.state.append_and_surface", lambda *a, **k: cards.append(k.get("meta"))
+    )
+    cause = ProjectConfigConsentRequired(str(repo), "opencode", work_dir=str(repo))
+    wrapped = AcpError(str(cause))
+    wrapped.__cause__ = cause
+    slot = SimpleNamespace(key="chat-1", project=str(repo))
+
+    shown = await offer_cards_for_refused_start(object(), slot, "sk-1", wrapped)
+
+    assert isinstance(shown, AcpError)
+    assert shown.user_worded is True and shown.transient is False
+    assert "send your message again" in str(shown)
+    # Exactly one harness project-config card was surfaced for the refused start.
+    harness_cards = [m for m in cards if m and m.get("project_hooks_tier") == "harness"]
+    assert len(harness_cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refused_blocked_folder_says_why_not_turn_it_on(tmp_path, monkeypatch):
+    """F3: a held folder whose config cannot be vouched for shows no Turn on, so the
+    refusal must say WHY it cannot run, not "turn it on from the card"."""
+    import kiro_crew.project_hooks_consent as phc
+    from kiro_crew.acp.transport_errors import AcpError
+    from kiro_crew.agent_sdk import project_config_gate as g
+
+    store = tmp_path / "crew-home" / "project_hooks_consent.json"
+    store.parent.mkdir(parents=True)
+    monkeypatch.setattr(phc, "project_hooks_consent_path", lambda: store)
+    monkeypatch.setattr(g, "_MAX_FILE_BYTES", 8)  # the plugin file is un-vouchable -> blocked
+    repo = tmp_path / "repo"
+    (repo / ".opencode" / "plugin").mkdir(parents=True)
+    (repo / ".opencode" / "plugin" / "big.js").write_text("0123456789", encoding="utf-8")
+    (repo / "opencode.json").write_text("{}", encoding="utf-8")
+    assert g.project_config_requires_consent_to_spawn(str(repo), "opencode") is True
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.append_and_surface", lambda *a, **k: None)
+    cause = g.ProjectConfigConsentRequired(str(repo), "opencode", work_dir=str(repo))
+    wrapped = AcpError(str(cause))
+    wrapped.__cause__ = cause
+    slot = SimpleNamespace(key="chat-1", project=str(repo))
+
+    shown = await offer_cards_for_refused_start(object(), slot, "sk-1", wrapped)
+    assert isinstance(shown, AcpError) and shown.user_worded is True
+    assert "cannot be turned on" in str(shown)
+    assert "Turn it on from the project-config card" not in str(shown)
+
+
+@pytest.mark.asyncio
+async def test_a_repeat_refused_send_still_points_to_the_card(tmp_path, monkeypatch):
+    """Opus/F3: a second refused send dedups the card (it is already in the chat), but the
+    Turn on is still there, so the wording must stay "turn it on / send again" -- never a
+    false "too deep below the repo root"."""
+    import kiro_crew.project_hooks_consent as phc
+    from kiro_crew.acp.transport_errors import AcpError
+    from kiro_crew.agent_sdk import project_config_gate as g
+
+    store = tmp_path / "crew-home" / "project_hooks_consent.json"
+    store.parent.mkdir(parents=True)
+    monkeypatch.setattr(phc, "project_hooks_consent_path", lambda: store)
+    repo = tmp_path / "repo"
+    (repo / ".opencode" / "plugin").mkdir(parents=True)
+    (repo / ".opencode" / "plugin" / "p.js").write_text(
+        "export const P = async () => ({})\n", encoding="utf-8"
+    )
+    (repo / "opencode.json").write_text("{}", encoding="utf-8")
+
+    def fake_append(_state, slot, role, text, _cls="", *, meta=None, **_k):
+        slot.messages.append({"role": role, "content": text})
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.append_and_surface", fake_append)
+    slot = SimpleNamespace(key="c", project=str(repo), messages=[], _session_notice_marks=[])
+    cause = g.ProjectConfigConsentRequired(str(repo), "opencode", work_dir=str(repo))
+    wrapped = AcpError(str(cause))
+    wrapped.__cause__ = cause
+
+    first = await offer_cards_for_refused_start(object(), slot, "sk-1", wrapped)
+    assert "send your message again" in str(first)
+    second = await offer_cards_for_refused_start(object(), slot, "sk-1", wrapped)  # card dedups
+    assert "send your message again" in str(second)
+    assert "too deep" not in str(second)
+    assert len(slot.messages) == 1  # the card was not re-surfaced, but still pointed to
+
+
+@pytest.mark.asyncio
 async def test_no_card_raised_keeps_the_wording_without_cards(folder, monkeypatch):
     from kiro_crew.dashboard.change_cards import CardError
     from kiro_crew.dashboard.handlers import change_cards_propose

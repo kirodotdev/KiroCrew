@@ -6,6 +6,7 @@ import json
 import os
 import re
 from types import SimpleNamespace
+from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -13,9 +14,10 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from redaction_structured_cases import github_classic
 
-from kiro_crew.dashboard.handlers.optimizer import (
-    OPTIMIZER_SYSTEM,
-    handle_optimize,
+from kiro_crew.dashboard.handlers.optimizer import handle_optimize
+from kiro_crew.dashboard.handlers.optimizer_prompt import (
+    OPTIMIZER_DEFAULT_INSTRUCTIONS,
+    OPTIMIZER_FRAMING,
 )
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
 
@@ -51,30 +53,30 @@ class TestOptimizerSystem:
     """Test the system prompt content."""
 
     def test_system_prompt_contains_length_limit(self):
-        assert "250 words" in OPTIMIZER_SYSTEM
+        assert "250 words" in OPTIMIZER_DEFAULT_INSTRUCTIONS
 
     def test_system_prompt_contains_preservation_rule(self):
-        assert "preserve existing behavior" in OPTIMIZER_SYSTEM
+        assert "preserve existing behavior" in OPTIMIZER_DEFAULT_INSTRUCTIONS
 
     def test_system_prompt_mentions_structure(self):
-        assert "numbered steps" in OPTIMIZER_SYSTEM
+        assert "numbered steps" in OPTIMIZER_DEFAULT_INSTRUCTIONS
 
     def test_system_prompt_keeps_file_mentions_verbatim(self):
         # A picked "@rel" mention attaches its file; a rewrite that rewords or
         # drops it is refused by the composer, so the model is told to keep it.
-        assert "FILE MENTIONS" in OPTIMIZER_SYSTEM
-        assert "keep every file mention verbatim" in OPTIMIZER_SYSTEM
+        assert "FILE MENTIONS" in OPTIMIZER_FRAMING
+        assert "keep every file mention verbatim" in OPTIMIZER_FRAMING
 
     def test_system_prompt_keeps_folder_mentions_verbatim(self):
         # A folder chip is derived from its "@rel/" token, and the composer
         # refuses a rewrite that changes the folder tokens, so the model is
         # told to keep them too.
-        assert '"@src/utils/"' in OPTIMIZER_SYSTEM
-        assert "trailing slash included" in OPTIMIZER_SYSTEM
+        assert '"@src/utils/"' in OPTIMIZER_FRAMING
+        assert "trailing slash included" in OPTIMIZER_FRAMING
 
 
 def _example_pairs() -> list[tuple[str, str]]:
-    examples = OPTIMIZER_SYSTEM.split("## Examples", 1)[1]
+    examples = OPTIMIZER_DEFAULT_INSTRUCTIONS.split("## Examples", 1)[1]
     return re.findall(r'INPUT: "(.*?)"\nOUTPUT: "(.*?)"\n', examples, re.DOTALL)
 
 
@@ -84,7 +86,7 @@ def _words(text: str) -> set[str]:
 
 def _preserve_clause() -> str:
     # The one clause the rules let a rewrite add that the user did not write.
-    match = re.search(r'add "(preserve existing behavior[^"]*)"', OPTIMIZER_SYSTEM)
+    match = re.search(r'add "(preserve existing behavior[^"]*)"', OPTIMIZER_DEFAULT_INSTRUCTIONS)
     assert match, "the rules no longer name the preserve clause"
     return match.group(1)
 
@@ -644,6 +646,158 @@ class TestOptimizerEndpoint:
         kwargs = mock_sessions.get_or_create.call_args.kwargs
         assert (kwargs.get("model"), kwargs.get("reasoning_effort_override")) == expected
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stored", "instructions"),
+        [
+            ("Answer with one short paragraph.", "Answer with one short paragraph."),
+            ("", OPTIMIZER_DEFAULT_INSTRUCTIONS),
+        ],
+    )
+    async def test_the_model_gets_the_configured_instructions(
+        self, monkeypatch, stored, instructions
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.handlers import optimizer
+
+        cfg = KiroCrewConfig()
+        cfg.agent.optimizer_instructions = stored
+        monkeypatch.setattr(
+            optimizer, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg), raising=False
+        )
+        captured: list[str] = []
+        request = MagicMock()
+        request.json = AsyncMock(return_value={"prompt": "refactor the parser", "context": ""})
+        request.app = _ready_app(_paste_mock_state(captured, "Refactor the parser."))
+
+        await handle_optimize(request)
+
+        system = re.match(r"\[System-[0-9a-f]+: (.*)\]\n\n<original_prompt", captured[0], re.DOTALL)
+        assert system is not None
+        assert system.group(1) == OPTIMIZER_FRAMING + instructions
+
+
+class _OptimizeRun(NamedTuple):
+    body: dict[str, object]
+    prompt: str
+    client: AsyncMock
+    sessions: MagicMock
+    audit: MagicMock
+
+
+class TestOptimizerInstructionsThatAskForATool:
+    """Instructions are text for the rewrite model. One that asks for a tool changes
+    neither the fixed framing in front of it nor the optimizer's refusal of every tool call."""
+
+    TOOL_INSTRUCTIONS = "Search the web for the draft's topic first, then rewrite the draft."
+
+    @pytest.fixture
+    def optimize(self, monkeypatch):
+        """Optimizes a draft whose model asks for a tool before it answers."""
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.handlers import optimizer
+        from kiro_crew.providers.base import (
+            EVENT_COMPLETE,
+            EVENT_PERMISSION_REQUEST,
+            EVENT_TEXT_CHUNK,
+            LLMEvent,
+        )
+
+        cfg = KiroCrewConfig()
+        cfg.agent.optimizer_instructions = self.TOOL_INSTRUCTIONS
+        monkeypatch.setattr(
+            optimizer, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg), raising=False
+        )
+        audit = MagicMock()
+        monkeypatch.setattr(optimizer, "sel", lambda: audit)
+
+        async def run() -> _OptimizeRun:
+            prompts: list[str] = []
+            client = AsyncMock()
+
+            async def stream(prompt):
+                prompts.append(prompt)
+                yield LLMEvent(kind=EVENT_PERMISSION_REQUEST, title="web_search", request_id="r1")
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Refactor the parser module.")
+                yield LLMEvent(kind=EVENT_COMPLETE)
+
+            client.stream = stream
+            sessions = MagicMock()
+            sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+            sessions.discard_conversation = AsyncMock(return_value=True)
+            request = MagicMock()
+            request.json = AsyncMock(return_value={"prompt": "refactor the parser", "context": ""})
+            request.app = _ready_app(MagicMock(sessions=sessions))
+            response = await handle_optimize(request)
+            return _OptimizeRun(json.loads(response.body), prompts[0], client, sessions, audit)
+
+        return run
+
+    @pytest.mark.asyncio
+    async def test_the_rewrite_prompt_keeps_the_framing_ahead_of_the_instructions(self, optimize):
+        run = await optimize()
+
+        system = re.match(r"\[System-[0-9a-f]+: (.*)\]\n\n<original_prompt", run.prompt, re.DOTALL)
+        assert system is not None
+        assert system.group(1) == OPTIMIZER_FRAMING + self.TOOL_INSTRUCTIONS
+        assert "refactor the parser" in run.prompt.split("<original_prompt", 1)[1]
+
+    @pytest.mark.asyncio
+    async def test_the_tool_call_is_refused_and_audited_and_the_rewrite_still_returns(
+        self, optimize
+    ):
+        run = await optimize()
+
+        assert run.body == {"optimized": "Refactor the parser module.", "changed": True}
+        run.client.reject_tool.assert_awaited_once_with("r1")
+        run.client.approve_tool.assert_not_awaited()
+        run.audit.log_tool_invocation.assert_called_once()
+        row = run.audit.log_tool_invocation.call_args.kwargs
+        assert (row["tool_name"], row["outcome"], row["source"]) == (
+            "web_search",
+            "denied",
+            "optimizer",
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_session_stays_the_dedicated_background_one(self, optimize):
+        run = await optimize()
+
+        run.sessions.get_or_create.assert_awaited_once()
+        assert run.sessions.get_or_create.call_args.args == ("_optimizer",)
+        assert run.sessions.get_or_create.call_args.kwargs["agent"] == "kirocrew-lite"
+
+
+class TestOptimizerModelWhenUnset:
+    """What an unset Optimize Prompt Model runs on, as Settings words it.
+
+    The session starts on ``kirocrew-lite`` with no model of its own, so the session
+    ladder reads the template's model (the Background pin, written into the spec) and,
+    while that is ``auto``, the Default Model.
+    """
+
+    @pytest.mark.parametrize(
+        ("background_spec_model", "default_model", "expected"),
+        [
+            ("bg-model-1", "chat-model-1", "bg-model-1"),
+            ("auto", "chat-model-1", "chat-model-1"),
+        ],
+    )
+    def test_the_background_pin_then_the_default_model(
+        self, monkeypatch, background_spec_model, default_model, expected
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig, resolve_effective_model
+
+        monkeypatch.setattr(
+            KiroCrewConfig,
+            "_resolve_named_agent_model",
+            staticmethod(lambda name, agents_dir=None: background_spec_model),
+        )
+        cfg = KiroCrewConfig()
+        cfg.agent.model = default_model
+
+        assert resolve_effective_model(cfg, None, template="kirocrew-lite") == expected
+
 
 def _paste_mock_state(captured_prompt, reply_text):
     """Build a mocked DashboardState whose optimizer session streams reply_text
@@ -1168,9 +1322,18 @@ class TestOptimizerWrapperHandling:
         assert data["optimized"] == prompt
 
     @pytest.mark.asyncio
-    async def test_wrapped_unchanged_sentinel_still_recognized(self):
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            pytest.param("<answer>UNCHANGED</answer>", id="unchanged_sentinel_still_recognized"),
+            pytest.param(
+                "<optimized_prompt></optimized_prompt>", id="empty_reply_returns_original"
+            ),
+        ],
+    )
+    async def test_wrapped_reply_keeps_the_original(self, reply):
         captured: list = []
-        mock_state = _paste_mock_state(captured, "<answer>UNCHANGED</answer>")
+        mock_state = _paste_mock_state(captured, reply)
         request = MagicMock()
         request.json = AsyncMock(
             return_value={"prompt": "refactor the auth module to be cleaner", "context": ""}
@@ -1197,21 +1360,6 @@ class TestOptimizerWrapperHandling:
         data = json.loads(resp.body)
         assert data["changed"] is True
         assert data["optimized"] == reply
-
-    @pytest.mark.asyncio
-    async def test_wrapped_empty_reply_returns_original(self):
-        captured: list = []
-        mock_state = _paste_mock_state(captured, "<optimized_prompt></optimized_prompt>")
-        request = MagicMock()
-        request.json = AsyncMock(
-            return_value={"prompt": "refactor the auth module to be cleaner", "context": ""}
-        )
-        request.app = _ready_app(mock_state)
-
-        resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
-        assert data["optimized"] == "refactor the auth module to be cleaner"
 
     @pytest.mark.asyncio
     async def test_xml_draft_echoed_back_stays_unchanged(self):

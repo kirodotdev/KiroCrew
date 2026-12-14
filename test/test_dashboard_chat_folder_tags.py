@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import AsyncIterator, _make_folder_app, _make_state
@@ -330,7 +332,7 @@ class TestFolderAssignmentPersistence:
         # save now refuses to recreate.
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         # Mark slot as a resumed session (simulates being restored from disk).
         # The guard fires when _resumed_count >= len(messages).
         slot._resumed_count = len(slot.messages)
@@ -370,7 +372,7 @@ class TestFolderAssignmentPersistence:
         # the save refuses to recreate).
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         slot._resumed_count = len(slot.messages)
         app = _make_folder_app(state)
         async with TestClient(TestServer(app)) as client:

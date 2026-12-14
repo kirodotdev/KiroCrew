@@ -67,9 +67,7 @@ def pages() -> dict[str, tuple[Any, str]]:
     return out
 
 
-# --------------------------------------------------------------------------- #
 # it loads, and it reads what it says it reads
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("tid", IDS)
@@ -148,9 +146,7 @@ def test_a_wrong_path_is_actually_caught() -> None:
     assert found and isinstance(value, list), "the control path did not resolve"
 
 
-# --------------------------------------------------------------------------- #
 # the fixture is the one the pages were designed against
-# --------------------------------------------------------------------------- #
 
 
 def test_the_sample_carries_every_case_the_pages_tell_apart() -> None:
@@ -193,9 +189,7 @@ def test_the_sample_carries_every_case_the_pages_tell_apart() -> None:
     assert at_once >= 3, f"the sample never has three tasks open at once (max {at_once})"
 
 
-# --------------------------------------------------------------------------- #
 # the situation rule: four readings of an open task
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("tid", IDS)
@@ -267,9 +261,7 @@ def test_a_silence_past_two_hours_is_told_from_one_past_twenty_minutes(
     assert re.search(r"--(tl|oc)-cold:\s*#", page), f"{tid}: the cold band has no colour of its own"
 
 
-# --------------------------------------------------------------------------- #
 # one bill per session
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("tid", IDS)
@@ -299,9 +291,7 @@ def test_an_unmeasured_cost_is_a_dash_and_never_a_zero(
     ), f"{tid} prints a cost without checking whether one was reported"
 
 
-# --------------------------------------------------------------------------- #
 # the timeline's window and its absences
-# --------------------------------------------------------------------------- #
 
 
 def test_the_window_comes_from_the_crews_own_stamps(pages: dict[str, tuple[Any, str]]) -> None:
@@ -377,9 +367,7 @@ def test_the_overlap_strip_counts_worker_tasks_and_not_the_leads_extents(
     assert "tl-ext" not in strip.group(1), "the strip counts the leads' extents too"
 
 
-# --------------------------------------------------------------------------- #
 # the org chart's graph and its cards
-# --------------------------------------------------------------------------- #
 
 
 def test_the_graph_reads_the_folds_own_parent_link(pages: dict[str, tuple[Any, str]]) -> None:
@@ -500,9 +488,7 @@ def test_a_summary_is_cleaned_to_one_line_and_says_when_it_was_cut(
     assert "\\u2026" in source, "a cut summary carries no ellipsis"
 
 
-# --------------------------------------------------------------------------- #
 # the lead chip's fold toggle
-# --------------------------------------------------------------------------- #
 
 
 def test_lead_chip_carries_a_fold_toggle_button(

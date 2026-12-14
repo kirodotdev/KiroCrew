@@ -13,6 +13,7 @@ import html
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew.telegram.dispatch import pickers as _pickers
 from kiro_crew.telegram.transport import TelegramInboundMessage, forum_gate_outcome
 
 if TYPE_CHECKING:
@@ -21,6 +22,21 @@ if TYPE_CHECKING:
 
 #: The dispatcher's one logger, named for the facade module operators filter on.
 logger = logging.getLogger("kiro_crew.telegram.transport_dispatch")
+
+#: How many answered ``[OPTIONS:]`` keyboards are remembered. Past it the oldest
+#: SETTLED claims (their keyboard removal landed) are dropped; a claim whose
+#: buttons may still be on screen is kept, so the cap bounds memory, not correctness.
+_ANSWERED_OPTIONS_MAX = 50
+
+
+def _evict_settled_options(answered: dict[str, bool]) -> None:
+    """Trim *answered* to the cap, oldest first, dropping only settled claims."""
+    for claim, settled in list(answered.items()):
+        if len(answered) <= _ANSWERED_OPTIONS_MAX:
+            return
+        if settled:
+            del answered[claim]
+
 
 #: A legacy button carries no proof of which session authored its model-written
 #: label, so applying it to the current session would be a cross-session injection.
@@ -290,6 +306,25 @@ async def on_callback(self: TelegramDispatcher, cb: "TelegramCallback") -> None:
                     reply_markup={"inline_keyboard": []},
                 )
                 return
+            # The keyboard the owner opened on a Bot's conversation is visible to
+            # every member of a shared Topic, so the press asks the command's
+            # owner gate again, on the key the keyboard was opened for.
+            if not self._is_owner(int(cb.user_id or 0)):
+                from kiro_crew.telegram.dispatch import commands as _commands
+
+                native = picker.session_key == self._session_key(picker.route)
+                bot = await _commands._conversation_bot(
+                    self, picker.route, None if native else picker.session_key
+                )
+                if bot:
+                    _pickers._audit_bot_refusal(int(cb.user_id or 0), operation, bot)
+                    await self.client.edit_message(
+                        cb.chat_id,
+                        cb.message_id,
+                        _pickers.BOT_OWNER_ONLY,
+                        reply_markup={"inline_keyboard": []},
+                    )
+                    return
             outcome = await self._apply_model(
                 picker.route,
                 value,
@@ -297,9 +332,22 @@ async def on_callback(self: TelegramDispatcher, cb: "TelegramCallback") -> None:
                 store_route_preference=picker.store_route_preference,
             )
         else:
+            # A Bot row pressed by someone other than the owner: the keyboard is
+            # visible to every member of a shared Topic, so the press checks too.
+            if picker.bots and value and not self._is_owner(int(cb.user_id or 0)):
+                _pickers._audit_bot_refusal(int(cb.user_id or 0), operation, value)
+                await self.client.edit_message(
+                    cb.chat_id,
+                    cb.message_id,
+                    _pickers.BOT_OWNER_ONLY,
+                    reply_markup={"inline_keyboard": []},
+                )
+                return
             # The Default row's stored label names the default when the picker
             # opened; a reset applies the live one, so only a named agent keeps it.
-            outcome = await self._apply_agent(picker.route, value, label if value else "")
+            outcome = await self._apply_pick(
+                picker.route, value, label if value else "", bot=picker.bots
+            )
         # An agent button's label can be a crew's display name, so the audit
         # records the exact spec id it resolved to instead, and a reset the live
         # default it applied.
@@ -328,12 +376,23 @@ async def on_callback(self: TelegramDispatcher, cb: "TelegramCallback") -> None:
         parts = data.split(":", 2)
         origin_tag = parts[2] if len(parts) == 3 else ""
         choice_text = cb.label
+        # A keyboard answers once. The button stays live until the removal below
+        # lands, so a double tap is two callbacks for one message; the claim is
+        # taken with no await between the check and the write, after the gates
+        # above, so a press they refuse never uses it up. The once-only claim
+        # and the settled-only eviction are Slack's ``claim_options_answer`` rule.
+        claim = f"{cb.chat_id}:{cb.message_id}"
+        if claim in self._answered_options:
+            return
+        self._answered_options[claim] = False
+        _evict_settled_options(self._answered_options)
         # Retire the keyboard but KEEP the original answer text intact --
         # tapping an option must not overwrite the answer bubble. The choice
         # is handled as a fresh turn whose reply arrives as a NEW message.
-        await self.client.edit_message_reply_markup(
+        if await self.client.edit_message_reply_markup(
             cb.chat_id, cb.message_id, {"inline_keyboard": []}
-        )
+        ):
+            self._answered_options[claim] = True
         if not origin_tag:
             # A button created before provenance existed cannot prove which
             # session its model-authored text belongs to. Never infer that

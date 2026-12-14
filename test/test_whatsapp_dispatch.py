@@ -36,6 +36,7 @@ from kiro_crew.whatsapp.transport_dispatch import (
     REACTION_WORKING,
     WhatsAppDispatcher,
 )
+from kiro_crew.whatsapp.turn_renderer import WhatsAppRenderer
 
 
 # ── fakes ─────────────────────────────────────────────────────────────────────
@@ -510,6 +511,30 @@ def test_stop_acts_on_the_members_bucket_when_that_is_the_live_one():
     assert [t for _, t in transport.sent] == [STOPPED_TEXT]
 
 
+@pytest.mark.parametrize(
+    "still_held,reply",
+    [
+        # A turn still building its prompt holds the session with no provider
+        # turn; the Stop ``stop_turn`` recorded ends it before the prompt goes out.
+        (True, "STOPPED_TEXT"),
+        # The turn finished during the cancel and gave the session back.
+        (False, "STOP_NOTHING_RUNNING_TEXT"),
+    ],
+)
+def test_stop_on_an_idle_outcome_follows_whether_the_session_is_still_held(still_held, reply):
+    from kiro_crew.whatsapp import transport_dispatch as td
+
+    d, _client, sessions, transport = _make(busy=True)
+
+    async def stop_turn(key):
+        sessions._busy = still_held
+        return "idle"
+
+    sessions.stop_turn = stop_turn  # type: ignore[attr-defined]
+    asyncio.run(d._handle_stop(_GROUP))
+    assert [t for _, t in transport.sent] == [getattr(td, reply)]
+
+
 def test_a_repeat_stop_while_compacting_forces_and_keeps_the_shared_queue():
     """The first /stop during a compaction is declined; the second inside the
     window forces. The force keeps the queue: under a unified ``dm_scope`` it
@@ -548,7 +573,7 @@ def test_busy_session_folds_into_current_reply_when_steerable():
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -556,7 +581,54 @@ def test_busy_session_folds_into_current_reply_when_steerable():
     d, _client, _sessions, transport = _make(provider=provider, busy=True)
     asyncio.run(d.handle_message(_msg("more context")))
     assert provider.steered == ["more context"]
-    assert any("folded" in t.lower() for _, t in transport.sent)
+    assert [t for _, t in transport.sent] == ["Got it, adding that to this reply."]
+
+
+@pytest.mark.parametrize("folded", [True, False], ids=["folded", "refused"])
+def test_only_a_fold_tells_the_running_turn_before_its_receipt(folded):
+    """The answer must land below the follow-up and its receipt, not in the bubble."""
+
+    class Steering(FakeProvider):
+        supports_steer = True
+
+        def has_active_turn(self):
+            return True
+
+        async def steer(self, text, *, origin: str = "user"):
+            return folded
+
+    d, _client, _sessions, transport = _make(provider=Steering(), busy=True)
+
+    class Running:
+        def __init__(self):
+            self.noted_after: list[int] = []
+
+        def note_message_below(self):
+            self.noted_after.append(len(transport.sent))
+
+    running = Running()
+    d._running_renderers[d._session_key(_DM, is_operator=True)] = running  # type: ignore[assignment]
+    asyncio.run(d.handle_message(_msg("more context")))
+    assert len(transport.sent) == 1
+    # Before the receipt: an answer flushing while it posts must not edit the bubble.
+    assert running.noted_after == ([0] if folded else [])
+
+
+def test_a_turn_publishes_its_renderer_only_while_it_holds_the_session():
+    seen: list[object] = []
+    d, _client, sessions, _transport = _make()
+    key = d._session_key(_DM, is_operator=True)
+
+    class Watching(FakeProvider):
+        async def stream(self, message: str):
+            seen.append(d._running_renderers.get(key))
+            async for event in super().stream(message):
+                yield event
+
+    sessions.provider = Watching()
+    asyncio.run(d.handle_message(_msg("hi")))
+    assert len(seen) == 1 and isinstance(seen[0], WhatsAppRenderer)
+    assert d._running_renderers == {}
 
 
 @pytest.mark.parametrize("voice", [False, True], ids=["photo", "voice-note"])
@@ -577,7 +649,7 @@ def test_a_busy_message_whose_text_names_its_media_is_not_steered(tmp_path, voic
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -595,7 +667,7 @@ def test_a_busy_message_whose_text_names_its_media_is_not_steered(tmp_path, voic
     asyncio.run(d.handle_message(inbound))
     assert provider.steered == ([text] if voice else [])
     assert [t for _, t in transport.sent] == (
-        ["Folded into the current reply."] if voice else [BUSY_NOTE]
+        ["Got it, adding that to this reply."] if voice else [BUSY_NOTE]
     )
 
 
@@ -959,7 +1031,7 @@ def test_a_non_operator_cannot_steer_the_running_turn():
         def has_active_turn(self) -> bool:
             return True
 
-        async def steer(self, text: str) -> bool:
+        async def steer(self, text: str, *, origin: str = "user") -> bool:
             self.steered.append(text)
             return True
 
@@ -981,7 +1053,7 @@ def test_the_operator_can_still_steer():
         def has_active_turn(self) -> bool:
             return True
 
-        async def steer(self, text: str) -> bool:
+        async def steer(self, text: str, *, origin: str = "user") -> bool:
             self.steered.append(text)
             return True
 

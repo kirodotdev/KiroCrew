@@ -9,9 +9,12 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_path``,
-``_crew_bridge_snapshots``, ``_loaded_capability_template``, ``_mcp_mount_opened_at``,
+``_crew_bridge_snapshots``, ``_loaded_capability_template``, ``_mcp_lag_dropped``,
+``_mcp_mount_opened_at``,
 ``_mcp_mount_servers``, ``_mcp_pruned``, ``_mcp_pruned_names``, ``_mcp_pruned_omitted``,
-``_mcp_report_frame_floor``, ``_member_dispatch_mounted``, ``_member_stub_allowlist``,
+``_mcp_report_frame_floor``, ``_mcp_stub_lost``, ``_mcp_withheld``,
+``_member_dispatch_mounted``,
+``_member_stub_allowlist``,
 ``_pending_oauth_requests``, ``_pi_mcp_handoff``, ``_pi_worker_stub_names``,
 ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_mcp_cache``, ``_session_mcp_excludes_local``,
 ``_session_mcp_inline_settings``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
@@ -22,7 +25,8 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_en
 ``_extra_env``, ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``, ``_mcp_json_names``,
 ``_mcp_notifications``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_spec_dropped``,
 ``_native_skill_projection``,
-``_pi_gate_nonce``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``, ``_session_key``,
+``_pi_gate_nonce``, ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``,
+``_session_key``,
 ``_spawn_work_dir``, ``_stub_session_token``, ``_work_dir``,
 ``member_context``.
 """
@@ -39,17 +43,23 @@ from typing import TYPE_CHECKING, Any, Collection
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
-from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned
+from kiro_crew.acp.mcp_prune import (
+    prune_session_servers,
+    record_pruned,
+    seed_lag_dropped,
+    stub_lost_dropped,
+)
 from kiro_crew.acp.mcp_ref_guard import (
     warn_remote_header_secret_refs,
     warn_unresolved_server_refs,
     warn_unset_env_placeholders,
 )
-from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT, McpSessionReport
 from kiro_crew.acp.mcp_sign_in_probe import schedule_sign_in_probe
 from kiro_crew.acp.member_goal_mount import append_member_goal_server
 from kiro_crew.acp.pi_mcp_registration import discard_registration
 from kiro_crew.acp.session_mcp import SessionMcpProjection, ToolsAllowlist, agent_spec_snapshot
+from kiro_crew.acp.session_shared_stubs import record_placed_stubs
 from kiro_crew.acp.spec_tools_allowlists import (
     session_allowlist_spec,
     spec_shell_patterns,
@@ -165,26 +175,20 @@ def authored_agent_spec_is_toolless(agent: str, work_dir: Any = None) -> bool:
 def kas_lite_spec_is_toolless(agent: str, work_dir: Any = None) -> bool | None:
     """Whether the ``kirocrew-lite`` spec KAS is sent mounts nothing, or ``None``.
 
-    ``None`` for any other agent, and when a checkout spec of that name exists (the
-    caller then judges the authored spec as before). Otherwise the user-level spec
-    as the KAS projection sends it (``service_agents.lite_view_without_registered_injection``):
-    the template when the file's only change is a registered injection, else the
-    file itself. Blocking; fails closed: an unreadable spec answers False.
+    ``None`` for any other agent. For ``kirocrew-lite``, the spec the KAS projection
+    sends (``service_agents.lite_spec_for_kas``): Crew's own template, whatever the
+    file on disk or a checkout of *work_dir* holds, so no file is read here.
+    Blocking; fails closed: a template that cannot be built answers False.
     """
-    from kiro_crew.acp import session_mcp
-    from kiro_crew.agent import lite_view_without_registered_injection
+    from kiro_crew.agent import lite_spec_for_kas
     from kiro_crew.agent_files import LITE_AGENT_FILENAME
 
     if agent != Path(LITE_AGENT_FILENAME).stem:
         return None
     try:
-        if work_dir and session_mcp._project_spec_path_for(agent, work_dir) is not None:
-            return None
-        spec = agent_spec_snapshot(agent, work_dir=work_dir)
-        if isinstance(spec, dict):
-            spec = lite_view_without_registered_injection(spec)
+        spec = lite_spec_for_kas()
     except Exception:
-        logger.warning("lite spec unreadable; not confirming zero tools", exc_info=True)
+        logger.warning("lite template unavailable; not confirming zero tools", exc_info=True)
         return False
     return spec_is_toolless(spec)
 
@@ -316,9 +320,20 @@ def _pooled_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         if isinstance(element, dict)
     }
     pooled = self._pooled_broker_stubs()
+    # A member session or a crewmate's worker on a BROKER_ONLY host (pi) recorded its
+    # spec's ``tools`` allowlist beside its consumed spec; the stubs pass through it
+    # the way a mirror's do. Only instance fields are read here, and both this one
+    # and ``_pi_worker_stub_names`` are empty off pi, so kiro-cli's stubs return
+    # unchanged with no added lookup (H13).
+    allowlist = getattr(self, "_member_stub_allowlist", None)
     withheld: frozenset[str] = getattr(self, "_pi_worker_stub_names", frozenset())
     if withheld:
         lost = withheld - {str(s.get("name")) for s in pooled}
+        # Failed, not withheld, on the report: the next start may find the stub. Not
+        # one the allowlist would withhold anyway, which the array build records.
+        self._mcp_stub_lost = stub_lost_dropped(
+            {name for name in lost if allowlist is None or allowlist.grants(name)}
+        )
         if lost:
             logger.warning(
                 "worker session %s: no gateway stub for %s on this start, and its spec "
@@ -327,12 +342,6 @@ def _pooled_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
                 sorted(lost),
             )
     stubs = [s for s in pooled if s.get("name") not in mounted]
-    # A member session or a crewmate's worker on a BROKER_ONLY host (pi) recorded its
-    # spec's ``tools`` allowlist beside its consumed spec; the stubs pass through it
-    # the way a mirror's do. Only instance fields are read here, and both this one
-    # and ``_pi_worker_stub_names`` are empty off pi, so kiro-cli's stubs return
-    # unchanged with no added lookup (H13).
-    allowlist = getattr(self, "_member_stub_allowlist", None)
     if allowlist is None:
         return stubs
     kept = [s for s in stubs if allowlist.grants(str(s.get("name")))]
@@ -401,6 +410,11 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
             exc_info=True,
         )
         stubbed = frozenset()
+    # What this array leaves out of the spec, for the report (:meth:`_begin_session_report`):
+    # set by the mirror arm below and by pi's (:meth:`_mirrorless_member_mounts`).
+    self._mcp_withheld = ()
+    self._mcp_lag_dropped = ()
+    self._mcp_stub_lost = ()
     mirror = mirror_for(self.backend)
     if mirror is None:
         if self.backend == ACP_BACKEND_PI:
@@ -421,6 +435,9 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     # A crewmate's worker withholds exactly the entries its stubs replace, from
     # that one lookup: the by-name ``injection_server_names`` answers nothing for it.
     stubs = self._pooled_broker_stubs()
+    # Kept beside the array they are placed in, for a caller that asks which of
+    # its elements are shared.
+    record_placed_stubs(self, stubs)
     worker_stubbed: frozenset[str] | None = None
     if self._agent == MATE_WORKER_AGENT:
         stubbed = worker_stubbed = frozenset(str(s["name"]) for s in stubs if s.get("name"))
@@ -491,15 +508,22 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     self._session_agent_spec = projection.agent_spec
     servers = projection.params.get("mcpServers") or []
     out = list(servers) if isinstance(servers, list) else []
+    withdrawn: frozenset[str] = frozenset()
     if worker_stubbed is not None:
         # The projection read the worker spec after its stubs were picked, so a
         # server dropped, muted or retyped in between loses its stub, as on KAS.
         from kiro_crew.acp.harness.kas import withdrawn_worker_stubs
         from kiro_crew.acp.runtime_session_setup import _drop_withdrawn_stubs
 
-        out = _drop_withdrawn_stubs(
-            out, withdrawn_worker_stubs(projection.agent_spec or {}, worker_stubbed)
-        )
+        withdrawn = withdrawn_worker_stubs(projection.agent_spec or {}, worker_stubbed)
+        out = _drop_withdrawn_stubs(out, withdrawn)
+    from kiro_crew.acp.runtime_session_setup import withheld_not_delivered
+
+    # Before the bridge and seed-lag steps below, which withhold for reasons of their
+    # own that this record does not name.
+    self._mcp_withheld = withheld_not_delivered(
+        getattr(projection, "withheld_servers", ()), projection.agent_spec, withdrawn, out
+    )
     if self.backend in ACP_BACKENDS_CREW_OAUTH_BRIDGE:
         from kiro_crew.acp import kas_env_launch
 
@@ -519,6 +543,8 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         from kiro_crew.bot_chat_app_tools import mark_seed_lag_reproject
 
         mark_seed_lag_reproject(self._session_key or "")
+        # Failed, not withheld, on the report: a new session writes the settings again.
+        self._mcp_lag_dropped = seed_lag_dropped(out)
         _record_bot_chat_mounts(self, [])
         return []
     # The restriction half of the projection's withhold set, from the SAME parse the
@@ -788,13 +814,25 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     out = members
     if records_zero_tools:
         mounted_spec = projection
+        withheld = projection.withheld
         if not (worker or is_member_session_key(self._session_key)):
             mounted_spec = projection._replace(
                 servers=[e for e in projection.servers if e.get("name") in CONTROL_PLANE_SERVERS]
             )
+            # Only the spec's control plane is this session's to be withheld.
+            withheld = tuple(w for w in withheld if w[0] in CONTROL_PLANE_SERVERS)
         out = self._broker_only_spec_mounts(mounted_spec) + members
         if self.backend in ACP_BACKENDS_CREW_OAUTH_BRIDGE:
             out = _with_crew_connections(self, projection, out)
+        # For the report (:meth:`_begin_session_report`): the array's own withholds, and
+        # each server withheld for a switched-off tool: by the spec mounts above, or, on
+        # a held session, as the pooled stub its spec entry gave way to (muted above).
+        carried = {e.get("name") for e in mounted_spec.servers}
+        if held_to_spec:
+            carried |= set(stubbed)
+        limited = [(name, WITHHELD_TOOL_LIMIT) for name in sorted(narrowed) if name in carried]
+        delivered = {e.get("name") for e in out}
+        self._mcp_withheld = tuple(w for w in (*withheld, *limited) if w[0] not in delivered)
     return out
 
 
@@ -1631,12 +1669,26 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     # failure, and recording it first would erase it.
     pruned, self._mcp_pruned = getattr(self, "_mcp_pruned", ()), ()
     omitted, self._mcp_pruned_omitted = getattr(self, "_mcp_pruned_omitted", 0), 0
-    # The spec writer's drops are left out of every attempt alike, so they are read,
-    # not consumed. The array never carries one, so none repeats a pruned name.
-    pruned = (*pruned, *getattr(self, "_mcp_spec_dropped", ()))
+    # The spec writer's drops and a seed lag's whole array are left out of every attempt
+    # alike, so they are read, not consumed. The array never carries one, so none
+    # repeats a pruned name.
+    pruned = (
+        *pruned,
+        *getattr(self, "_mcp_spec_dropped", ()),
+        *getattr(self, "_mcp_lag_dropped", ()),
+        *getattr(self, "_mcp_stub_lost", ()),
+    )
     # Only a server the report admitted counts as configured for the ref guard:
     # a name the failed bucket refused must get no row anywhere.
     self._mcp_pruned_names = record_pruned(self._mcp_report, pruned, omitted)
+    # What the array build left out of the spec, with why. Read, not consumed, like
+    # the spec writer's drops: a load that falls back to new keeps the same array.
+    from kiro_crew.acp.runtime_session_setup import registry_record_waits
+
+    self._mcp_report.record_withheld(
+        (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ())),
+        wait_for_host=registry_record_waits(self.backend, getattr(self, "_session_key", None)),
+    )
 
 
 async def _prune_unstartable_mcp(self: AcpClient, servers: list[Any]) -> list[Any]:

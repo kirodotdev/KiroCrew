@@ -98,6 +98,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         acp_error_needs_sign_in,
         connection_recovery_open,
         connection_retry_delay,
+        credential_give_up_detail,
         credential_give_up_text,
         is_context_overflow_error,
         is_prompt_busy,
@@ -110,6 +111,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _background_crew_log_owner,
         _background_spawn_backend,
         _cleanup_memory_consolidation_session,
+        _close_cut_turn,
         _delete_retired_conversation_record,
         _fresh_member_conversation,
         _lite_resets_failed,
@@ -144,6 +146,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _consume_engine_promotion,
         _fallback_wire_spelling,
         _latch_identity,
+        _record_landed_candidate,
         _slot_switch_session_locks,
         advance_fallback_after_activity,
         advance_fallback_candidate,
@@ -170,6 +173,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         resolve_substitute_set_model,
         route_baseline_latch,
         slot_switch_session_lock,
+        swap_landed_before_cancel,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,
@@ -181,6 +185,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _steer_host_deny,
         approval_expiry_watch,
         note_approval_expired,
+        tool_input_screen,
     )
     from kiro_crew.llm_helpers_parts.tool_input_denials import (  # noqa: F401
         _DIFF_TRUNCATION_MARK,
@@ -206,6 +211,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
+        _discard_failed_prompt,
         _join_continued,
         _without_retried_stalls,
         stream_and_collect,
@@ -216,6 +222,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BILLING_STAT_HOLDERS,
         _NO_PRIOR_STATS,
         _TURN_BILLED_ATTR,
+        _TURN_BILLED_SO_FAR_ATTR,
         _WRAPPER_WALK_MAX_NODES,
         _attempt_usage,
         _billing_stat_holders,
@@ -224,11 +231,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sum_usage,
         provider_last_turn_usage,
         record_interaction_event,
+        turn_usage_so_far,
         usage_has_billing,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import (  # noqa: F401
+        model_registry,
         name_grant,
         permission_floor,
     )
@@ -282,6 +291,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         is_credential_propagation_delay,
     )
     from kiro_crew.deny_notice import (  # noqa: F401
+        host_reject_kwargs,
         steer_refusal_notice,
         unreadable_identity_clause,
     )
@@ -291,6 +301,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import (  # noqa: F401
         _EDIT_TOOL_KIND,
         _normalize_tool_name,
+        effective_denied_regexes_from_config,
         fire_tool_hooks,
         get_global_hook_store,
         hook_gate_kwargs,
@@ -319,6 +330,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.platform.context import redact_via_context  # noqa: F401
     from kiro_crew.platform.tool_paths import (  # noqa: F401
+        DOCUMENT_BODY_KEYS,
         FETCH_PATH_FREE_FIELDS,
     )
     from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS as _WRITE_PLANE_KINDS  # noqa: F401
@@ -332,6 +344,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security import (  # noqa: F401
         MAX_SCANNABLE_COMMAND_CHARS,
         MAX_SCANNABLE_SOURCE_BODY_CHARS,
+        enabled_rule_ids,
         is_denied,
         is_denied_synthesized_target,
         is_sensitive_bash_command,
@@ -340,6 +353,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         redact_exfiltration_urls,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
+        would_deny,
     )
     from kiro_crew.security.mcp_body_fields import (  # noqa: F401
         body_field_keys,

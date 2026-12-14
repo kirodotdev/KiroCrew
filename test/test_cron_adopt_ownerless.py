@@ -95,9 +95,9 @@ class TestCronListOwnership:
     @pytest.mark.parametrize(
         ("managed_by", "where"),
         [
-            ("goal-daily:scout", "bot's Goals tab"),
-            ("goal-weekly:scout", "bot's Goals tab"),
-            ("goal-monthly:scout", "bot's Goals tab"),
+            ("goal-daily:scout", "switch on the bot's Schedules tab"),
+            ("goal-weekly:scout", "switch on the bot's Schedules tab"),
+            ("goal-monthly:scout", "switch on the bot's Schedules tab"),
             ("goal-heartbeat:scout", "Heartbeat row on the bot's Schedules tab"),
             ("dashboard-stale-wake", "Wake bots to update out-of-date fields"),
         ],

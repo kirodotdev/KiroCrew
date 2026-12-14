@@ -130,7 +130,7 @@ _LANGUAGE_FIRST = crewmate_prompts.text("hidden_turn.language_first")
 _LANGUAGE_THREAD_OR_TAG = crewmate_prompts.text("hidden_turn.language_thread_or_tag")
 
 
-def hidden_turn_language(ui_lang: object = "") -> str:
+def hidden_turn_language(ui_lang: object = "", stored: str = "") -> str:
     """The language a hidden gateway turn writes in, as a BCP-47 tag, or ``""``.
 
     A hidden turn has no user text to follow, and the ``[UI LANGUAGE]`` block
@@ -143,13 +143,20 @@ def hidden_turn_language(ui_lang: object = "") -> str:
     gate, so client text never reaches the prompt. ``en`` reads as ``""``: the
     preamble's own sentence already ends in English.
 
+    *stored* is the thread's own judged language (``_ChatSlot.reply_language``).
+    While ``dashboard.preferred_language`` is Auto, a named one wins over both,
+    so a thread the user wrote Chinese in gets its wakes in Chinese instead of
+    "else English" (``reply_language.hidden_turn_tag``).
+
     Total and blocking (a config read): an unreadable config only means no tag.
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.context import normalize_ui_language_tag, ui_language_tag
+    from kiro_crew.reply_language import hidden_turn_tag
 
     try:
-        tag = ui_language_tag(KiroCrewConfig.load())
+        cfg = KiroCrewConfig.load()
+        tag = hidden_turn_tag(stored, cfg) or ui_language_tag(cfg)
     except Exception:
         logger.debug("dashboard.language unreadable for a hidden turn", exc_info=True)
         tag = ""
@@ -380,6 +387,7 @@ def dispatch_hidden_turn(
     human_seen: bool,
     actor: str = "gateway",
     mirror_reply_only: bool = False,
+    sound_automation: bool | None = None,
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
 
@@ -394,6 +402,11 @@ def dispatch_hidden_turn(
 
     With *mirror_reply_only* a linked thread or channel gets only the turn's
     final reply (the goal check-ins' Heartbeat passes it).
+
+    *sound_automation* is a server-only sound hint for runtime-authored turns such
+    as worker reports and an app's Bot wake. ``None`` lets the turn actor decide,
+    so unmarked ``gateway`` welcome and goal kickoffs chime. Callers pass True
+    only when the turn is known automation.
 
     Returns False, starting nothing, while a pause holds *slot*
     (``crew_pause.holds_slot``), or while the app is stopping
@@ -437,6 +450,7 @@ def dispatch_hidden_turn(
                 _text_injected=True,
                 _turn_actor=actor,
                 _mirror_reply_only=mirror_reply_only,
+                _sound_automation=sound_automation,
             ),
         ),
     )

@@ -751,6 +751,12 @@ def _clean_peer_slot(row: object) -> dict[str, object] | None:
     return out
 
 
+#: The chat-slots read's codes for a crew that did not answer at all, which
+#: :func:`api_instances_chat_slots` answers ``proxy_peer_restarting`` while this
+#: hub is restarting that crew (``SshTunnelManager.restart_in_progress``).
+_NO_ANSWER_CODES = frozenset({"proxy_peer_unreachable", "peer_slots_interrupted"})
+
+
 class PeerSlotsUnavailable(Exception):
     """A peer's live slot list could not be read.
 
@@ -990,6 +996,13 @@ async def api_instances_chat_slots(request: web.Request) -> web.Response:
         peer = await read_peer_slots(state, instance_id)
     except PeerSlotsUnavailable as e:
         _audit("chat_slots", e.outcome, request_id=instance_id, error=e.audit_detail)
+        # A crew that does not answer while this hub restarts it is its Update or
+        # Restart, not a fault: the sidebar's poll leaves this code out of the
+        # error journal. Only the no-answer codes; a refusal keeps its own.
+        if e.code in _NO_ANSWER_CODES and state.instances_manager.restart_in_progress(instance_id):
+            return web.json_response(
+                {"error": "the crew is restarting", "code": "proxy_peer_restarting"}, status=503
+            )
         return web.json_response({"error": e.message, "code": e.code}, status=e.status)
 
     shaped = [
@@ -1327,6 +1340,16 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
         # 503 (not connected / no credential) or 502 (peer-side failure).
         if e.http_status == 503:
             return web.json_response({"error": e.message, "code": e.code}, status=503)
+        # A read while this hub restarts the crew, as on the chat-slots route. A
+        # write keeps the 502: no answer does not prove the crew never acted on it.
+        if (
+            e.code == "proxy_peer_unreachable"
+            and request.method.upper() == "GET"
+            and mgr.restart_in_progress(instance_id)
+        ):
+            return web.json_response(
+                {"error": "the crew is restarting", "code": "proxy_peer_restarting"}, status=503
+            )
         return web.json_response({"error": e.message, "code": e.code}, status=502)
 
 

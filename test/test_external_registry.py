@@ -50,9 +50,7 @@ from kiro_crew.apps.registry import (
     refresh_registries,
 )
 
-# ---------------------------------------------------------------------------
 # Fixtures
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture()
@@ -63,9 +61,7 @@ def sample_entries():
     ]
 
 
-# ---------------------------------------------------------------------------
 # _read_external_registry_cache / _write_external_registry_cache
-# ---------------------------------------------------------------------------
 
 
 class TestExternalRegistryCache:
@@ -249,9 +245,7 @@ class TestExternalRegistryCache:
         assert result == [{"name": "good-app", "repo": "R", "branch": "main"}]
 
 
-# ---------------------------------------------------------------------------
 # _fetch_external_registry_index — input validation
-# ---------------------------------------------------------------------------
 
 
 class TestFetchExternalRegistryValidation:
@@ -359,9 +353,21 @@ class TestFetchExternalRegistryValidation:
         async def _run_fake_git(argv, **_kwargs):
             return [sys.executable, str(fake_git), *argv], None
 
+        # The LOCAL checkout step runs through the checkout module's own seams;
+        # the ``clone --no-checkout`` above already wrote the index, so the
+        # checkout only needs to exit 0 without touching the recorded argv.
+        async def _noop_checkout(argv, **_kwargs):
+            return [sys.executable, "-c", ""], None
+
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(
             "kiro_crew.apps.registry_pipeline.indexes.wrap_argv_async", _run_fake_git
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry_pipeline.checkout.wrap_argv_async", _noop_checkout
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry_pipeline.checkout.cgroup_scope_argv", lambda argv: argv
         )
         result = await _fetch_external_registry_index(
             "https://github.com/example/MyRepo.git", "feature/branch-name"
@@ -451,9 +457,7 @@ def test_url_shaped_registry_name_still_rehydrates_exact_owner_transport(monkeyp
     assert _owner_designated_repo_target(entry) == raw_repo
 
 
-# ---------------------------------------------------------------------------
 # _fetch_external_registry_index — app-registry.json parsing
-# ---------------------------------------------------------------------------
 
 
 class TestFetchExternalRegistryParsing:
@@ -527,9 +531,7 @@ class TestFetchExternalRegistryParsing:
             assert result[0]["subdirectory"] == "apps/my-tool"
 
 
-# ---------------------------------------------------------------------------
 # _load_external_registries
-# ---------------------------------------------------------------------------
 
 
 class TestLoadExternalRegistries:
@@ -588,9 +590,7 @@ class TestLoadExternalRegistries:
         assert all(e["_registry"] == "identity" for e in result)
 
 
-# ---------------------------------------------------------------------------
 # get_registry_app — external cache lookup
-# ---------------------------------------------------------------------------
 
 
 class TestGetRegistryAppExternal:
@@ -664,9 +664,7 @@ class TestGetRegistryAppExternal:
         assert result["repo"] == "CoreRepo"  # core wins
 
 
-# ---------------------------------------------------------------------------
 # get_registry_app_by_repo — blob-proxy branch resolution (bundled + external)
-# ---------------------------------------------------------------------------
 
 
 class TestGetRegistryAppByRepoExternal:
@@ -735,9 +733,7 @@ class TestGetRegistryAppByRepoExternal:
         assert get_registry_app_by_repo("Nope") is None
 
 
-# ---------------------------------------------------------------------------
 # Clone sandbox-mode gating (trusted-host SSH exposure)
-# ---------------------------------------------------------------------------
 
 
 class TestGitUrlHost:
@@ -807,9 +803,7 @@ class TestCloneSandboxMode:
         assert _clone_sandbox_mode("git@selfhosted.example:org/app.git") == "strict"
 
 
-# ---------------------------------------------------------------------------
 # known_registry_repos — blob-proxy SSRF allowlist (bundled + external union)
-# ---------------------------------------------------------------------------
 
 
 class TestKnownRegistryRepos:
@@ -892,9 +886,7 @@ class TestKnownRegistryRepos:
         assert known_registry_repos() == {"CoreRepo"}
 
 
-# ---------------------------------------------------------------------------
 # _external_registry_repos — external-only set; fails open to EMPTY (not bundled)
-# ---------------------------------------------------------------------------
 
 
 class TestExternalRegistryRepos:
@@ -929,11 +921,9 @@ class TestExternalRegistryRepos:
         assert _external_registry_repos() == set()
 
 
-# ---------------------------------------------------------------------------
 # install_from_registry admission — the signed manifest is now passed to the
 # gate (fetched read-only BEFORE clone), so require_signature does not deny
 # every registry install of a correctly-signed app.
-# ---------------------------------------------------------------------------
 
 
 class TestRegistryInstallAdmission:
@@ -1044,9 +1034,7 @@ class TestRegistryInstallAdmission:
         mock_build.assert_not_awaited()
 
 
-# ---------------------------------------------------------------------------
 # _external_registry_cache_path — collision fix for URL-derived names
-# ---------------------------------------------------------------------------
 
 
 class TestExternalRegistryCachePath:
@@ -1078,9 +1066,7 @@ class TestExternalRegistryCachePath:
         assert "secret" not in first.name
 
 
-# ---------------------------------------------------------------------------
 # refresh_registries — cache busting + contract shape
-# ---------------------------------------------------------------------------
 
 
 class TestRefreshRegistries:
@@ -1465,7 +1451,6 @@ class TestRefreshRegistries:
         assert ".." not in _safe_cache_stem("../x")
 
 
-# ---------------------------------------------------------------------------
 # Clone-URL resolution for the blob proxy is not a standalone resolver.
 # ``handle_blob_proxy`` resolves the clone URL once (from the decided entry via
 # ``_entry_git_url`` for a bundled entry, or by an inline in-memory URL-form
@@ -1474,13 +1459,8 @@ class TestRefreshRegistries:
 # ``routes._registry_git_url`` helper to unit-test in isolation.  The URL-form /
 # no-bundled-entry resolution boundary is exercised through the handler in
 # test_apps_routes_coverage_blob_proxy.py, not in this section.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # is_clone_host_trusted -- SSRF gate: URL clones only from explicitly-trusted
 # hosts (public forges + configured registries), immune to DNS rebinding.
-# ---------------------------------------------------------------------------
 
 
 class TestIsCloneHostTrusted:

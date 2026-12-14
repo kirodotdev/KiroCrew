@@ -20,6 +20,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -52,7 +53,14 @@ def _env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -257,6 +265,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         cwd=root,
         capture_output=True,
         env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert stopped.returncode != 0, "the rebase must stop on the generated file"
     _git(root, "checkout", "--ours", "--", "gen/out.txt")
@@ -267,6 +276,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         check=True,
         capture_output=True,
         env={**_env(), "GIT_EDITOR": "true"},
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
     changed = subprocess.run(
@@ -277,6 +287,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         encoding="utf-8",
         env=_env(),
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.split()
     assert changed == ["src.txt"], "the output now equals the base side"
 
@@ -511,12 +522,12 @@ def test_the_baseline_generators_accept_the_flag_the_table_passes() -> None:
         assert "--update-baseline" in (ROOT / entry["argv"][1]).read_text(encoding="utf-8")
 
 
-def test_the_ui_index_generator_is_the_npm_script_that_writes_both_files() -> None:
+def test_the_ui_index_generator_is_the_npm_script_that_writes_its_three_files() -> None:
     package = (ROOT / "website" / "package.json").read_text(encoding="utf-8")
     assert '"gen:ui": "node scripts/gen-ui-index.mjs"' in package
     entry = next(e for e in rs.REGEN if e["argv"][-1] == "gen:ui")
     assert entry["argv"] == ["npm", "--prefix", "website", "run", "gen:ui"]
-    assert len(entry["files"]) == 2
+    assert len(entry["files"]) == 3
 
 
 def test_no_covered_file_is_also_listed_as_uncovered() -> None:

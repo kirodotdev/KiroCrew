@@ -221,6 +221,8 @@ export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: 
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // The Sources rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       if (currentItemIdRef.current === id) onBack()
     },
   })

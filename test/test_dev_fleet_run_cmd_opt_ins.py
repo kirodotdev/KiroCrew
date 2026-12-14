@@ -44,9 +44,7 @@ def _stub_spawn_prep(monkeypatch, argv: list[str]) -> None:
     monkeypatch.setattr(runtime, "_trusted_bin", lambda name: sys.executable)
 
 
-# --------------------------------------------------------------------------
 # the defaults: today's behaviour, and one caller that opts in
-# --------------------------------------------------------------------------
 def test_the_opt_ins_are_keyword_only_and_default_to_todays_behaviour():
     params = inspect.signature(runtime._run_cmd).parameters
     assert params["sandboxed_hook_scan"].default is False
@@ -147,9 +145,7 @@ async def test_the_no_sandbox_refusal_reads_as_the_release_action_expects(monkey
     assert release_worktree._sandbox_reason(err) == "no OS sandbox backend"
 
 
-# --------------------------------------------------------------------------
 # each opt-in, engaged
-# --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_the_sandboxed_scan_wraps_git_and_passes_other_commands(monkeypatch):
     seen: dict[str, object] = {}
@@ -234,9 +230,7 @@ async def test_the_cap_stops_a_child_that_floods_and_stays_alive(monkeypatch, st
         assert len(err) <= limit
 
 
-# --------------------------------------------------------------------------
 # the capped reader, against a fake child
-# --------------------------------------------------------------------------
 class _FakeStream:
     """An ``asyncio.StreamReader`` stand-in that yields ``data`` in small chunks."""
 

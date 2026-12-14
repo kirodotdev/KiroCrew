@@ -26,6 +26,7 @@ from kiro_crew import agent_state
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.config.paths import config_dir
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers import agent_templates
 from kiro_crew.dashboard.handlers.agent_templates import (
     api_agent_template_create,
@@ -120,8 +121,8 @@ def _EXECUTION_FOR(template_id: str) -> dict:
 
 
 def _seed_cron(agent_id: str, name: str = "nightly triage", **extra) -> None:
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text(
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text(
         json.dumps(
             {
                 "jobs": [
@@ -884,8 +885,8 @@ async def test_delete_fails_closed_when_the_cron_store_is_unreadable(agents_dir)
     (503) and unlinks nothing rather than reading the store as empty."""
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text("{not json", encoding="utf-8")
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text("{not json", encoding="utf-8")
     resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
     assert resp.status == 503, resp.text
     assert (await _body(resp))["code"] == "schedule_store_unreadable"
@@ -981,8 +982,8 @@ async def test_delete_guard_ignores_a_cron_record_the_scheduler_cannot_load(agen
     """A record without a ``schedule`` never runs; it holds nothing."""
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text(
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text(
         json.dumps(
             {"jobs": [{"id": "job-x", "name": "broken", "message": "go", "agent_id": "reviewer"}]}
         ),
@@ -1015,6 +1016,60 @@ async def test_default_crew_alias_is_not_a_template_reference(agents_dir):
     resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
     assert resp.status == 200, resp.text
     assert not (agents_dir / "reviewer.json").exists()
+
+
+def _seed_conductor_mode_agent(name: str) -> None:
+    cfg = KiroCrewConfig()
+    cfg.agent.crew_mode_agent = name
+    cfg.save()
+
+
+CONDUCTOR_REF = {"kind": "conductor", "id": "crew_mode_agent", "label": "conductor mode"}
+
+
+@pytest.mark.asyncio
+async def test_delete_refuses_the_template_conductor_mode_runs(agents_dir):
+    """``agent.crew_mode_agent`` is what every conductor-mode chat switches to;
+    deleting its template would leave conductor mode on a name nothing declares."""
+    _write(agents_dir, "my-conductor.json", prompt="dispatch work")
+    _seed_conductor_mode_agent("my-conductor")
+    resp = await api_agent_template_delete(_request("DELETE", "my-conductor"))
+    assert resp.status == 409, resp.text
+    assert (agents_dir / "my-conductor.json").exists()
+    body = await _body(resp)
+    assert body["code"] == "template_referenced"
+    assert body["references"] == [CONDUCTOR_REF]
+
+
+@pytest.mark.asyncio
+async def test_roster_lists_conductor_mode_among_a_templates_users(agents_dir):
+    _write(agents_dir, "my-conductor.json", prompt="dispatch work")
+    _seed_conductor_mode_agent("my-conductor")
+    body = await _body(await api_agent_templates(_request("GET")))
+    rows = {r["name"]: r for r in body["templates"]}
+    assert rows["my-conductor"]["used_by"] == [CONDUCTOR_REF]
+
+
+@pytest.mark.asyncio
+async def test_a_template_conductor_mode_does_not_name_still_deletes(agents_dir):
+    _write(agents_dir, "my-conductor.json")
+    _write(agents_dir, "reviewer.json")
+    _seed_conductor_mode_agent("my-conductor")
+    resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
+    assert resp.status == 200, resp.text
+    assert not (agents_dir / "reviewer.json").exists()
+
+
+def test_the_conductor_mode_agent_matches_trimmed_against_every_alias():
+    """The guard reads the name the way conductor mode does (trimmed), against
+    each alias of the template (its declared name and its filename stem)."""
+    cfg = KiroCrewConfig()
+    cfg.agent.crew_mode_agent = " my-conductor "
+    refs = agent_templates.template_references(
+        {"My Conductor", "my-conductor"}, cfg, {}, [], [], []
+    )
+    assert refs == [CONDUCTOR_REF]
+    assert agent_templates.template_references({"reviewer"}, cfg, {}, [], [], []) == []
 
 
 @pytest.mark.asyncio

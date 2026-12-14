@@ -313,6 +313,16 @@ def no_exe_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: None)
 
 
+# Bound at import, before the suite's per-test guard turns the stub off.
+_REAL_WINDOWS_EXE_STUB = own_mod.windows_exe_stub
+
+
+@pytest.fixture
+def real_exe_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This interpreter's own launcher stub, for the tests that run the real ``.exe``."""
+    monkeypatch.setattr(own_mod, "windows_exe_stub", _REAL_WINDOWS_EXE_STUB)
+
+
 class _Jobs:
     """A stand-in ``subprocess_executor()`` that records each job; *inline* runs it at once."""
 
@@ -339,6 +349,26 @@ def _use_jobs(monkeypatch: pytest.MonkeyPatch, inline: bool) -> _Jobs:
 def inline_jobs(monkeypatch: pytest.MonkeyPatch) -> _Jobs:
     """The background ``.exe`` job runs to completion inside the refresh."""
     return _use_jobs(monkeypatch, inline=True)
+
+
+class TestTheSuiteNeverRunsTheLauncherInTheBackground:
+    """A test that reaches the refresh queues no ``kirocrew.exe`` check unless it asks to."""
+
+    def test_a_prefix_with_the_launcher_stub_queues_no_job(
+        self, forwarder_dir, monkeypatch, tmp_path
+    ) -> None:
+        # The layout every Windows interpreter has: pip's console launcher stub.
+        distlib = tmp_path / "prefix" / "Lib" / "site-packages" / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        for name in ("t64.exe", "t64-arm.exe"):
+            (distlib / name).write_bytes(b"STUB")
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "prefix"))
+        jobs = _use_jobs(monkeypatch, inline=False)
+
+        agent_mod._refresh_windows_forwarder(forwarder_dir, r"C:\install\Scripts\kirocrew.cmd")
+
+        assert jobs.jobs == []
+        assert own_mod.windows_exe_stub() is None
 
 
 @pytest.mark.usefixtures("no_exe_stub")
@@ -589,7 +619,7 @@ class TestTheWindowsExeEntry:
         assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
 
     def test_the_stub_is_read_from_this_prefix_never_from_sys_path(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, real_exe_stub
     ) -> None:
         planted = tmp_path / "pip" / "_vendor" / "distlib"
         planted.mkdir(parents=True)
@@ -601,6 +631,7 @@ class TestTheWindowsExeEntry:
         assert own_mod.windows_exe_stub() != b"PLANTED"
 
 
+@pytest.mark.usefixtures("real_exe_stub")
 @pytest.mark.skipif(os.name != "nt", reason="needs pip's Windows launcher stub")
 class TestOnWindowsTheExePassesArgumentsUnparsed:
     @pytest.fixture

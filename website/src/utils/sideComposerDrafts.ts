@@ -15,6 +15,7 @@
  */
 import { DRAFT_TTL_MS } from './draftConstants'
 import { safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export const SIDE_DRAFT_KEY_PREFIX = 'mc-side-draft:'
 
@@ -138,3 +139,4 @@ export function __resetForTests(): void {
     /* storage unavailable — nothing to reset */
   }
 }
+registerModuleStateReset(__resetForTests)

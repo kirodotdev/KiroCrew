@@ -321,30 +321,28 @@ describe('deriveFollowUpOptions', () => {
       expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
     })
 
-    // A deliberate Stop ENDS the turn rather than interrupting it — the same reading
-    // `selectTurnInterrupted` already applies — so the error licence must not cross it.
-    it('offers nothing when the user pressed Stop after the failure', () => {
+    // A Stop after the failure is one more way the turn ended unanswered: the question is
+    // still open, so the pills come back exactly as they do for the error alone.
+    it('keeps options when the user pressed Stop after the failure', () => {
       const msgs = [user('go'), assistant(OPTIONS_MSG), user('Alpha'), errorRow(), stopEventLive()]
-      expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual([])
+      expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
     })
 
-    // The rehydrated form carries only `meta.kind`; a guard reading just `kind` would
-    // restore the pills after a reload and re-open a choice the user cancelled.
-    it('offers nothing for a rehydrated Stop row after the failure', () => {
+    it('keeps options for a rehydrated Stop row after the failure', () => {
       const msgs = [user('go'), assistant(OPTIONS_MSG), user('Alpha'), errorRow(), stopEventReload()]
-      expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual([])
+      expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
     })
 
-    it('offers nothing when Stop precedes the error row in the feed', () => {
+    it('keeps options when Stop precedes the error row in the feed', () => {
       const msgs = [user('go'), assistant(OPTIONS_MSG), user('Alpha'), stopEventLive(), errorRow()]
-      expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual([])
+      expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
     })
 
-    // Pins a behaviour CHANGE with no failure involved: a stopped injected or Continue turn
-    // has no `user` row, and the stop card was transparent to the scan before this PR.
-    it('hides options for a stopped turn with no user row', () => {
-      expect(deriveFollowUpOptions([user('go'), assistant(OPTIONS_MSG), stopEventLive()], false).followUpOptions).toEqual([])
-      expect(deriveFollowUpOptions([user('go'), assistant(OPTIONS_MSG), stopEventReload()], false).followUpOptions).toEqual([])
+    // A stopped injected or Continue turn has no `user` row: the Stop card is crossed and the
+    // offer above it is still the newest question the user reads.
+    it('keeps options for a stopped turn with no user row', () => {
+      expect(deriveFollowUpOptions([user('go'), assistant(OPTIONS_MSG), stopEventLive()], false).followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
+      expect(deriveFollowUpOptions([user('go'), assistant(OPTIONS_MSG), stopEventReload()], false).followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
     })
 
     it('keeps options when a failed turn carries no Stop row at all', () => {
@@ -587,6 +585,73 @@ describe('deriveFollowUpOptions', () => {
       expect(deriveFollowUpOptions(msgs, true).followUpOptions).toEqual([])
       expect(deriveFollowUpOptions(msgs, false, true).followUpOptions).toEqual([])
     })
+  })
+})
+
+// Stop answers nothing: the turn the pick began is cancelled, so the offer it answered is
+// still open. The next turn carries `cancelled_turn_preamble`, so picking again is safe.
+describe('deriveFollowUpOptions after a Stop', () => {
+  it.each([
+    ['live', stopEventLive],
+    ['rehydrated', stopEventReload],
+  ])('re-offers the chips when a pick was stopped (%s stop row)', (_form, stop) => {
+    const msgs = [user('go'), assistant(OPTIONS_MSG), user('Alpha'), stop()]
+    const derived = deriveFollowUpOptions(msgs, false)
+    expect(derived.followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
+    expect(derived.followUpSourceKey).toBe('idx:1')
+  })
+
+  // Chips come from the newest assistant reply only
+  // (docs/decisions/2026-09-13-options-are-read-from-the-newest-reply-only.md), so a saved
+  // option-less partial reply is the newest reply and offers nothing.
+  it('offers nothing when the newest reply is the stopped turn\'s option-less partial', () => {
+    const msgs = [user('go'), assistant(OPTIONS_MSG), user('Alpha'), assistant('Looking into Alpha…'), stopEventLive()]
+    expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual([])
+  })
+
+  // A hard stop persists the partial reply after the Stop card.
+  it('offers nothing when the partial reply is saved after the Stop card', () => {
+    const msgs = [user('go'), assistant(OPTIONS_MSG), user('Alpha'), stopEventLive(), assistant('Looking into Alpha…')]
+    expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual([])
+  })
+
+  // The queue entry still runs after the Stop, so a pill here would run the choice twice.
+  it('offers nothing when the stopped pick was queued', () => {
+    const msgs = [user('go'), assistant(OPTIONS_MSG), queuedRow('Alpha'), stopEventLive()]
+    expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual([])
+  })
+
+  it('does not reach back past a completed turn', () => {
+    const msgs = [
+      user('go'), assistant(OPTIONS_MSG),
+      user('Alpha'), assistant('Done, no options here'),
+      user('next'), stopEventLive(),
+    ]
+    expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual([])
+  })
+
+  it('re-offers the chips across two stopped attempts in a row', () => {
+    const msgs = [
+      user('go'), assistant(OPTIONS_MSG),
+      user('Alpha'), stopEventLive(),
+      user('Beta'), stopEventReload(),
+    ]
+    expect(deriveFollowUpOptions(msgs, false).followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
+  })
+
+  it('still suppresses the chips while streaming or a card is pending', () => {
+    const msgs = [user('go'), assistant(OPTIONS_MSG), user('Alpha'), stopEventLive()]
+    expect(deriveFollowUpOptions(msgs, true).followUpOptions).toEqual([])
+    expect(deriveFollowUpOptions(msgs, false, true).followUpOptions).toEqual([])
+  })
+
+  it('offers no option actions from before the crossed user turn', () => {
+    const offer = assistant(`${OPTIONS_MSG}\n<!-- option-action:note=Write it down -->`)
+    // Control: the same row offers its note chip while nothing was crossed.
+    expect(deriveFollowUpOptions([user('go'), offer], false).followUpNotes).toEqual(['Write it down'])
+    const derived = deriveFollowUpOptions([user('go'), offer, user('Alpha'), stopEventLive()], false)
+    expect(derived.followUpOptions).toEqual(['Alpha', 'Beta', 'Gamma'])
+    expect(derived.followUpNotes).toEqual([])
   })
 })
 

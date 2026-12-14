@@ -18,10 +18,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-#: Operation-head option names. Keys, drags and bound typing get their own names.
+#: The wait option's name on the operation head. A plan move (a key press, scroll, drag
+#: or bound typing) is named by its ``key``, upper-cased with ``_`` for spaces (``_option``).
 WAIT = "WAIT"
-SCROLL_UP = "SCROLL_UP"
-SCROLL_DOWN = "SCROLL_DOWN"
 #: Operations that need a target, by the walker's ``ops`` word.
 TARGETED = {"click": "CLICK", "hover": "HOVER", "type": "TYPE_TEXT", "select": "SELECT"}
 #: Their plain-words labels on the operation head.
@@ -51,6 +50,9 @@ class Move:
     guard: str = ""
     #: Risk is judged by code (``0.0``) or by one Noul, once; ``None`` until then.
     risky: float | None = None
+    #: *label* without the element's current value or a dropdown option's words, for
+    #: the site notes (``browser_harness.judge``); empty means *label* holds neither.
+    note: str = ""
 
 
 @dataclass
@@ -96,6 +98,29 @@ def describe(row: dict[str, Any]) -> str:
     if flags:
         text += " [" + ", ".join(flags) + "]"
     return text[:240]
+
+
+#: Roles whose accessible name can come from what the field holds.
+_EDITABLE_ROLES = frozenset({"textbox", "searchbox", "combobox", "spinbutton", "slider", "listbox"})
+
+
+def note_words(row: dict[str, Any]) -> str:
+    """One element as a site note names it (``browser_harness.judge``).
+
+    A control that holds a value (a field, a dropdown, anything that can be typed
+    into) is named by its role alone: its accessible name can fall back to what it
+    holds, so no part of the name is kept. Any other element keeps its role and name.
+    """
+    role = str(row.get("role") or "generic")
+    holds = (
+        role in _EDITABLE_ROLES
+        or "type" in (row.get("ops") or [])
+        or "options" in row
+        or row.get("value") not in (None, "")
+    )
+    if holds:
+        return role
+    return f'{role} "{row.get("name") or ""}"'[:240]
 
 
 def element_state(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -160,6 +185,7 @@ def build(
                         # "Place order"): its risk is judged again, as it reads now.
                         held.risky = move.risky
                     held.guard, held.args, held.label = move.guard, move.args, move.label
+                    held.note = move.note
                     move = held
                 if offer(move):
                     pairs.append((option, move))
@@ -186,6 +212,7 @@ def _option(move: Move) -> str:
 
 def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
     ref, guard, label = str(row["ref"]), str(row.get("g") or ""), describe(row)
+    plain = note_words(row)
     if op == "select":
         out = []
         for opt in row.get("options") or []:
@@ -203,6 +230,7 @@ def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
                         f"Select {text}",
                         {"ref": ref, "index": index},
                         guard,
+                        note=f"Select an option in {plain}",
                     ),
                 )
             )
@@ -210,4 +238,6 @@ def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
     words = {"click": "Click", "hover": "Hover", "type": "Type into"}[op]
     # Hover and typing (a replaced field value) can be undone: code judges them safe.
     risky = 0.0 if op in ("hover", "type") else None
-    return [(ref, Move(f"{op} {ref}", op, f"{words} {label}", {"ref": ref}, guard, risky))]
+    move = Move(f"{op} {ref}", op, f"{words} {label}", {"ref": ref}, guard, risky)
+    move.note = f"{words} {plain}"
+    return [(ref, move)]

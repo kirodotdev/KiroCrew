@@ -1,6 +1,6 @@
 ---
 title: MCP Connections Center — credentials, last error and fix hints, and a curated list on the MCP Servers tab
-status: accepted
+status: partial
 author: RohanK6
 created: 2026-11-19
 last-audited: 2026-11-24
@@ -17,7 +17,8 @@ superseded-by: []
 - Status: accepted. Maintainer bolichen97 (Bolin Chen) accepted it in full on
   2026-11-25 in [the sign-off on this PR](https://github.com/kirodotdev/KiroCrew/pull/39645#pullrequestreview-6063857798), stage 2b
   included; the implementation PRs still go through the usual security review.
-  Nothing built; this document changes no code. It is the
+  Stage 3 (the last error and a fix hint on each row) is built; stages 2a,
+  2b and 4 are not. It is the
   request-for-change that the automated triage note on
   [#38054](https://github.com/kirodotdev/KiroCrew/issues/38054) points to; that
   note also says the issue is not on the current plan, and no maintainer has

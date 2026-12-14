@@ -74,9 +74,7 @@ def _row(**overrides):
     return pin_row(COMMIT, TREE, ARCHIVE, **overrides)
 
 
-# --------------------------------------------------------------------------- #
 # The freeze and the loader
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -133,9 +131,7 @@ def test_a_row_carries_its_own_mode_and_nothing_else(modes):
     )
 
 
-# --------------------------------------------------------------------------- #
 # The reader: the seam registry, with the copy gone
-# --------------------------------------------------------------------------- #
 
 
 def test_a_deleted_copys_frozen_mode_is_registered_and_kept_on_resume(
@@ -178,9 +174,7 @@ def test_an_unreadable_table_registers_none_and_never_raises(tmp_path, monkeypat
     assert seams.worker_slot_modes() == before
 
 
-# --------------------------------------------------------------------------- #
 # The limit list: the seam a row can carry, and only that one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_deleted_copy_keeps_its_worker_mode_seam_only_through_its_row(tmp_path, monkeypatch):

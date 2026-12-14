@@ -2,7 +2,7 @@
 
 claude-agent-acp reports a compaction to a client that declares ``session.compaction``
 as a ``compaction_update`` lifecycle keyed by ``compactionId``, and reports the summary
-Claude Code kept of the conversation in two frames (0.107.0 ``context-compaction.js``)::
+Claude Code kept of the conversation in two frames (0.113.0 ``context-compaction.js``)::
 
     {"sessionUpdate": "compaction_summary_chunk", "compactionId": ...,
      "content": {"type": "text", "text": ...}}

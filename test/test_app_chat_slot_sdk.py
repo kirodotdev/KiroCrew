@@ -25,6 +25,7 @@ import pytest
 from kiro_crew.apps import chat_slot_sdk
 from kiro_crew.apps.chat_slot_sdk import QUEUED_TEXT_WITHHELD, ChatSlotRefused, ChatSlotSDK
 from kiro_crew.apps.context import build_app_context
+from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 APP = "slot-probe"
@@ -503,6 +504,8 @@ def test_send_starts_a_bounded_turn_with_the_callers_provenance(runner):
     assert call["_directive_user_origin"] is True and call["_message_is_typed"] is False
     # The app's turn, as an app's own /api/chat send is: automation, never a person.
     assert call["_turn_actor"] == "app"
+    # A person sent it: no quiet mark, so its run chimes.
+    assert call["_sound_automation"] is None
     assert call["_on_consumed"] == consumed.append
     # Started through the gateway's guarded start, as /api/chat starts a turn.
     assert runner.spawned == [(state, slot)] and state.pushes == 1
@@ -537,6 +540,8 @@ def test_send_defaults_to_the_cautious_provenance_and_can_skip_the_user_row(runn
     assert slot.rows == []
     assert runner.calls[0]["_directive_user_origin"] is False
     assert runner.calls[0]["_message_is_typed"] is True
+    # The app's own send is known automation, so its run stays quiet.
+    assert runner.calls[0]["_sound_automation"] is True
 
 
 def test_a_usable_send_id_rides_the_user_row_as_sent(runner):
@@ -699,8 +704,8 @@ def test_a_message_sent_while_a_turn_runs_is_queued_stamped_and_redacted(monkeyp
 
     async def _go():
         slot.task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
-        # A caller's own actor stamp never outranks the app's.
-        meta = {"files": ["a"], "turnActor": "user"}
+        # A caller's own actor or sound stamp never outranks the app's.
+        meta = {"files": ["a"], "turnActor": "user", SOUND_AUTOMATION_META_KEY: True}
         assert _sdk().send(state, slot, secret, meta=meta, user_origin=True) is None
         slot.task.cancel()
 
@@ -711,9 +716,21 @@ def test_a_message_sent_while_a_turn_runs_is_queued_stamped_and_redacted(monkeyp
     assert state.pushes == 1
 
 
-@pytest.mark.parametrize("typed, kept", [(True, True), (False, False)])
-def test_a_queued_message_keeps_the_persons_origin_only_when_typed(monkeypatch, typed, kept):
-    """The drain runs every queue entry as typed, so a composed one cannot carry the origin."""
+@pytest.mark.parametrize(
+    "user_origin, typed, kept, sound",
+    [
+        (True, True, True, {}),
+        (True, False, False, {}),
+        (False, True, False, {SOUND_AUTOMATION_META_KEY: True}),
+    ],
+)
+def test_a_queued_message_keeps_the_persons_origin_only_when_typed(
+    monkeypatch, user_origin, typed, kept, sound
+):
+    """The drain runs every queue entry as typed, so a composed one cannot carry the origin.
+
+    Whether a person sent it decides only the sound: the app's own send drains quietly.
+    """
     monkeypatch.setattr(
         "kiro_crew.dashboard.session_control.containment_meta", lambda state, slot: {}
     )
@@ -721,11 +738,11 @@ def test_a_queued_message_keeps_the_persons_origin_only_when_typed(monkeypatch, 
 
     async def _go():
         slot.task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
-        _sdk().send(_State(slot), slot, "decided", user_origin=True, typed=typed)
+        _sdk().send(_State(slot), slot, "decided", user_origin=user_origin, typed=typed)
         slot.task.cancel()
 
     _run(_go())
-    assert slot.queued == [("decided", {"turnActor": "app"}, kept)]
+    assert slot.queued == [("decided", {"turnActor": "app", **sound}, kept)]
 
 
 def test_a_queued_row_is_withheld_when_redaction_fails(monkeypatch):
@@ -860,6 +877,84 @@ def test_a_stop_never_cancels_a_successor_started_during_its_cooperative_stop(mo
         return outcome
 
     assert _run(_go()) == (True, False, False)
+
+
+def _hold_steer(slot: _Slot, steer_id: str, *, delivered: bool = False) -> Any:
+    """Hold a peer steer on *slot* for its next tool call, as ``deferred_steer.hold`` does."""
+    from kiro_crew.dashboard.deferred_steer import DeferredSteer
+
+    async def _never(*_args, **_kwargs):
+        raise AssertionError("a discarded held steer must not be tried or queued")
+
+    held = DeferredSteer(
+        steer_id=steer_id,
+        sender="peer-1",
+        created_ts=0.0,
+        attempt=_never,
+        to_queue=_never,
+        origin_meta={"sender": "peer-1"},
+        text=f"steer {steer_id}",
+    )
+    if not hasattr(slot, "_deferred_steers"):
+        slot._deferred_steers = []
+        slot._deferred_steer_delivered = {}
+        slot._deferred_steer_injected = {}
+        slot._deferred_steer_receipts = {}
+    slot._deferred_steers.append(held)
+    if delivered:
+        slot._deferred_steer_delivered[steer_id] = held.text
+    return held
+
+
+def _recording_discard_notices(monkeypatch) -> list[dict[str, Any]]:
+    notices: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.session_control_parts.delivery_containment."
+        "notify_send_origin_discarded",
+        lambda state, **kwargs: notices.append(kwargs) or True,
+    )
+    return notices
+
+
+@pytest.mark.parametrize("how", ["stop_turn", "archive"])
+def test_a_stop_or_archive_discards_held_steers_and_tells_their_senders(monkeypatch, how):
+    """The turn's hand-off would queue a held steer and start a successor on it."""
+    from kiro_crew.dashboard.session_control_parts.delivery_containment import (
+        SEND_DISCARD_HARD_STOP,
+        SEND_DISCARD_HARD_STOP_STEER,
+    )
+
+    monkeypatch.setattr(
+        "kiro_crew.session_lifecycle.compaction_in_flight", lambda sessions, key: False
+    )
+    closes = _recording_close(monkeypatch)
+    notices = _recording_discard_notices(monkeypatch)
+    slot = _Slot()
+    _hold_steer(slot, "s1")
+    _hold_steer(slot, "s2", delivered=True)
+    state = _State(slot)
+
+    async def _go():
+        slot.task = asyncio.create_task(asyncio.Event().wait())
+        return await getattr(_sdk(), how)(state, slot)
+
+    assert _run(_go()) is True
+    assert slot._deferred_steers == [] and slot._deferred_steer_delivered == {}
+    assert [(n["text"], n["cause"], n["entry_meta"]) for n in notices] == [
+        ("steer s1", SEND_DISCARD_HARD_STOP, {"sender": "peer-1"}),
+        ("steer s2", SEND_DISCARD_HARD_STOP_STEER, {"sender": "peer-1"}),
+    ]
+    assert all(n["target_slot"] is slot for n in notices)
+    assert len(closes) == (1 if how == "archive" else 0)
+
+
+def test_discard_queued_drops_held_steers_without_a_state_to_notify(monkeypatch):
+    """Called with no dashboard state at hand, it still drops them; no notice is owed a None."""
+    notices = _recording_discard_notices(monkeypatch)
+    slot = _Slot()
+    _hold_steer(slot, "s1")
+    _sdk().discard_queued(slot)
+    assert slot._deferred_steers == [] and notices == []
 
 
 def test_stop_turn_on_an_idle_slot_does_nothing():

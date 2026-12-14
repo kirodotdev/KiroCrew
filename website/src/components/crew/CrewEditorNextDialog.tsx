@@ -23,7 +23,7 @@ import CrewAvatar from '../CrewAvatar'
 import CrewAvatarBuilder from '../CrewAvatarBuilder'
 import CrewAvatarButton from './CrewAvatarButton'
 import { retiredCueFrom, motionsFrom, soundsFrom } from '../../lib/crewAvatarState'
-import { DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, TriggersField, memberMemoryState } from './crewFields'
+import { DescriptionField, DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, TriggersField, memberMemoryState } from './crewFields'
 import ErrorNotice from '../ErrorNotice'
 import { useDialogConfirm } from './useDialogConfirm'
 import { effortLabel } from '../../lib/effort'
@@ -49,9 +49,10 @@ import { isDeadlineError } from '../../api/queryClient'
 import { parseErrorField, reportForError } from '../../utils/errorReport'
 import { type CrewEditorController } from './useCrewEditor'
 import CrewEditorNextRail from './CrewEditorNextRail'
+import CrewSoulCard from './CrewSoulCard'
 import { uiLocation } from '../../uiLocations/uiLocation'
 
-export type NextSection = 'general' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
+export type NextSection = 'general' | 'soul' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
 type MemoryTab = 'profile' | 'memories' | 'recovery'
 
 /** The sentence under the Abilities pane's load error, never the code. A read
@@ -454,7 +455,7 @@ export default function CrewEditorNextDialog({
   }
 
   const {
-    editing, editingAgent, displayName, setDisplayName, sessionColor, setSessionColor, triggers, setTriggers,
+    editing, editingAgent, displayName, setDisplayName, description, setDescription, sessionColor, setSessionColor, triggers, setTriggers,
     kiroAgent, kiroAgentOptions, templateFieldLabel, persistTemplateSwitch, templateSwitchError,
     templateProvenance, capabilityDirty, capabilityBusy, capabilityLoading, capabilityReadFailed,
     editAvatar, openAvatarBuilder, avatarBuilderOpen, applyAvatar, closeAvatarBuilder, onAvatarImageError,
@@ -551,6 +552,7 @@ export default function CrewEditorNextDialog({
 
   const sections: { key: NextSection; label: string }[] = [
     { key: 'general', label: i18nT('crewEditorNext.section_general') },
+    { key: 'soul', label: i18nT('crewEditorNext.section_soul') },
     { key: 'builtFrom', label: i18nT('crewEditorNext.section_capabilities') },
     { key: 'approvals', label: i18nT('crewEditorNext.tab_approvals') },
     { key: 'schedules', label: i18nT('crewEditorNext.tab_schedules') },
@@ -696,6 +698,7 @@ export default function CrewEditorNextDialog({
                       wrappers wrapping components that already carry their own
                       label/hint. This is the layout these fields are built for. */}
                   <DisplayNameField value={displayName} onChange={setDisplayName} fallback={editing} />
+                  <DescriptionField value={description} onChange={setDescription} />
                   <TriggersField value={triggers} onChange={setTriggers} subject="member" />
                   <SessionColorField value={sessionColor} onChange={setSessionColor} subject="member" />
 
@@ -1025,6 +1028,10 @@ export default function CrewEditorNextDialog({
                     </fieldset>
                   </div>
                 </div>
+              )}
+
+              {effectiveSection === 'soul' && (
+                <CrewSoulCard key={editing} member={editing} onDirtyChange={childDirtyHandlers.soul} />
               )}
 
               {effectiveSection === 'memory' && (

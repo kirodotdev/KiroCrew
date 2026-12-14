@@ -8,6 +8,7 @@ slug collision with an existing record.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -34,12 +35,16 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     logger,
 )
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_with_identity, stat_identity
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 
 
 def _collect_session_docs(
     conversation_log: Any,
-    saved_map: dict[str, str],
+    saved_map: Mapping[str, str],
     session_key: str | None = None,
     *,
     indexed: bool = False,
@@ -150,7 +155,7 @@ def _collect_session_docs(
 
 def _scan_session_docs(
     conversation_log: Any,
-    saved_map: dict[str, str],
+    saved_map: Mapping[str, str],
     session_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Display-safe session-doc scan for the ``/session-docs`` API.
@@ -191,8 +196,9 @@ def _recorded_doc_identities(conversation_log: Any) -> set[tuple[int, int]]:
     the authorized target and the read target are guaranteed identical.
 
     Identities are resolved through ``hooks.stat_identity`` — the centralized
-    sensitive-path gate — so a recorded path that resolves into ``~/.aws`` etc.
-    is refused rather than ``stat``'d directly. Only absolute recorded paths are
+    sensitive-path gate, in its canonical form on the artifact worker — so a
+    recorded path that resolves into ``~/.aws`` etc. is refused rather than
+    ``stat``'d directly. Only absolute recorded paths are
     trustworthy; a relative path would resolve against the gateway CWD (not the
     session's project) and could match an unrelated same-named file, so relative
     entries are skipped.
@@ -207,7 +213,7 @@ def _recorded_doc_identities(conversation_log: Any) -> set[tuple[int, int]]:
         expanded = os.path.expanduser(e["path"])
         if not os.path.isabs(expanded):
             continue
-        ident = stat_identity(expanded)
+        ident = stat_identity(expanded, canonical_gate=True)
         if ident is not None:
             out.add(ident)
     return out
@@ -223,6 +229,13 @@ def _collision_report(art: Any) -> str:
     its slug, carries an empty field and cannot report a phantom collision.
     """
     return str(getattr(art, "slug_collided_with", "") or "")
+
+
+def _is_own_strict_realpath(path: str) -> bool:
+    try:
+        return os.path.realpath(path, strict=True) == path
+    except OSError:
+        return False
 
 
 def _materialize_and_pin(
@@ -265,8 +278,16 @@ def _materialize_and_pin(
     if not is_document_path(canonical):
         raise ArtifactValidationError("only document files can be saved this way")
     # Defense in depth: a resolved target under a sensitive dir is never a chat
-    # document — refuse before opening.
-    if is_sensitive_path(canonical):
+    # document — refuse before opening. This runs on the artifact worker, where the
+    # canonical gate answers inline, so a resolver stall cannot refuse a healthy file.
+    # Its verdict stands only for a path that is its own strict realpath: a spelling the
+    # gate expands names another path, and a strict resolution that did not complete can
+    # leave a link in the result, which only the bounded gate's own resolution follows.
+    if _is_own_strict_realpath(canonical) and not gate_expands_spelling(canonical):
+        refused = is_sensitive_canonical_path(canonical)
+    else:
+        refused = is_sensitive_path(canonical)
+    if refused:
         raise ArtifactValidationError("path is not a document from your chat history")
     # Authorize AND read through the centralized hooks chokepoint: the helper
     # opens the file ONCE with O_NOFOLLOW and only returns bytes if the opened
@@ -274,7 +295,7 @@ def _materialize_and_pin(
     # swap between realpath() and open() cannot substitute an unauthorized file.
     try:
         data = safe_read_file_bytes_with_identity(
-            canonical, _recorded_doc_identities(conversation_log)
+            canonical, _recorded_doc_identities(conversation_log), canonical_gate=True
         )
     except PermissionError as exc:
         raise ArtifactValidationError("path is not a document from your chat history") from exc
@@ -299,6 +320,37 @@ def _materialize_and_pin(
     # the shared report therefore needs no explicit-slug argument here. The reuse
     # branch above returns before this point, so this only ever describes a create.
     return store.set_pinned(art.slug, True), _collision_report(art)
+
+
+class _PinnedSourcePaths(Mapping[str, str]):
+    """Pinned artifacts by backing file path → slug, read on the first lookup.
+
+    Each session doc reports saved-status and a slug to unsave against from
+    this map. Building it reads every artifact's ``meta.json``, and a scan that
+    finds no document never looks a path up, so it never pays for that read.
+    """
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._map: dict[str, str] | None = None
+
+    def _loaded(self) -> dict[str, str]:
+        if self._map is None:
+            self._map = {
+                a.source_path: a.slug
+                for a in self._store.list()
+                if getattr(a, "source_path", "") and getattr(a, "pinned", False)
+            }
+        return self._map
+
+    def __getitem__(self, key: str) -> str:
+        return self._loaded()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._loaded())
+
+    def __len__(self) -> int:
+        return len(self._loaded())
 
 
 async def api_artifact_session_docs(request: web.Request) -> web.Response:
@@ -327,14 +379,7 @@ async def api_artifact_session_docs(request: web.Request) -> web.Response:
     session = request.query.get("session") or None
 
     def work() -> list[dict[str, Any]]:
-        # Map pinned artifacts by their backing file path → slug, so each
-        # session doc can report saved-status and a slug to unsave against.
-        saved_map = {
-            a.source_path: a.slug
-            for a in store.list()
-            if getattr(a, "source_path", "") and getattr(a, "pinned", False)
-        }
-        return _scan_session_docs(clog, saved_map, session)
+        return _scan_session_docs(clog, _PinnedSourcePaths(store), session)
 
     try:
         docs = await _run_off_loop(work)

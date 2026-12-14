@@ -26,6 +26,9 @@ from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for exis
 
 # The steer-request readers, re-exported for existing importers.
 from kiro_crew.acp.steering_wire import (  # noqa: F401
+    STEERING_ANSWER_READ,
+    ClaudeSteerRuns,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_advertised,
@@ -327,6 +330,10 @@ METHOD_AGENT_SWITCHED = "_kiro.dev/agent/switched"
 METHOD_MCP_OAUTH_REQUEST = "_kiro.dev/mcp/oauth_request"
 METHOD_MCP_SERVER_INITIALIZED = "_kiro.dev/mcp/server_initialized"
 METHOD_MCP_SERVER_INIT_FAILURE = "_kiro.dev/mcp/server_init_failure"
+#: kiro-cli -> client notification: kiro-cli turned MCP off for this session
+#: (``params``: ``sessionId``, ``apiFailure``), so no server the session declares
+#: will start or report. ``apiFailure`` true means its governance read failed.
+METHOD_MCP_GOVERNANCE_DISABLED = "_kiro.dev/mcp/governance_disabled"
 #: Appended to a session-start timeout's MCP progress when EVERY server the
 #: session put on the wire has reported READY -- a roster member that reported
 #: an init failure is named in the ``failed:`` bucket instead, and then the
@@ -702,12 +709,14 @@ class JsonRpcMessage:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
         """Build a JsonRpcMessage from a parsed JSON-RPC frame."""
+        params = data.get("params")
         return cls(
             id=data.get("id"),
             method=data.get("method"),
             result=data.get("result"),
             error=data.get("error"),
-            params=data.get("params"),
+            # ACP params are always an object; every reader calls ``.get`` on them.
+            params=params if isinstance(params, dict) else None,
         )
 
     def is_response_for(self, req_id: int) -> bool:
@@ -921,6 +930,8 @@ class AcpEvent:
     #: omitted its result frame. Consumers must not treat it as raw completion
     #: evidence even when compatibility requires ``stop_reason=end_turn``.
     synthetic_completion: bool = False
+    #: Idle seconds at the stale-turn watchdog cutoff; absent on other completions.
+    stale_idle_secs: float | None = None
     request_id: str | int = ""
     options: list[dict[str, str]] = field(default_factory=list)
     #: The offered allow ids by kind (``"once"``/``"always"``), as the builder classified them.
@@ -968,6 +979,11 @@ class AcpEvent:
     #: terminal state and has to be recorded as failed rather than left open and
     #: swept up later as an unknown outcome.
     tool_status: str = ""
+    #: ``_meta.kiro.mcpApp`` on a terminal KAS ``tool_call_update``: the MCP App
+    #: the call names, as KAS sent it (:mod:`kiro_crew.acp.kas_mcp_apps`), and the
+    #: update's ``rawInput``, the arguments the view is initialized with.
+    mcp_app: dict | None = None
+    mcp_app_input: dict | None = None
     usage: TurnUsage = field(default_factory=TurnUsage)
     raw_tool_params: dict | None = (
         None  # original tool params before diff conversion (for file-chip snapshots)
@@ -1176,8 +1192,8 @@ class AcpEvent:
     #: ``agentSubtaskId`` frame recorded (``_is_native_child_call``), one the
     #: engine itself names a sub-agent on, or one naming no tool call at all.
     #: Unlike a foreign-session child it has no
-    #: ``sub_session_id``, so this is what keeps the parent's in-session deny
-    #: overrides (``dashboard.deny_override``) away from it.
+    #: ``sub_session_id``, so this is what keeps the chat's "Trust all tools" from
+    #: answering its deny override card (``dashboard.grant_answers``).
     native_child_call: bool = False
     #: requesting_subagent: the sub-agent a KAS request names as its asker
     #: (``_meta.kiro.requester.subagent.agentName``), for the card to show. Display only.
@@ -1186,8 +1202,8 @@ class AcpEvent:
     #: whose sub-agent calls it is proven to tell apart
     #: (``security.deny_waiver.child_calls_marked``), so ``native_child_call`` and
     #: ``sub_session_id`` can be trusted to be set on a child's call. False by
-    #: default and for every other backend (codex included): the dashboard then
-    #: offers no deny override and applies no session waiver.
+    #: default and for every other backend (codex included): "Trust all tools"
+    #: then answers no deny override card on it, a person or YOLO does.
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""

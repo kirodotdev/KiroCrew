@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_agent_name_response
 from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
@@ -69,7 +70,7 @@ async def api_member_worker_kit(request: web.Request) -> web.Response:
         # Under the overlay refresh, so a gateway-routed server the add copies
         # reaches the Bot's overlay, or the answer says a restart is needed.
         result = await save_and_refresh_overlays(_add)
-        request.app["state"].push_refresh("agents")
+        await agent_folders.announce_written(request.app["state"])
         if policy_changed or routed:
             # A live worker keeps the KAS permission batch it registered and the
             # servers it mounted, so it is reloaded onto the file, as the

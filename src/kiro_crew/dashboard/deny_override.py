@@ -2,10 +2,17 @@
 
 When the gate's ``deny-rules`` tier refuses a shell command in a session a person
 is driving from the dashboard, the turn puts up an approval card instead of the
-flat refusal: Allow once, Allow for this session, or Deny. Only the owner's own
+flat refusal: Allow once, Allow for this session, or Deny. The refusal follows the
+chat's mode whoever made the call: the agent, one of its sub-agents, or one of the
+chat's background turns (:func:`turn_follows_chat_mode`). Only the owner's own
 dashboard click can send the two allow decisions (:data:`DENY_OVERRIDE_ACTIONS`,
 checked by the slot approve route); any other answer to the card, including a
-trust or YOLO sweep, is read as a refusal (:func:`override_decision`).
+later trust or YOLO sweep, is read as a refusal (:func:`override_decision`). The
+one other way past the rule is the turn's own: when a live YOLO or the chat's
+"Trust all tools" covers the turn (Trust only for the agent's own call on the
+owner's own turn and a rule not held for a person; a live YOLO answers every
+call above, a held rule included), no card is drawn and the call is allowed once
+(``grant_answers.override_answered_by``, ``chat_turn/grant_override.py``).
 
 An allow does not approve the call by itself. The turn judges it again with the
 rule's key waived (``HookManager.on_tool_call(..., deny_waivers=...)``), and the
@@ -19,20 +26,23 @@ Never offered: for a rule a governance policy pins or the companion
 ``SecurityOverlay`` adds, for a self-guard rule (a self-protection floor, or any
 self-protection or credential-exfiltration rule, see
 ``deny_waiver.deny_key_is_self_guard``), for any other gate tier, for an app-owned,
-channel-linked or Slack-linked slot, on a backend whose sub-agent calls its
-transport cannot tell apart (codex and any backend not proven, see
-``security.deny_waiver``), for a backend subagent's request, or for a command
-whose bytes are not verified. With ``agent.deny_override`` off nothing is offered,
+channel-linked or Slack-linked slot, on a turn a teammate, a channel, a cron or an
+app sent, or for a command whose bytes are not verified. With
+``agent.deny_override`` off nothing is offered,
 no session override applies, and a card already showing cannot grant. Design:
 ``docs/request-for-change/rfc-deny-session-override.md``.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import contextvars
 import inspect
 import json
 import logging
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -240,34 +250,116 @@ def turn_is_owners(slot: Any) -> bool:
     )
 
 
+#: Turn actors (``_ChatTurn._crew_log_actor``) of a chat's own background turns:
+#: a loop, auto-nudge or work-ledger wake, and a sub-agent's completion. A cron
+#: delivery, an app message and a peer chat's ``session_send`` are not among them.
+_BACKGROUND_TURN_ACTORS = frozenset({"autonudge", "subagent"})
+
+
+def turn_opens_in_chat_mode(actor: str, owner_origin: object, *, others_wrote: bool) -> bool:
+    """Whether a turn opened by *actor* follows the chat's mode (``_turn_mode_opener``).
+
+    A turn the owner opened (*owner_origin*, the turn's ``_directive_owner_origin``),
+    or one of the chat's background turns (:data:`_BACKGROUND_TURN_ACTORS`) while
+    every other turn of the chat did too (*others_wrote*, the slot's
+    ``_others_wrote``): a loop or sub-agent that other work started (a teammate's,
+    a cron's, an app's, a peer chat's) may be behind a background turn, and that
+    work keeps today's refusal.
+    """
+    if actor == "user":
+        return owner_origin is True
+    return actor in _BACKGROUND_TURN_ACTORS and not others_wrote
+
+
+def note_turn_opener(slot: Any, actor: str, owner_origin: object) -> None:
+    """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
+
+    A turn that does not and is not a background turn marks the chat
+    (``_others_wrote``), so its later background turns keep today's refusal. Under
+    the Shared Crew preview a background turn never follows: a teammate can arm a
+    loop on the owner's chat.
+    """
+    others = getattr(slot, "_others_wrote", False) is True
+    if actor in _BACKGROUND_TURN_ACTORS and not others:
+        others = not _crew_is_owners_alone()
+    slot._turn_mode_opener = turn_opens_in_chat_mode(actor, owner_origin, others_wrote=others)
+    if not slot._turn_mode_opener and actor not in _BACKGROUND_TURN_ACTORS:
+        slot._others_wrote = True
+
+
+def _crew_is_owners_alone() -> bool:
+    """Whether this process runs without the Shared Crew preview, so no teammate exists.
+
+    Only the switch is read, never who has been admitted: a teammate is any person
+    a Shared Crew admission path lets in, and no one list names them all. False
+    when the switch cannot be read.
+    """
+    try:
+        from kiro_crew.shared_crew.preview import preview_enabled
+
+        return preview_enabled() is False
+    except Exception:
+        logger.warning("Shared Crew switch unreadable; background turns keep the refusal")
+        return False
+
+
+def turn_follows_chat_mode(slot: Any) -> bool:
+    """Whether a deny-rule refusal on *slot*'s running turn follows the chat's mode.
+
+    The owner's own turn (:func:`turn_is_owners`), or a turn whose opener does
+    (``_turn_mode_opener``: :func:`turn_opens_in_chat_mode`), such as one of the
+    chat's background turns or the owner's turn into which only a loop wake was
+    steered. Never a turn a messaging channel opened or steered, and never one
+    into which text that is neither the owner's nor a loop wake's was steered (a
+    teammate's, an app's, a peer chat's: ``_turn_foreign_steered``).
+    """
+    if turn_is_owners(slot):
+        return True
+    if any(
+        getattr(slot, name, False)
+        for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_foreign_steered")
+    ):
+        return False
+    return getattr(slot, "_turn_mode_opener", False) is True
+
+
+def call_is_agents_own(event: Any) -> bool:
+    """Whether *event* is the chat agent's own call, as its transport proves it.
+
+    False for a sub-agent's call (a foreign session, a native child) and for any
+    call from a backend whose transport cannot tell the two apart
+    (``AcpEvent.child_calls_marked``).
+    """
+    if getattr(event, "child_calls_marked", False) is not True:
+        return False
+    return not (getattr(event, "sub_session_id", "") or getattr(event, "native_child_call", False))
+
+
 def slot_may_override(slot: Any, event: Any) -> bool:
-    """Whether *event* on *slot* is a call a person at the dashboard can override.
+    """Whether *event* on *slot*'s running turn is a call whose deny refusal can be overridden.
 
     The slot must be one a person created and drives from the dashboard: not
     app-owned, not bound to a channel, cron or workflow session, not mirrored to
-    Slack. The turn must be one the owner sent there, with no messaging-channel
-    steer admitted into it. The request must come from a backend whose sub-agent calls its
-    transport tells apart (``AcpEvent.child_calls_marked``), be the agent's own
-    (not a backend subagent's) and be a shell command whose bytes the transport
-    delivered unredacted.
+    Slack. The turn must follow the chat's mode (:func:`turn_follows_chat_mode`).
+    The call may be the agent's own or one of its sub-agents' (a child follows
+    its parent chat's mode, so a backend that cannot tell them apart qualifies
+    too), and must be a shell command whose bytes the transport delivered
+    unredacted, so a low-fidelity child request never does.
     """
-    if not slot_is_owners(slot) or not turn_is_owners(slot):
+    if not slot_is_owners(slot) or not turn_follows_chat_mode(slot):
         return False
-    # Only a backend whose transport is proven to mark a sub-agent's call
-    # (``deny_waiver.child_calls_marked``); on any other, codex included, a child's
-    # call would look like the parent's, so nothing below could keep it out.
-    if getattr(event, "child_calls_marked", False) is not True:
-        return False
-    if getattr(event, "sub_session_id", "") or getattr(event, "child_low_fidelity", False):
-        return False
-    # A native KAS sub-agent shares this session's id, so it has no
-    # sub_session_id; the transport marks its calls instead.
-    if getattr(event, "native_child_call", False):
+    return call_may_override(event) and deny_override_enabled()
+
+
+def call_may_override(event: Any) -> bool:
+    """Whether *event* is a call a deny override may reach: a shell command whose
+    bytes the transport delivered unredacted, never a low-fidelity child request."""
+    if getattr(event, "child_low_fidelity", False):
         return False
     if not getattr(event, "is_shell", False) or getattr(event, "tool_input_redacted", False):
         return False
     tool_input = getattr(event, "tool_input", "") or ""
-    return bool(tool_input and extract_bash_command(tool_input)) and deny_override_enabled()
+    return bool(tool_input and extract_bash_command(tool_input))
 
 
 def deny_override_enabled() -> bool:
@@ -292,8 +384,8 @@ def slot_deny_waivers(slot: Any, event: Any) -> frozenset[str]:
     """The keys *slot*'s session overrides waive for *event*, or none.
 
     A request :func:`slot_may_override` would not offer a card for gets no
-    waiver either, so a session override never reaches a subagent's or an
-    unverified call.
+    waiver either, so a session override never reaches an unverified call or
+    a turn that does not follow the chat's mode.
     """
     waivers = getattr(slot, "_deny_waivers", None)
     if not waivers or not slot_may_override(slot, event):
@@ -334,11 +426,22 @@ def _overlay_patterns() -> "set[str] | None":
 
 def override_offer_key(tool_result: Any, slot: Any, event: Any) -> str | None:
     """The refusal key a card may offer to override for *tool_result*, else ``None``."""
-    if getattr(tool_result, "tier", "") != DENY_OVERRIDE_TIER:
+    if not slot_may_override(slot, event):
         return None
-    key = deny_reason_key(getattr(tool_result, "reason", "") or "")
+    return unlocked_deny_key(getattr(tool_result, "tier", ""), getattr(tool_result, "reason", ""))
+
+
+def unlocked_deny_key(tier: str, reason: str) -> str | None:
+    """The key of the unlocked deny rule a refusal (*tier*, *reason*) names, else ``None``.
+
+    Unlocked: a ``deny-rules`` refusal whose rule is not a self-guard rule, not
+    pinned by a governance policy and not added by the companion overlay.
+    """
+    if tier != DENY_OVERRIDE_TIER:
+        return None
+    key = deny_reason_key(reason or "")
     # A self-guard rule keeps its flat refusal: no card, so no waiver either.
-    if key is None or deny_key_is_self_guard(key) or not slot_may_override(slot, event):
+    if key is None or deny_key_is_self_guard(key):
         return None
     pinned = _pinned_rule_ids()
     if pinned is None or deny_key_is_pinned(key, pinned):
@@ -349,14 +452,128 @@ def override_offer_key(tool_result: Any, slot: Any, event: Any) -> str | None:
     return key
 
 
+#: Whether the spawn the current task is making follows its chat's mode: set by
+#: ``POST /api/spawn`` around its spawn call, so the run task it starts copies it,
+#: and read once by that run (``SubagentManager._permission_policy``). A member
+#: started later from the queue is admitted with False (the admission gate), and
+#: a restored run's task reads the default False.
+SPAWN_FOLLOWS_CHAT_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "spawn_follows_chat_mode", default=False
+)
+
+
+@contextlib.contextmanager
+def spawn_follows_reset(token: contextvars.Token[bool]) -> Iterator[None]:
+    """Reset :data:`SPAWN_FOLLOWS_CHAT_MODE` to *token* when the spawn call ends."""
+    try:
+        yield
+    finally:
+        SPAWN_FOLLOWS_CHAT_MODE.reset(token)
+
+
+def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool:
+    """Whether a sub-agent spawned now from *parent_session_key* follows its chat's mode.
+
+    Read when the spawn request arrives, before the handler awaits anything, so a
+    turn that ends meanwhile cannot lend its successor's state: a dashboard
+    chat's turn must follow the chat's mode (:func:`turn_follows_chat_mode`), so a
+    run a teammate's, a channel's, a cron's or an app's turn started does not; a
+    nested run follows when the run that spawned it does
+    (``SubagentInfo._deny_follows_chat_mode``).
+    """
+    if parent_session_key.startswith("subagent:"):
+        # The run live on that session key now: a continuation runs on its first
+        # run's key with its own record, so the first run's flag would not be its.
+        agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+        live = [
+            run
+            for run in agents.values()
+            if not getattr(run, "done", True)
+            and (getattr(run, "conversation_key", "") or f"subagent:{getattr(run, 'id', '')}")
+            == parent_session_key
+        ]
+        newest = max(live, key=lambda run: getattr(run, "started", 0.0), default=None)
+        return getattr(newest, "_deny_follows_chat_mode", False) is True
+    if not parent_session_key.startswith("dashboard:"):
+        return False
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+    get_slot = getattr(state, "get_slot", None)
+    slot = get_slot(dashboard_slot_key(parent_session_key)) if callable(get_slot) else None
+    return bool(
+        slot is not None
+        and getattr(slot, "running", False)
+        and slot_is_owners(slot)
+        and turn_follows_chat_mode(slot)
+    )
+
+
+def spawned_child_yolo_waivers(root_session_key: str, tier: str, reason: str) -> frozenset[str]:
+    """The deny-rule key a live YOLO waives for a spawned sub-agent's refusal, or none.
+
+    A ``spawn_run`` / ``spawn_sub_agents`` child follows the mode of the chat its
+    spawn tree started from (*root_session_key*): with a live YOLO that reaches
+    that chat, a chat a person created and drives from the dashboard where no other
+    work has run (``_others_wrote``), an unlocked deny rule (:func:`unlocked_deny_key`)
+    is passed. Under Normal and Trust it is refused as before. Blocking: it reads
+    config and governance pins.
+    """
+    if not root_session_key.startswith("dashboard:"):
+        return frozenset()
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.slack.handler import get_dashboard_state
+
+    state: Any = get_dashboard_state()
+    get_slot = getattr(state, "get_slot", None)
+    slot = get_slot(dashboard_slot_key(root_session_key)) if callable(get_slot) else None
+    if state is None or slot is None or not slot_is_owners(slot):
+        return frozenset()
+    # Someone else's work reached the chat since (a teammate's, a cron's, a peer's
+    # turn or steered text): it may be what steers the run now, so it is refused.
+    if getattr(slot, "_others_wrote", False) is True:
+        return frozenset()
+    if not (state.is_yolo_active() and state.yolo_reaches(slot)):
+        return frozenset()
+    key = unlocked_deny_key(tier, reason)
+    if key is None or not deny_override_enabled():
+        return frozenset()
+    return frozenset({key})
+
+
+async def spawned_child_deny_pass(
+    root_session_key: str, info: Any, ask: Any, refusal: Any
+) -> frozenset[str]:
+    """``tool_permission.Policy.deny_pass`` for the spawned sub-agent run *info*.
+
+    :func:`spawned_child_yolo_waivers`, off the event loop, and none when the
+    turn that spawned the run did not follow its chat's mode
+    (``info._deny_follows_chat_mode``), the child's client cannot carry the
+    waiver to its transport floor, or the call is not one an override may reach
+    (:func:`call_may_override`).
+    """
+    if getattr(info, "_deny_follows_chat_mode", False) is not True:
+        return frozenset()
+    if not call_may_override(ask.event):
+        return frozenset()
+    if not client_accepts_deny_waivers(getattr(ask.wire, "client", None)):
+        return frozenset()
+    meta = getattr(refusal, "meta", None) or {}
+    return await asyncio.to_thread(
+        spawned_child_yolo_waivers,
+        root_session_key,
+        str(meta.get("rule_id", "") or ""),
+        getattr(refusal, "reason", "") or "",
+    )
+
+
 def override_decision(outcome: str) -> tuple[str, str]:
     """``(outcome, scope)`` for the answer an override card received.
 
     Only :data:`DENY_OVERRIDE_ACTIONS` approve, with scope ``"once"`` or
     ``"session"``. ``rejected_once`` keeps its meaning. Everything else,
     a plain ``approved`` included (a trust or YOLO sweep, another surface's
-    one-shot approve), is a refusal: no path but the owner's own click grants an
-    override.
+    one-shot approve), is a refusal: only the owner's own click, or the turn's
+    grant answering Allow once (``grant_answers``), grants an override.
     """
     if outcome == DENY_OVERRIDE_ONCE:
         return "approved", "once"

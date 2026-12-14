@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import errno
 import hashlib
 import json
@@ -259,15 +260,51 @@ def test_approve_admits_then_revoke_withdraws(app_home, tmp_path, no_confinement
     assert _row()["state"] == "needs-approval"
 
 
-def test_approval_is_refused_under_agent_confinement(app_home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("approve", [True, False], ids=["approve", "withdraw"])
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "the KIROCREW_SANDBOX_ACTIVE marker is set (agent-sandboxed process)",
+        "the kernel reports this process is Seatbelt-confined",
+        "this process is in the kirocrew-agents.slice cgroup scope",
+    ],
+)
+def test_approval_is_refused_under_agent_confinement(
+    app_home, tmp_path, monkeypatch, approve, evidence
+):
     _install(tmp_path)
-    monkeypatch.setattr(
-        "kiro_crew.sandbox.agent_confinement_evidence", lambda: "running inside the agent sandbox"
-    )
-    assert startup_modules.set_approval("ghost", True) == {
-        "error": "refused: running inside the agent sandbox"
+    before = '{"existing": "owner record"}\n'
+    protected_app_state.write_startup_text("ghost", before)
+    monkeypatch.setattr("kiro_crew.sandbox.agent_confinement_evidence", lambda: evidence)
+    assert startup_modules.set_approval("ghost", approve) == {"error": f"refused: {evidence}"}
+    assert protected_app_state.read_startup_text("ghost") == before
+
+
+def test_reading_startup_state_never_writes_owner_approval(
+    app_home, tmp_path, no_confinement, monkeypatch
+):
+    _install(tmp_path)
+    _write_startup("export default () => null\n")
+    assert startup_modules.set_approval("ghost", True)["state"] == "admitted"
+    before = protected_app_state.read_startup_text("ghost")
+
+    def refuse_write(*args):
+        pytest.fail("reading startup state must not write owner approval")
+
+    monkeypatch.setattr(protected_app_state, "write_startup_text", refuse_write)
+    assert _row()["state"] == "admitted"
+    assert _row(owner=False) == {
+        "entry": "startup.mjs",
+        "state": "denied",
+        "reason": "only the owner's dashboard runs it",
     }
-    assert protected_app_state.read_startup_text("ghost") is None
+    _write_startup("export default () => 'updated'\n")
+    assert _row() == {
+        "entry": "startup.mjs",
+        "state": "needs-approval",
+        "reason": "the owner has not approved this code",
+    }
+    assert protected_app_state.read_startup_text("ghost") == before
 
 
 def test_ineligible_app_stays_denied_after_approval(app_home, tmp_path, no_confinement):
@@ -282,6 +319,46 @@ def test_app_without_startup_entry_gets_no_row(app_home, tmp_path):
     apps = [{"name": "plain"}]
     startup_modules.stamp_startup(apps, owner=True)
     assert "startup" not in apps[0]
+
+
+def test_a_manifest_saved_with_a_byte_order_mark_keeps_its_startup_entry(
+    app_home, tmp_path, no_confinement
+):
+    # Notepad's "UTF-8 with BOM" leads the file with EF BB BF; the installer accepts it.
+    src = _make_app_source(tmp_path, name="ghost", ui=dict(_UI))
+    manifest = src / "app.json"
+    manifest.write_bytes(codecs.BOM_UTF8 + manifest.read_bytes())
+    assert install_app(src).ok
+    assert enable_app("ghost").ok
+    assert (app_dir("ghost") / "app.json").read_bytes().startswith(codecs.BOM_UTF8)
+
+    assert _row() == {
+        "entry": "startup.mjs",
+        "state": "needs-approval",
+        "reason": "the owner has not approved this code",
+    }
+    assert startup_modules.set_approval("ghost", True)["state"] == "admitted"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        codecs.BOM_UTF8 * 2 + json.dumps(_browser_only()).encode(),
+        codecs.BOM_UTF8 + b'{"ui": ',
+        b'{"ui": ',
+        json.dumps(_browser_only()).encode("utf-16"),
+        codecs.BOM_UTF8 + json.dumps([_browser_only()]).encode(),
+    ],
+    ids=["two-marks", "mark-then-broken", "broken", "utf-16", "not-an-object"],
+)
+def test_an_unreadable_manifest_still_declares_no_startup(app_home, tmp_path, no_confinement, data):
+    _install(tmp_path)
+    (app_dir("ghost") / "app.json").write_bytes(data)
+
+    assert _row() is None
+    assert startup_modules.set_approval("ghost", True) == {
+        "error": "app 'ghost' declares no ui.startup"
+    }
 
 
 def _write_startup(code):

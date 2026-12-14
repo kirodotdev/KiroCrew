@@ -20,6 +20,7 @@ import { AppApiProvider, useHostSessions } from '../app-sdk/index'
 import { AppIdentityProvider } from '../app-sdk/identity'
 import { AppApiPermissionError } from '../app-sdk/apiError'
 import { apiPathAllowed } from '../app-sdk/scopedApi'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
 import type { RootState } from '../store'
@@ -159,7 +160,24 @@ describe('an external app with the documented declaration', () => {
     await act(async () => { sent = await result.current.send('chat-new', 'look at the logs', { steer: true }) })
     expect(sent).toEqual({ status: 'dispatched' })
     const post = requests.find((r) => r.path === '/api/chat')!
-    expect(post.body).toMatchObject({ message: 'look at the logs', slot: 'chat-new', steer: true })
+    expect(post.body).toMatchObject({ message: 'look at the logs', slot: 'chat-new', steer: true, launch_origin: 'software' })
+  })
+
+  it('sends its text as context, since no person typed it', async () => {
+    const { result } = external(DOCUMENTED)
+    await act(async () => { await result.current.send('chat-new', 'look at the logs') })
+    const post = requests.find((r) => r.path === '/api/chat')!
+    expect(post.body).toMatchObject({ launch_origin: 'software' })
+  })
+
+  it('speaks the reply in each transcript showing that session, as a composer send is', async () => {
+    const you = { speaker: 'You', own: true }
+    const shown = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'chat-new', undefined, 0, you, true))
+    const other = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'chat-old', undefined, 0, you, true))
+    const { result } = external(DOCUMENTED)
+    await act(async () => { await result.current.send('chat-new', 'look at the logs') })
+    expect(shown.result.current.announcement).toBe('You: look at the logs')
+    expect(other.result.current.announcement).toBe('')
   })
 
   it('gives each send its own send id, so a tab that has the session open draws the message', async () => {

@@ -27,6 +27,7 @@ import pytest
 
 from kiro_crew.apps.builtins.dev_fleet import fleet_state, git_facts, repository, runtime
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
 
@@ -50,6 +51,7 @@ def _sh(cwd, *args):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -123,7 +125,16 @@ def spawns(monkeypatch):
     """Count every command dev_fleet spawns; run it for real, unsandboxed."""
     calls: list[list[str]] = []
 
-    async def run_cmd(cmd, *, cwd=None, env=None, timeout=30, mode="standard", pre_spawn=None):
+    async def run_cmd(
+        cmd,
+        *,
+        cwd=None,
+        env=None,
+        timeout=30,
+        mode="standard",
+        pre_spawn=None,
+        keep_session_services=False,
+    ):
         calls.append(list(cmd))
         p = subprocess.run(
             cmd, cwd=cwd, env=_env(), capture_output=True, text=True, encoding="utf-8"

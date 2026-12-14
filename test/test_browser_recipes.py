@@ -265,7 +265,7 @@ def test_hook_permissions_keep_only_approved_raw_recipes(
             )
         ),
     )
-    monkeypatch.setattr(manager, "_read_installed", lambda app: {"name": app})
+    monkeypatch.setattr(manager, "_read_installed", lambda app, **_: {"name": app})
     monkeypatch.setattr(manager, "_effective_approved_grants", lambda app, meta: grants)
     row = {
         "name": "tunes",

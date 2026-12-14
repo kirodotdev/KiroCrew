@@ -102,10 +102,12 @@ def read_instance(slug: str, member: str) -> dashboard_agentic.Instance | None:
     except Exception:
         logger.warning("the dashboard instance for %s could not be read", slug, exc_info=True)
         return None
-    if getattr(record, "package_slug", ""):
+    if getattr(record, "package_slug", "") or dashboard_agentic.package_on_screen(slug):
         # THE CREWMATE'S OWN PACKAGE IS IN FORCE, so its fields are the ones listed:
         # the same Model the write is checked against (`read_package_model`). Asked
-        # only when the record pins a package, so a template page costs no library scan.
+        # when the record pins a package, or when an OLDER record's bound package a
+        # person cut is on screen (the rule the write and the page keep for it); a
+        # record that released packages costs no library scan.
         try:
             package = dashboard_package.read_package_model(slug)
         except dashboard_package.PackageReadError:
@@ -340,9 +342,6 @@ def _folded_through(slot: str, unit: str) -> dict[str, int | None]:
 
     Every omission is deliberate and each is ``None`` rather than ``0``:
 
-    * ``radar`` is :data:`~kiro_crew.crew_log.projection.OWNER_SERVED_SLOT_PROJECTION`
-      -- its owner orders the slot's units itself and a generic read would serve part
-      of the record as the whole, so this route does not make one;
     * a caller with no slot, or whose slot has no live unit, has nothing to read the
       session folds against;
     * a fold whose read RAISES is logged and reported unread, because a catalog of
@@ -361,8 +360,6 @@ def _folded_through(slot: str, unit: str) -> dict[str, int | None]:
             logger.warning("dashboard types: session folds for %s are unreadable", unit)
     if slot:
         for name in projection.SLOT_PROJECTION_NAMES:
-            if name == projection.OWNER_SERVED_SLOT_PROJECTION:
-                continue
             try:
                 reached[name] = projection.read_slot_projection(slot, name).seq
             except Exception:
@@ -1104,6 +1101,28 @@ def _template_matches(listing: Mapping[str, Any], query: str) -> bool:
     return all(word in haystack for word in query.casefold().split())
 
 
+def _template_on_screen(slug: str) -> str:
+    """The template the crewmate's tab draws, or ``""`` when no template is on screen.
+
+    The read route's rule (``member_dashboard.package_for_reader``): a pinned package (or
+    an older record's person-cut bound package) is the crewmate's own page, so no template
+    is on; an unadopted record draws the page ``default_instance`` picks.
+    """
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    record = instance_store.read(slug)
+    pinned_of = getattr(instance_store, "pinned_package", None)
+    if getattr(record, "package_slug", "") and pinned_of is not None:
+        if pinned_of(record) is not None:
+            return ""
+    elif dashboard_agentic.package_on_screen(slug):
+        return ""
+    if getattr(record, "state", None) == getattr(instance_store, "STATE_EMPTY", "empty"):
+        fallback = instance_store.default_instance(slug)
+        return str(fallback.template_id) if fallback is not None else ""
+    return str(getattr(record, "template_id", "") or "")
+
+
 def _templates_for_agent(slug: str, query: str) -> dict[str, Any]:
     """The catalog as a chooser reads it, with this crewmate's current template marked.
 
@@ -1116,10 +1135,9 @@ def _templates_for_agent(slug: str, query: str) -> dict[str, Any]:
     it is how a template somebody saved stays invisible with nothing anywhere to read.
     """
     from kiro_crew.dashboard_templates import catalog
-    from kiro_crew.dashboard_templates import instance as instance_store
 
     try:
-        current = instance_store.read(slug).template_id
+        current = _template_on_screen(slug)
     except Exception:
         logger.warning("could not read %s's current template", slug, exc_info=True)
         current = ""

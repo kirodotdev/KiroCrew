@@ -129,11 +129,18 @@ class _Default(enum.Enum):
 
 
 def _subscribed_slot_keys(session_keys: Iterable[str]) -> set[str]:
+    """The tab showing each of *session_keys*, by the name its frames carry.
+
+    Asked of the published name, never derived by folding the key: a Task Runner
+    result chat and a workflow result tab are named apart from their key's fold.
+    Where two tabs show one session this keeps one of them, and closing the
+    other leaves the subscription with the session that is still open.
+    """
     from kiro_crew.dashboard.chat_utils import (  # circular: chat_utils -> state
-        dashboard_slot_key,
+        subagent_event_slot,
     )
 
-    return {dashboard_slot_key(key) or key.removeprefix("dashboard:") for key in session_keys}
+    return {subagent_event_slot(key) for key in session_keys}
 
 
 def _subscription_service() -> Any:
@@ -666,7 +673,12 @@ async def sweep_idle_slots(
             # hand_back=False: an idle archive leaves the sessions it managed naming it,
             # so reviving it brings it back to them (docs/session-control.md).
             await chat_handlers.close_slot(
-                state, slot, name, pre_pop_check=still_idle, hand_back=False
+                state,
+                slot,
+                name,
+                pre_pop_check=still_idle,
+                hand_back=False,
+                release_worktrees=False,
             )
         except chat_handlers.SlotCloseError as exc:
             logger.info("Idle slot sweep kept %s: %s", name, exc.code)

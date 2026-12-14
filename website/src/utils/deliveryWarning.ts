@@ -16,6 +16,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { forgetSendRecovery, loadSendRecoveries, parkSendRecovery, type LoadedSendRecovery } from './sendRecoveryStore'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type DeliveryWarningSurface = 'page' | 'pane'
 
@@ -117,6 +118,7 @@ export function takeRemovedSend(slot: string, sendId: string): 'removed' | 'reco
 export function __resetDeliveryWarningsForTests(): void {
   warnings.clear(); removed.clear(); recovered.clear(); claimed.clear(); groups.clear()
 }
+registerModuleStateReset(__resetDeliveryWarningsForTests)
 
 export function removedSendsFor(slot: string | null | undefined): readonly string[] {
   return slot ? [...(removed.get(slot) ?? [])] : []

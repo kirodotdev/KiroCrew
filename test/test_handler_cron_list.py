@@ -32,14 +32,21 @@ def _make_job(*, enabled: bool = True, last_status: str = "ok") -> CronJob:
 class TestHandleCronListNextRun:
     """Verify cron list keyword includes next run info."""
 
-    def test_includes_next_run(self, cron_service: CronService) -> None:
+    @pytest.mark.parametrize(
+        "delay, pattern",
+        [
+            pytest.param(7200, r"⏭ in \d+h", id="includes_next_run"),
+            pytest.param(1800, r"⏭ in \d+m", id="next_run_minutes"),
+        ],
+    )
+    def test_next_run(self, cron_service: CronService, delay, pattern) -> None:
         cron_service._jobs = [_make_job()]
         now = time.time()
-        with patch("kiro_crew.messaging.commands.compute_next_run_ts", return_value=now + 7200):
+        with patch("kiro_crew.messaging.commands.compute_next_run_ts", return_value=now + delay):
             result = asyncio.run(_handle_cron_command("cron list", cron_service, "C123", "t123"))
         assert result is not None
         assert "⏭ in" in result
-        assert re.search(r"⏭ in \d+h", result)
+        assert re.search(pattern, result)
 
     def test_no_next_run_for_disabled(self, cron_service: CronService) -> None:
         cron_service._jobs = [_make_job(enabled=False)]
@@ -55,15 +62,6 @@ class TestHandleCronListNextRun:
             result = asyncio.run(_handle_cron_command("cron list", cron_service, "C123", "t123"))
         assert result is not None
         assert "⏭ in 3d" in result
-
-    def test_next_run_minutes(self, cron_service: CronService) -> None:
-        cron_service._jobs = [_make_job()]
-        now = time.time()
-        with patch("kiro_crew.messaging.commands.compute_next_run_ts", return_value=now + 1800):
-            result = asyncio.run(_handle_cron_command("cron list", cron_service, "C123", "t123"))
-        assert result is not None
-        assert "⏭ in" in result
-        assert re.search(r"⏭ in \d+m", result)
 
     def test_next_run_less_than_one_minute(self, cron_service: CronService) -> None:
         cron_service._jobs = [_make_job()]

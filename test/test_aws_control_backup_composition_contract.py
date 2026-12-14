@@ -392,9 +392,7 @@ def _unwinds_like_a_flat_module(
     assert _bindings(name, holders) == before, label
 
 
-# ---------------------------------------------------------------------------
 # The surface
-# ---------------------------------------------------------------------------
 
 
 class TestTheSurfaceSurvivesTheSplit(composition_contract_checks.TheFrozenInventoryIsNotEmpty):
@@ -473,9 +471,7 @@ class TestTheSurfaceSurvivesTheSplit(composition_contract_checks.TheFrozenInvent
         assert declared == {name: holders[0] for name, holders in backup._EXPORTS.items()}
 
 
-# ---------------------------------------------------------------------------
 # One symbol per name, and writes that reach every binding of it
-# ---------------------------------------------------------------------------
 
 
 class TestOneNamespaceForWrites:
@@ -635,9 +631,7 @@ class TestOneNamespaceForWrites:
         assert backup.logger.name == backup.__name__
 
 
-# ---------------------------------------------------------------------------
 # Layering and placement
-# ---------------------------------------------------------------------------
 
 
 def _part_imports(part: ModuleType) -> set[str]:

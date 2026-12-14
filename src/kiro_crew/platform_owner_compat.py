@@ -564,6 +564,12 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     Fail-loud like :func:`restrict_to_owner`: any failure raises ``OSError`` so
     callers reach their warn-and-continue handlers.
 
+    On POSIX the mode is written only when the directory is not already ``0o700``
+    and owned by this user. A process the agent sandbox confines can stat the data
+    home but not chmod it (the macOS Seatbelt profile write-denies the home's own
+    entry), so writing the unchanged mode there raises ``EPERM``. A stat that fails
+    falls back to the write.
+
     On Windows the DACL is applied only when the directory's own descriptor does
     not already match, because that write is an O(descendants) propagation (see
     :func:`_apply_owner_only_dacl`). RECORDED DECISION: two states leave the
@@ -581,6 +587,17 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     from kiro_crew.platform_compat import IS_POSIX
 
     if IS_POSIX:
+        # Exact equality and this user's ownership, so the skip covers only a write
+        # that would change nothing: any other mode (0o500, a sticky bit) or another
+        # account's directory still takes the chmod, and its error still reaches the
+        # caller. A stat that raises answers "write", as the DACL probe's does.
+        try:
+            st = os.stat(path)
+            already_locked = stat.S_IMODE(st.st_mode) == 0o700 and stat_owned_by_current_user(st)
+        except OSError:
+            already_locked = False
+        if already_locked:
+            return
         # Semgrep's insecure-file-permissions rule reads 0o700 as "widely
         # permissive" and recommends 0o644, which is backwards for a DIRECTORY
         # holding secrets: 0o644 drops owner-execute (making the directory

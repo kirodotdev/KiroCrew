@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { createTestStore, renderWithProviders } from './helpers'
 import AttentionCard, { RestoredQuestionNotice } from '../pages/chat/command-center/AttentionCard'
 import { api, ApiError } from '../api/client'
@@ -9,6 +9,7 @@ import { __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
 import { __resetForTests, loadDrafts } from '../utils/chatDrafts'
 import { registerMainComposer } from '../utils/composerRestore'
 import { i18nT } from '../i18n/t'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 // At module scope: the first load of every catalog takes seconds, and more under
 // host load, which is too long to spend inside one test's timeout.
 import { i18next } from '../i18n/all'
@@ -406,6 +407,18 @@ describe('task dashboard input routing', () => {
     await screen.findByText('Your response was recorded.')
     expect(send).toHaveBeenCalledWith({ slot: 'child', message: 'Keep it' })
     expect(dismiss).not.toHaveBeenCalled()
+  })
+
+  it('speaks the answer it sends in the transcript showing that session, as a composer send is', async () => {
+    vi.spyOn(transport, 'sendTurn').mockResolvedValue({ status: 'dispatched', body: {} })
+    const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'child', undefined, 0, { speaker: 'You', own: true }, true))
+    const [item] = buildCommandCenter({ root: 'child', slots: [{ key: 'child', messages: 2, running: false, has_options: true, options: ['Fix all 3', 'Keep it'] }],
+      subagents: {}, workflows: [], questions: [], approvals: [] }).attention
+    renderWithProviders(<AttentionCard item={item} title="Worker" />)
+    fireEvent.click(screen.getByText('Keep it'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    await screen.findByText('Your response was recorded.')
+    expect(thread.result.current.announcement).toBe('You: Keep it')
   })
 
   it('says when options are left for the session, and keeps a card whose every option was withheld', () => {

@@ -115,10 +115,8 @@ class ChannelTurnHooks:
 
         if not admits_tools:
             return cls(provider, turn, spec_hooks.TurnSpecHooks([], None, False, False))
-        # The agent the live session runs, when it records one, wins over the one
-        # the channel resolved for this message: a reused session keeps its agent
-        # after a default-agent switch elsewhere, and its guards are the ones that
-        # apply.
+        # A KAS session's recorded agent (a mode switch moves it) wins over the one
+        # the caller names: its guards are the ones that apply.
         agent = spec_hooks.running_agent(provider, agent)
         return cls(
             provider,
@@ -235,7 +233,7 @@ class ChannelTurnHooks:
             # deferred: tool_permission imports llm_helpers, which reaches messaging.
             from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-            return SPEC_HOOKS_UNREADABLE
+            return self.spec.unreadable_reason or SPEC_HOOKS_UNREADABLE
         sid = self._acp_session_id()
         return await permission_pre_tool_block(
             get_global_hook_store(),
@@ -281,7 +279,7 @@ class ChannelTurnHooks:
             return
         title = self._titles.pop(call_id, "")
         match_names, spec_names = self._match_names(call_id, title)
-        self._named.pop(call_id, None)
+        named = self._named.pop(call_id, None)
         self._identity.pop(call_id, None)
         store = observer_store(self.turn, self.observed)
         if store is None:
@@ -304,6 +302,7 @@ class ChannelTurnHooks:
                 session_key=self.turn.session_key,
                 tool_match_names=match_names,
                 extra_hooks_tool_names=spec_names if self.observed.hooks else None,
+                extra_hooks_tool_id=named.tool_id if named is not None else None,
                 **spec_hook_kwargs(self.observed, self._acp_session_id()),
             )
         except Exception:

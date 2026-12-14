@@ -76,6 +76,14 @@ def test_the_persons_reply_clears_it():
     assert _items(rows) == []
 
 
+def test_a_withdrawn_steer_does_not_answer_it():
+    withdrawn = _user("", "2026-10-18T18:41:00+00:00")
+    withdrawn["meta"].update({"steer": True, "steerState": "retracted"})
+    rows = [_said(ASK, "2026-10-18T18:40:00+00:00"), withdrawn]
+    (item,) = _items(rows)
+    assert item["options"] == ["Open the PR", "Not yet"]
+
+
 def test_a_message_without_options_is_not_a_question():
     assert _items([_said("All four milestones are met.", "2026-10-18T18:40:00+00:00")]) == []
 

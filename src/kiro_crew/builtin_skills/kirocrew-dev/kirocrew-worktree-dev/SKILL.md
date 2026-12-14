@@ -187,9 +187,11 @@ refused, while a path is the sanitized config-only form. Other boot flags:
 
 Pods need Linux `systemd --user` or macOS `launchd`; run `kirocrew pod install`
 once per host. See [pod platform requirements](../../../pod/README.md).
-Every verb above talks to that per-user service manager, so an agent session
-behind an outer sandbox with its own user namespace gets `Permission denied` from
-all of them; `systemctl --user is-system-running` says which case you are in. The
+Every verb above talks to that per-user service manager. On Linux, Kiro Crew's
+own sandbox hides that manager and the session bus from an agent's shell, so
+all of them fail to connect there; an agent session behind an outer sandbox with
+its own user namespace gets `Permission denied` from them too, and
+`systemctl --user is-system-running` says which case you are in. The
 `pod_up` / `pod_restart` / `pod_down` / `pod_status` / `pod_ls` tools do the same work through the
 gateway, which holds the host bus, and `pod_up` returns the `{base_url, token,
 port}` handle directly. `pod_provision_start` / `pod_provision_status` do the work of

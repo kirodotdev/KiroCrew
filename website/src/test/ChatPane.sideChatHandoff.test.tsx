@@ -8,6 +8,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer, { setActiveSlot, stageToMainComposer } from '../store/chatSlice'
+import { __heldTextForTests, __resetHeldTextForTests, holdForComposer } from '../utils/composerRestore'
 import { __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
@@ -93,6 +94,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   __resetPaneDraftsForTests()
+  __resetHeldTextForTests()
 })
 
 describe('ChatPane Side Chat hand-off consumer', () => {
@@ -120,5 +122,39 @@ describe('ChatPane Side Chat hand-off consumer', () => {
     // hand-off waits for member-b's own consumer.
     expect(box.value).toBe('typed so far')
     expect(store.getState().chat.mainComposerAppend).toEqual({ slot: 'member-b', text: 'For B only.' })
+  })
+
+  it('takes text held for its own slot into the pane composer, and leaves another slot\'s alone', async () => {
+    const store = makeStore(['member-a', 'member-b'])
+    holdForComposer('member-a', 'Edited for A.')
+    holdForComposer('member-b', 'Edited for B.')
+    renderPane('member-a', store)
+    const box = await composer()
+
+    await waitFor(() => expect(box.value).toBe('Edited for A.'))
+    expect(__heldTextForTests()).toEqual({ 'member-b': 'Edited for B.' })
+    expect(store.getState().chat.mainComposerAppend).toBeNull()
+  })
+
+  it('gives two panes mounted together each its own held text', async () => {
+    const store = makeStore(['member-a', 'member-b'])
+    holdForComposer('member-a', 'Edited for A.')
+    holdForComposer('member-b', 'Edited for B.')
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={qc}>
+          <ThemeProvider>
+            <MemoryRouter>
+              <ChatPane slotKey="member-a" />
+              <ChatPane slotKey="member-b" />
+            </MemoryRouter>
+          </ThemeProvider>
+        </QueryClientProvider>
+      </Provider>,
+    )
+    const boxes = await screen.findAllByRole('textbox')
+    await waitFor(() => expect(boxes.map(b => (b as HTMLTextAreaElement).value)).toEqual(['Edited for A.', 'Edited for B.']))
+    expect(__heldTextForTests()).toEqual({})
   })
 })

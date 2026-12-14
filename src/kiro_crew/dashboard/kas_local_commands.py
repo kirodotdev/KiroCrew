@@ -326,6 +326,8 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
     ready = set(clean_names(report.get("ready")))
     failed = set(clean_names(report.get("failed")))
     awaiting = set(clean_names(report.get("awaiting_auth")))
+    states = report.get("states")
+    off = set(clean_names(states.get("disabled") if isinstance(states, dict) else None))
     no_tools = set(clean_names(report.get("no_tools")))
     restart = set(clean_names(report.get("restart_to_load")))
     raw_failures = report.get("failures")
@@ -337,6 +339,7 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
             *sorted(ready),
             *sorted(failed),
             *sorted(awaiting),
+            *sorted(off),
             *sorted(no_tools),
         ]
     )
@@ -344,7 +347,10 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
         return "This session has no MCP servers.", "shown"
     lines = ["MCP servers:"]
     for name in names[:_INSPECT_LIST_CAP]:
-        if name in failed:
+        # A switched-off server that waits for a sign-in keeps the sign-in reading.
+        if name in off and name not in ready and name not in awaiting:
+            status = "switched off"
+        elif name in failed:
             reason = failures.get(name) if isinstance(failures.get(name), str) else ""
             status = f"failed: {reason}" if reason else "failed"
         elif name in awaiting:
@@ -493,9 +499,15 @@ async def _inspect_hooks_text(
     agent spec's own hooks (``turn_spec_hooks``), which need a running session.
     """
     from kiro_crew.agent_sdk.spec_hooks import turn_spec_hooks
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
 
     store = getattr(state, "_hook_store", None)
     hooks = list(store.list_all()) if store is not None else []
+    if any(is_scoped(h) for h in hooks):
+        # The same decision ``fire`` makes for this chat; off the loop, as it reads
+        # the config.
+        scope = await asyncio.to_thread(scope_of, session_key)
+        hooks = [h for h in hooks if not is_scoped(h) or in_scope(h, scope, session_key)]
     provider = await _inspect_live_provider(state, session_key)
     note = ""
     if provider is None:

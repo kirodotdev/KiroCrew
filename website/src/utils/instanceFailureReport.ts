@@ -25,6 +25,7 @@
 import { recordError, type ErrorReport } from './errorReport'
 import type { InstanceTunnelStatus } from '../api/client'
 import { panePortUrl } from './panePortProbe'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Last-reported signature per instance id AND stage, with the report it produced.
@@ -176,3 +177,4 @@ export function reportInstanceFailure(input: {
 export function __resetInstanceFailuresForTests(): void {
   _reported.clear()
 }
+registerModuleStateReset(__resetInstanceFailuresForTests)

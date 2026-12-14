@@ -54,8 +54,14 @@ export function useAppActions({
   }, [location.state, navigate, location.pathname, location.search])
   const [dismissedQueryError, setDismissedQueryError] = useState(false)
 
-  // A NEW query failure re-arms the banner after an earlier dismissal.
-  useEffect(() => { if (appsError || registryError) setDismissedQueryError(false) }, [appsError, registryError])
+  // A NEW query failure re-arms the banner after an earlier dismissal. Set while
+  // rendering, so React applies it before the render that shows the failure
+  // commits: an effect would run after it, and undo a Dismiss made in between.
+  const [seenQueryErrors, setSeenQueryErrors] = useState<[unknown, unknown]>([appsError, registryError])
+  if (seenQueryErrors[0] !== appsError || seenQueryErrors[1] !== registryError) {
+    setSeenQueryErrors([appsError, registryError])
+    if (appsError || registryError) setDismissedQueryError(false)
+  }
   const displayError = error
     || (!dismissedQueryError && appsError ? (appsError as Error)?.message || i18nT('pages.appsPage.failed_to_load_apps') : '')
     || (!dismissedQueryError && registryError ? (registryError as Error)?.message || i18nT('pages.appsPage.failed_to_load_registry') : '')

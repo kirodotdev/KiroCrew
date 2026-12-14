@@ -25,6 +25,7 @@ import copy
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
 from kiro_crew.acp import _dispatch as d
@@ -167,7 +168,7 @@ class _Provider:
     async def approve_tool(self, request_id) -> None:
         self.approved.append(request_id)
 
-    async def reject_tool(self, request_id) -> None:
+    async def reject_tool(self, request_id, reason: str = "") -> None:
         self.rejected.append(request_id)
 
 
@@ -180,7 +181,7 @@ async def _resolve(event) -> tuple[bool, str]:
             _Provider(),  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            None,
+            manager_with_builtins_on(),
         )
     return approved, " ".join(str(r.get("error") or "") for r in rows)
 

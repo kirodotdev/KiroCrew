@@ -150,12 +150,30 @@ def test_page_clock_refuses_an_unknown_state_as_an_error_reply() -> None:
 
 
 def test_a_helper_the_harness_release_lacks_is_reported_by_name() -> None:
-    helpers = types.SimpleNamespace(goto_url="not callable")
+    helpers = types.SimpleNamespace(type_text="not callable")
     reply = helper_worker._handle(helpers, {"id": 7, "helper": "page_info"})
     assert reply["ok"] is False
     assert "helper missing in this Harness release: page_info" in reply["error"]
-    reply = helper_worker._handle(helpers, {"id": 8, "helper": "goto", "kwargs": {"url": "x"}})
-    assert reply["ok"] is False and "goto_url" in reply["error"]
+    reply = helper_worker._handle(
+        helpers, {"id": 8, "helper": "type_text", "kwargs": {"text": "x"}}
+    )
+    assert reply["ok"] is False and "type_text" in reply["error"]
+
+
+def test_goto_waits_ten_seconds_for_the_navigate_reply_and_other_calls_keep_the_default() -> None:
+    # A slow page can answer Page.navigate after Harness's 5 s default; that page
+    # must not be reported as a failed navigate while it goes on to render.
+    helpers = _RecordingHelpers()
+    reply = helper_worker._handle(
+        helpers, {"id": 1, "helper": "goto", "kwargs": {"url": "https://slow.test/"}}
+    )
+    assert reply["ok"] is True
+    assert helpers.calls == [
+        ("Page.navigate", {"url": "https://slow.test/", "_response_timeout": 10.0})
+    ]
+    assert helper_worker.NAVIGATE_RESPONSE_TIMEOUT_S == 10.0
+    helper_worker._handle(helpers, {"id": 2, "helper": "mouse_move", "kwargs": {"x": 1, "y": 2}})
+    assert "_response_timeout" not in helpers.calls[-1][1]
 
 
 def test_kwargs_that_are_not_an_object_are_refused() -> None:
@@ -177,6 +195,31 @@ def test_a_long_error_is_capped() -> None:
     helpers = types.SimpleNamespace(page_info=boom)
     reply = helper_worker._handle(helpers, {"id": 11, "helper": "page_info"})
     assert reply["ok"] is False and len(reply["error"]) == helper_worker._ERROR_CAP
+
+
+def test_close_tab_closes_the_target_it_names_through_cdp() -> None:
+    helpers = _RecordingHelpers()
+    reply = helper_worker._handle(
+        helpers, {"id": 13, "helper": "close_tab", "kwargs": {"target": "T1"}}
+    )
+    assert reply == {"id": 13, "ok": True, "result": None}
+    assert helpers.calls == [("Target.closeTarget", {"targetId": "T1"})]
+
+
+def test_a_helper_that_prints_writes_nothing_on_the_reply_pipe(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def new_tab(url: str) -> str:
+        print(f"new_tab: T2 {url}")
+        return "T2"
+
+    helpers = types.SimpleNamespace(new_tab=new_tab)
+    reply = helper_worker._handle(
+        helpers, {"id": 14, "helper": "new_tab", "kwargs": {"url": "about:blank"}}
+    )
+    assert reply == {"id": 14, "ok": True, "result": "T2"}
+    out, err = capsys.readouterr()
+    assert out == "" and "new_tab: T2 about:blank" in err
 
 
 def test_a_result_json_cannot_carry_is_sent_as_its_text() -> None:
@@ -219,7 +262,7 @@ def test_main_answers_each_line_in_order_and_exits_cleanly_at_eof(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     helpers = types.ModuleType("browser_harness.helpers")
-    helpers.goto_url = lambda url: {"url": url}  # type: ignore[attr-defined]
+    helpers.cdp = lambda method, url, _response_timeout: {"url": url}  # type: ignore[attr-defined]
     lines = "\n".join(
         [
             json.dumps({"id": 1, "ping": True}),

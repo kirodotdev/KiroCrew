@@ -22,7 +22,6 @@ def memory_plan(
     session_memory_mode: str,
     owning_app: str,
     recorded_mode: str,
-    cloud_session: bool = False,
     personal_session: bool = False,
 ) -> MemoryPlan:
     """The new session's memory policy, its saved policy, and whether its SID must rotate."""
@@ -35,6 +34,5 @@ def memory_plan(
         session_memory_mode=session_memory_mode,
         owning_app=owning_app,
         recorded_mode=recorded_mode,
-        cloud_session=cloud_session,
         personal_session=personal_session,
     )

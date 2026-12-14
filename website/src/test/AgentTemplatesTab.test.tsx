@@ -118,8 +118,8 @@ function renderTab() {
 const EDITOR_CHAIN_TIMEOUT_MS = 5000
 const EDITOR_CHAIN = { timeout: EDITOR_CHAIN_TIMEOUT_MS }
 
-/** The six background-subagent refs the one-click button adds, in order. */
-const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'].map(t => `@kirocrew-core/${t}`)
+/** The seven background-subagent refs the one-click button adds, in order. */
+const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'].map(t => `@kirocrew-core/${t}`)
 
 const option = (name: string) => screen.getByRole('option', { name: new RegExp(`^${name}\\b`) })
 
@@ -263,6 +263,26 @@ describe('AgentTemplatesTab roster', () => {
     expect(within(dialog).getByText('Bot pr-bot')).toBeInTheDocument()
     fireEvent.click(within(dialog).getAllByRole('button', { name: /Open/ }).at(-1)!)
     expect(mockNavigate).toHaveBeenCalledWith('/members?member=pr-bot')
+  })
+
+  it('names the conductor-mode use before a delete and in the refusal', async () => {
+    mockApi.agentTemplates.mockResolvedValue({
+      templates: [row({ name: 'reviewer', filename: 'reviewer.json', used_by: [
+        { kind: 'conductor', id: 'crew_mode_agent', label: 'conductor mode' },
+      ] })],
+    })
+    renderTab()
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
+    expect(screen.getByText('Used by conductor mode')).toBeInTheDocument()
+    const items = await openMore()
+    fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    const dialog = await screen.findByRole('dialog', { name: /Can’t delete reviewer yet/ })
+    expect(mockApi.agentTemplateDelete).not.toHaveBeenCalled()
+    // The row names its kind and the config key that holds it; no Settings
+    // control edits that key, so there is no Open link to follow.
+    expect(within(dialog).getByText('Conductor mode agent')).toBeInTheDocument()
+    expect(within(dialog).getByText('agent.crew_mode_agent')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Open/ })).toBeNull()
   })
 
   it('titles an unpinned model badge as one sentence in English', async () => {

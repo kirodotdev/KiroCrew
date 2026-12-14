@@ -65,12 +65,10 @@ def test_ordered_values_are_values_the_route_accepts():
             assert set(order) <= set(spec["values"]), path
 
 
-def test_kiro_cloud_profiles_are_code_exec_and_the_default_keeps_mains_class():
-    """Only the new Kiro Cloud Sessions list is code-exec: it moves a chat's agent
-    and tools outside the tool gate. The default profile stays where main has it."""
-    assert [n for n, m in _CLASSES.items() if "session_environments.kiro_cloud_profiles" in m] == [
-        "_CODE_EXEC_SETTINGS"
-    ]
+def test_the_removed_kiro_cloud_list_has_no_class_and_the_default_keeps_mains_class():
+    """The removed Kiro Cloud Sessions list is in no class, so no card can set it.
+    The default profile stays where main has it."""
+    assert not [n for n, m in _CLASSES.items() if "session_environments.kiro_cloud_profiles" in m]
     assert [n for n, m in _CLASSES.items() if "session_environments.default_profile" in m] == [
         "_CANNOT_WIDEN_SETTINGS"
     ]

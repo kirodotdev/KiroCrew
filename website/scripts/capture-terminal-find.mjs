@@ -11,26 +11,26 @@
  * state. This runner is Linux, so it exercises the Linux/Windows bindings:
  * bare Ctrl+F in the focused terminal is asserted to reach the shell as ^F
  * (0x06 on the PTY socket) with no find bar; the overflow menu is asserted to
- * show Find with its Ctrl+Shift+F keycap and Hide, with no Fullscreen row; the
- * header's Fullscreen toggle is asserted to carry no chord in its tooltip; the
- * find bar opens on Ctrl+Shift+F (macOS: Cmd+F), the query is typed into the
- * bar, Enter / Shift+Enter step the matches, and fullscreen is the header
- * toggle (macOS also has Cmd+Shift+F). Each frame asserts the DOM state first
+ * show Find with its Ctrl+Shift+F keycap, Fullscreen with no keycap, and Hide;
+ * the header is asserted to hold a one-click Hide button; the find bar opens on
+ * Ctrl+Shift+F (macOS: Cmd+F), the query is typed into the bar, Enter /
+ * Shift+Enter step the matches, and fullscreen is the menu row, with the
+ * header's Exit fullscreen the way out (macOS also has Cmd+Shift+F). Each frame asserts the DOM state first
  * (the menu rows and keycap, the "n of m" counter text, the "No results" marker,
  * the fullscreen panel's `absolute inset-0` class and `<main>`'s `isolate`), so
  * a screenshot that passes is a picture of the state it names.
  *
  * Captured, each in dark and light (theme via localStorage `mc-theme`):
- *   00-menu-<theme>.png            overflow menu: Find (Ctrl+Shift+F) and Hide, no Fullscreen
+ *   00-menu-<theme>.png            overflow menu: Find (Ctrl+Shift+F), Fullscreen and Hide
  *   01-find-match-<theme>.png      find bar open, "1 of 3", current match highlighted
  *   02-find-step-<theme>.png       after Enter: counter moved to "2 of 3"
  *                                  (Shift+Enter is asserted to step back)
  *   03-find-no-match-<theme>.png   a query with no hit: "No results"
- *   04-fullscreen-<theme>.png      header Fullscreen: the dock fills the content area,
- *                                  and the same toggle reads Exit fullscreen
+ *   04-fullscreen-<theme>.png      menu Fullscreen: the dock fills the content area,
+ *                                  and the header's Hide slot reads Exit fullscreen
  *   05-fullscreen-menu-<theme>.png the overflow menu while fullscreen: Hide, no Fullscreen row
- *   06-exit-fullscreen-<theme>.png after the toggle again: back in the dock
- *   07-fullscreen-toggle-dark.webm recording: the header toggle in and out of fullscreen
+ *   06-exit-fullscreen-<theme>.png after Exit fullscreen: back in the dock, Hide in the header
+ *   07-fullscreen-toggle-dark.webm recording: menu Fullscreen in, header Exit fullscreen out
  *
  * Usage: node scripts/capture-terminal-find.mjs [outDir]
  *   (default outDir: website/temp-screenshots/terminal-find, gitignored)
@@ -163,11 +163,11 @@ async function captureTheme(browser, base, theme) {
   if (!gotCtrlF) throw new Error('bare Ctrl+F did not reach the shell as ^F: ' + JSON.stringify(ptyInput))
   if (await bar.isVisible()) throw new Error('bare Ctrl+F opened the find bar; it must stay with the shell')
 
-  // ---- Overflow menu: Find carries its Ctrl+Shift+F keycap, Hide is a row,
-  //      and Fullscreen is not (it is the header toggle). ----
-  const toggle = page.getByTestId('terminal-fullscreen-toggle')
-  if ((await toggle.getAttribute('title')) !== 'Fullscreen') {
-    throw new Error('header Fullscreen tooltip names a chord; Linux/Windows have no fullscreen chord')
+  // ---- Header: More actions and a one-click Hide. Overflow menu: Find carries
+  //      its Ctrl+Shift+F keycap, Fullscreen has none, and Hide is a row too. ----
+  const slot = page.getByTestId('terminal-hide')
+  if ((await slot.getAttribute('aria-label')) !== 'Hide terminal panel') {
+    throw new Error('header slot is not the Hide button')
   }
   await page.getByRole('button', { name: 'More actions' }).click()
   const menu = page.getByRole('menu')
@@ -175,8 +175,9 @@ async function captureTheme(browser, base, theme) {
   const findCap = (await menu.getByTestId('terminal-find-shortcut').textContent()) ?? ''
   if (findCap !== 'Ctrl+Shift+F') throw new Error(`menu Find keycap read ${JSON.stringify(findCap)}`)
   await menu.getByTestId('terminal-menu-hide').waitFor({ state: 'visible', timeout: 5000 })
-  if (await menu.getByRole('menuitem', { name: /fullscreen/i }).count()) {
-    throw new Error('menu still lists Fullscreen; it belongs to the header toggle')
+  await menu.getByTestId('terminal-menu-fullscreen').waitFor({ state: 'visible', timeout: 5000 })
+  if (await menu.getByTestId('terminal-fullscreen-shortcut').count()) {
+    throw new Error('menu Fullscreen shows a keycap; Linux/Windows have no fullscreen chord')
   }
   await page.waitForTimeout(250) // menu enter animation
   {
@@ -229,12 +230,12 @@ async function captureTheme(browser, base, theme) {
   await expectCount(page, /^No results$/, 'no-match')
   await shotPanel(page, panel, `03-find-no-match-${theme}`)
 
-  // ---- Fullscreen: close find (Escape returns focus to the shell), then click
-  //      the header toggle (Linux/Windows have no chord), so the frame shows a
-  //      plain maximized shell. ----
+  // ---- Fullscreen: close find (Escape returns focus to the shell), then pick
+  //      the menu's Fullscreen row (Linux/Windows have no chord), so the frame
+  //      shows a plain maximized shell. ----
   await input.press('Escape')
   await bar.waitFor({ state: 'detached', timeout: 5000 })
-  await toggle.click()
+  await enterFullscreenFromMenu(page)
   await page.waitForFunction(() => {
     const p = document.querySelector('[data-testid="bottom-terminal-panel"]')
     const main = document.getElementById('main-content')
@@ -250,7 +251,7 @@ async function captureTheme(browser, base, theme) {
     }
   })
   if (!/\babsolute\b/.test(state.panelClass) || !/\binset-0\b/.test(state.panelClass) || !state.mainIsolate || state.stored !== '1') {
-    throw new Error('header Fullscreen did not maximize the dock: ' + JSON.stringify(state))
+    throw new Error('menu Fullscreen did not maximize the dock: ' + JSON.stringify(state))
   }
   await page.waitForTimeout(400) // refit after the size change
   const pbox = await panel.boundingBox()
@@ -258,13 +259,14 @@ async function captureTheme(browser, base, theme) {
     throw new Error('fullscreen panel does not fill the content area: ' + JSON.stringify(pbox))
   }
   // The whole window, so the frame shows the panel covering the content area
-  // under the top bar and beside the nav rail, with the toggle in its header.
-  if ((await toggle.getAttribute('aria-label')) !== 'Exit fullscreen') {
-    throw new Error('fullscreen header toggle is not labelled "Exit fullscreen"')
+  // under the top bar and beside the nav rail, with Exit fullscreen in its header.
+  const exit = page.getByTestId('terminal-exit-fullscreen')
+  if ((await exit.getAttribute('aria-label')) !== 'Exit fullscreen') {
+    throw new Error('fullscreen header slot is not labelled "Exit fullscreen"')
   }
-  // The header keeps two buttons: More actions and the toggle.
+  // The header keeps two buttons: More actions and Exit fullscreen.
   if (await page.getByRole('button', { name: 'Hide terminal panel' }).count()) {
-    throw new Error('fullscreen header shows Hide beside the toggle')
+    throw new Error('fullscreen header shows Hide beside Exit fullscreen')
   }
   await page.screenshot({ path: `${OUT}/04-fullscreen-${theme}.png` })
 
@@ -282,8 +284,8 @@ async function captureTheme(browser, base, theme) {
   await page.keyboard.press('Escape')
   await fsMenu.waitFor({ state: 'detached', timeout: 5000 })
 
-  // ---- The toggle returns the panel to the dock at its dragged size. ----
-  await toggle.click()
+  // ---- Exit fullscreen returns the panel to the dock at its dragged size. ----
+  await exit.click()
   await expectDocked(page)
   // Park the pointer off the header so no hover tooltip lands in the frame.
   await page.mouse.move(640, 300)
@@ -293,7 +295,7 @@ async function captureTheme(browser, base, theme) {
 }
 
 /** The panel is docked again: not absolutely positioned, flag cleared,
- *  `<main>` no longer isolated, and the toggle back to "Fullscreen". */
+ *  `<main>` no longer isolated, and the header slot back to Hide. */
 async function expectDocked(page) {
   await page.waitForFunction(() => {
     const p = document.querySelector('[data-testid="bottom-terminal-panel"]')
@@ -303,33 +305,39 @@ async function expectDocked(page) {
     panelClass: document.querySelector('[data-testid="bottom-terminal-panel"]')?.className ?? '',
     mainIsolate: !!document.getElementById('main-content')?.classList.contains('isolate'),
     stored: sessionStorage.getItem('mc-bottom-terminal-fullscreen'),
-    toggleLabel: document.querySelector('[data-testid="terminal-fullscreen-toggle"]')?.getAttribute('aria-label') ?? null,
+    slotLabel: document.querySelector('[data-testid="terminal-hide"]')?.getAttribute('aria-label') ?? null,
   }))
-  if (/\babsolute\b/.test(docked.panelClass) || docked.mainIsolate || docked.stored || docked.toggleLabel !== 'Fullscreen') {
+  if (/\babsolute\b/.test(docked.panelClass) || docked.mainIsolate || docked.stored || docked.slotLabel !== 'Hide terminal panel') {
     throw new Error('Exit fullscreen did not return the panel to the dock: ' + JSON.stringify(docked))
   }
 }
 
-/** A recording of the dock going fullscreen from the header toggle and back
- *  (dark theme). */
+/** Open the More actions menu and pick Fullscreen. */
+async function enterFullscreenFromMenu(page) {
+  await page.getByRole('button', { name: 'More actions' }).click()
+  const menu = page.getByRole('menu')
+  await menu.waitFor({ state: 'visible', timeout: 5000 })
+  await menu.getByTestId('terminal-menu-fullscreen').click()
+  await menu.waitFor({ state: 'detached', timeout: 5000 })
+}
+
+/** A recording of the dock going fullscreen from the menu and back out with
+ *  the header's Exit fullscreen (dark theme). */
 async function recordToggle(browser, base) {
   const dir = `${OUT}/video-tmp`
   const { context, page } = await openPage(browser, base, 'dark', {
     recordVideo: { dir, size: VIEWPORT }, deviceScaleFactor: 1,
   })
   await page.waitForTimeout(800)
-  const toggle = page.getByTestId('terminal-fullscreen-toggle')
-  await toggle.hover()
+  await page.getByRole('button', { name: 'More actions' }).hover()
   await page.waitForTimeout(600)
-  await toggle.click()
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="terminal-fullscreen-toggle"]')?.getAttribute('aria-label') === 'Exit fullscreen',
-    null, { timeout: 5000 },
-  )
+  await enterFullscreenFromMenu(page)
+  const exit = page.getByTestId('terminal-exit-fullscreen')
+  await exit.waitFor({ state: 'visible', timeout: 5000 })
   await page.waitForTimeout(1200)
-  await toggle.hover()
+  await exit.hover()
   await page.waitForTimeout(800)
-  await toggle.click()
+  await exit.click()
   await expectDocked(page)
   await page.waitForTimeout(1200)
   const video = page.video()

@@ -376,21 +376,75 @@ def probe_model_pin_unavailable(ctx: ProbeContext) -> dict[str, Any]:
     from kiro_crew.agent_sdk.backends import model_registry_namespace
     from kiro_crew.agent_sdk.drivers.acp import resolve_usable_model
     from kiro_crew.config.sections import DEFAULT_MODEL
+    from kiro_crew.crewmate_harness import (
+        CrewmateHarnessUnavailable,
+        crew_model_pin_backend,
+        pinned_entitlement_backend,
+    )
 
-    backend = getattr(ctx.cfg.agent, "acp_backend", "") or ""
-    advertised = model_registry.advertised_models(model_registry_namespace(backend))
-    if not advertised:
+    default_backend = getattr(ctx.cfg.agent, "acp_backend", "") or ""
+    default_list = model_registry.advertised_models(model_registry_namespace(default_backend))
+
+    def judged_by(pin: dict[str, Any]) -> tuple[str, list[str], bool]:
+        # A pin is judged where its chats start: a Bot (a crew row with a member id)
+        # on the Bot's harness, any other crew row on its harness pin, else the
+        # default harness, like every config and spec pin. An empty list (none
+        # cached yet, or a harness that cannot start here) judges nothing. The flag
+        # says whether the pin's own harness, not the default one, judged it.
+        if pin["kind"] != "member":
+            return default_backend, default_list, False
+        crew = (ctx.cfg.agents or {}).get(pin["holder"])
+        try:
+            if crew is not None and crew.member_id:
+                backend = crew_model_pin_backend(ctx.cfg, pin["holder"])
+            else:
+                backend = pinned_entitlement_backend(ctx.cfg, pin["holder"], None) or ""
+        except CrewmateHarnessUnavailable:
+            return "", [], True
+        if not backend or backend == default_backend:
+            return default_backend, default_list, False
+        return backend, model_registry.advertised_models(model_registry_namespace(backend)), True
+
+    bad: list[dict[str, Any]] = []
+    first_count = 0
+    checked = 0
+    unchecked_own = 0
+    unchecked_default = 0
+    for pin in _model_pins(ctx):
+        backend, advertised, own_harness = judged_by(pin)
+        if not advertised:
+            if own_harness:
+                unchecked_own += 1
+            else:
+                unchecked_default += 1
+            continue
+        checked += 1
+        if not resolve_usable_model(pin["model"], advertised, backend=backend):
+            first_count = first_count or len(advertised)
+            bad.append(pin)
+    if not bad and not checked and not default_list:
         return finding(
             pid,
             UNKNOWN,
             "No session has reported this account's available models yet, so pins cannot "
             "be checked.",
         )
-    bad = [
-        p
-        for p in _model_pins(ctx)
-        if not resolve_usable_model(p["model"], advertised, backend=backend)
-    ]
+    if not bad and unchecked_default:
+        return finding(
+            pid,
+            UNKNOWN,
+            f"{checked} pinned model(s) checked are ones this account can run; "
+            f"{unchecked_default} other pin(s) cannot be checked until a session reports "
+            "this account's available models.",
+        )
+    if not bad and unchecked_own:
+        return finding(
+            pid,
+            OK,
+            f"Every pinned model checked is one this account can run; {unchecked_own} "
+            "pin(s) on a Bot's or crew's own harness could not be checked (no model list "
+            "for that harness).",
+        )
     if not bad:
         return finding(pid, OK, "Every pinned model is one this account can run.")
     first = bad[0]
@@ -419,7 +473,7 @@ def probe_model_pin_unavailable(ctx: ProbeContext) -> dict[str, Any]:
         PROBLEM,
         f"{len(bad)} pin(s) name a model this account does not offer; those turns fall "
         "back to the default model or fail.",
-        {"pins": bad, "available_count": len(advertised)},
+        {"pins": bad, "available_count": first_count},
         fix,
     )
 
@@ -447,6 +501,7 @@ def probe_deprecated_agent_spec(ctx: ProbeContext) -> dict[str, Any]:
             continue
         _add(f"crew {crew_name}", crew.kiro_agent, skip_crews=False)
     _add("agent.default_agent", cfg.agent.default_agent)
+    _add("agent.crew_mode_agent", cfg.agent.crew_mode_agent, skip_crews=False)
     _add("session.pool_agent", cfg.session.pool_agent)
     for channel_id, channel in cfg.slack_channels.items():
         _add(f"slack channel {channel_id}", channel.agent)
@@ -472,8 +527,9 @@ def probe_cron_failing(ctx: ProbeContext) -> dict[str, Any]:
     pid = "cron_failing"
     from kiro_crew.config.loader import config_dir
     from kiro_crew.cron_service.store import _CRONS_FILE, _read_job_records, _record_parked_by_run
+    from kiro_crew.cron_service.store_location import store_path
 
-    records, loadable = _read_job_records(config_dir() / _CRONS_FILE)
+    records, loadable = _read_job_records(store_path(config_dir()))
     if not records and not loadable:
         return finding(
             pid,
@@ -548,10 +604,20 @@ def probe_agent_spec_dead_paths(ctx: ProbeContext) -> dict[str, Any]:
     ]
     unreadable = [r.spec for r in report.unreadable]
     # The default agent's rebuild leaves out a server whose program it cannot find,
-    # so its spec holds no dead path for it: the rebuild's own record names it.
+    # so its spec holds no dead path for it: the rebuild's own record names it. A
+    # server some MCP scope switches off is left out, as doctor and the MCP page leave
+    # it out: a toggle runs no rebuild, so the record can predate the switch.
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
     from kiro_crew.mcp_dropped_servers import load_dropped
+    from kiro_crew.mcp_utils import mcp_server_alias
 
-    dropped = [{"server": name, "program": rec["command"]} for name, rec in load_dropped().items()]
+    recorded = load_dropped()
+    muted = mcp_scope_muted_aliases() if recorded else frozenset()
+    dropped = [
+        {"server": name, "program": rec["command"]}
+        for name, rec in recorded.items()
+        if mcp_server_alias(name) not in muted
+    ]
     if not dead and not unreadable and not dropped:
         return finding(pid, OK, "Every MCP command and path in the agent specs exists.")
     steps = []

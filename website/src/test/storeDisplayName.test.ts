@@ -35,8 +35,8 @@ describe('profileMemoryLabel', () => {
 })
 
 describe('storeUsersLine', () => {
-  it('says who uses the shared store and a bot-owned store, and nothing for a store with no owner', () => {
-    expect(storeUsersLine(row({ name: 'default', is_default: true }))).toBe(i18nT('memoryPage.global_users'))
+  it('says who uses a bot-owned store, and nothing for the shared store or a store with no owner', () => {
+    expect(storeUsersLine(row({ name: 'default', is_default: true }))).toBeUndefined()
     expect(storeUsersLine(row({ owner_member: 'finance-reviewer', owner_display_name: 'Finance Reviewer' }))).toBe(i18nT('memoryPage.bot_users', { name: 'Finance Reviewer' }))
     expect(storeUsersLine(row({ name: 'shared-legacy-notes' }))).toBeUndefined()
   })

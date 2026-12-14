@@ -19,6 +19,7 @@ transcript's head from its own handle, and the path head scan the facade passes 
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from collections.abc import Callable
@@ -31,7 +32,8 @@ from kiro_crew.mrkdwn_title import (
     slack_title_text,
     stored_title_is_mrkdwn,
 )
-from kiro_crew.shared_crew.attribution import public_attribution_from_meta
+from kiro_crew.shared_crew.attribution import creator_of_public, public_attribution_from_meta
+from kiro_crew.shared_crew.participants import other_participants_from_meta
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -127,8 +129,27 @@ def _warn_unreadable_session_file(path: str, error: OSError) -> None:
     )
 
 
+def _epoch_seconds(value: object) -> float | None:
+    """*value* as a finite number of epoch seconds, else None.
+
+    A ``closed_at`` stamp is written as a number; anything else, such as an ISO
+    string or a boolean, carries no close time a row can sort by.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        seconds = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
 def _apply_metadata(meta: dict, line: dict, key: str) -> None:
-    """Copy the fields of metadata *line* that a catalog row carries onto *meta*."""
+    """Copy the fields of metadata *line* that a catalog row carries onto *meta*.
+
+    ``closed_at`` is copied only while the line says ``closed``: a resume clears
+    the flag, and the row of a session open again carries no close time.
+    """
     if line.get("created_at"):
         meta["created"] = line["created_at"]
     if line.get("title"):
@@ -140,10 +161,17 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["mode"] = line["mode"]
     if line.get("folder_id"):
         meta["folder_id"] = line["folder_id"]
+    if line.get("closed"):
+        closed_at = _epoch_seconds(line.get("closed_at"))
+        if closed_at is not None:
+            meta["closed_at"] = closed_at
     if isinstance(line.get("cron_run"), str) and line["cron_run"]:
         meta["cron_run"] = line["cron_run"]
     _project_crew_fields(meta, line)
     meta["attribution"] = public_attribution_from_meta(line, key=key)
+    others = other_participants_from_meta(line, creator_of_public(meta["attribution"]).id)
+    if others:
+        meta["other_participants"] = others
 
 
 def _parse_metadata_line(meta: dict, first_line: str, key: str) -> dict | None:
@@ -168,16 +196,29 @@ def _cached_head(
     """``(title, has_messages)`` for an untitled row from a current cache, else None.
 
     ``_msg_cache`` answers first, then ``_title_scan_cache``; a miss means the head
-    must be read.
+    must be read. The parse answers only from its first 20 rows, the count of
+    message rows the head scan reads after a metadata line, so a parse kept from
+    a full read lists the title a cold read lists when no head line was dropped
+    from the parse.
     """
     msg_cached = log._msg_cache.get(key)
     if msg_cached and msg_cached[0] == identity and msg_cached[1] == log._cache_gen(key):
         # Every parsed message is a non-metadata record; an empty parse does not
         # prove an empty file, since an unparseable line is content too.
-        for m in msg_cached[2]:
+        # ``_scan_head_lines`` reads 21 lines: with a metadata line first, 20 message
+        # rows. With none, a 21st row defers to the head scan below.
+        # shortcut: the parse drops blank, torn, non-object and extra metadata
+        # lines. The head scan counts blank, torn and metadata lines and stops at
+        # a non-object one, so with such a line in the head the parse can title a
+        # row a cold listing leaves under its key; exact only with each row's line
+        # number kept in the parse.
+        rows, head_rows = msg_cached[2], 20
+        for m in rows[:head_rows]:
             if m.get("role") == "user" and m.get("content"):
                 return _catalog_title(key, m["content"], cut=True), True
-        return None, (True if msg_cached[2] else None)
+        if len(rows) <= head_rows:
+            return None, (True if rows else None)
+        # Past the head's rows, whether the head holds a title is the head scan's answer.
     scanned = log._title_scan_cache.get(key)
     if (
         scanned is not None
@@ -187,6 +228,32 @@ def _cached_head(
         title, has_messages = scanned[2]
         return title, has_messages
     return None
+
+
+def _has_user_content(log: object, row: dict, *, indexed: bool = False) -> bool:
+    """True when *row* has something a reader could resume: a title or a message.
+
+    The one test of a never-used session: Older Sessions lists only rows that pass
+    it, and search neither matches nor weighs a row that fails it.
+
+    ``list_sessions`` titles a session from its metadata or its first user
+    message, and falls back to the key itself. A titled row is kept without a
+    read, even when it has no messages: a title is a user signal. Only a row
+    whose title IS its key pays for a check. *indexed* says the row came from
+    ``list_sessions_indexed``: the listing index's answer is then used with no
+    ``stat``, as current as the row itself.
+    """
+    key = row.get("key", "")
+    if row.get("title", key) != key:
+        return True
+    try:
+        answer = log.indexed_has_messages(key) if indexed else None  # type: ignore[attr-defined]
+        if answer is not None:
+            return bool(answer)
+        return bool(log.listing_has_messages(key))  # type: ignore[attr-defined]
+    except OSError:
+        # Unreadable is not empty: never hide what could not be read.
+        return True
 
 
 def listing_row(
@@ -230,7 +297,10 @@ def listing_row(
         return ListingRow("link", None, False, None, None, True)
     meta: dict = {
         "key": key,
+        # A size estimate, not a count: a row holding tool output runs far past 200
+        # bytes. ``size_bytes`` is what a listing prints.
         "messages": max(1, int(stat.st_size / 200)),
+        "size_bytes": stat.st_size,
         "modified": stat.st_mtime,
         "created": datetime.fromtimestamp(stat.st_mtime).isoformat(),
     }

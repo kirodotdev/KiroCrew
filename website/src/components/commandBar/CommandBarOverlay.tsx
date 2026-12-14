@@ -1004,7 +1004,13 @@ export default function CommandBarOverlay({
                     role="option"
                     tabIndex={-1}
                     aria-selected={selected === i}
-                    onMouseDown={() => activateIndex(i, 'pointer')}
+                    // The press's own default action would focus this `tabIndex={-1}`
+                    // row after the activation handed focus to the input, so a view
+                    // entered by click would ignore the keys typed next.
+                    onMouseDown={e => {
+                      e.preventDefault()
+                      activateIndex(i, 'pointer')
+                    }}
                     onMouseMove={e => selectOnPointerMove(i, e)}
                     className={`flex items-center gap-2.5 px-3 py-2 cursor-pointer text-[13px] ${
                       selected === i ? 'bg-bg-hover text-text' : 'text-text'

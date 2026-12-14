@@ -52,7 +52,7 @@ export const selectTipYieldsToComposerSurface = (s: RootState): boolean =>
   // runs belonging to THIS slot show a bar here, so filter by ownership or
   // a terminal run parked in another slot would suppress tips everywhere
   // forever.
-  Object.values(s.chat.workflowRuns ?? {}).some(r => runBelongsToSlot(r.sessionKey, s.chat.activeSlot) && (r.status === 'running' || r.status === 'finished' || r.status === 'failed' || r.status === 'cancelled'))
+  Object.values(s.chat.workflowRuns ?? {}).some(r => runBelongsToSlot(r.sessionKey, s.chat.activeSlot, slotRowByKey(s.dashboard.slots, s.chat.activeSlot)?.linked_session_key) && (r.status === 'running' || r.status === 'finished' || r.status === 'failed' || r.status === 'cancelled'))
 
 interface ActiveSlotStateOptions {
   embedded?: boolean
@@ -243,7 +243,7 @@ export function useActiveSlotState({
   }, [activeSlot])
   // A Crew Mode worker opened from its root's Workers panel leaves Split View, as
   // a sidebar pick does: the grid never shows a worker, so it would hide it.
-  const activeIsCrewWorker = useAppSelector(s => !!crewRootOf(s.dashboard.slots.find(sl => sl.key === s.chat.activeSlot)))
+  const activeIsCrewWorker = useAppSelector(s => !!crewRootOf(slotRowByKey(s.dashboard.slots, s.chat.activeSlot)))
   useEffect(() => { if (activeIsCrewWorker) setSplitMode(false) }, [activeIsCrewWorker, activeSlot])
   /** Same contract as `clearSplitOnSelect`, for the `embedMode === 'sessions'`
    *  frame where the sidebar IS the whole page. */
@@ -253,7 +253,7 @@ export function useActiveSlotState({
   // memory-personalized tips.
   const tipTemporary = useAppSelector(s => slotRowByKey(s.dashboard.slots, s.chat.activeSlot)?.memory_mode === 'temporary')
   const tipBlocked = tipTemporary || splitMode || embedMode === 'sessions'
-  const { tip: activeTip, dismiss: dismissTip } = useTipTrigger(!!slotRunning, tipSuppressed, activeSlot, tipBlocked)
+  const { tip: activeTip, dismiss: dismissTip, error: tipError } = useTipTrigger(!!slotRunning, tipSuppressed, activeSlot, tipBlocked)
   const slotState = useAppSelector(s => s.chat.slotState)
   // Undefined until the slot has a reading: the meter renders that as unknown,
   // not as a measured 0%.
@@ -281,7 +281,7 @@ export function useActiveSlotState({
   return {
     messages, messagesRef, kiroCrewVersion, completedTurnCount, knowledgeFetch, knowledgeFetchRef, softStopAtMapRef, sentMessages, slotRunning, slotRunningRef, turnDisclosure, setTurnDisclosureFor,
     toolDisclosure, setToolDisclosureFor, turnRowMayBeLive, composerBusy, projectLocked, slotStopping, slotLoading, slotSwitchTarget, pendingQuestion, restoredQuestionNotice, pendingFollowup,
-    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip,
+    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError,
     slotState, contextPct, contextTokens, activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, olderFailed, activeViewIsBoundedPage, history, historyHasMore, environmentStart,
   }
 }

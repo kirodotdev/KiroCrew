@@ -74,6 +74,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_side_read_denies: tuple[str, ...] = ()
         # Credential-path ask rules (_prepare_claude_credential_asks); empty if unbuilt.
         self._claude_credential_asks: tuple[str, ...] = ()
+        # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.
+        self._claude_write_asks: tuple[str, ...] = ()
         # A Bot worker session's held-limit asks, read off the loop before each
         # envelope (_prepare_claude_held_asks).
         self._claude_held_asks: tuple[str, ...] = ()
@@ -83,12 +85,20 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_held_project_servers: tuple[str, ...] = ()
         # Whether that file exists but cannot be read, so the session runs strictMcpConfig.
         self._claude_project_mcp_unreadable = False
+        # Whether a settings file keeps this session's commands in Claude Code's own
+        # sandbox, recorded at spawn. True until then, so an unread answer never
+        # turns that sandbox off (_claude_session_meta).
+        self._claude_keeps_commands_in_own_sandbox = True
         # True once this session has CREATED <work_dir>/.claude/settings.local.json
         # itself. Only then does reset remove it, and only then does a re-seed
         # overwrite it. The writer refuses a path that already holds a file it did
         # not author, so Crew never owns the undo for someone else's project
         # settings -- see _write_claude_local_settings.
         self._claude_settings_authored = False
+        # The (st_dev, st_ino) of <work_dir>/.claude when this session's seed write
+        # created it, so the teardown removes that same folder once nothing else is
+        # left in it; None when the folder was already there.
+        self._claude_settings_dir_identity: tuple[int, int] | None = None
         # True while the project owns settings.local.json and this session leaves
         # that file out of its setting sources, carrying Crew's settings inline in
         # ``_claude_inline_settings`` instead -- see _exclude_foreign_local_settings.

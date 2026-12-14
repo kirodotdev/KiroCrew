@@ -23,6 +23,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
 
@@ -177,6 +179,7 @@ async def deliver(
     admission: dict | None = None,
     queue_meta: dict | None = None,
     relay_meta: dict | None = None,
+    author: dict | None = None,
     evict_oldest: bool = False,
     start_turn: "Callable[[], Awaitable[str]] | None" = None,
 ) -> str:
@@ -206,7 +209,9 @@ async def deliver(
     its out-of-session fallback.
     """
     if origin.kind == ORIGIN_PEER:
-        return await _deliver_peer(state, slot, text, origin, admission, queue_meta, relay_meta)
+        return await _deliver_peer(
+            state, slot, text, origin, admission, queue_meta, relay_meta, author
+        )
     if origin.kind == ORIGIN_AUTOMATION and start_turn is not None:
         return NOT_DELIVERED if slot.running else await start_turn()
     if slot.running:
@@ -441,6 +446,7 @@ async def _deliver_peer(
     admission: dict | None,
     queue_meta: dict | None,
     relay_meta: dict | None = None,
+    author: dict | None = None,
 ) -> str:
     """A peer's text: the steer arm when asked, else queue or run it.
 
@@ -448,7 +454,10 @@ async def _deliver_peer(
     ``user`` row a queued or started send gets. ``user_origin=False`` on both, so
     a peer never inherits the person's exemption from the drain's linked drop.
     *queue_meta* rides the queue entry only (``enqueue_or_run_prompt``'s
-    ``extra_meta``), and *admission* is the steer's requeue baseline.
+    ``extra_meta``), and *admission* is the steer's requeue baseline. *author* is
+    the server-derived request author shared by the direct, queued and steered rows.
+    This server adds :data:`SOUND_AUTOMATION_META_KEY` after the caller's metadata,
+    so request input cannot choose the sound verdict.
     """
     if origin.steer:
         if not slot.running:
@@ -466,8 +475,10 @@ async def _deliver_peer(
             slot,
             text,
             user_origin=False,
+            automation_origin=True,
             admission=admission,
             relay_meta=relay_meta,
+            author=author,
             held_peer=bool(origin.held),
             delivery_id=origin.held or None,
             held_key=origin.mark,
@@ -481,14 +492,22 @@ async def _deliver_peer(
     from kiro_crew.dashboard.chat_runner import _run_chat
     from kiro_crew.tracing import steps as trace_steps
 
+    async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
+        await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
+
     # The turn this starts, now or at its drain, links to the sender's (tracing/steps.py).
     with trace_steps.sending(origin.sender) as sender_meta:
         started = slot.enqueue_or_run_prompt(
             text,
-            _run_chat,
+            _run_peer_chat,
             state,
-            extra_meta={**(queue_meta or {}), **sender_meta} or queue_meta,
+            extra_meta={
+                **(queue_meta or {}),
+                **sender_meta,
+                SOUND_AUTOMATION_META_KEY: True,
+            },
             relay_meta=relay_meta,
+            author=author,
             at_head=origin.at_head,
         )
     return DELIVERED_TURN if started else DELIVERED_QUEUED

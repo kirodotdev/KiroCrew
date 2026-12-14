@@ -63,6 +63,18 @@ def emit_credits(value: object) -> float | None:
     return number if number is not None and number > 0 else None
 
 
+def emit_tokens(value: object) -> int | None:
+    """A token count the meta may carry: an integer above zero, else ``None``
+    and the key is omitted.
+
+    Zero also means the harness reports no token counts (kiro-cli), so it is
+    omitted like an unknown figure.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
 def single_completion_meta(
     *,
     agent_id: str,
@@ -74,6 +86,11 @@ def single_completion_meta(
     resolved_model: str = "",
     credits: float | None = None,
     elapsed: float | None = None,
+    cost_usd: float | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cached_read_tokens: int | None = None,
+    cached_write_tokens: int | None = None,
 ) -> dict:
     """Structured facts for a per-agent completion card.
 
@@ -96,6 +113,11 @@ def single_completion_meta(
     values ``format_subagent_usage`` reads for the prose line. A key is added
     only when its value is known (``emit_credits`` / ``emit_elapsed``); a reader
     treats an absent key as "not reported", not as zero.
+
+    ``cost_usd`` is the run's summed dollar cost, unrounded, under the credit
+    rule. The four token counts are the run's sums over its turns, each added
+    only above zero (``emit_tokens``). A credit-billed harness that reports no
+    tokens (kiro-cli) therefore adds none of the five keys.
     """
     meta: dict = {
         "kind": "single",
@@ -113,6 +135,18 @@ def single_completion_meta(
     elapsed_value = emit_elapsed(elapsed)
     if elapsed_value is not None:
         meta["elapsed"] = elapsed_value
+    cost_value = emit_credits(cost_usd)
+    if cost_value is not None:
+        meta["costUsd"] = cost_value
+    for key, tokens in (
+        ("inputTokens", input_tokens),
+        ("outputTokens", output_tokens),
+        ("cachedReadTokens", cached_read_tokens),
+        ("cachedWriteTokens", cached_write_tokens),
+    ):
+        token_value = emit_tokens(tokens)
+        if token_value is not None:
+            meta[key] = token_value
     return meta
 
 

@@ -15,6 +15,7 @@ from kiro_crew.dashboard import chat_persistence
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.member_memory_auth import read_private_session_store
 from kiro_crew.memory_stores import UnknownMemoryStore, provision_member_memory
+from kiro_crew.shell_quoting import shell_quoted
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -140,6 +141,164 @@ async def test_dashboard_pin_recreates_a_deleted_member_database(
     assert stat.S_ISREG(database.lstat().st_mode)
     if platform_compat.IS_POSIX:
         assert stat.S_IMODE(database.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [True, False])
+async def test_dashboard_pin_tells_the_user_a_missing_member_database_starts_empty(
+    tmp_path, member_stores, monkeypatch, deleted
+):
+    """A recreated memory.db puts one bell note naming the restore; a healthy one puts none."""
+    from kiro_crew import memory_backup
+
+    writer, _ = member_stores
+    database = _writer_database(writer)
+    if deleted:
+        database.rename(database.with_name(f"{database.name}.broken"))
+    pre_repair = tmp_path / "my backups" / "writer.zip"
+    looked_up_with_database: list[bool] = []
+
+    def newest_backup(store):
+        looked_up_with_database.append(database.exists())
+        return pre_repair
+
+    monkeypatch.setattr(memory_backup, "newest_backup", newest_backup)
+    monkeypatch.setattr(
+        chat_persistence, "_pin_private_agent_assignment", lambda *args, **kwargs: writer
+    )
+    state = _make_state(tmp_path)
+    notes: list[tuple[tuple, dict]] = []
+    monkeypatch.setattr(state, "notify", lambda *args, **kwargs: notes.append((args, kwargs)))
+    assert (
+        await chat_persistence.pin_private_agent_store(
+            state, "dashboard:missing-db-note", "writer", KiroCrewConfig.load()
+        )
+        == writer
+    )
+    if not deleted:
+        assert notes == []
+        return
+    # Looked up before the empty replacement exists, so no backup of it can be named.
+    assert looked_up_with_database == [False]
+    [(args, kwargs)] = notes
+    assert args[1] == "A Bot's memory was not found"
+    assert "writer now starts from an empty memory" in args[2]
+    # The pre-repair backup is named, quoted for this platform's shell, so a later
+    # daily backup of the empty replacement is not what the restore picks.
+    from_arg = shell_quoted(pre_repair)
+    assert from_arg != str(pre_repair)
+    assert f"kirocrew memory restore --store {writer} --from {from_arg}" in args[2]
+    assert kwargs["url"] == "/members?member=writer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", ["none", "raises"])
+async def test_dashboard_pin_note_says_when_no_backup_exists(
+    tmp_path, member_stores, monkeypatch, lookup
+):
+    """With no backup to name, the note offers no restore command that cannot work."""
+    from kiro_crew import memory_backup
+
+    writer, _ = member_stores
+    _writer_database(writer).unlink()
+
+    def no_backup(store):
+        if lookup == "none":
+            return None
+        raise OSError("backup directory unreadable")
+
+    monkeypatch.setattr(memory_backup, "newest_backup", no_backup)
+    monkeypatch.setattr(
+        chat_persistence, "_pin_private_agent_assignment", lambda *args, **kwargs: writer
+    )
+    state = _make_state(tmp_path)
+    notes: list[tuple] = []
+    monkeypatch.setattr(state, "notify", lambda *args, **kwargs: notes.append(args))
+    await chat_persistence.pin_private_agent_store(
+        state, "dashboard:missing-db-no-backup", "writer", KiroCrewConfig.load()
+    )
+    [args] = notes
+    assert "No backup of its memory could be found" in args[2]
+    assert "memory restore" not in args[2]
+
+
+def _hold_namespace_lock_once() -> None:
+    from kiro_crew.memory_stores import memory_store_namespace_lock
+
+    with memory_store_namespace_lock():
+        pass
+
+
+@pytest.mark.asyncio
+async def test_dashboard_pin_cancelled_before_the_repair_still_tells_the_user(
+    tmp_path, member_stores, monkeypatch
+):
+    """The worker the cancelled caller leaves behind still puts the note once it repairs."""
+    writer, _ = member_stores
+    _writer_database(writer).unlink()
+    entered, release = threading.Event(), threading.Event()
+    real_recreate = chat_persistence._recreate_missing_member_database
+
+    def gated_recreate(*args):
+        entered.set()
+        assert release.wait(timeout=30)
+        return real_recreate(*args)
+
+    done = threading.Event()
+
+    def finishing_assignment(*args, **kwargs):
+        done.set()
+        return writer
+
+    monkeypatch.setattr(chat_persistence, "_recreate_missing_member_database", gated_recreate)
+    monkeypatch.setattr(chat_persistence, "_pin_private_agent_assignment", finishing_assignment)
+    state = _make_state(tmp_path)
+    notes: list[tuple] = []
+    monkeypatch.setattr(state, "notify", lambda *args, **kwargs: notes.append(args))
+    task = asyncio.create_task(
+        chat_persistence.pin_private_agent_store(
+            state, "dashboard:missing-db-cancelled", "writer", KiroCrewConfig.load()
+        )
+    )
+    try:
+        await async_wait_until(entered.is_set, describe=lambda: "the repair never started")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=30)
+        assert notes == []
+    finally:
+        release.set()
+        # The abandoned worker leaves the pin, and its lock, before fixtures tear down.
+        await async_wait_until(done.is_set, describe=lambda: "the worker never left the pin")
+        await asyncio.wait_for(asyncio.to_thread(_hold_namespace_lock_once), timeout=30)
+    await async_wait_until(lambda: notes, describe=lambda: "the bell note never came")
+    assert notes[0][1] == "A Bot's memory was not found"
+    assert _writer_database(writer).exists()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_pin_recreates_even_when_the_bell_note_fails(
+    tmp_path, member_stores, monkeypatch
+):
+    """A bell that cannot take the note never fails the chat's pin."""
+    writer, _ = member_stores
+    _writer_database(writer).unlink()
+    monkeypatch.setattr(
+        chat_persistence, "_pin_private_agent_assignment", lambda *args, **kwargs: writer
+    )
+    state = _make_state(tmp_path)
+
+    def broken_notify(*args, **kwargs):
+        raise RuntimeError("bell down")
+
+    monkeypatch.setattr(state, "notify", broken_notify)
+    assert (
+        await chat_persistence.pin_private_agent_store(
+            state, "dashboard:missing-db-bell-down", "writer", KiroCrewConfig.load()
+        )
+        == writer
+    )
+    assert _writer_database(writer).exists()
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from e2e.crew_api_contract_spec import APP, OWNER, Case
+from e2e.crew_api_contract_spec import APP, APP_WITH_BOTS, OWNER, Case
 
 
 def _lists_a_conversation(body: Any) -> None:
@@ -20,5 +20,17 @@ CASES = [
         before=lambda gateway: gateway.conversation(),
         check=_lists_a_conversation,
     ),
-    Case("an app is refused while the route serves the owner alone", APP, 403, "owner_only"),
+    Case(
+        "an app lists the conversations of its own grant",
+        APP,
+        200,
+        before=lambda gateway: gateway.app_conversation(),
+        check=_lists_a_conversation,
+    ),
+    Case(
+        "an app whose grant holds no conversations:read lists none",
+        APP_WITH_BOTS,
+        403,
+        "insufficient_scope",
+    ),
 ]

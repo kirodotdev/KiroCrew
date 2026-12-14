@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         DashboardState,
         FileTooLargeError,
         _body_err_code,
+        _displaying_slot,
         _parse_range_header,
         _PathProbeBusy,
         _probe_busy_response,
@@ -213,25 +214,19 @@ async def api_outbox_notify(request: web.Request) -> web.Response:
                 if active is None:
                     active = await rehydrate_slot_from_history_async(state, origin_slot_key)
     elif session_key.startswith(_SUBAGENT_SESSION_PREFIX):
-        # A sub-agent has no tab of its own, so route its card to the slot its
-        # ``subagent_*`` WS frames draw in: its PARENT's, or for a nested run the
-        # root chat's. Only the dedicated-process arm arrives here: a
-        # shared-runtime sub-agent's MCP stub carries the parent's own key and is
-        # resolved by the branch below. An unknown run or a parent with no open tab
-        # yields "" and falls through to suppression — never into an unrelated
-        # conversation.
-        parent_key = _subagent_parent_session_key(state, session_key)
-        parent_slot_key = dashboard_slot_key(parent_key) if parent_key else ""
-        if parent_slot_key:
-            active = state.get_slot(parent_slot_key)
+        # A sub-agent has no tab of its own, so route its card to the tab showing
+        # its PARENT's session, or for a nested run the root chat's. Only the
+        # dedicated-process arm arrives here: a shared-runtime sub-agent's MCP stub
+        # carries the parent's own key and is resolved by the branch below. An
+        # unknown run or a parent no open tab shows falls through to suppression —
+        # never into an unrelated conversation.
+        active = _displaying_slot(state, _subagent_parent_session_key(state, session_key))
     else:
-        # A channel-born conversation keeps its channel key (slack:<ts>)
-        # while its tab is open, so the slot name comes from the surface
-        # lookup — stripping a "dashboard:" prefix would miss it and drop the
-        # card into whichever tab happened to be active last.
-        slot_key = dashboard_slot_key(session_key)
-        if slot_key:
-            active = state.get_slot(slot_key)
+        # The tab showing the session is asked for, never derived by stripping a
+        # "dashboard:" prefix: a channel-born conversation keeps its channel key
+        # (slack:<ts>) while its tab is open, and a result tab is named apart from
+        # its key's fold. A derived name would miss both and drop the card.
+        active = _displaying_slot(state, session_key)
     # An explicitly header-targeted slot receives the file even when empty
     header_targeted = active is not None
     # Fallback: most recently active slot — ONLY for a legacy headerless caller,
@@ -304,10 +299,11 @@ def _caller_is_owner(request: web.Request) -> bool:
     redaction seam treats them.
     """
     from kiro_crew.dashboard.handlers.source_providers import (  # lazy: import cycle
-        is_host_owner_dashboard_request,
+        owner_view_for_request,
     )
 
-    return bool(is_host_owner_dashboard_request(request))
+    # A request the pane relay forwarded is scanned too (owner_view_for_request).
+    return owner_view_for_request(request)
 
 
 async def api_outbox_download(request: web.Request) -> web.StreamResponse:

@@ -61,6 +61,8 @@ class _Loop(Protocol):
 
 
 class _Service(Protocol):
+    async def align_monitor_budget_clock(self, monitor_id: str) -> None: ...
+
     async def stop_monitor_if_budget_exhausted(
         self,
         monitor_id: str,
@@ -200,6 +202,7 @@ class MonitorController:
                     now=now,
                 )
             return MonitorVerdict(decision=MonitorDecision.STOP_BLOCKED)
+        await self._service.align_monitor_budget_clock(loop.id)
         if state.wake_in_flight:
             deadline = state.completion_evidence_deadline
             if state.wake_delivery is MonitorDispatchResult.BUSY:

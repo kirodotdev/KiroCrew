@@ -1141,7 +1141,7 @@ def _governed_source(source_agent: str) -> dict[str, Any]:
         raw = agent_specs.load_agent_spec(source_agents_dir(source_agent), source_agent)
     except agent_specs.AgentSpecUnreadable as exc:
         raise MateConfigError(str(exc)) from exc
-    raw_prompt = raw.get("prompt")
+    raw_prompt = agent_specs.spec_prompt(raw)
     if not (isinstance(raw_prompt, str) and raw_prompt.strip()):
         # A prompt-less agent resolves to the engine's fallback text, which is
         # not something the agent carried, so it is no addition to the worker.
@@ -1226,7 +1226,7 @@ def _read_back(name: str) -> dict[str, Any]:
     """The written file as the worker merge reads it (``resolve_worker_spec``)."""
     mates_dir = paths_mod.mate_agents_dir()
     spec = agent_specs.load_agent_spec(mates_dir, name)
-    prompt = spec.get("prompt")
+    prompt = agent_specs.spec_prompt(spec)
     if isinstance(prompt, str) and prompt.strip():
         spec["prompt"] = agent_specs.resolve_prompt(spec, agent_id=name, agents_dir=mates_dir)
     else:

@@ -957,8 +957,18 @@ async def test_throttle_fallback_story_survives_a_verbose_error():
     assert info.error.endswith("[primary-model throttled; fallbacks fb-1 also unavailable]")
 
 
-def _post_activity_failure(error: Exception, chain: tuple[str, ...]):
-    """A run that streams on the primary, then fails with *error* on every primary prompt."""
+def _post_activity_failure(
+    error: Exception,
+    chain: tuple[str, ...],
+    *,
+    continue_streams: bool = False,
+    fallback_fails: bool = False,
+):
+    """A run that streams on the primary, then fails with *error* on every primary prompt.
+
+    Only the first prompt streams before it fails, unless *continue_streams*. With
+    *fallback_fails* every fallback prompt fails the same way before any event.
+    """
     calls: list[tuple[str, str]] = []
     holder: dict[str, object] = {}
 
@@ -967,8 +977,10 @@ def _post_activity_failure(error: Exception, chain: tuple[str, ...]):
 
         async def _gen():
             if holder["provider"]._model == "primary-model":
-                if len(calls) == 1:
+                if len(calls) == 1 or continue_streams:
                     yield _text_event("partial ")
+                raise error
+            if fallback_fails:
                 raise error
             yield _text_event("finished")
             yield _complete_event()
@@ -1064,15 +1076,22 @@ async def test_post_activity_fallback_to_auto_records_no_model():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "throttle, chain",
-    [(True, ()), (False, ("fb-1",))],
-    ids=["throttle-without-a-chain", "plain-5xx-with-a-chain"],
+    "throttle, chain, continue_streams, coordinated",
+    [(True, (), True, True), (True, (), False, False), (False, ("fb-1",), False, True)],
+    ids=["throttle-without-a-chain", "refused-throttle-in-turn", "plain-5xx-with-a-chain"],
 )
-async def test_post_activity_failure_after_the_continue_still_raises(throttle, chain):
-    """No chain, or an error another model would not fix: one continue, then the error."""
+async def test_post_activity_failure_after_the_continue_still_raises(
+    throttle, chain, continue_streams, coordinated
+):
+    """No chain, or an error another model would not fix: one continue, then the error.
+    With a coordinator, the throttle's continue streams first; one refused before any
+    event is ``test_subagent_refused_continue_rewait.py``'s. Without one, a refused
+    continue ends the run too."""
     mgr, provider, calls, (p1, p2) = _post_activity_failure(
-        _throttle_error(throttle=throttle), chain
+        _throttle_error(throttle=throttle), chain, continue_streams=continue_streams
     )
+    if not coordinated:
+        mgr.dependency_coordinator_async = AsyncMock(return_value=None)
     with p1, p2:
         info = await _spawn_and_wait(mgr)
 
@@ -1080,6 +1099,26 @@ async def test_post_activity_failure_after_the_continue_still_raises(throttle, c
     assert info.error
     provider.set_model.assert_not_awaited()
     assert [m for _, m in calls] == ["built_message", _TRANSIENT_CONTINUE_MSG]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_continue_on_a_spent_fallback_chain_still_raises():
+    """The run moved to a fallback, so a continue refused there before any event is
+    not sent again: the spent chain ends the run."""
+    mgr, provider, calls, (p1, p2) = _post_activity_failure(
+        _throttle_error(throttle=True), ("fb-1",), fallback_fails=True
+    )
+    with p1, p2:
+        info = await _spawn_and_wait(mgr)
+
+    assert info.done is True
+    assert info.error
+    provider.set_model.assert_awaited_once_with("fb-1")
+    assert calls == [
+        ("primary-model", "built_message"),
+        ("primary-model", _TRANSIENT_CONTINUE_MSG),
+        ("fb-1", _TRANSIENT_CONTINUE_MSG),
+    ]
 
 
 @pytest.mark.asyncio

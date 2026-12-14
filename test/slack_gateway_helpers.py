@@ -211,6 +211,7 @@ def _mock_dashboard_state():
     ds.get_slot = MagicMock(return_value=None)
     ds.get_or_create_slot = MagicMock()
     ds.close_all_ws = AsyncMock()
+    ds.close_ws_for_shutdown = AsyncMock()
     ds.file_indexes = MagicMock()
     ds.file_indexes.stop_all = MagicMock()
     ds._background_tasks = set()

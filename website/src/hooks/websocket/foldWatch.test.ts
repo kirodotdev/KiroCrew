@@ -4,7 +4,7 @@
  * after the next hello once a reset cleared it). The hook-level path, through
  * a socket, is in `src/test/useWebSocket.foldWatch.test.ts`.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { createFoldWatch, watchedBoards } from './foldWatch'
 
@@ -72,6 +72,21 @@ describe('fold watch controller', () => {
     expect(sent).toEqual([{ type: 'fold_watch', slots: ['a'] }])
     watch.onHello()
     expect(sent.at(-1)).toEqual({ type: 'fold_watch', slots: ['a', 'b'] })
+    watch.dispose()
+  })
+
+  it('does not walk the cache for an observer on another query', () => {
+    const qc = new QueryClient()
+    const sent: unknown[] = []
+    const watch = createFoldWatch(qc, (payload) => sent.push(payload))
+    watch.onHello()
+    const row = new QueryObserver(qc, { queryKey: ['instances'], queryFn: () => 1, enabled: false })
+    const getAll = vi.spyOn(qc.getQueryCache(), 'getAll')
+    row.subscribe(() => {})()
+    qc.getQueryCache().remove(row.getCurrentQuery())
+    expect(getAll).not.toHaveBeenCalled()
+    mountBoard(qc, 'a')
+    expect(sent.at(-1)).toEqual({ type: 'fold_watch', slots: ['a'] })
     watch.dispose()
   })
 

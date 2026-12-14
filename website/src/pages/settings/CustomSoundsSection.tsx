@@ -3,6 +3,7 @@ import { Play, Plus, Trash2, X } from 'lucide-react'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import { Btn, IconButton, Input } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import {
   CUSTOM_TONE_LIMITS, CUSTOM_FILE_LIMITS, validateCustomTone, validateCustomFile, allCustomSounds,
   loadSoundSettings, playPreset, playSoundFile, customSoundId, fileSoundId,
@@ -401,8 +402,10 @@ export function CustomSoundsSection({ customTones, customFiles, volume, enabled,
           </ul>
         </div>
         <fieldset className="flex flex-col gap-1.5 py-1.5" aria-describedby={hintsId}>
-          <legend className="text-[13px] font-semibold text-text">{i18nT('pages.settings.notificationsPanel.custom_sound_tones')}</legend>
-          <div className="text-[12px] text-muted">{i18nT('pages.settings.notificationsPanel.custom_sound_tones_hint')}</div>
+          <legend className="flex items-center gap-1.5 text-[13px] font-semibold text-text">
+            {i18nT('pages.settings.notificationsPanel.custom_sound_tones')}
+            <InfoTip text={i18nT('pages.settings.notificationsPanel.custom_sound_tones_hint')} placement="top" />
+          </legend>
           {isStarter && (
             <div className="text-[12px] text-muted">{i18nT('pages.settings.notificationsPanel.custom_sound_starter')}</div>
           )}

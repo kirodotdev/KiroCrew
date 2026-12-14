@@ -249,8 +249,8 @@ def _available_memory_gb(*, measured_only: bool = False) -> float:
     ``compute_max_subagents`` falls back to the legacy default cap, and the
     TaskRunner's ``compute_memory_sized_parallel_cap`` to its floor.
 
-        • Linux  — ``/proc/meminfo`` ``MemAvailable`` (via ``check_memory_available``),
-                   then clamped by cgroup headroom so the tighter of a
+        • Linux  — ``/proc/meminfo`` ``MemAvailable`` clamped by cgroup headroom,
+                   both read by ``check_memory_available``, so the tighter of a
                    container's limit and the agents slice's ceiling binds.
         • macOS  — the kernel's available figure via Mach ``host_statistics64``
                    (ctypes, in-process, no subprocess); see ``_macos_available_memory_gb``.
@@ -269,18 +269,13 @@ def _available_memory_gb(*, measured_only: bool = False) -> float:
     counted as zero headroom, and still records its cause.
     """
     if platform_compat.IS_LINUX:
+        # check_memory_available already takes the minimum with the cgroup
+        # headroom, so its figure is the answer and the tree is walked once.
         if measured_only:
-            _ok, host_gb = check_memory_available(min_gb=0.0, measured_only=True)
+            _ok, available_gb = check_memory_available(min_gb=0.0, measured_only=True)
         else:
-            _ok, host_gb = check_memory_available(min_gb=0.0)
-        if host_gb <= 0:
-            return host_gb  # unreadable → caller fails open
-        cg_gb = (
-            _cgroup_available_gb(measured_only=True) if measured_only else _cgroup_available_gb()
-        )
-        if cg_gb < 0:
-            return host_gb  # no cgroup cap (unconstrained)
-        return min(host_gb, cg_gb)
+            _ok, available_gb = check_memory_available(min_gb=0.0)
+        return available_gb
     if platform_compat.IS_MACOS:
         return _macos_available_memory_gb()
     if platform_compat.IS_WINDOWS:
@@ -450,53 +445,57 @@ def _working_set(directory: PurePosixPath | Path, v2: bool, usage: int) -> int:
 
 
 def _cgroup_memory_roots() -> list[tuple[PurePosixPath, PurePosixPath, bool]]:
-    """Return (process directory, mount boundary, v2) for visible memory mounts."""
+    """Return (process directory, mount boundary, v2) for visible memory mounts.
+
+    Both tables are read as bytes and split only at LF, and mountinfo's fields only at
+    one space: the kernel prints a group's path raw, writes a space, tab, newline or
+    backslash in a mount path as a backslash and three octal digits, and prints every
+    other byte, a CR or a no-break space included, as it is.
+    """
     try:
-        with open("/proc/self/cgroup", encoding="utf-8") as handle:
-            memberships = handle.read().splitlines()
-        with open("/proc/self/mountinfo", encoding="utf-8") as handle:
-            mounts = handle.read().splitlines()
-    except (OSError, UnicodeDecodeError):
+        with open("/proc/self/cgroup", "rb") as handle:
+            memberships = handle.read().split(b"\n")
+        with open("/proc/self/mountinfo", "rb") as handle:
+            mounts = handle.read().split(b"\n")
+    except OSError:
         memberships, mounts = [], []
 
     groups: dict[bool, PurePosixPath] = {}
     for line in memberships:
-        fields = line.split(":", 2)
+        fields = line.split(b":", 2)
         if len(fields) != 3:
             continue
-        if fields[0] == "0" and not fields[1]:
+        if fields[0] == b"0" and not fields[1]:
             v2 = True
-        elif "memory" in fields[1].split(","):
+        elif b"memory" in fields[1].split(b","):
             v2 = False
         else:
             continue
-        membership = PurePosixPath(fields[2])
+        membership = PurePosixPath(os.fsdecode(fields[2]))
         if membership.is_absolute() and ".." not in membership.parts:
             groups[v2] = membership
 
     roots = []
     for line in mounts:
-        before, separator, after = line.partition(" - ")
-        fields, fs = before.split(), after.split()
+        before, separator, after = line.partition(b" - ")
+        fields, fs = before.split(b" "), after.split(b" ")
         if not separator or len(fields) < 6 or len(fs) < 3:
             continue
-        v2 = fs[0] == "cgroup2"
-        if not v2 and not (fs[0] == "cgroup" and "memory" in fs[2].split(",")):
+        v2 = fs[0] == b"cgroup2"
+        if not v2 and not (fs[0] == b"cgroup" and b"memory" in fs[2].split(b",")):
             continue
         group = groups.get(v2)
         if group is None:
             continue
-        # mountinfo escapes whitespace and backslashes in its path fields.
-        paths = [
-            PurePosixPath(
-                field.replace(r"\040", " ")
-                .replace(r"\011", "\t")
-                .replace(r"\012", "\n")
-                .replace(r"\134", "\\")
-            )
-            for field in fields[3:5]
-        ]
-        root, mount = paths
+        paths = fields[3:5]
+        if b"\\" in before:
+            # Every escape starts with a backslash, and the kernel escapes a backslash
+            # itself, so a line without one has nothing to decode. Imported only then,
+            # so the common read does not load the launcher program and its parts.
+            from kiro_crew.sandbox_launcher_program import _unescape_mount_point
+
+            paths = [_unescape_mount_point(field) for field in paths]
+        root, mount = (PurePosixPath(os.fsdecode(field)) for field in paths)
         if not root.is_absolute() or not mount.is_absolute():
             continue
         try:
@@ -715,7 +714,7 @@ def _agents_slice_available_gb() -> float:
 
     The slice carries two ceilings: ``memory.high`` (past it the kernel
     throttles-and-reclaims the whole subtree) and ``memory.max`` (past it the
-    kernel OOM-kills a scope). The lower one binds, so headroom is
+    kernel OOM-kills a process). The lower one binds, so headroom is
     ``min(high, max) - working set``, floored at zero: usage can sit ABOVE
     ``memory.high`` while the kernel reclaims, and a negative figure would
     mislead every threshold comparison downstream. The working set is

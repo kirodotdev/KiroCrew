@@ -35,9 +35,7 @@ from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 
-# =============================================================================
 # Task: restart identity handshake + sync step labels
-# =============================================================================
 
 
 def test_parse_step_marker_index_and_label():
@@ -208,9 +206,7 @@ def test_health_registered_on_proxied_api_path():
     assert "/api/health" in paths  # proxied path the dashboard actually polls
 
 
-# =============================================================================
 # fleet cache: eviction on removal + single-flight rebuilds
-# =============================================================================
 
 
 @pytest.fixture
@@ -218,10 +214,12 @@ def _clean_fleet_cache():
     """Isolate the module-level fleet cache from other tests."""
     saved = dict(mod._FLEET_CACHE)
     saved_inflight = mod._FLEET_INFLIGHT
+    saved_begun = fleet_state_mod._FLEET_INFLIGHT_BEGUN
     saved_epoch = mod._FLEET_EPOCH
     saved_tombs = dict(mod._FLEET_TOMBSTONES)
     mod._FLEET_CACHE.update({"data": None, "ts": 0.0})
     fleet_state_mod._FLEET_INFLIGHT = None
+    fleet_state_mod._FLEET_INFLIGHT_BEGUN = False
     fleet_state_mod._FLEET_EPOCH = 0
     fleet_state_mod._FLEET_TOMBSTONES = {}
     try:
@@ -230,6 +228,7 @@ def _clean_fleet_cache():
         mod._FLEET_CACHE.clear()
         mod._FLEET_CACHE.update(saved)
         fleet_state_mod._FLEET_INFLIGHT = saved_inflight
+        fleet_state_mod._FLEET_INFLIGHT_BEGUN = saved_begun
         fleet_state_mod._FLEET_EPOCH = saved_epoch
         fleet_state_mod._FLEET_TOMBSTONES = saved_tombs
 
@@ -340,33 +339,40 @@ async def test_inflight_rebuild_cannot_resurrect_an_evicted_worktree(_clean_flee
 
 
 @pytest.mark.asyncio
-async def test_fresh_request_coalescing_onto_a_racing_build_still_omits_the_row(
+async def test_fresh_request_during_a_racing_build_still_omits_the_row(
     _clean_fleet_cache,
 ):
-    """The post-removal `fresh=1` refresh may coalesce onto a build that started
-    BEFORE the removal. That is safe only because the build re-applies the
-    eviction — otherwise the request would answer with the deleted row."""
+    """The post-removal `fresh=1` refresh may find a build in flight that started
+    BEFORE the removal. Neither that build's answer nor the one after it may carry
+    the deleted row: the first re-applies the eviction, and git does not list
+    the worktree to the second."""
     entered = asyncio.Event()
     release = asyncio.Event()
+    removed = False
 
     async def _slow_build():
+        seen_removed = removed
         entered.set()
         await release.wait()
+        if seen_removed:
+            return {"worktrees": [{"name": "main"}]}
         return {"worktrees": [{"name": "main"}, {"name": "wt-gone"}]}
 
     with patch.object(fleet_state_mod, "_build_fleet", new=_slow_build):
         background = mod._fleet_rebuild_task()
         # flake-ok: pre-existing unbounded wait for the stubbed build to start, moved verbatim; tracked for a de-flake pass
         await entered.wait()
+        removed = True
         mod._fleet_forget("wt-gone")
-        waiter = asyncio.create_task(mod._fleet_refresh())
-        # flake-ok: pre-existing single yield so the waiter reaches the shared build, moved verbatim; tracked for a de-flake pass
+        waiter = asyncio.create_task(mod._fleet_refresh(after_action=True))
+        # flake-ok: pre-existing single yield so the waiter reaches the racing build, moved verbatim; tracked for a de-flake pass
         await asyncio.sleep(0)
         release.set()
         served = await waiter
         await background
 
     assert [w["name"] for w in served["worktrees"]] == ["main"]
+    assert [w["name"] for w in background.result()["worktrees"]] == ["main"]
 
 
 @pytest.mark.asyncio

@@ -53,13 +53,15 @@ from kiro_crew.constants import (
 )
 from kiro_crew.dashboard.slot_buffers import OPTION_ACTION_META_KEY, OPTION_ACTION_NOTE
 from kiro_crew.dashboard.system_notices import (
+    is_file_changes_row,
     is_restart_notice,
     is_speech_row,
     is_system_notice,
+    is_turn_row,
 )
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.option_marker_scan import option_labels
-from kiro_crew.preview_text import drop_format_chars
+from kiro_crew.preview_text import hidden_invisible_assistant_row
 
 
 @dataclass(frozen=True)
@@ -176,31 +178,66 @@ def _offered_note_labels(text: str) -> list[str]:
     return labels
 
 
+def _is_retry_notice(row: dict) -> bool:
+    """Whether error *row* is an auto-retry notice, as the dashboard's ``isRetryNotice`` reads it."""
+    # circular import: chat_utils_injected_rows imports dashboard.state, which imports this module.
+    from kiro_crew.dashboard.chat_utils_injected_rows import TRANSIENT_RETRY_KIND
+
+    meta = row.get("meta")
+    return row.get("kind") == TRANSIENT_RETRY_KIND or (
+        isinstance(meta, dict) and meta.get("kind") == TRANSIENT_RETRY_KIND
+    )
+
+
+def _served_text(content: object) -> str:
+    """*content* as ``serialize_wire_content`` serves it."""
+    # circular import: chat_utils_display imports dashboard.state, which imports this module.
+    from kiro_crew.dashboard.chat_utils_display import serialize_wire_content
+
+    return serialize_wire_content(content)
+
+
 def note_offer_is_current(rows: Sequence[Any], label: str) -> bool:
     """Whether the newest reply in *rows* still offers the note chip *label*.
 
     The newest user or assistant row must be the agent's reply and its first
-    ``note=`` tag must carry *label*, with no chip note and no posted note that
-    offers choices written after it. A pick
+    ``note=`` tag must carry *label*, with no chip note, no posted note that
+    offers choices, no terminal error and no Stop card written after it. A pick
     from an older reply fails, so it cannot land below a newer one and answer it.
+    It answers as ``deriveFollowUpOptions(...).followUpNotes`` does; the note-offer
+    parity fixture holds both to one table.
     """
+    # circular import: dashboard.state imports this module.
+    from kiro_crew.dashboard.state import is_stop_event_row
+
     for message in reversed(rows):
         if not isinstance(message, dict):
             continue
         if is_option_note_row(message):
             return False
         # A newer note's own [OPTIONS:] ask is the offer the dashboard now draws.
-        if is_posted_note_row(message) and _note_offers_options(message):
+        if is_posted_note_row(message) and _text_offers_options(
+            _served_text(message.get("content"))
+        ):
             return False
         role = message.get("role")
-        meta = message.get("meta") or {}
-        if role not in ("user", "assistant") or is_system_notice(role, meta):
-            continue
-        text = message.get("content") or ""
-        if not text or _hidden_invisible_assistant_row(message):
-            continue
-        if role != "assistant":
+        # The turn ended unanswered, so nothing is running to wait for: the dashboard
+        # offers that reply's choices as sends, never as a note.
+        if is_stop_event_row(message) or (role == "error" and not _is_retry_notice(message)):
             return False
+        if role == "user":
+            return False
+        meta = message.get("meta") or {}
+        # Served as the say-nothing reply (``_prepare_messages``), so the chip above stays.
+        if role != "assistant" or is_system_notice(role, meta) or is_stored_echo_row(message):
+            continue
+        # A client is served a structured content as its JSON text, so that is what the
+        # chip reads; it is a drawn reply.
+        text = _served_text(message.get("content"))
+        # As deriveFollowUpOptions calls it (steerChip: false): the chip above
+        # such a row stays on screen, so a pick of it must be accepted.
+        if not text or hidden_invisible_assistant_row(message, steer_chip=False):
+            continue
         labels = _offered_note_labels(_strip_inline_thinking(text))
         return bool(labels) and labels[0] == label
     return False
@@ -210,11 +247,8 @@ def note_offer_is_current(rows: Sequence[Any], label: str) -> bool:
 _OPTION_HEAD_RE = re.compile(r"\[OPTIONS?:", re.IGNORECASE)
 
 
-def _note_offers_options(row: dict) -> bool:
-    """Whether posted note *row* carries an ``[OPTION(S):]`` marker with any choice."""
-    text = row.get("content") or ""
-    if not isinstance(text, str):
-        return False
+def _text_offers_options(text: str) -> bool:
+    """Whether note text *text* carries an ``[OPTION(S):]`` marker with any choice."""
     # The backend pattern reads only the uppercase plural head, so fold the rest into it.
     text = _OPTION_HEAD_RE.sub("[OPTIONS:", text)
     if "[OPTIONS:" not in text:
@@ -302,35 +336,6 @@ def _strip_inline_thinking(text: str) -> str:
     return out + text[cursor:]
 
 
-def _hidden_invisible_assistant_row(row: dict) -> bool:
-    """Whether the dashboard's chip scan skips *row* as an undrawn reply.
-
-    Mirrors ``isHiddenInvisibleAssistantRow(m, { steerChip: false })``, which
-    ``deriveFollowUpOptions`` uses: an assistant row with no file changes whose
-    content and every variant are only format characters once steering acks
-    are stripped. The chip above such a row stays on screen, so a pick of it
-    must be accepted.
-    """
-    if row.get("role") != "assistant":
-        return False
-    meta = row.get("meta")
-    changes = meta.get("file_changes") if isinstance(meta, dict) else None
-    if isinstance(changes, list) and changes:
-        return False
-    # circular import: the driver imports dashboard modules at module level.
-    from kiro_crew.messaging.driver import strip_steering_markers
-
-    def empty(text: object) -> bool:
-        return isinstance(text, str) and not drop_format_chars(strip_steering_markers(text)).strip()
-
-    variants = row.get("variants")
-    if isinstance(variants, list) and any(
-        isinstance(v, dict) and not empty(v.get("content") or "") for v in variants
-    ):
-        return False
-    return empty(row.get("content") or "")
-
-
 def is_posted_note_row(row: Any) -> bool:
     """Whether *row* is the visible line a ``POST .../note`` wrote.
 
@@ -339,13 +344,21 @@ def is_posted_note_row(row: Any) -> bool:
     ``reconcile-note`` class lives only on the in-memory row. Other ``inject``
     rows (hook continuations, recovery prompts, cron and tool-block notices)
     carry neither, so ``role == "inject"`` alone would let them through.
+
+    The class is matched as a whole class of the list, as the dashboard's
+    ``isReconcileNote`` matches it: ``reconcile-note-draft`` is another class.
     """
     if not isinstance(row, dict) or row.get("role") != "inject":
         return False
+    cls = row.get("cls")
+    if isinstance(cls, str) and "reconcile-note" in _CLASS_LIST_SPLIT_RE.split(cls):
+        return True
     meta = row.get("meta")
-    return "reconcile-note" in str(row.get("cls") or "") or (
-        isinstance(meta, dict) and bool(meta.get("noteSession"))
-    )
+    return isinstance(meta, dict) and bool(meta.get("noteSession"))
+
+
+#: A ``cls`` class list splits on ASCII whitespace only, as the DOM's does.
+_CLASS_LIST_SPLIT_RE = re.compile(r"[\t\n\f\r ]+")
 
 
 def summarize_rows(
@@ -407,6 +420,7 @@ def summarize_rows(
     last_reply_ts = ""
     last_unread_ts = ""
     unread_failed = False
+    failure_from_older_row = False
     found_conv = False
     # A goal-loop cycle's prompt is a ``nudge`` row, and a cycle that ends with
     # ``nothing_to_do`` writes no reply after it. The loop has run past an
@@ -458,9 +472,18 @@ def summarize_rows(
         # A prompt badges live only when mirrored from a channel, which the row does not record.
         if not last_unread_ts and role != "user" and role not in transient_roles and not recycled:
             last_unread_ts, unread_failed = message.get("ts") or "", failed
+            # The row a turn's file changes ride on can follow its error row, so the
+            # failure is read from the nearest older turn row.
+            failure_from_older_row = is_file_changes_row(message)
+        elif failure_from_older_row and is_turn_row(message):
+            unread_failed, failure_from_older_row = failed, False
         if role in ("user", "assistant") and not notice:
             text = message.get("content") or ""
             if text:
+                # What the bubble draws: a reply's inline ``<thinking>`` blocks are
+                # hidden there, and its chips are read from the rest.
+                if role == "assistant":
+                    text = _strip_inline_thinking(text)
                 if not found_conv:
                     found_conv = True
                     last_conv_role = role

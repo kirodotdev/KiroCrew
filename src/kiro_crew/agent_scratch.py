@@ -101,7 +101,7 @@ from pathlib import Path
 from typing import Literal
 
 from kiro_crew import agent_scratch_users, platform_compat
-from kiro_crew.agent_scratch_build_output import native_build_output
+from kiro_crew.agent_scratch_tool_caches import rebuilt_output
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import (
     config_dir,
@@ -111,6 +111,7 @@ from kiro_crew.config.loader import (
     valid_scratch_root_override,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.work_root import _activity_time
 
 logger = logging.getLogger(__name__)
@@ -850,6 +851,12 @@ def scratch_env(path: Path, *, shared: Path | None = None) -> dict[str, str]:
 #: process the marker names may rely on that directory staying.
 SCRATCH_ENV_KEYS = ("TMPDIR", "TMP", "TEMP", "KIROCREW_SCRATCH", KIRO_CHAT_LOG_FILE_ENV)
 
+#: Exports a spawner sets BESIDE :func:`scratch_env` that name an allocation under the
+#: managed root too: a Codex runtime's private SQLite home (``CODEX_SQLITE_HOME``,
+#: ``acp.codex_sqlite.SQLITE_HOME_ENV``), handed to that one process. An inherited
+#: value reads as the operator's choice, so every later Codex runtime would get it.
+_ALLOCATED_ENV_KEYS = ("CODEX_SQLITE_HOME",)
+
 
 def drop_inherited_scratch_env(env: MutableMapping[str, str]) -> tuple[str, ...]:
     """Remove from *env* every scratch export that names a tree under the managed root.
@@ -873,12 +880,14 @@ def drop_inherited_scratch_env(env: MutableMapping[str, str]) -> tuple[str, ...]
     the platform default is. A value OUTSIDE the managed root is the operator's
     own temp directory and is kept: it is the right inheritance when scratch
     cannot be allocated. Lexical, like every other path rule on a scratch
-    name; the root itself counts as under it. Mutates *env*; returns the keys
-    dropped, in :data:`SCRATCH_ENV_KEYS` order.
+    name; the root itself counts as under it. The same rule covers the private
+    allocations a spawner names beside that set (:data:`_ALLOCATED_ENV_KEYS`).
+    Mutates *env*; returns the keys dropped, in :data:`SCRATCH_ENV_KEYS` order,
+    then :data:`_ALLOCATED_ENV_KEYS` order.
     """
     root = scratch_root()
     dropped: list[str] = []
-    for key in SCRATCH_ENV_KEYS:
+    for key in (*SCRATCH_ENV_KEYS, *_ALLOCATED_ENV_KEYS):
         value = env.get(key)
         if not value:
             continue
@@ -886,6 +895,17 @@ def drop_inherited_scratch_env(env: MutableMapping[str, str]) -> tuple[str, ...]
         if path == root or root in path.parents:
             del env[key]
             dropped.append(key)
+            continue
+        # The key only, never the value. Whether the value would count as under
+        # the root once both sides lose ``\\?\`` tells a spelling miss from the
+        # operator's own temp directory.
+        plain = Path(strip_extended_length_prefix(value))
+        plain_root = Path(strip_extended_length_prefix(str(root)))
+        logger.debug(
+            "scratch env kept: key=%s under_root=False equal_after_prefix_strip=%s",
+            key,
+            plain == plain_root or plain_root in plain.parents,
+        )
     return tuple(dropped)
 
 
@@ -1092,8 +1112,8 @@ def _tree_newest_mtime(root: Path, fallback: float) -> float:
     platform, and the only one available on Windows (no process groups).
     Fail-safe: an unreadable entry returns *fallback* (reads as active, the
     sweep keeps the dir). *fallback* is the sweep's clock, and each entry is
-    read through :func:`~kiro_crew.work_root._activity_time` against it, so off
-    Windows an mtime ``utime`` set far ahead does not count as a write.
+    read through :func:`~kiro_crew.work_root._activity_time` against it, so an
+    mtime ``utime`` set far ahead does not count as a write.
 
     Deliberately UNCAPPED: an entry cap that bails to *fallback* turns every
     tree larger than the cap into a permanently active-looking one, so a
@@ -1112,17 +1132,17 @@ def _tree_newest_mtime(root: Path, fallback: float) -> float:
     """
     newest = 0.0
     try:
-        newest = _activity_time(os.lstat(root), fallback)
+        newest = _activity_time(os.lstat(root), fallback, root)
         stack = [root]
         while stack:
             current = stack.pop()
             for entry in os.scandir(current):
                 info = os.lstat(entry.path)
-                newest = max(newest, _activity_time(info, fallback))
+                newest = max(newest, _activity_time(info, fallback, entry.path))
                 # lstat: symlinks never descend, nor do Windows junctions.
                 if stat.S_ISDIR(info.st_mode) and not platform_compat.lstat_is_name_surrogate(info):
                     stack.append(Path(entry.path))
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a Windows path over 32,767 characters
         return fallback
     return newest
 
@@ -1173,8 +1193,8 @@ def holds_git_repository(tree: Path) -> bool:
     clones of SwiftPM and Xcode), are not work, and a tree whose only
     repositories sit in such subtrees is deleted at once.
     Entries are read with ``lstat``; no link is followed or descended into and
-    no git runs. No file under the tree is ever opened: native build output is
-    judged by name and kind alone (:mod:`agent_scratch_build_output`). A tree
+    no git runs. The one file ever opened is a ``CACHEDIR.TAG``, read safely
+    (:mod:`agent_scratch_tool_caches`); the rest goes by name and kind. A tree
     that cannot be listed answers True.
     """
     return _search(tree, basetemp_at_top=True)
@@ -1215,7 +1235,7 @@ def _searched_venv(path: Path, *, top_level: bool) -> bool:
     A regenerable name wins over the venv marker, and a venv that is itself a
     repository is never regenerable, so neither is searched as a venv.
     """
-    if _regenerable_name(path.name, top_level=top_level) or native_build_output(path):
+    if _regenerable_name(path.name, top_level=top_level) or rebuilt_output(path):
         return False
     if not _is_regular_file(path / _VENV_MARKER):
         return False
@@ -1230,8 +1250,8 @@ def _is_git_directory(path: Path) -> bool:
 def _regenerable(path: Path, *, top_level: bool) -> bool:
     """Whether the plain directory *path* holds only what a tool rebuilds.
 
-    That is a directory named in :data:`_REGENERABLE_DIRNAMES`, native
-    build output (:mod:`agent_scratch_build_output`), a Python virtual
+    That is a directory named in :data:`_REGENERABLE_DIRNAMES`, native build
+    output or a tool cache (:mod:`agent_scratch_tool_caches`), a Python virtual
     environment (a directory holding a REGULAR file named
     :data:`_VENV_MARKER`), or -- when *top_level*, a direct child of a scratch
     tree -- a pytest basetemp named ``pytest-of-*``. A directory named
@@ -1245,7 +1265,7 @@ def _regenerable(path: Path, *, top_level: bool) -> bool:
     project folder, or the clones ``pip install -e git+...`` puts in its
     ``src``, keep it whole.
     """
-    named = _regenerable_name(path.name, top_level=top_level) or native_build_output(path)
+    named = _regenerable_name(path.name, top_level=top_level) or rebuilt_output(path)
     if not (named or _is_regular_file(path / _VENV_MARKER)):
         return False
     if os.path.lexists(path / ".git") or _is_git_directory(path):
@@ -1291,7 +1311,7 @@ def _strip_regenerable(tree: Path) -> None:
             if _is_git_directory(current):
                 continue
             names = [entry.name for entry in os.scandir(current)]
-        except OSError:
+        except (OSError, ValueError):  # ValueError: a Windows path over 32,767 characters
             logger.debug("agent-scratch: could not list %s", current, exc_info=True)
             continue
         top_level = current == tree
@@ -1301,17 +1321,20 @@ def _strip_regenerable(tree: Path) -> None:
             path = current / name  # name-composed: cannot escape the tree
             try:
                 info = os.lstat(path)
-            except OSError:
+            except (OSError, ValueError):
                 continue
             # A link (a junction too) holds no bytes of its own: kept, never followed.
             if not stat.S_ISDIR(info.st_mode) or platform_compat.lstat_is_name_surrogate(info):
                 continue
-            if not _regenerable(path, top_level=top_level):
-                stack.append(path)
-            elif platform_compat.rmtree_force(
-                path, failures=failed, expect=(info.st_dev, info.st_ino)
-            ):
-                stripped += 1
+            try:
+                if not _regenerable(path, top_level=top_level):
+                    stack.append(path)
+                elif platform_compat.rmtree_force(
+                    path, failures=failed, expect=(info.st_dev, info.st_ino)
+                ):
+                    stripped += 1
+            except ValueError:  # a path below this entry is too long for Windows
+                failed.append(str(path))
     if failed:
         # One line per tree per sweep: a stuck tree can hold thousands of entries.
         logger.warning(
@@ -1334,10 +1357,10 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
     leaves the tree where it is, logged, for the next sweep: a tree sent here is
     never deleted from the root.
 
-    Each move logs one INFO line naming where the tree went, *why* (the reason
-    clause, such as ``"it holds a git repository"``) and when it is deleted
-    from there. The same sweep's quarantine pass (:func:`_expire_quarantine`)
-    then strips the moved tree, outside the lock.
+    Each move logs one WARNING line (the gateway's default level) naming where
+    the tree went, *why* (the reason clause, such as ``"it holds a git
+    repository"``) and when it is deleted from there. The same sweep's
+    quarantine pass (:func:`_expire_quarantine`) then strips it, outside the lock.
     """
     holding = quarantine_dir()
     target = holding / f"{time.strftime(_QUARANTINE_STAMP, time.gmtime(now))}-{child.name}"
@@ -1356,10 +1379,7 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
         return False
     if not _is_plain_dir(holding) or os.path.lexists(target):
         logger.warning(
-            "agent-scratch: keeping %s in place: %s and %s cannot receive it",
-            child,
-            why,
-            target,
+            "agent-scratch: keeping %s in place: %s and %s cannot receive it", child, why, target
         )
         return False
     try:
@@ -1374,9 +1394,11 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
         )
         return False
     expires = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now + QUARANTINE_TTL_SECONDS))
-    logger.info(
+    logger.warning(
         "agent-scratch: moved %s to %s instead of deleting it, because %s; it is "
-        "deleted after %s, so move it out of the quarantine before then to keep it",
+        "deleted after %s, so move it out of the quarantine before then to keep it; "
+        "for each linked git worktree in it, or of a repository in it, run "
+        "`git -C <repository> worktree repair <worktree>` with their current paths",
         child.name,
         target,
         why,
@@ -1442,7 +1464,7 @@ def _expire_quarantine(now: float) -> int:
                 path,
             )
             continue
-        logger.info("agent-scratch: deleted %s, whose quarantine expired", path)
+        logger.warning("agent-scratch: deleted %s, whose quarantine expired", path)
         expired += 1
     return expired
 
@@ -1578,7 +1600,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             # takes: a spawn that marked this tree active since the idle
             # reading above wins, and the tree is left for the next sweep.
             try:
-                if reference - _activity_time(os.lstat(child), reference) < quiet_for:
+                if reference - _activity_time(os.lstat(child), reference, child) < quiet_for:
                     continue
             except OSError:
                 continue

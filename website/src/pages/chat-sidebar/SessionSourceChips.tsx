@@ -8,7 +8,6 @@ import { sourceProviderMeta, sourceTabQualifier } from '../../utils/sourceProvid
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { platformShortcut } from '../../utils/platform'
-import { usePendingSourceUnlinks } from '../../components/SourceLinksSubmenu'
 import { i18nT } from '../../i18n/t'
 import type { SourceLinkState, SidebarSourceLink } from './types'
 import { chipLabel } from './rows'
@@ -122,7 +121,6 @@ export function SessionSourceChips({ slotKey, links, total, connected, isActive,
   onActivateSlot: () => void
 }) {
   const [wantsExpanded, setWantsExpanded] = useState(false)
-  const pendingUnlinks = usePendingSourceUnlinks(slotKey)
 
   /** What the slots payload currently says this row's links are.
    *
@@ -176,16 +174,10 @@ export function SessionSourceChips({ slotKey, links, total, connected, isActive,
     ;(want === 'collapse' ? collapseRef : expandRef).current?.focus()
   }, [isExpanded])
 
-  const shownAll = isExpanded && fetchedLinks ? fetchedLinks : links
-  // Pending mutations from any session menu hide chips; failure restores them.
-  const shown = shownAll.filter(link => !link.identity || !pendingUnlinks.includes(link.identity))
-  // Derived from the UNFILTERED set, so the optimistic-unlink filter only
-  // removes visible chips and never inflates the overflow count: computing this
-  // against `shown` would subtract an already-hidden chip from the stale server
-  // `total` and render a phantom "+1 more" for the round-trip window until the
-  // slots push refreshes `total`. Lands on 0 once expanded and self-corrects if
-  // a payload ever reports a total below the links it carries.
-  const hidden = typeof total === 'number' ? Math.max(0, total - shownAll.length) : 0
+  const shown = isExpanded && fetchedLinks ? fetchedLinks : links
+  // Lands on 0 once expanded and self-corrects if a payload ever reports a
+  // total below the links it carries.
+  const hidden = typeof total === 'number' ? Math.max(0, total - shown.length) : 0
   const changeLinks = shown.filter(link => (link.kind ?? 'change') !== 'issue')
   const issueLinks = shown.filter(link => (link.kind ?? 'change') === 'issue')
   // Qualify chip labels when the visible strip spans more than one project, so

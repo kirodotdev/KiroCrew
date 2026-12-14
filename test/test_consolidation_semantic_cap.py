@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from consolidation_lease_helpers import lease_aware_log
+from kind_label_helpers import label_answer
 
 from kiro_crew import executors
 from kiro_crew.history import HistoryConsolidator
@@ -356,6 +357,8 @@ async def test_the_member_store_is_handed_no_delete_of_a_key_below_the_cut(
     named: dict[str, str] = {}
 
     async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
+        if (labels := label_answer(prompt)) is not None:
+            return labels
         # One key the table shows and one the cap cut, read off the prompt itself.
         block = _block_of(prompt)
         notice = _OMISSION_LINE.search(block)

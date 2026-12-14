@@ -1251,7 +1251,11 @@ class TestOperatorOAuthEndpointExtension:
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.security"):
             assert _load_operator_oauth_endpoints() == frozenset()
             assert _load_operator_oauth_endpoints() == frozenset()
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.security.exfil" and r.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1
         assert "oauth_endpoints.json" in warnings[0].getMessage()
         assert "UTF-16" in warnings[0].getMessage()
@@ -1265,7 +1269,9 @@ class TestOperatorOAuthEndpointExtension:
         self._write_extension(ext_home, "[" * 100_000 + "]" * 100_000)
         with caplog.at_level(logging.WARNING, logger="kiro_crew.security"):
             assert _load_operator_oauth_endpoints() == frozenset()
-        assert [r.levelno for r in caplog.records] == [logging.WARNING]
+        assert [r.levelno for r in caplog.records if r.name == "kiro_crew.security.exfil"] == [
+            logging.WARNING
+        ]
 
     def test_corrupt_file_warns_once_and_absent_file_logs_nothing(
         self, ext_home: Path, caplog: pytest.LogCaptureFixture
@@ -1274,11 +1280,15 @@ class TestOperatorOAuthEndpointExtension:
 
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.security"):
             assert _load_operator_oauth_endpoints() == frozenset()
-            assert caplog.records == []
+            assert [r for r in caplog.records if r.name == "kiro_crew.security.exfil"] == []
             self._write_extension(ext_home, "{not json")
             assert _load_operator_oauth_endpoints() == frozenset()
             assert _load_operator_oauth_endpoints() == frozenset()
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.security.exfil" and r.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1
         assert "oauth_endpoints.json" in warnings[0].getMessage()
         assert "{not json" not in warnings[0].getMessage()

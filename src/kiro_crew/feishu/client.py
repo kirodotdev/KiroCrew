@@ -33,7 +33,7 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, NoReturn
 
 from kiro_crew import extras
 from kiro_crew.messaging.attachments import Attachment
@@ -65,6 +65,13 @@ def _graded_chunks(text: str) -> list[str]:
 # suspended forever while preserving enough time on a loaded host.
 _WS_CLIENT_READY_TIMEOUT_SECS = 5.0
 
+#: How long ``close()`` waits for its cancelled turns to send their last reply.
+#: Kept under the 2 s the channel registry gives a whole ``close()``
+#: (``registry.shutdown_tasks``), so the drain fits inside it when the receiver
+#: stops promptly. It is the most the drain adds after the receiver stop, even for
+#: a turn that ignores its cancel.
+_CLOSE_DRAIN_GRACE_S = 1.0
+
 # The only two chat types this channel serves. The transport gate names them
 # explicitly so an absent or future value is denied rather than falling
 # through the ungated direct-message path.
@@ -81,6 +88,24 @@ _BOT_INFO_TIMEOUT_SECS = 10.0
 # Backoff between failed probes: doubling from the first delay, capped.
 _BOT_INFO_RETRY_FIRST_SECS = 30.0
 _BOT_INFO_RETRY_MAX_SECS = 600.0
+
+# Feishu refuses a send over its frequency limit (5 per second per user and per
+# group) with one of these codes. The refused message was not sent, so the same
+# chunk is sent again after the one-second window, a bounded number of times.
+_RATE_LIMIT_CODES = frozenset({230020, 99991400})
+_RATE_LIMIT_RETRY_SECS = 1.0
+_RATE_LIMIT_ATTEMPTS = 3
+
+
+class FeishuRateLimited(RuntimeError):
+    """A send Feishu refused for frequency; the same message may be sent again."""
+
+
+def _raise_refused(what: str, resp: Any) -> NoReturn:
+    """Raise for the unsuccessful *resp*: :class:`FeishuRateLimited` for a frequency code."""
+    error = FeishuRateLimited if resp.code in _RATE_LIMIT_CODES else RuntimeError
+    raise error(f"Feishu {what} error: code={resp.code} msg={resp.msg}")
+
 
 # The file a message carries is fetched with the message resource API, whose
 # ``type`` is ``image`` for a picture and ``file`` for anything else. Per message
@@ -352,6 +377,9 @@ class LarkClient:
         self._ws_loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
+        #: The turns delivered to the handler, so ``close`` can cancel and await
+        #: them before it shuts the executors their replies are sent through.
+        self._handler_tasks: set[asyncio.Task[Any]] = set()
         #: Health observer ``(connected, reason)``, set by ``maybe_start_feishu``
         #: so the Settings badge tracks the receiver instead of guessing from
         #: "the channel was enabled at boot". Assigned after construction to
@@ -423,7 +451,8 @@ class LarkClient:
         chunks instead of rendering broken. Every chunk is a reply to the same
         inbound anchor, in order, and the first failure stops the rest — a
         partial send reported as success is what makes a dropped answer
-        invisible.
+        invisible. A chunk refused for frequency is sent again first, up to
+        ``_RATE_LIMIT_ATTEMPTS`` times one second apart.
 
         The cut is credential-aware because each chunk is its own message: a
         boundary here is a seam between two replies the reader reads in order, and
@@ -454,11 +483,19 @@ class LarkClient:
             return True
         loop = asyncio.get_running_loop()
         for chunk in chunks:
-            try:
-                await loop.run_in_executor(self._executor, send, target, chunk)
-            except Exception as exc:
-                logger.error("Feishu send failed (to %s): %s", target, exc)
-                return False
+            for attempt in range(1, _RATE_LIMIT_ATTEMPTS + 1):
+                try:
+                    await loop.run_in_executor(self._executor, send, target, chunk)
+                    break
+                except FeishuRateLimited as exc:
+                    if attempt == _RATE_LIMIT_ATTEMPTS:
+                        logger.error("Feishu send failed (to %s): %s", target, exc)
+                        return False
+                    logger.info("Feishu send rate-limited (to %s); retrying: %s", target, exc)
+                    await asyncio.sleep(_RATE_LIMIT_RETRY_SECS)
+                except Exception as exc:
+                    logger.error("Feishu send failed (to %s): %s", target, exc)
+                    return False
         return True
 
     def _sync_create(self, receive_id_type: str, receive_id: str, text: str) -> None:
@@ -493,7 +530,7 @@ class LarkClient:
         )
         resp = self._lark.im.v1.message.create(req)
         if not resp.success():
-            raise RuntimeError(f"Feishu send error: code={resp.code} msg={resp.msg}")
+            _raise_refused("send", resp)
         return str(getattr(getattr(resp, "data", None), "message_id", "") or "")
 
     def _sync_reply(self, message_id: str, text: str) -> None:
@@ -524,7 +561,7 @@ class LarkClient:
         )
         resp = self._lark.im.v1.message.reply(req)
         if not resp.success():
-            raise RuntimeError(f"Feishu reply error: code={resp.code} msg={resp.msg}")
+            _raise_refused("reply", resp)
 
     async def download_resource(
         self, message_id: str, key: str, resource_type: str, dest: str
@@ -925,8 +962,13 @@ class LarkClient:
             async def _run_if_open() -> None:
                 # Checked again on the loop: a delivery queued just before
                 # close() started must not run once the client is closed.
-                if not self._closed:
-                    await handler(inbound)
+                if self._closed:
+                    return
+                task = asyncio.current_task()
+                if task is not None:
+                    self._handler_tasks.add(task)
+                    task.add_done_callback(self._handler_tasks.discard)
+                await handler(inbound)
 
             asyncio.run_coroutine_threadsafe(_run_if_open(), loop)
 
@@ -1064,13 +1106,24 @@ class LarkClient:
         finally:
             # Also when the caller's timeout cancels the wait above: the
             # executors and the badge must still be released.
-            # Do not wait: an in-flight REST reply must not hold up shutdown.
-            self._executor.shutdown(wait=False)
-            self._download_executor.shutdown(wait=False)
-            # An intentional shutdown is still "not connected" — with no reason,
-            # because nothing failed.
-            self._notify_state(False, "")
-            logger.info("Feishu client closed")
+            try:
+                # Before the executors close: Feishu replies once, at the end of a
+                # turn, so a turn cut here must still be able to send its reply or
+                # error line. Snapshot first: a retiring task's done-callback
+                # mutates the set.
+                handlers = [t for t in self._handler_tasks if t is not asyncio.current_task()]
+                for task in handlers:
+                    task.cancel()
+                if handlers:
+                    await asyncio.wait(handlers, timeout=_CLOSE_DRAIN_GRACE_S)
+            finally:
+                # Do not wait: an in-flight REST reply must not hold up shutdown.
+                self._executor.shutdown(wait=False)
+                self._download_executor.shutdown(wait=False)
+                # An intentional shutdown is still "not connected" — with no reason,
+                # because nothing failed.
+                self._notify_state(False, "")
+                logger.info("Feishu client closed")
 
     async def _stop_receiver(self, ws: Any) -> None:
         """Stop the SDK's receiver: its own ``stop`` when it has one, else its loop."""

@@ -214,7 +214,6 @@ async def test_the_wire_response_carries_the_flag(tmp_path, monkeypatch):
         assert _frontend_says_enabled(await resp.json())
 
 
-# ---------------------------------------------------------------------------
 # The launch migration: pre-launch builds materialized ``connections_ui: false``
 # into every config they saved (the key was the opt-in gate then, so a stored
 # false was the default's noise, never a choice). Post-launch that same byte
@@ -223,7 +222,6 @@ async def test_the_wire_response_carries_the_flag(tmp_path, monkeypatch):
 # removed (the launch default then applies) and the marker is recorded; every
 # later load honours ``false`` as the opt-out it now is. ``true`` — the only
 # deliberate pre-launch act — is never touched.
-# ---------------------------------------------------------------------------
 
 
 def _marker_path(tmp_path):
@@ -314,3 +312,111 @@ def test_a_deferred_strip_defers_the_marker_too(tmp_path, monkeypatch):
     assert on_disk.get(FLAG) is False
     assert not _marker_path(tmp_path).exists()
     assert any(L.MIGRATE_CONNECTIONS_UI in p for p in calls)
+
+
+# ``config.local.json`` is user-owned and never migrated: the noise only ever
+# landed in ``config.json``, so the strip is owed only for a ``false`` the base
+# file itself stores, and a ``false`` the overlay pins is the operator's choice,
+# served on every load, before the marker exists as after it.
+
+#: A current base (a crew and a template pin), so no other migration is due.
+_CURRENT_BASE = {
+    "agents": {"a": {"kiro_agent": "kirocrew", "workspace": "default"}},
+    "default_agent": "a",
+    "agent": {"default_agent": "kirocrew"},
+}
+
+
+def _with_overlay(tmp_path, monkeypatch, base: dict, overlay: dict, persist=None) -> list:
+    """Write both files, aim the loader at them, and record each write-back's pending set.
+
+    *persist* stands in for the write-back; the real one runs when it is ``None``.
+    """
+    _point_loader_at(tmp_path, monkeypatch, base)
+    (tmp_path / "config.local.json").write_text(json.dumps(overlay), encoding="utf-8")
+    write = persist or L._persist_config_migration
+    attempts: list[frozenset] = []
+
+    def recording(path, pending, **kwargs):
+        attempts.append(frozenset(pending))
+        return write(path, pending, **kwargs)
+
+    monkeypatch.setattr(L, "_persist_config_migration", recording)
+    return attempts
+
+
+def test_a_false_pinned_in_the_overlay_hides_the_gallery_and_settles(tmp_path, monkeypatch):
+    attempts = _with_overlay(tmp_path, monkeypatch, _CURRENT_BASE, {FLAG: False})
+
+    served = [KiroCrewConfig.load().connections_ui for _ in range(3)]
+
+    assert served == [False, False, False], "the overlay's false must hide the gallery"
+    assert attempts == [], "config.json stores no connections_ui, so no strip is owed"
+    on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert on_disk == _CURRENT_BASE
+    assert _marker_path(tmp_path).exists(), "the one-shot boundary must be recorded"
+
+
+def test_an_overlay_false_wins_while_the_base_noise_is_stripped(tmp_path, monkeypatch):
+    base = {**_CURRENT_BASE, FLAG: False}
+    attempts = _with_overlay(tmp_path, monkeypatch, base, {FLAG: False})
+
+    served = [KiroCrewConfig.load().connections_ui for _ in range(3)]
+
+    assert served == [False, False, False], "the overlay's false wins on every load"
+    assert [L.MIGRATE_CONNECTIONS_UI in p for p in attempts] == [True]
+    on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert FLAG not in on_disk, "the base's materialized false is still stripped once"
+    assert _marker_path(tmp_path).exists()
+
+
+def test_a_cached_load_before_the_marker_still_serves_the_overlay_false(tmp_path, monkeypatch):
+    """A deferred write-back records no marker, so the next loads are cache hits before
+    the marker, and they decide from the overlay keys the first load's read recorded."""
+    attempts = _with_overlay(
+        tmp_path,
+        monkeypatch,
+        {"auto_update": True},  # no crew yet, so a write-back is due on every load
+        {FLAG: False},
+        persist=lambda path, pending, **kwargs: False,  # a contended lock
+    )
+    real_read = L.read_config_document
+    disk_reads: list[bool] = []
+
+    def recording_read():
+        doc = real_read()
+        disk_reads.append(doc.disk_read)
+        return doc
+
+    monkeypatch.setattr(L, "read_config_document", recording_read)
+
+    served = [KiroCrewConfig.load().connections_ui for _ in range(3)]
+
+    assert disk_reads == [True, False, False], "loads 2 and 3 must be cache hits"
+    assert served == [False, False, False]
+    assert len(attempts) == 3
+    assert not any(L.MIGRATE_CONNECTIONS_UI in p for p in attempts)
+    assert not _marker_path(tmp_path).exists()
+
+
+def test_an_overlay_written_after_the_read_leaves_the_base_noise_to_strip(tmp_path, monkeypatch):
+    """The overlay's keys and the base copy come from the same read, so an overlay that
+    appears after it does not stop this load from stripping config.json's pre-launch
+    false before the marker lands."""
+    _point_loader_at(tmp_path, monkeypatch, {**_CURRENT_BASE, FLAG: False})
+    real_read = L.read_config_document
+
+    def read_then_pin():
+        doc = real_read()
+        overlay = tmp_path / "config.local.json"
+        overlay.write_text(json.dumps({FLAG: False}), encoding="utf-8")
+        return doc
+
+    monkeypatch.setattr(L, "read_config_document", read_then_pin)
+
+    KiroCrewConfig.load()
+
+    on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert FLAG not in on_disk, "the pre-launch false must not outlive the marker"
+    assert _marker_path(tmp_path).exists()
+    assert KiroCrewConfig.load().connections_ui is False, "then the overlay's pin is served"

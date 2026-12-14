@@ -10,6 +10,7 @@ import ErrorNotice from './ErrorNotice'
 import { i18nT } from '../i18n/t'
 import { useLanguage } from '../i18n/LanguageProvider'
 import { withBase } from '@/lib/basePath'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Sketch pad: an Excalidraw whiteboard in a modal, opened from the composer's
@@ -45,6 +46,12 @@ let excalidrawModule: typeof ExcalidrawModuleType | null = null
  *  call (one per open, see the component) re-enters this function, and a
  *  memoized rejection would replay the failure forever. */
 let loadInFlight: Promise<typeof ExcalidrawModuleType> | null = null
+/** Test seam: the Excalidraw chunk is not loaded yet, as at load. */
+function __resetExcalidrawLoadForTests(): void {
+  excalidrawModule = null
+  loadInFlight = null
+}
+registerModuleStateReset(__resetExcalidrawLoadForTests)
 
 function loadExcalidraw(): Promise<typeof ExcalidrawModuleType> {
   if (loadInFlight) return loadInFlight
@@ -53,7 +60,7 @@ function loadExcalidraw(): Promise<typeof ExcalidrawModuleType> {
   // falls back to a third-party CDN (esm.sh) — which an air-gapped dashboard
   // can't reach and a private one shouldn't. The path is emitted into the
   // built dist (and served in dev) by vite.config's excalidrawFontsPlugin.
-  ;(window as { EXCALIDRAW_ASSET_PATH?: string }).EXCALIDRAW_ASSET_PATH = withBase('/vendor/excalidraw/')
+  ;(window as { EXCALIDRAW_ASSET_PATH?: string }).EXCALIDRAW_ASSET_PATH = withBase('/vendor/ex/')
   loadInFlight = Promise.all([
     import('@excalidraw/excalidraw'),
     // Vite splits the stylesheet into the same lazy chunk group; Excalidraw

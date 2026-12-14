@@ -57,9 +57,10 @@ def _fresh_resolver_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # calls this as a module global in ``security.paths``, so rebinding the re-exported
     # name on the package would not be seen by the code under test.
     monkeypatch.setattr(security.paths, "_child_blocked_in_filesystem", lambda sampled: True)
+    # Drop the pool before and after: so each test starts on a fresh pool, and so a child a
+    # test left in an odd state cannot leak into the next test's timing.
+    ex.shutdown_maintenance_executor()
     yield
-    # Drop the pool so a child a test left in an odd state cannot leak into the
-    # next test's timing.
     ex.shutdown_maintenance_executor()
 
 

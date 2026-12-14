@@ -139,7 +139,7 @@ async def test_reconcile_preserves_disk_window_len(tmp_path, monkeypatch):
         log.append("dashboard:s1", "assistant", "reply1")
         log.append("dashboard:s1", "user", "msg2")
 
-        # Trigger reconciliation via detail.
+        # The detail GET runs the reconcile.
         await client.get("/api/chat/slots/s1")
 
         # _disk_window_len must cover all messages so the next save does not

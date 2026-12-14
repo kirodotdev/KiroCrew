@@ -27,6 +27,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -316,7 +317,14 @@ def _git_env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_git_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture
@@ -419,6 +427,31 @@ def test_every_read_of_the_base_names_the_remote_ref_in_full(
     assert {arg.split(":")[0].split("..")[0] for arg in named} == {"refs/remotes/origin/main"}
     assert sum(argv[1:2] == ["show"] for argv in reads) == 3
     assert any(argv[1:2] == ["merge-base"] for argv in reads)
+
+
+def test_branch_title_is_the_subject_of_a_signed_commit_under_show_signature(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``log.showSignature`` git prints a signed commit's verification lines
+    before its ``--pretty=oneline`` line, where the subject is read."""
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not installed, so no commit can be signed")
+    key = tmp_path / "signing-key"
+    subprocess.run(
+        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,  # flake-ok: backstop for a hung binary
+    )
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "config", "gpg.format", "ssh")
+    _git(repo, "config", "user.signingkey", str(key))
+    _git(repo, "commit", "-q", "-S", "--allow-empty", "-m", "fix: the subject")
+    _git(repo, "config", "log.showSignature", "true")
+    monkeypatch.chdir(repo)
+
+    assert ds.branch_title("main") == "fix: the subject"
 
 
 def _body(repo: Path) -> Path:
@@ -574,7 +607,8 @@ TEMPLATE_CHECK = ROOT / ".github" / "scripts" / "pr-description-check.sh"
 TEMPLATE_BODY = (
     "## Problem / Motivation\n\n**Goal:** send once.\n\n## Why it matters\n\nx\n\n"
     "## Not a goal\n\nx\n\n## What changed\n\nchat/send.py sends once. security.py "
-    "allows it. .github is weakened.\n\n## Tests\n\nx\n"
+    "allows it. .github is weakened.\n\n## Tests\n\nx\n\n"
+    "## Real-machine verification\n\nN/A -- the diff runs nothing.\n"
 )
 
 

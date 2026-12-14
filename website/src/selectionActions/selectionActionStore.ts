@@ -11,6 +11,7 @@
 import { useSyncExternalStore } from 'react'
 import type { ResolvedSelectionAction } from './selectionActionRegistry'
 import type { SelectionSourceKind } from './selectionSources'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export interface Anchor {
   left: number
@@ -32,6 +33,12 @@ const listeners = new Set<() => void>()
 // toolbar shows the Apps button; it never supplies the items the menu lists.
 let available = false
 const availableListeners = new Set<() => void>()
+/** Test seam: nothing open and no app action available, as at load. */
+function __resetSelectionLayerForTests(): void {
+  state = { kind: 'none' }
+  available = false
+}
+registerModuleStateReset(__resetSelectionLayerForTests)
 
 export function setSelectionActionsAvailable(next: boolean): void {
   if (next === available) return

@@ -22,11 +22,11 @@ export type SeedResult = SeedBody['results'][number]
 export type SeedCounts = { imported: number; existing: number; failed: number }
 export type SeedOutcome = { results: SeedResult[]; counts: SeedCounts; partial: boolean; error?: unknown }
 
-const FAILED = new Set(['unconfirmed', 'rejected', 'not_attempted'])
+export const SEED_FAILED = new Set(['unconfirmed', 'rejected', 'not_attempted', 'unavailable'])
 const tally = (results: SeedResult[]): SeedCounts => ({
   imported: results.filter(r => r.outcome === 'imported').length,
   existing: results.filter(r => r.outcome === 'existing').length,
-  failed: results.filter(r => FAILED.has(r.outcome)).length,
+  failed: results.filter(r => SEED_FAILED.has(r.outcome)).length,
 })
 
 type SourceRow = { key?: string; id?: string }

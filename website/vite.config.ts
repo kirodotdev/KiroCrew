@@ -24,12 +24,14 @@ import {
 import { precompressPlugin } from './scripts/precompress.mjs'
 import { compileHintsPlugin } from './scripts/compile-hints.mjs'
 import { stripHtmlCommentsPlugin } from './scripts/strip-html-comments.mjs'
+import { opaqueOriginShimAssetPlugin } from './scripts/opaque-origin-shim-asset.mjs'
 import { cosmosRoundedMarksPlugin } from './scripts/cosmos-rounded-marks.mjs'
 import { cosmosGraphActivityPlugin } from './scripts/cosmos-graph-activity.mjs'
 import { atomicPublishPlugin } from './scripts/publish-dist.mjs'
 import { firstLoadGroups } from './scripts/lib/firstLoadGroup.mjs'
 import { uiAutoStampPlugin } from './scripts/lib/ui-auto-stamp.mjs'
 import { lucideDeepImportsPlugin } from './scripts/lib/lucideDeepImports.mjs'
+import { enCatalogSplitPlugin } from './scripts/lib/enCatalogSplit.mjs'
 import { CONTEXT_SINGLETON_DEDUPE } from './vite.shared'
 import { REACT_COMPILER_OPTIONS, reactCompilerIdFilter } from './react-compiler.config.mjs'
 import { resolveBuildBase, vendorImportMap, withoutServiceWorker } from './scripts/lib/basePath.mjs'
@@ -189,10 +191,13 @@ function vendorRuntimePlugin(): Plugin {
  * …) against a third-party CDN (esm.sh) — verified by a network probe against
  * a live pod — which breaks air-gapped dashboards and violates the same
  * no-network rule that `lib/excalidrawScene.ts` documents for the read-only
- * renderer. SketchDialog sets the asset path to `/vendor/excalidraw/`; this
+ * renderer. SketchDialog sets the asset path to `/vendor/ex/`; this
  * plugin makes that path real: build emits every font file from the npm
- * package into `dist/vendor/excalidraw/fonts/**`, and the dev server serves
- * the same files straight from node_modules.
+ * package into `dist/vendor/ex/fonts/**`, and the dev server serves
+ * the same files straight from node_modules. The directory name is short
+ * because a Windows update must move every installed file into %TEMP%:
+ * `packaging/check_windows_path_budget.py` holds the longest font, Nunito's,
+ * to its budget (`vendor/excalidraw/` put it 6 characters over).
  *
  * Deployment-time size choice (issue #8091): the Xiaolai CJK handwriting family
  * is 12.67 MB of the 13.11 MB emitted here (96.6%); everything else combined is
@@ -213,7 +218,7 @@ const PRUNABLE_CJK_FONT_FAMILIES = new Set(['Xiaolai'])
 
 function excalidrawFontsPlugin(): Plugin {
   const FONTS_ROOT = path.resolve(__dirname, 'node_modules/@excalidraw/excalidraw/dist/prod/fonts')
-  const SERVE_PREFIX = '/vendor/excalidraw/fonts/'
+  const SERVE_PREFIX = '/vendor/ex/fonts/'
   // Default OFF: unset ships everything (today's behaviour). Only an explicit
   // opt-in prunes. Evaluated once so the warning fires once per build/serve.
   const pruneCjk = process.env.KIROCREW_PRUNE_SKETCH_CJK_FONT === '1'
@@ -263,7 +268,7 @@ function excalidrawFontsPlugin(): Plugin {
       for (const rel of listFonts()) {
         this.emitFile({
           type: 'asset',
-          fileName: `vendor/excalidraw/fonts/${rel}`,
+          fileName: `vendor/ex/fonts/${rel}`,
           source: readFileSync(path.join(FONTS_ROOT, rel)),
         })
       }
@@ -801,7 +806,16 @@ export default defineConfig({
     react(), lucideDeepImportsPlugin({
       root: normalizePath(fileURLToPath(new URL('.', import.meta.url))).replace(/\/$/, ''),
       allow: normalizePath(fileURLToPath(new URL('./src/app-sdk/shared-modules.ts', import.meta.url))),
-    }), cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
+    }),
+    // English keys the first load does not name load with the first lazy
+    // component. After ui-auto-stamp and the React Compiler pass (all `pre`):
+    // the stamp needs each file's source text as written. An edition adds
+    // first-load code the plugin's import walk cannot see, so it keeps English whole.
+    enCatalogSplitPlugin({
+      root: fileURLToPath(new URL('.', import.meta.url)),
+      disabled: Boolean(process.env.KIROCREW_EDITION_DIR) && process.env.KIROCREW_ALLOW_EDITION === '1',
+    }),
+    cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), opaqueOriginShimAssetPlugin(fileURLToPath(new URL('./src/lib/opaqueOriginShim.ts', import.meta.url))), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
   // Worker bundles do not inherit `plugins`; the hljs worker needs the edition
   // languages module (see editionLanguagesPlugin).
   worker: { plugins: () => [editionLanguagesPlugin()] },
@@ -1203,6 +1217,22 @@ export default defineConfig({
               name: 'vendor-dompurify',
               priority: 30,
               test: /[\\/]node_modules[\\/]dompurify[\\/]/,
+            },
+            {
+              // The English keys the first load does not name (enCatalogSplitPlugin),
+              // one chunk under a stable name so check-bundle-size.mjs can budget it.
+              name: 'en-rest',
+              priority: 30,
+              test: (id: string) => id === '\0virtual:kirocrew-en-rest',
+            },
+            {
+              // Routed out for the same reason as dompurify above: the sidebar app
+              // menu (#7883) pushed the App chunk past its ceiling, and the terminal
+              // (`CliPanel`) imports xterm eagerly, so there is no lazy boundary to
+              // defeat. xterm and its addons were most of App's vendor bytes.
+              name: 'vendor-xterm',
+              priority: 30,
+              test: /[\\/]node_modules[\\/]@xterm[\\/]/,
             },
             {
               // The memory graph's WebGL renderer (cosmos.gl, luma.gl and their

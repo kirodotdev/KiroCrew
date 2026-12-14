@@ -304,6 +304,7 @@ async def _requested_backend(
                 "backends": names,
                 # "" when the probe names no installer for this backend.
                 "install_command": state.install_command,
+                "install_instructions": state.install_instructions,
                 "failover_chain": list(tried),
             },
             status=400,
@@ -317,16 +318,26 @@ def _qualified_model_refusal(
     """Refuse a ``provider/model`` id that the backend this request names cannot take.
 
     Bare and bracketed names, and a request that names no backend, keep the shape
-    check alone. Only a backend that resolves its model from an advertised list takes
-    such ids; once it has advertised one, the id must be on it, read as the models
+    check alone. A backend takes such ids when the models picker lists its models:
+    one that resolves its model from an advertised list, or one that takes its model
+    at launch (Strands, whose every model but ``auto`` is ``<provider>/<model>``), for
+    an id :func:`strands_model_is_foreign` reads as its own: the launch drops any other.
+    Once a backend has advertised a list, the id must be on it, read as the models
     picker reads it. An empty list is trusted.
     """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
     from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.drivers.acp import strands_model_is_foreign
     from kiro_crew.dashboard.handlers.agents import _advertised_backend_models
 
     if backend is None or "/" not in model:
         return None
-    if not capabilities_for(backend).resolves_model_from_advertised_list:
+    # The two checks ``GET /api/models`` lists a backend's models by, the launch one
+    # narrowed to the ids the Strands launch keeps.
+    if not (
+        capabilities_for(backend).resolves_model_from_advertised_list
+        or (backend in ACP_BACKENDS_MODEL_AT_LAUNCH and not strands_model_is_foreign(model))
+    ):
         return web.json_response(
             {
                 "error": f"backend {raw_backend!r} does not take provider-qualified model ids",
@@ -583,6 +594,8 @@ async def api_spawn(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
+    from kiro_crew.dashboard import deny_override
+
     # The attempt holding the caller's own session when this request arrived, read
     # before the handler awaits anything (the body, the attestation read, the
     # memory-mode read): a tool call reaches the gateway under the turn that issued
@@ -590,6 +603,12 @@ async def api_spawn(request: web.Request) -> web.Response:
     # attempt to the spawn. Used below only when the body names that same session.
     caller_session = request.headers.get("X-Session-Key", "")
     arrived_under = _session_turn_holding(request, state, caller_session or None)
+    # Whether the issuing turn's deny refusals follow its chat's mode, read here for
+    # the same reason, and only for an internal caller presenting its own session
+    # (``deny_override.spawned_child_follows_chat_mode``): a header alone proves nothing.
+    arrived_follows = request.get("internal_auth") is True and (
+        deny_override.spawned_child_follows_chat_mode(state, caller_session)
+    )
     try:
         body = await request.json()
     except Exception:
@@ -913,7 +932,11 @@ async def api_spawn(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admitted_scope
 
     _card_seen = bool(parent_session) and card_turn_seen(request, parent_session)
-    with admitted_scope(child_admission):
+    # The run task this spawn creates copies it (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``).
+    _follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.set(
+        arrived_follows and bool(parent_session) and parent_session == caller_session
+    )
+    with admitted_scope(child_admission), deny_override.spawn_follows_reset(_follows):
         info = await _spawn_on_loop(
             state,
             task,

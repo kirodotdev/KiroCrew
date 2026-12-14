@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Mapping
 
+from kiro_crew.computer_use import focus_guard
 from kiro_crew.computer_use.types import (
     ALL_OBSERVATION_CHANNELS,
     AUDIT_POINTER_ITEM,
@@ -60,6 +61,12 @@ PAYLOAD_TEXT = "text"
 ELEMENT_VALUE_KEY = "value"
 ELEMENT_TITLE_KEY = "title"
 APP_WINDOW_TITLE_KEY = "window_title"
+
+# The SEL ``resources`` item a keyboard focus take is recorded with, and its two
+# values: the driver moved the user's keyboard focus, or it may have.
+AUDIT_FOCUS_ITEM = "focus={take} cause={cause} outcome={outcome}"
+AUDIT_FOCUS_TAKEN = "taken"
+AUDIT_FOCUS_POSSIBLE = "possible"
 
 
 def require_computer_use(
@@ -145,11 +152,57 @@ def audit_pointer_move(
             tool_kind="computer_use_pointer",
             outcome="ok",
             resources=(
-                f"{AUDIT_POINTER_ITEM}={method}" + (f" app={app_label}" if app_label else "")
+                AUDIT_POINTER_ITEM.format(method=method)
+                + (f" app={app_label}" if app_label else "")
             ),
         )
     except Exception:
         logger.debug("pointer-move audit failed", exc_info=True)
+
+
+def audit_focus_take(
+    action: str,
+    *,
+    taken: "bool | None",
+    session_key: str,
+    agent: str = "",
+    app_label: str = "",
+    cause: str = focus_guard.CAUSE_ACTION,
+) -> None:
+    """SEL-audit a keyboard focus take. Best-effort; never raises.
+
+    *taken* is the result's report (``DriverResult.took_focus``, or the target
+    coming to the front during the call): ``True`` is recorded as ``focus=taken``,
+    ``None`` as ``focus=possible``, and ``False`` records nothing. *cause* is the
+    ``focus_guard`` word for what the call was doing (``action`` or ``launch``), and
+    the outcome is ``left``: nothing gives the focus back, so the user's next
+    keystrokes go to the target app until they click elsewhere. The model reads
+    the same take in the result's note; this is the operator's record of it.
+
+    Its own ``tool_kind``, as :func:`audit_pointer_move` has for the mouse, so "did
+    the agent ever take my keyboard?" is one filter over the trail. A refused call
+    is recorded too: keystrokes a verb did not send did not give the focus back.
+    """
+    if taken is False:
+        return
+    take = AUDIT_FOCUS_TAKEN if taken is True else AUDIT_FOCUS_POSSIBLE
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_tool_invocation(
+            session_key=session_key,
+            agent=agent or "kirocrew",
+            source="mcp",
+            tool_name=f"{AUDIT_TOOL_PREFIX}{action}",
+            tool_kind="computer_use_focus",
+            outcome="ok",
+            resources=(
+                AUDIT_FOCUS_ITEM.format(take=take, cause=cause, outcome=focus_guard.OUTCOME_LEFT)
+                + (f" app={app_label}" if app_label else "")
+            ),
+        )
+    except Exception:
+        logger.debug("focus-take audit failed", exc_info=True)
 
 
 def is_mutating_action(action: str) -> bool:
@@ -238,6 +291,7 @@ __all__ = [
     "PAYLOAD_TEXT",
     "app_is_disclosable",
     "apply_observation_ceiling",
+    "audit_focus_take",
     "audit_pointer_move",
     "is_mutating_action",
     "permitted_observation_channels",
