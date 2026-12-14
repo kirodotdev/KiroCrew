@@ -34,7 +34,7 @@ function rig({
   const calls = [];
   const lane = {
     pendingVersion: () => pending,
-    check: () => calls.push("check"),
+    check: (options) => calls.push(options && options.installedOnly ? "local-check" : "check"),
     install: async () => calls.push("install"),
     relaunch: () => calls.push("relaunch"),
   };
@@ -180,6 +180,40 @@ test("with nothing staged it runs one discovery check per night", async () => {
   await r.cycle.step();
   assert.deepStrictEqual(r.calls.filter((c) => c === "check"), ["check"]);
   assert.strictEqual(r.restarts(), 0);
+});
+
+test("a night with nothing staged looks again locally every 15 minutes and restarts onto a later install", async () => {
+  // Builder Toolbox installs at 01:46, after the night's first look at 00:05.
+  let at = NIGHT_MS;
+  let pending = null;
+  const calls = [];
+  const lane = {
+    pendingVersion: () => pending,
+    check: (options) => calls.push(options && options.installedOnly ? "local-check" : "check"),
+    install: async () => calls.push("install"),
+    relaunch: () => calls.push("relaunch"),
+  };
+  const cycle = overnight.createOvernightUpdate({
+    lane,
+    store: memoryStore(),
+    gateway: { isOwn: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) },
+    currentVersion: () => "1.0.0",
+    now: () => at,
+    random: () => 0,
+    readSystemZone: () => ZONE,
+    log: { info: () => {}, error: () => {} },
+  });
+  await cycle.step();
+  at += overnight.RECHECK_MS - 60 * 1000;
+  await cycle.step();
+  assert.deepStrictEqual(calls, ["check"]);
+  at += 60 * 1000;
+  await cycle.step();
+  assert.deepStrictEqual(calls, ["check", "local-check"]);
+  at = NIGHT_MS + (101 * 60 * 1000);
+  pending = "2.0.0";
+  await cycle.step();
+  assert.deepStrictEqual(calls, ["check", "local-check", "install", "relaunch"]);
 });
 
 test("the zone: the gateway's zone when it loads, else the system zone", () => {

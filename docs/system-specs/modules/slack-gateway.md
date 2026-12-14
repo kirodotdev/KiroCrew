@@ -731,6 +731,17 @@ task, so the check, a staging build and the restart never overlap:
   coordinator's first cycle marks a restart that came back on the old version and
   posts the one bell entry, and the next night tries that version again); a
   `restart_refusal()` or a `_resolve_restart_target` refusal ends the night.
+- looking again: a night whose `run_night` found nothing to restart onto
+  (`nothing`, or `changed`: `update_overnight.look_again_tonight`) runs it again
+  every `RECHECK_SECS` (15 minutes) until the window ends
+  (`_look_again_tonight`, through `retry_in_window`), so a version an install
+  manager installs after the night's first look (a Builder Toolbox sweep at 01:46,
+  say) still comes in that night. A look runs no update check, so it adds no
+  network call: `run_night` reads what is installed (the edition's
+  `overnight_target()`) or staged. A restart, a refusal, the switch off or a
+  closed window ends the looks; the once-a-night guard is unchanged. A look that
+  finds the same nothing logs below the default level, so a night still logs one
+  line. A night whose staging build was put off keeps its short retry instead.
 - the restart waits for nothing (decision entry
   `2026-12-13-the-overnight-restart-waits-for-nothing-and-resumes-every-chat.md`,
   superseding the grace and the waits of 2026-12-08): it reads why the gateway is busy for the

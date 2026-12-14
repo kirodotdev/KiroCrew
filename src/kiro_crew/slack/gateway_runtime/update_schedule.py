@@ -487,6 +487,34 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
     return count
 
 
+async def _look_again_tonight(
+    self: GatewayOrchestrator, outcome: str, window_end: float
+) -> float | None:
+    """Run the night again every ``RECHECK_SECS`` while it finds nothing, until its window ends.
+
+    A version installed after the night's first look (an install manager's sweep
+    at 01:46, say) still comes in that night rather than the next. No update check
+    runs here, so the looks add no network call: ``run_night`` reads what is
+    installed or staged. Returns the window end while it is still open, else None.
+    """
+    from kiro_crew import update_overnight
+
+    open_end: float | None = window_end
+    while open_end is not None and update_overnight.look_again_tonight(outcome):
+        open_end = await update_overnight.retry_in_window(update_overnight.RECHECK_SECS, open_end)
+        if open_end is None or self.dashboard_state is None:
+            break
+        last = outcome
+        outcome = await update_overnight.run_night(
+            self.dashboard_state, deadline=open_end, unresumable=self._unresumable_work
+        )
+        # The one line a night stays one line: a look that found the same nothing
+        # logs below the default level.
+        log = logger.info if outcome == last else logger.warning
+        log("Overnight update (look again): %s", outcome)
+    return open_end
+
+
 async def _run_update_checks(self: GatewayOrchestrator) -> None:
     """Run the full check-and-stage coordinator now, every interval, and each night.
 
@@ -510,6 +538,9 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
     handled: float | None = None
     while True:
         self._update_apply_deferred = False
+        # Time a night spent looking again, taken off the next full check's wait so
+        # the looks do not push the regular check later.
+        looked = 0.0
         try:
             await self._check_for_updates()
             # A staging build put off for now (busy, memory still preparing) keeps
@@ -525,13 +556,19 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
                 # One line a night, kept at the default log level: why a night
                 # did or did not bring an update in is what a person asks next.
                 logger.warning("Overnight update: %s", outcome)
+                if not self._update_apply_deferred:
+                    started = update_overnight._wall()
+                    window_end = await self._look_again_tonight(outcome, window_end)
+                    looked = max(0.0, update_overnight._wall() - started)
         except asyncio.CancelledError:
             raise
         except Exception:
             # A failed cycle must not permanently kill automatic updates.
             logger.exception("Automatic update coordinator failed")
         delay = (
-            self._UPDATE_BUSY_RETRY_SECS if self._update_apply_deferred else _UPDATE_CHECK_INTERVAL
+            self._UPDATE_BUSY_RETRY_SECS
+            if self._update_apply_deferred
+            else max(0.0, _UPDATE_CHECK_INTERVAL - looked)
         )
         if self._update_apply_deferred and window_end is not None:
             # The short retry, inside the same night: the window stays this night's.

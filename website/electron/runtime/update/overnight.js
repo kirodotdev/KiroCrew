@@ -12,7 +12,11 @@
  *      stops everything, and the same value is the lane's auto-download
  *      preference, so one switch governs both;
  *   2. asks the lane for the staged build (`pendingVersion()`), and runs one
- *      discovery check when there is none yet;
+ *      discovery check when there is none yet; while there is still none, it
+ *      looks again every 15 minutes until the window ends with a local check
+ *      (`check({ installedOnly: true })`: what an install manager such as
+ *      Builder Toolbox installed after the first look, no network), so an
+ *      update installed at 01:46 still comes in that night;
  *   3. at its scheduled time, busy chats or not (owner ruling 2026-12-08), arms
  *      the stage and restarts through the lane's own Restart now path
  *      (`install()` then `relaunch()`). That path stops the gateway gracefully
@@ -52,6 +56,8 @@ const JITTER_MAX_MINUTES = 20;
 const CHUNK_MS = 15 * 60 * 1000;
 const FIRST_TICK_MS = 60 * 1000;
 const PENDING_POLL_MS = 60 * 1000;
+// A night with nothing staged looks again this often (a local check only).
+const RECHECK_MS = 15 * 60 * 1000;
 
 /** Whether the overnight update (and the lane's auto-download) is on. Absent = ON. */
 function overnightPreference(store) {
@@ -226,7 +232,7 @@ function createOvernightUpdate({
   function nightState(night) {
     if (!tonight || tonight.night !== night) {
       const jitter = Math.min(JITTER_MAX_MINUTES, Math.max(0, Math.floor(random() * (JITTER_MAX_MINUTES + 1))));
-      tonight = { night, jitter, done: false, checked: false };
+      tonight = { night, jitter, done: false, checkedAt: null };
     }
     return tonight;
   }
@@ -254,9 +260,15 @@ function createOvernightUpdate({
     const version = lane.pendingVersion();
     const running = currentVersion();
     if (!version) {
-      if (!state.checked) {
-        state.checked = true;
-        try { lane.check(); } catch (err) { log.error("[update] overnight check threw", err); }
+      // The first look is the lane's full check; every later one only reads
+      // what is installed, so the looks add no network call.
+      if (state.checkedAt === null || at - state.checkedAt >= RECHECK_MS) {
+        const first = state.checkedAt === null;
+        state.checkedAt = at;
+        try {
+          if (first) lane.check();
+          else lane.check({ installedOnly: true });
+        } catch (err) { log.error("[update] overnight check threw", err); }
       }
       return PENDING_POLL_MS;
     }
@@ -329,6 +341,7 @@ function installsUnattended(platform, linuxInstallKind) {
 }
 
 module.exports = {
+  RECHECK_MS,
   createOvernightUpdate,
   installsUnattended,
   overnightPreference,

@@ -73,6 +73,20 @@ _MAX_SLEEP_SECS = 15 * 60
 #: The record of the last overnight restart, in the data home.
 RECORD_FILE = "overnight_update.json"
 _MAX_FAILED_VERSIONS = 20
+#: How often a night that found nothing looks again, until the window ends: an
+#: install manager may install the update after the night's first look (Builder
+#: Toolbox's sweep, say, at 01:46). The look reads files only (no update check).
+RECHECK_SECS = 15 * 60
+
+
+def look_again_tonight(outcome: str) -> bool:
+    """Whether a night that ended with *outcome* looks again later in its window.
+
+    Only a night that found nothing to restart onto, or whose update moved under
+    it: every other end (a restart, the switch off, a refusal, a closed window,
+    the night already spent) stands for the night.
+    """
+    return outcome.startswith("nothing") or outcome == "changed"
 
 
 def _wall() -> float:
