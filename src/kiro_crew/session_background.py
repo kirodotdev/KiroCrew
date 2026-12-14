@@ -838,7 +838,8 @@ class BackgroundSessionRuntime:
                 return False
             try:
                 if runtime.has_active_or_initializing_sessions():
-                    self._bg_empty_since = None
+                    if runtime_fabric_on():
+                        self._bg_empty_since = None
                     return False
             except Exception:
                 # Fail toward preserving work: a probe that cannot answer must
@@ -846,7 +847,9 @@ class BackgroundSessionRuntime:
                 logger.debug("idle-stale sweep: session probe failed", exc_info=True)
                 return False
             try:
-                stale_reason = await runtime._is_stale() or self._empty_long_enough(runtime)
+                stale_reason = await runtime._is_stale()
+                if runtime_fabric_on():
+                    stale_reason = stale_reason or self._empty_long_enough(runtime)
             except Exception:
                 logger.debug("idle-stale sweep: staleness probe failed", exc_info=True)
                 return False
