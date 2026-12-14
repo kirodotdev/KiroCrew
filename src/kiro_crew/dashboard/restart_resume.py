@@ -214,7 +214,7 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
     """
     from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.slot_projection import summary_rows
-    from kiro_crew.dashboard.state_parts.transcript_rows import is_turn_interrupted
+    from kiro_crew.dashboard.state import is_turn_interrupted
     from kiro_crew.history_schema import transcript_sort_key
 
     try:
