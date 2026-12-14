@@ -924,8 +924,9 @@ ON_RUN_PATROL_FINGERPRINTS = (
 async def test_a_gateway_with_the_fabric_on_arms_the_fabrics_patrol_text(
     svc, audits, runtime_fabric_on
 ):
-    """Off arms main's text (``test_first_bind_arms_one_work_ledger_patrol``); on, the
-    fabric's (``fabric_texts``)."""
+    """On, the row stores main's text, as main arms it, and the fire sends the fabric's
+    (``conductor_patrol_fabric.fire_text_on``): a restart with the switch off finds a
+    row main would have written."""
     from kiro_crew import fabric_texts
 
     item_id = await _setup()
@@ -933,7 +934,16 @@ async def test_a_gateway_with_the_fabric_on_arms_the_fabrics_patrol_text(
 
     on_text = fabric_texts.text("patrol_message", conductor_patrol.PATROL_MESSAGE)
     assert on_text != conductor_patrol.PATROL_MESSAGE
-    assert svc.added[0]["message"] == on_text
+    assert svc.added[0]["message"] == conductor_patrol.PATROL_MESSAGE
+    armed = SimpleNamespace(
+        message=svc.added[0]["message"],
+        default_patrol=True,
+        gate=True,
+        banner="",
+        judge=None,
+        monitor=SimpleNamespace(kind=conductor_patrol.PATROL_WATCH, wake_instructions=""),
+    )
+    assert conductor_patrol.fire_text(armed) == on_text
 
 
 def test_on_the_fire_time_set_adds_only_the_on_run_texts(runtime_fabric_on):

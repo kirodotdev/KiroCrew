@@ -41,7 +41,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiro_crew import fabric_texts
 from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
@@ -577,7 +576,7 @@ async def ensure_patrol(
             svc=svc,
             state=state,
             slot_key=slot,
-            message=fabric_texts.text("patrol_message", PATROL_MESSAGE),
+            message=PATROL_MESSAGE,
             idle_secs=PATROL_INTERVAL_SECS,
             max_cycles=PATROL_MAX_CYCLES,
             max_runtime_secs=patrol_max_runtime_secs(),
