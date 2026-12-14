@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import logging
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from kiro_crew.mcp_gateway import backend_record, http_front, http_listener, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
@@ -25,7 +25,7 @@ def calls_in_flight() -> int:
 
 
 async def start_front(
-    handle: Callable[..., Awaitable[None]], http_listen_fd: int, socket_path: Any, pool: Any
+    handle: http_front.ServeVirtual, http_listen_fd: int, socket_path: Any, pool: Any
 ) -> None:
     """Start Kiro Crew's own servers over loopback HTTP, so a session needs no stub.
 
@@ -77,7 +77,7 @@ async def stop() -> None:
 
 
 def drop_record_target(pool: Any) -> None:
-    """The heartbeat no longer writes the record for *pool*."""
+    """Stop the heartbeat writing the record for *pool*."""
     backend_record.set_target(None, pool)
 
 
