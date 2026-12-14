@@ -245,9 +245,7 @@ def _deferred_slots_flush(self: DashboardState, operation: str, retries_remainin
         )
 
 
-def push_slots_update(
-    self: DashboardState, *, legacy_only: bool = False, inline: bool = False
-) -> None:
+def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> None:
     """Push slots, keeping provider status confined to owner websockets.
 
     Coalesces on a leading plus trailing edge: the first call after an idle
@@ -269,8 +267,7 @@ def push_slots_update(
     :meth:`push_slot_removed` use it: the patch already reached every
     socket that declared the capability, so those sockets skip this
     broadcast. An ordinary call absorbed into the same window widens the
-    broadcast back to everyone. ``inline`` keeps a leading edge's pass inline, so its
-    failure raises here, for a caller that reads it; a sliced pass's is only logged.
+    broadcast back to everyone.
     """
     self._complete_slot_list_rebuild_if_ready()
     lock = self._slots_broadcast_lock
@@ -328,14 +325,18 @@ def push_slots_update(
     # serialize_slots() and _broadcast() are the expensive half; running them
     # outside the lock stops a cross-thread caller from blocking behind them.
     if broadcast_now:
-        # A sliced pass is Runtime Fabric behaviour (``slots_push_fabric``); the caller
-        # passing ``inline`` reads this pass's failure, so it is never sliced.
-        if runtime_fabric_on() and not inline:
+        # A sliced pass is Runtime Fabric behaviour (``slots_push_fabric``); a caller
+        # that reads this pass's failure (``push_inline``) is never sliced.
+        if runtime_fabric_on():
             from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+                inline_requested,
                 run_slots_pass,
             )
 
-            run_slots_pass(self)
+            if inline_requested():
+                self._do_slots_broadcast()
+            else:
+                run_slots_pass(self)
         else:
             self._do_slots_broadcast()
 

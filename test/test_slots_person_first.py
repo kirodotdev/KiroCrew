@@ -23,7 +23,7 @@ from kiro_crew import cpu_lane
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_frame, slots_push
+from kiro_crew.dashboard.state_parts import slots_frame, slots_push, slots_push_fabric
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
@@ -131,9 +131,12 @@ def _lists(monkeypatch, state: DashboardState) -> list[dict]:
     return out
 
 
-def _push(state: DashboardState, **kw: Any) -> None:
+def _push(state: DashboardState, *, inline: bool = False) -> None:
     state._slots_broadcast_last = -1e9
-    state.push_slots_update(**kw)
+    if inline:
+        slots_push_fabric.push_inline(state)
+    else:
+        state.push_slots_update()
 
 
 def _wire(state: DashboardState, key: str) -> dict:

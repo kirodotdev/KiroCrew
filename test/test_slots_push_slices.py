@@ -898,7 +898,7 @@ async def test_an_inline_push_while_a_pass_runs_raises_and_the_pass_rebuilds_onc
     state._slots["chat-0"].append("assistant", "newest text", "msg")
     fail[0], state._slots_broadcast_last = True, -1e9
     with pytest.raises(TypeError):
-        state.push_slots_update(inline=True)
+        slots_push_fabric.push_inline(state)
     assert state._slots_pass_superseded is True
     fail[0] = False
     await _settle(state)

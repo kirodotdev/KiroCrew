@@ -19,6 +19,7 @@ Instance fields of ``DashboardState`` this module reads and writes:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
@@ -152,6 +153,25 @@ async def _sliced_rows(self: DashboardState) -> tuple[list[dict], float]:
     out = [rows_of[key] for key in self._slots if key in rows_of]
     rows = _finish_rows(self, out, saved, **flags)
     return rows, busy + _slots_push._pass_clock() - started
+
+
+#: Set by :func:`push_inline` for the one ``push_slots_update`` call it makes.
+_INLINE: contextvars.ContextVar[bool] = contextvars.ContextVar("slots_push_inline", default=False)
+
+
+def push_inline(state: DashboardState) -> None:
+    """``state.push_slots_update()`` for a caller that reads the pass's failure: a
+    leading edge's pass stays inline, so it raises there instead of being sliced."""
+    token = _INLINE.set(True)
+    try:
+        state.push_slots_update()
+    finally:
+        _INLINE.reset(token)
+
+
+def inline_requested() -> bool:
+    """Whether the running ``push_slots_update`` came from :func:`push_inline`."""
+    return _INLINE.get()
 
 
 def note_inline_pass(self: DashboardState, bare: list[dict] | None) -> None:

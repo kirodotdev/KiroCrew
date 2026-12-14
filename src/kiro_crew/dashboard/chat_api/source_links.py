@@ -220,7 +220,16 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
         # turns a committed 200 into a 500 the client rolls back — it only flags
         # ``publication_needed`` so a later push re-converges the client with disk.
         try:
-            state.push_slots_update(inline=True)
+            from kiro_crew.edition_locks import runtime_fabric_on
+
+            if runtime_fabric_on():
+                from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+                    push_inline,
+                )
+
+                push_inline(state)
+            else:
+                state.push_slots_update()
             publication_needed = False
         except Exception:
             publication_needed = True

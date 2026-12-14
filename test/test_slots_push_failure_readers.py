@@ -66,7 +66,7 @@ async def test_an_inline_leading_edge_push_raises_its_failure_and_a_plain_one_lo
     """The contract the readers below rely on: ``inline=True`` raises; a plain push slices."""
     state = _long_failing_state(monkeypatch, tmp_path)
     with pytest.raises(TypeError):
-        state.push_slots_update(inline=True)
+        slots_push_fabric.push_inline(state)
     assert getattr(state, "_slots_pass_task", None) is None
     state._slots_broadcast_last = -1e9
     with caplog.at_level(logging.ERROR, logger="kiro_crew.dashboard.state"):
@@ -100,7 +100,8 @@ async def test_source_link_unlink_still_audits_broadcast_failed(monkeypatch, tmp
     assert failed, "the failed broadcast left no broadcast_failed audit row"
     # publication_needed was set, so the final re-publish ran (source_links.py:1093-1094).
     assert [row["metadata"]["phase"] for row in failed] == ["broadcast", "final"]
-    assert all(c.kwargs == {"inline": True} for c in state.push_slots_update.call_args_list)
+    # Main's call, both ways: on, ``push_inline`` makes it with its pass held inline.
+    assert all(c.kwargs == {} for c in state.push_slots_update.call_args_list)
 
 
 @pytest.mark.asyncio

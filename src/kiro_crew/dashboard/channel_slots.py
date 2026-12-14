@@ -91,6 +91,7 @@ from kiro_crew.dashboard.transcript_binding import (
     seed_surfaced_unit,
     seed_turn_timeout_from_disk,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history import HUMAN_TURN_META_KEY, carry_provenance, is_incognito_transcript
 from kiro_crew.history_projection import METADATA_LINE_CORRUPT
 from kiro_crew.loop_lock import LoopBoundLock
@@ -1167,7 +1168,14 @@ async def _reconcile_with_status(state: "DashboardState", window_minutes: int) -
             # Checked after an incomplete pass too: a flip comes from the tabs'
             # turn leases, not from the session listing.
             if _linked_running_flipped(state):
-                state.push_slots_update(inline=True)
+                if runtime_fabric_on():
+                    from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+                        push_inline,
+                    )
+
+                    push_inline(state)
+                else:
+                    state.push_slots_update()
             return result
     except Exception:
         _hold_every_channel_key(state)
