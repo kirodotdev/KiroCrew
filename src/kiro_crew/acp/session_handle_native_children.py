@@ -696,20 +696,21 @@ def _note_native_child(self: NativeChildIds, child_sid: object) -> bool:
         return True
     if len(self._native_child_sids) >= NATIVE_CHILD_ROSTER_CAP:
         self._native_child_overflow += 1
-        _note_never_parks(self)
+        if runtime_fabric_on():
+            _note_never_parks(self)
         return False
     self._native_child_sids.add(child_sid)
-    # A native sub-agent runs in this turn: it never parks.
-    _note_never_parks(self)
+    if runtime_fabric_on():
+        # A native sub-agent runs in this turn: it never parks.
+        _note_never_parks(self)
     return True
 
 
 def _note_never_parks(handle: Any) -> None:
-    """With the switch on, tell the agent budget *handle*'s turn cannot park."""
-    if runtime_fabric_on():
-        from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
+    """Tell the agent budget *handle*'s turn cannot park (switch on only)."""
+    from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
 
-        note_park_state(handle, parkable=False)
+    note_park_state(handle, parkable=False)
 
 
 def _note_native_roster(self: AcpSessionHandle, subagents: object) -> None:
