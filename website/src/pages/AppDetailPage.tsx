@@ -1096,7 +1096,7 @@ export default function AppDetailPage() {
             className="mb-4 flex flex-wrap items-start gap-3 rounded-lg border border-warn/30 bg-warn-subtle p-3 animate-rise"
           >
             <ShieldAlert size={14} className="mt-[3px] shrink-0 text-warn" />
-            <div className="text-text text-sm flex-1 min-w-0 grid gap-2">
+            <div className="text-text text-sm flex-[1_1_14rem] min-w-0 grid gap-2">
               <span>
                 {app.enabled
                   ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : firstApproval ? 'pages.appDetailPage.grants_first_notice' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
