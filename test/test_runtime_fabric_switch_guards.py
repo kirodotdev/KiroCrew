@@ -220,6 +220,64 @@ def test_an_import_under_a_listed_stored_copy_passes(tmp_path: Path) -> None:
     assert len(_imports(src, tmp_path)) == 2
 
 
+def test_a_walrus_switch_read_guards_its_branch_in_guards_2_and_4(tmp_path: Path) -> None:
+    src = """
+    from kiro_crew.edition_locks import runtime_fabric_on
+    def f(self, x):
+        if fabric_on := runtime_fabric_on():
+            from kiro_crew.fab import D
+        fabric = D(self) if fabric_on else None
+        if fabric and fabric.q(x):
+            return 1
+        return x + 1
+    """
+    assert _imports(src, tmp_path) == []
+    assert (
+        g.project(textwrap.dedent(src), "kiro_crew.main_mod", "f")
+        == "def f(self, x):\n    return x + 1"
+    )
+
+
+def test_a_none_local_read_for_more_than_its_truth_is_kept() -> None:
+    src = """
+    def f(x):
+        held = None
+        if held is not None:
+            held.close()
+        return x
+    """
+    assert "held = None" in g.project(textwrap.dedent(src), "kiro_crew.m", "f")
+
+
+def test_the_fabric_prefix_counts_like_the_suffix_but_not_for_main_code(tmp_path: Path) -> None:
+    (tmp_path / "kiro_crew").mkdir()
+    for name in ("fabric_wire", "fabric_texts"):
+        (tmp_path / "kiro_crew" / f"{name}.py").write_text("")
+    is_fabric = g.fabric_predicate(
+        SimpleNamespace(
+            FABRIC_ONLY={}, FABRIC_ONLY_PLANNED={}, SEAM_STUBS={"kiro_crew.fabric_texts": "L2"}
+        ),
+        src=tmp_path,
+    )
+    assert is_fabric("kiro_crew.fabric_wire") and not is_fabric("kiro_crew.fabric_texts")
+    assert not is_fabric("kiro_crew.fabric_absent")
+
+
+def test_an_exception_row_quiets_one_import_and_no_other(tmp_path: Path) -> None:
+    src = """
+    def wait(aw, busy=None):
+        if busy is not None:
+            from kiro_crew.fab import await_busy
+    def other():
+        from kiro_crew.fab import await_busy
+    """
+    rows = [("kiro_crew.main_mod", "wait", "kiro_crew.fab")]
+    found = g.scan_fabric_imports(
+        REL, textwrap.dedent(src), _is_fabric(tmp_path), frozenset(), rows
+    )
+    assert _rules(found) == [(6, "G2-unguarded-import")]
+
+
 def test_a_type_checking_import_passes(tmp_path: Path) -> None:
     src = """
     from typing import TYPE_CHECKING

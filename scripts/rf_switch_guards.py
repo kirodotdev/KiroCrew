@@ -88,20 +88,25 @@ def module_of(rel: str) -> str:
 
 
 def fabric_predicate(data: ModuleType, src: Path = SRC) -> Callable[[str], bool]:
-    """Whether a dotted name is a fabric-only module: listed, or a ``*_fabric`` module
-    that exists under *src* (so ``freeze_runtime_fabric``, a function, is not one)."""
+    """Whether a dotted name is a fabric-only module: listed, or a ``*_fabric`` /
+    ``fabric_*`` module that exists under *src* (so ``freeze_runtime_fabric``, a
+    function, is not one). The seam stubs and byte-moves (``fabric_texts``) are not."""
     named = set(data.FABRIC_ONLY) | set(data.FABRIC_ONLY_PLANNED)
+    main_code = set(getattr(data, "SEAM_STUBS", ())) | set(getattr(data, "BYTE_MOVE", ()))
 
     def is_fabric(module: str) -> bool:
         if module in named:
             return True
-        if not (module.startswith("kiro_crew.") and module.rsplit(".", 1)[-1].endswith("_fabric")):
+        last = module.rsplit(".", 1)[-1]
+        if module in main_code or not module.startswith("kiro_crew."):
+            return False
+        if not (last.endswith("_fabric") or last.startswith("fabric_")):
             return False
         path = src.joinpath(*module.split("."))
         return path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()
 
     tails = sorted({m.rsplit(".", 1)[-1] for m in named})
-    is_fabric.pattern = re.compile(r"\b(?:\w+_fabric|" + "|".join(map(re.escape, tails)) + r")\b")  # type: ignore[attr-defined]
+    is_fabric.pattern = re.compile(r"\b(?:\w+_fabric|fabric_\w+|" + "|".join(map(re.escape, tails)) + r")\b")  # type: ignore[attr-defined]
     return is_fabric
 
 
@@ -342,6 +347,8 @@ def stale_seams(seams: frozenset[tuple[str, str]], root: Path = REPO) -> list[st
 
 def _on_test(test: ast.AST, names: _Names, on_locals: set[str]) -> bool:
     """True when *test* being true means the switch is on."""
+    if isinstance(test, ast.NamedExpr):  # ``if fabric_on := runtime_fabric_on():``
+        return _on_test(test.value, names, on_locals)
     if names.is_switch_call(test):
         return True
     if isinstance(test, (ast.Name, ast.Attribute)) and _dotted(test) in on_locals:
@@ -371,6 +378,8 @@ def _on_locals(fn: ast.AST | None, tree: ast.Module, names: _Names) -> set[str]:
     for node in ast.walk(scope):
         if isinstance(node, ast.Assign) and names.is_switch_call(node.value):
             out.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        if isinstance(node, ast.NamedExpr) and names.is_switch_call(node.value):
+            out.add(node.target.id)
     return out
 
 
@@ -452,6 +461,7 @@ def scan_fabric_imports(
     source: str,
     is_fabric: Callable[[str], bool],
     copies: frozenset[str] = frozenset(),
+    exceptions: Iterable[tuple[str, str, str]] = (),
 ) -> list[Finding]:
     """Guard 2 (i) on one file; *copies* are its stored switch copies (``SWITCH_COPIES``)."""
     module = module_of(rel)
@@ -465,7 +475,9 @@ def scan_fabric_imports(
     for node in ast.walk(tree):
         targets = _fabric_targets(node, module, is_package, is_fabric)
         if targets:
-            why = _guarded(node, parents, tree, names, copies)
+            where = _qualname(_scope_chain(node, parents))
+            targets = [t for t in targets if (module, where, t) not in set(exceptions)]
+            why = _guarded(node, parents, tree, names, copies) if targets else ""
             if why:
                 rule = (
                     "G2-top-level-import"
@@ -776,12 +788,20 @@ def _surely_bool(node: ast.expr) -> bool:
 class _Fold:
     """Fold the switch to False in one function and drop what that makes dead."""
 
-    def __init__(self, names: _Names, copies: frozenset[str], aliases: set[str]) -> None:
-        self.names, self.copies, self.aliases = names, copies, aliases
+    def __init__(
+        self,
+        names: _Names,
+        copies: frozenset[str],
+        aliases: set[str],
+        single: frozenset[str] = frozenset(),
+    ) -> None:
+        self.names, self.copies, self.aliases, self.single = names, copies, aliases, single
 
     def is_off(self, node: ast.AST) -> bool:
         if self.names.is_switch_call(node):
             return True
+        if isinstance(node, ast.NamedExpr) and node.target.id in self.aliases:
+            return True  # ``(fabric_on := runtime_fabric_on())`` is False off
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             return node.id in self.aliases
         return isinstance(node, ast.Attribute) and _dotted(node) in self.copies
@@ -867,6 +887,16 @@ class _Fold:
                 for t in node.targets
             ):
                 return []
+            (target,) = node.targets if len(node.targets) == 1 else (None,)
+            if isinstance(target, ast.Name) and target.id in self.single:
+                value = self.expr(node.value)
+                if isinstance(value, ast.Constant) and value.value in (None, False):
+                    # ``fabric = DispatchFabric(self) if fabric_on else None``: a local
+                    # that only the switch fills is falsy off, like a switch copy.
+                    self.aliases.add(target.id)
+                    return []
+                node.value = value
+                return [node]
         if isinstance(node, (ast.If, ast.While)):
             cond = self.expr(node.test, test=True)
             if isinstance(cond, ast.Constant) and not (isinstance(node, ast.While) and cond.value):
@@ -925,6 +955,68 @@ def find_function(tree: ast.Module, qual: str) -> ast.FunctionDef | ast.AsyncFun
     return None
 
 
+def _in_truth_position(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    """Whether only the truth of *node* is used (an ``if``/``while`` test, ``not``, or
+    an ``and``/``or`` operand that is itself only tested)."""
+    up = parents.get(node)
+    if isinstance(up, (ast.If, ast.While, ast.IfExp, ast.Assert)):
+        return up.test is node
+    if isinstance(up, ast.UnaryOp) and isinstance(up.op, ast.Not):
+        return True
+    if isinstance(up, ast.BoolOp):
+        return _in_truth_position(up, parents)
+    return False
+
+
+def _names_tested(test: ast.AST, name: str) -> bool:
+    if isinstance(test, ast.Name):
+        return test.id == name
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return any(_names_tested(v, name) for v in test.values)
+    return False
+
+
+def _behind_own_test(node: ast.Name, parents: dict[ast.AST, ast.AST]) -> bool:
+    """A read that runs only when the same name tested true first: ``x and x.f()``,
+    or inside ``if x:``. When x is falsy it never runs."""
+    child: ast.AST = node
+    up = parents.get(node)
+    while up is not None:
+        if isinstance(up, ast.BoolOp) and isinstance(up.op, ast.And):
+            i = next(k for k, v in enumerate(up.values) if v is child)
+            if any(_names_tested(v, node.id) for v in up.values[:i]):
+                return True
+        if isinstance(up, ast.If) and any(child is b for b in up.body):
+            if _names_tested(up.test, node.id):
+                return True
+        if isinstance(up, _FUNCS):
+            return False
+        child, up = up, parents.get(up)
+    return False
+
+
+def _assigned_once(fn: ast.AST) -> frozenset[str]:
+    """Locals stored once in *fn*, never a parameter, and only ever tested for truth:
+    folding one that is None off to False is then exact."""
+    stores: dict[str, int] = {}
+    tested_only: dict[str, bool] = {}
+    parents = _parents(fn)
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            stores[node.id] = stores.get(node.id, 0) + 1
+        elif isinstance(node, ast.Name):
+            ok = _in_truth_position(node, parents) or _behind_own_test(node, parents)
+            tested_only[node.id] = tested_only.get(node.id, True) and ok
+    params = (
+        {a.arg for a in ast.walk(fn.args) if isinstance(a, ast.arg)}
+        if isinstance(fn, _FUNCS)
+        else set()
+    )
+    return frozenset(
+        n for n, c in stores.items() if c == 1 and n not in params and tested_only.get(n, True)
+    )
+
+
 def _aliases(fn: ast.AST, names: _Names) -> set[str]:
     """Local names every assignment of which is a bare switch read (``fabric = on()``)."""
     assigned: dict[str, bool] = {}
@@ -933,7 +1025,10 @@ def _aliases(fn: ast.AST, names: _Names) -> set[str]:
             for t in node.targets:
                 if isinstance(t, ast.Name):
                     assigned[t.id] = assigned.get(t.id, True) and names.is_switch_call(node.value)
-        elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)):
+        elif isinstance(node, ast.NamedExpr):
+            only = names.is_switch_call(node.value)
+            assigned[node.target.id] = assigned.get(node.target.id, True) and only
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
             t = node.target
             if isinstance(t, ast.Name):
                 assigned[t.id] = False
@@ -960,7 +1055,7 @@ def project(
         raise KeyError(f"{module}:{qual}")
     names = _Names(tree, module, is_package)
     fn = copy.deepcopy(fn)
-    fold = _Fold(names, copies, _aliases(fn, names))
+    fold = _Fold(names, copies, _aliases(fn, names), _assigned_once(fn))
     (out,) = fold.stmt(fn) or [ast.Pass()]
     return Projection(ast.unparse(ast.fix_missing_locations(out)), canon=_canon(out))
 
@@ -1328,7 +1423,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             f
             for rel, src in iter_sources(paths or None)
             for f in scan_fabric_imports(
-                rel, src, is_fabric, data.SWITCH_COPIES.get(module_of(rel), frozenset())
+                rel,
+                src,
+                is_fabric,
+                data.SWITCH_COPIES.get(module_of(rel), frozenset()),
+                getattr(data, "G2_EXCEPTIONS", {}),
             )
         ]
         return _report(found, data, "Guard 2 fabric-imports")

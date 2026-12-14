@@ -27,7 +27,6 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.acp.kas_mcp_lazy_launch": "L5b-1",
     "kiro_crew.acp.kas_mcp_list_ask": "L5b-1",
     "kiro_crew.acp.kas_mcp_session_scope": "L5b-1",
-    "kiro_crew.acp.liveness_owner": "L6a",
     "kiro_crew.acp.person_background": "L6b",
     "kiro_crew.acp.turn_park": "L6b",
     "kiro_crew.agent_budget": "L0",
@@ -105,6 +104,8 @@ FABRIC_ONLY_DATA: dict[str, str] = {
 
 #: Fabric-only modules a lane creates under another name than ``*_fabric`` (A8).
 FABRIC_ONLY_PLANNED: dict[str, str] = {
+    # L6a-2 renamed acp/liveness_owner.py; the prefix rule finds the other eight.
+    "kiro_crew.acp.fabric_liveness_owner": "L6a",
     "kiro_crew.dashboard.handlers.fabric_work_ledger_conductor": "L8a",
     "kiro_crew.dashboard.handlers.fabric_work_ledger_grant": "L8a",
     "kiro_crew.dashboard.handlers.fabric_work_ledger_read": "L8a",
@@ -400,7 +401,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.workflows", "_step_receipt"),
         ("kiro_crew.members_parts.member_sessions", "_member_session_element"),
         # L6a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
-        ("kiro_crew.acp.client_turn", "_consult_liveness_model_wait"),
         ("kiro_crew.acp.liveness", "LivenessOracle.__new__"),
         ("kiro_crew.acp.liveness", "consult_offloaded"),
         ("kiro_crew.acp.runtime_process_tree", "_capture_child_records"),
@@ -414,9 +414,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.session_handle_updates", "_handle_update_frame"),
         ("kiro_crew.acp.session_handle_updates", "_no_tool_in_flight"),
         ("kiro_crew.acp.session_handle_updates", "_note_park"),
-        ("kiro_crew.acp.session_handle_watchdog", "_consult_oracle_offloaded"),
         ("kiro_crew.acp.session_handle_watchdog", "_end_stalled_tool"),
-        ("kiro_crew.subagent_manager.monitoring", "OrphanStallMonitor._stall_verdict_impl"),
         # L6b-l1b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.session_handle_agent_turns", "new_session_queue"),
         ("kiro_crew.acp.session_handle_native_children", "_note_never_parks"),
@@ -607,6 +605,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.slack.transport_dispatch", "handle_message_transport"),
         ("kiro_crew.telegram.dispatch.turn_engine", "_run_turn"),
         # L9, from its hand-over and its tip's switch reads (Guard 4 rows beside).
+        ("kiro_crew.dashboard.chat_turn.slash_commands", "_answer_slash_for_harness"),
         ("kiro_crew.dashboard.chat_api.chat_send", "_api_chat_send"),
         ("kiro_crew.dashboard.chat_api.resume", "_resume_slot_from_history_noted"),
         ("kiro_crew.dashboard.chat_api.resume", "api_chat_slot_resume"),
@@ -711,6 +710,17 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+#: Guard 2 (i): ruled exceptions, (module, function, fabric module) -> reason. An
+#: import here is not under a switch read but under a value only a seam makes.
+G2_EXCEPTIONS: dict[tuple[str, str, str], str] = {
+    (
+        "kiro_crew.acp.transport_framing",
+        "await_under_no_progress_bound",
+        "kiro_crew.acp.fabric_runtime_wire",
+    ): "ruled (L6a fix check S2): the import sits under `if busy is not None:`; only "
+    "runtime_wire._busy_probe makes busy non-None, and it reads the switch first",
+}
+
 #: Guard 2 (ii): the entry modules main's import-only baseline loaded.
 OFF_START_ENTRIES: tuple[str, ...] = (
     "kiro_crew._bootstrap",
@@ -748,7 +758,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/launch.py": "L3",
     "src/kiro_crew/acp/liveness.py": "L6a",
     "src/kiro_crew/acp/liveness_consult.py": "L6a",
-    "src/kiro_crew/acp/liveness_owner.py": "L6a",
+    "src/kiro_crew/acp/fabric_liveness_owner.py": "L6a",
     "src/kiro_crew/acp/liveness_proc.py": "L6a",
     "src/kiro_crew/acp/mcp_projection_fingerprint.py": "L5b-1",
     "src/kiro_crew/acp/mcp_reattempt.py": "L5b-1",
