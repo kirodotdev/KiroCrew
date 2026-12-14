@@ -5,8 +5,7 @@ git prints a path its own way. On Windows ``git worktree list`` (plain or
 ``C:/Users/...`` with forward slashes, while ``str(path)`` is ``C:\Users\...``.
 So ``str(path) in git_output`` is false there for a path git did print, and
 ``str(path) not in git_output`` is true for one it printed too: the negative
-assert passes on the Windows shards without checking anything
-([#52630](https://github.com/kirodotdev/KiroCrew/issues/52630)).
+assert passes on the Windows shards without checking anything.
 
 So under ``test/`` an ``in`` / ``not in`` whose left side spells a path
 (``str(p)``, ``os.fspath(p)``, ``p / "x"``, an f-string of one, or a name such as
@@ -79,6 +78,8 @@ _PREFILTER_RE = re.compile(_PREFILTER)
 def _names_git(text: str) -> bool:
     # The substring test first: the regex alone costs a second over the corpus.
     return "git" in text and bool(_PREFILTER_RE.search(text))
+
+
 _TEXT_ATTRS = frozenset({"stdout", "stderr", "output"})
 _TEXT_METHODS = frozenset(
     {"strip", "rstrip", "lstrip", "decode", "lower", "casefold", "splitlines", "split"}
@@ -445,8 +446,6 @@ def test_no_test_looks_up_a_path_in_git_output_past_its_baseline() -> None:
     assert not stale, f"Lower these _BASELINE entries to the real count: {stale}"
 
 
-
-
 _BAD = """
 def test_x(repo, dest):
     assert dest not in _git(repo, "worktree", "list")
@@ -456,9 +455,7 @@ def test_x(repo, dest):
 def test_a_planted_lookup_in_git_output_is_caught() -> None:
     assert offenders_in(_BAD, "t.py") == ["t.py:3: dest not in _git(repo, 'worktree', 'list')"]
     positive = _BAD.replace("dest not in", "str(dest) in")
-    assert offenders_in(positive, "t.py") == [
-        "t.py:3: str(dest) in _git(repo, 'worktree', 'list')"
-    ]
+    assert offenders_in(positive, "t.py") == ["t.py:3: str(dest) in _git(repo, 'worktree', 'list')"]
     built = _BAD.replace("dest not in", "_dest(repo, RUN_A) not in")
     assert offenders_in(built, "t.py") == [
         "t.py:3: _dest(repo, RUN_A) not in _git(repo, 'worktree', 'list')"
