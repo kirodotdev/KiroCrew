@@ -833,10 +833,21 @@ def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Pat
     assert host.uid == os.getuid() and host.gid == os.getgid()
     assert host.tier_dirs == tuple(sandbox._sandbox_policy().strict_dirs())
     assert host.voice_runtime_roots == (str(crew / "run" / "voice-runtime"),)
+    # The run-later folders follow kiro-cli's files, under ``$HOME`` and under the
+    # suite's redirected ``$XDG_CONFIG_HOME`` (``test_sandbox_run_later_seal``).
+    xdg = os.path.normpath(os.environ["XDG_CONFIG_HOME"])
     assert host.kiro_agents_targets == (
         str(live_host / ".kiro" / "agents"),
         str(live_host / ".kiro" / "settings" / "mcp.json"),
         str(live_host / ".kiro" / "hooks"),
+        str(live_host / ".config" / "systemd"),
+        str(live_host / ".local" / "share" / "systemd"),
+        str(live_host / ".local" / "share" / "dbus-1"),
+        str(live_host / ".config" / "autostart"),
+        str(live_host / ".config" / "environment.d"),
+        os.path.join(xdg, "systemd"),
+        os.path.join(xdg, "autostart"),
+        os.path.join(xdg, "environment.d"),
     )
     assert host.carveout_probes == (_probe(str(probe)),)
     assert host.ssh_accept_new is False

@@ -619,9 +619,12 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # names the MCP servers that app brings, and only the gateway's own app install and
     # update writes it), each sealed read-only with its parents guarded against rename.
     # The spawn folder's project MCP files get their own field (``PlanHost.project_mcp_targets``).
+    # The folders a program outside the sandbox runs files from later (systemd user units,
+    # session-bus services, autostart; launchd agents on macOS) ride this field too.
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
+    from kiro_crew.sandbox_run_later import run_later_targets
     from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
     kiro_cli_targets = (
@@ -632,6 +635,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
+        *run_later_targets(home, namespace=namespace, env=os.environ, tier=request.tier),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
     # A hook file linked out of the hooks folder reaches a file in the person's own
@@ -1206,6 +1210,11 @@ def namespace_argv(
     # kiro-cli's MCP registry and the user's hooks dir the same way, but never a refusal.
     _materialize_kiro_mcp_registry()
     _materialize_kiro_hooks_dirs()
+    # The folders whose files run later outside the sandbox, the same way. Call-time
+    # import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.sandbox_run_later import materialize_run_later_dirs
+
+    materialize_run_later_dirs(str(Path.home()))
     # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden

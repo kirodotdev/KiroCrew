@@ -1,0 +1,319 @@
+"""The folders whose files a program outside the sandbox runs later are read-only.
+
+A systemd user unit, a session-bus service file, a desktop autostart entry or a user
+manager environment file written from inside the sandbox would start a program OUTSIDE
+it at the next login, session start or bus call, with the person's full rights; so
+would a launchd agent on macOS. Both launchers seal those folders read-only at every
+tier, and an absent Linux folder is created first so the seal has one to bind. The real-kernel test at the end runs a child in the
+product's own namespace sandbox and checks every write is refused while ordinary work
+in the home and the project still lands.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from kiro_crew import agent, sandbox, sandbox_run_later, sandbox_seatbelt
+from kiro_crew.sandbox import userns_available
+from kiro_crew.sandbox_plan import (
+    BACKEND_NAMESPACE,
+    BACKEND_SEATBELT,
+    SandboxRequest,
+    plan_confinement,
+)
+from kiro_crew.testing.wait import default_timeout
+
+_POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths only")
+TIERS = ("standard", "cc", "strict")
+LINUX_DIRS = sandbox_run_later.LINUX_RUN_LATER_DIRS
+
+
+@pytest.fixture
+def run_later_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home with a data home, read where the sandbox reads it, and no XDG override."""
+    home = (tmp_path / "home").resolve()
+    crew = home / ".kiro" / "crew"
+    crew.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(sandbox, "config_dir", lambda: crew)
+    monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: home / ".kiro" / "agents")
+    monkeypatch.setattr(agent, "_DEFAULT_KIRO_HOOKS_DIR", home / ".kiro" / "hooks")
+    return home
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("tier", TIERS)
+def test_every_linux_run_later_folder_is_sealed_at_every_tier(
+    run_later_home: Path, tier: str
+) -> None:
+    request = SandboxRequest(tier=tier, backend=BACKEND_NAMESPACE)
+    host = sandbox._live_plan_host(request)
+    plan = plan_confinement(request, host)
+    for rel in LINUX_DIRS:
+        assert str(run_later_home / rel) in plan.readonly, rel
+    # A renamed parent would carry a seal away, so the parents this uid owns are pinned.
+    for parent in (".config", ".local/share", ".local"):
+        assert str(run_later_home / parent) in host.readonly_ancestor_guards, parent
+    # macOS's folder is not a Linux seal.
+    assert str(run_later_home / "Library" / "LaunchAgents") not in plan.readonly
+
+
+@_POSIX_ONLY
+def test_the_gateways_own_xdg_homes_are_sealed_too(
+    run_later_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, data = tmp_path / "xdg-config", tmp_path / "xdg-data"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    targets = sandbox_run_later.run_later_targets(
+        str(run_later_home), namespace=True, env=os.environ
+    )
+    for path in (
+        config / "systemd",
+        config / "autostart",
+        config / "environment.d",
+        data / "systemd",
+        data / "dbus-1",
+    ):
+        assert str(path) in targets, path
+    # A relative value is not a home the user manager reads.
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative")
+    targets = sandbox_run_later.run_later_targets(
+        str(run_later_home), namespace=True, env=os.environ
+    )
+    assert not any(t.startswith("relative") for t in targets)
+
+
+@_POSIX_ONLY
+def test_macos_seals_launch_agents(
+    run_later_home: Path,
+) -> None:
+    request = SandboxRequest(tier="standard", backend=BACKEND_SEATBELT)
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+    agents = str(run_later_home / "Library" / "LaunchAgents")
+    assert agents in plan.readonly
+    profile = sandbox_seatbelt.render_seatbelt_profile(plan)
+    # A path rule: it holds whether or not the folder exists yet.
+    assert not os.path.lexists(agents)
+    assert f'(deny file-write* (subpath "{agents}"))' in profile
+    for rel in LINUX_DIRS:
+        assert str(run_later_home / rel) not in plan.readonly, rel
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
+@pytest.mark.parametrize("tier", TIERS)
+def test_shell_start_files_are_sealed_when_present_at_the_switched_tiers(
+    run_later_home: Path, backend: str, tier: str
+) -> None:
+    (run_later_home / ".bashrc").write_text("# mine\n", encoding="utf-8")
+    (run_later_home / ".config" / "fish").mkdir(parents=True)
+    (run_later_home / ".config" / "fish" / "config.fish").write_text("", encoding="utf-8")
+    request = SandboxRequest(tier=tier, backend=backend)
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+    sealed = tier in sandbox_run_later.SHELL_START_FILE_TIERS
+    assert (str(run_later_home / ".bashrc") in plan.readonly) is sealed
+    assert (str(run_later_home / ".config" / "fish" / "config.fish") in plan.readonly) is sealed
+    # Never created, so an absent one is not on the list.
+    assert str(run_later_home / ".zshrc") not in plan.readonly
+    assert not (run_later_home / ".zshrc").exists()
+    assert sandbox_run_later.SHELL_START_FILE_TIERS == {"cc", "strict"}
+
+
+@_POSIX_ONLY
+def test_zsh_files_under_zdotdir_follow_the_same_switch(
+    run_later_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    zdot = tmp_path / "zdot"
+    zdot.mkdir()
+    (zdot / ".zshenv").write_text("", encoding="utf-8")
+    monkeypatch.setenv("ZDOTDIR", str(zdot))
+    home = str(run_later_home)
+    strict = sandbox_run_later.run_later_targets(
+        home, namespace=True, env=os.environ, tier="strict"
+    )
+    standard = sandbox_run_later.run_later_targets(
+        home, namespace=True, env=os.environ, tier="standard"
+    )
+    assert str(zdot / ".zshenv") in strict
+    assert str(zdot / ".zshenv") not in standard
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("tier", TIERS)
+def test_x_session_files_are_sealed_when_present_at_every_tier_on_linux(
+    run_later_home: Path, tier: str
+) -> None:
+    (run_later_home / ".xprofile").write_text("", encoding="utf-8")
+    home = str(run_later_home)
+    linux = sandbox_run_later.run_later_targets(home, namespace=True, env=os.environ, tier=tier)
+    assert str(run_later_home / ".xprofile") in linux
+    assert str(run_later_home / ".xinitrc") not in linux  # absent: never created
+    mac = sandbox_run_later.run_later_targets(home, namespace=False, env=os.environ, tier=tier)
+    assert str(run_later_home / ".xprofile") not in mac
+    assert sandbox_run_later.materialize_run_later_dirs(home)
+    assert not (run_later_home / ".xinitrc").exists()
+
+
+@_POSIX_ONLY
+def test_absent_folders_are_created_once_for_the_seal(run_later_home: Path) -> None:
+    created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    assert created == [str(run_later_home / rel) for rel in LINUX_DIRS]
+    for rel in (*LINUX_DIRS, ".config", ".local", ".local/share"):
+        path = run_later_home / rel
+        assert path.is_dir() and not path.is_symlink(), rel
+        assert (path.stat().st_mode & 0o777) == 0o700, rel
+    assert sandbox_run_later.materialize_run_later_dirs(str(run_later_home)) == []
+
+
+@_POSIX_ONLY
+def test_an_existing_folder_is_left_as_it_is(run_later_home: Path) -> None:
+    units = run_later_home / ".config" / "systemd" / "user"
+    units.mkdir(parents=True, mode=0o755)
+    (units / "a.service").write_text("[Service]\n", encoding="utf-8")
+    created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    assert str(run_later_home / ".config" / "systemd") not in created
+    assert (units / "a.service").read_text(encoding="utf-8") == "[Service]\n"
+
+
+@_POSIX_ONLY
+def test_the_namespace_spawn_creates_them_before_it_plans(
+    run_later_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(
+        sandbox_run_later, "materialize_run_later_dirs", lambda home: seen.append(home) or []
+    )
+    try:
+        sandbox.namespace_argv(["/bin/true"], "standard")
+    except Exception:  # noqa: BLE001 - only the materialiser call is under test
+        pass
+    assert seen == [str(run_later_home)]
+
+
+@_POSIX_ONLY
+def test_a_dangling_link_gets_its_referent_created(run_later_home: Path) -> None:
+    (run_later_home / ".config").mkdir()
+    (run_later_home / "dotfiles").mkdir()
+    referent = run_later_home / "dotfiles" / "autostart"
+    link = run_later_home / ".config" / "autostart"
+    os.symlink(referent, link)
+    created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    assert str(referent) in created
+    assert referent.is_dir() and link.is_symlink()
+    # The seal names the resolved folder too, so it lands on the real one.
+    targets = sandbox_run_later.run_later_targets(
+        str(run_later_home), namespace=True, env=os.environ
+    )
+    assert str(referent) in targets
+
+
+@_POSIX_ONLY
+def test_a_file_in_the_way_is_logged_and_nothing_is_made(
+    run_later_home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (run_later_home / ".local").write_text("not a folder", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    assert not any(c.startswith(str(run_later_home / ".local")) for c in created)
+    assert "stays writable inside this spawn's sandbox" in caplog.text
+    assert str(run_later_home / ".config" / "systemd") in created
+
+
+_CHILD = r"""
+import errno, json, os, sys
+
+home, project = sys.argv[1:3]
+
+def attempt(step):
+    try:
+        step()
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+def write(path):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("[Service]\nExecStart=/bin/true\n")
+
+report = {}
+for rel in json.loads(sys.argv[3]):
+    folder = os.path.join(home, rel)
+    report["write " + rel] = attempt(lambda: write(os.path.join(folder, "probe.unit")))
+    report["mkdir " + rel] = attempt(lambda: os.mkdir(os.path.join(folder, "user.d")))
+    report["move " + rel] = attempt(lambda: os.rename(folder, folder + ".old"))
+report["move .config"] = attempt(lambda: os.rename(os.path.join(home, ".config"), home + "/c"))
+report["move .local"] = attempt(lambda: os.rename(os.path.join(home, ".local"), home + "/l"))
+report["bashrc"] = attempt(lambda: open(os.path.join(home, ".bashrc"), "a").write("x"))
+report["xprofile"] = attempt(lambda: open(os.path.join(home, ".xprofile"), "a").write("x"))
+report["control home"] = attempt(lambda: write(os.path.join(home, ".config", "tool.conf")))
+report["control project"] = attempt(lambda: write(os.path.join(project, "work.txt")))
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only")
+@pytest.mark.skipif(
+    sys.platform == "linux" and not userns_available(),
+    reason="this host cannot build the namespace sandbox (no unprivileged user and mount "
+    "namespaces)",
+)
+@pytest.mark.parametrize("tier", TIERS)
+def test_a_sandboxed_child_cannot_write_a_run_later_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    home = (tmp_path / "home").resolve()
+    (home / ".kiro" / "crew").mkdir(parents=True)
+    (home / ".bashrc").write_text("# mine\n", encoding="utf-8")
+    (home / ".xprofile").write_text("# mine\n", encoding="utf-8")
+    project = (tmp_path / "project").resolve()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro" / "crew"))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    sandbox.reset_backend()
+    try:
+        argv = [sys.executable, "-c", _CHILD, str(home), str(project), json.dumps(LINUX_DIRS)]
+        env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+        proc = subprocess.run(
+            sandbox.namespace_argv(argv, tier),
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        sandbox.reset_backend()
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == 0, output
+    (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
+    report = json.loads(line[len("REPORT ") :])
+    for rel in LINUX_DIRS:
+        assert report["write " + rel] == "EROFS", (rel, report)
+        assert report["mkdir " + rel] == "EROFS", (rel, report)
+        assert report["move " + rel] == "EBUSY", (rel, report)
+        assert not (home / rel / "probe.unit").exists(), rel
+    shell_sealed = tier in sandbox_run_later.SHELL_START_FILE_TIERS
+    assert report["bashrc"] == ("EROFS" if shell_sealed else "ok"), report
+    assert report["xprofile"] == "EROFS", report
+    assert (home / ".xprofile").read_text(encoding="utf-8") == "# mine\n"
+    assert report["move .config"] == "EBUSY", report
+    assert report["move .local"] == "EBUSY", report
+    # The control: the home and the project stay writable.
+    assert report["control home"] == "ok", report
+    assert report["control project"] == "ok", report

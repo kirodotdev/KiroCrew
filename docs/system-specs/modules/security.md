@@ -361,6 +361,29 @@ kernel's 40-link limit is logged and seals no file, since the Linux seal would r
 on it; its links stay guarded. One too long for `os.path.realpath` to follow is logged and adds
 nothing. None of these refuses a spawn.
 
+The folders whose files a program OUTSIDE the sandbox runs later ride the same host
+field (`sandbox_run_later`), so a sandboxed command cannot leave behind something that
+starts with the person's full rights at the next login, session start or bus call. On
+Linux, at every tier: `~/.config/systemd` (the user manager's units and `user.conf`),
+`~/.local/share/systemd`, `~/.local/share/dbus-1` (session-bus activation),
+`~/.config/autostart` and `~/.config/environment.d`, plus the same folders under the
+gateway's own absolute `XDG_CONFIG_HOME` / `XDG_DATA_HOME`. An absent default folder is
+created (0o700, its missing parents too) before the spawn, like the hooks directory;
+an empty one reads as none. The X session and PAM files (`~/.pam_environment`,
+`~/.xprofile`, `~/.xsessionrc`, `~/.xinitrc`, `~/.xsession`) are sealed at every tier
+when present and never created: an empty `~/.xinitrc` ends an X session at once. The
+shell start files (`SHELL_START_FILES`: bash, zsh including `$ZDOTDIR`, fish) are sealed
+when present at the tiers in `SHELL_START_FILE_TIERS` (`cc`, `strict`) and never
+created; at `standard` they stay writable, because people ask an agent to add a line to
+them in ordinary work. On macOS, `~/Library/LaunchAgents` is denied as a path rule at
+every tier, which also refuses creating it. A write gets `Read-only file system` (Linux)
+or `Operation not permitted` (macOS); the person runs that command in their own
+terminal. Not covered by this rule: shell start files at `standard`; `~/.gitconfig` and
+`~/.config/git/`; `~/.ssh` at `standard` and `cc`; editor start files; `~/.local/bin`
+and Python's user `site-packages`; the person's other repositories; other desktops'
+autostart folders; `$XDG_DATA_DIRS` entries under the home. Further limits are tracked
+privately.
+
 The MCP registries are the person's, not the agent's
 ([decision](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md)).
 Kiro Crew's own store, `<data home>/mcp.json` (the MCP page's servers), is on the

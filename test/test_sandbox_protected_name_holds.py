@@ -357,6 +357,14 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.kiro/settings/mcp.json",
             # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.
             "~/.kiro/hooks",
+            # The folders a program outside the sandbox runs files from later
+            # (``sandbox_run_later``): ``~/.config`` and ``~/.local/share`` hold the
+            # user's other tools' state, which agents write.
+            "~/.config/autostart",
+            "~/.config/environment.d",
+            "~/.config/systemd",
+            "~/.local/share/dbus-1",
+            "~/.local/share/systemd",
             # The gateway checkout's git control files, as ``_plain_gateway_checkout``
             # pins them: they sit in the git directory beside the index, objects and
             # refs that in-sandbox commits write, so no enclosing mask can hold them.
@@ -617,7 +625,7 @@ def _leaf_only_by_design(name: str) -> bool:
 
     True for a name directly under a root token and for an app-declared directory.
     """
-    if os.path.dirname(name) in ("<crew>", "~", "<isolated>"):
+    if os.path.dirname(name) in ("<crew>", "~", "<isolated>", "<xdg-config>"):
         return True
     declared = {
         *agent_readonly_dirs.declared_crew_leaves(),
@@ -661,6 +669,11 @@ def _leaf_only_names(paths: list[str]) -> dict[str, int]:
             (crew, os.path.realpath(crew), home + "/.kiro/crew", home + "/.kirocrew")
         )
     )
+    # Every test runs with ``$XDG_CONFIG_HOME`` redirected to a tmp dir, and the run-later
+    # seals spell their folders there too: a root, like ``$HOME``.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if os.path.isabs(xdg):
+        prefixes += ((os.path.normpath(xdg), "<xdg-config>"),)
     names: Counter[str] = Counter()
     for path in paths:
         key = next(
