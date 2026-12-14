@@ -397,7 +397,8 @@ def coerce_refusal_fallback_model(raw: object) -> str:
     (off), never to a silently-enabled value. ``"auto"`` means "retry on the
     model the provider's refusal envelope recommends, when it names one"; a
     concrete id is normalized through :func:`model_registry.to_provider_id`
-    for the ``acp`` provider.
+    for the ``acp`` provider, except a Claude Code family alias, kept as written
+    and sent as written only where a chat lists it.
     """
     if raw is None or not isinstance(raw, str):
         return ""
@@ -406,6 +407,8 @@ def coerce_refusal_fallback_model(raw: object) -> str:
         return ""
     if s.lower() == "auto":
         return "auto"
+    if s in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        return s
     return model_registry.to_provider_id(s, "acp") or ""
 
 

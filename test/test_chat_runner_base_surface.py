@@ -174,7 +174,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_resolve_refusal_fallback_target",
             "function",
-            "(refusal: \"'RefusalInfo | None'\") -> 'str'",
+            "(refusal: \"'RefusalInfo | None'\", client: 'Any') -> 'str'",
         ),
         ("_restore_refusal_fallback", "async function", "(slot: 'Any', client: 'Any') -> 'None'"),
         ("_sync_served_model", "function", "(slot: 'Any', client: 'Any') -> 'None'"),
