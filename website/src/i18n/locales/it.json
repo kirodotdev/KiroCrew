@@ -8597,11 +8597,18 @@
       "default_when_none": "Predefinita per le attività senza scelta",
       "default_none": "Nessuna",
       "rules_label": "Regole del conductor",
-      "rules_none": "Ancora nessuno. Aggiungi conductor.md in {{global}} o {{project}} del workspace.",
+      "rules_global": "Globale",
+      "rules_project": "Questo workspace",
+      "rules_global_scope": "Vale per ogni chat con un conductor integrato.",
+      "rules_project_scope": "Vale per le chat con un conductor integrato in questo workspace.",
+      "rules_found": "Trovato",
+      "rules_missing": "Ancora nessun file",
+      "rules_unusable": "Non letto. Controlla che il file non sia vuoto, sia un file vero e non un link, sia sotto i 32 KB, sia salvato in UTF-8 e si possa leggere.",
+      "rules_no_workspace": "Questa chat non ha un workspace",
       "steering_label": "Steering del workspace",
       "steering_note": "Anche i file di steering valgono per questa chat.",
       "steering_open": "Vedi lo steering di questa chat",
-      "edit_by_hand": "Modifica a mano i file di indicazioni e conductor.md. Una modifica vale dalla prossima attività che il conductor assegna.",
+      "edit_by_hand": "Modifica questi file a mano nei percorsi qui sopra. Una modifica alle indicazioni vale dalla prossima attività assegnata. Una modifica a conductor.md vale per le chat conductor avviate dopo.",
       "item_chip_hint": "Indicazioni per i worker da {{path}}",
       "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome."
     },
@@ -13636,7 +13643,8 @@
         "kas_subagents_permissions": "Un sub-agente esegue senza approvazione solo ciò che la sua chat esegue senza approvazione. Una lista denyByDefault vale comunque, anche se la shell è pre-approvata.",
         "chat_runtime_sharing_harness_desc": "Attivo: le nuove chat su questo harness condividono un programma in background. Disattivo: ogni chat esegue il proprio.",
         "conductor_worker_guidance": "Indicazioni per i worker nelle chat conductor",
-        "conductor_worker_guidance_desc": "Permette a una chat conductor di dare a un tipo di worker note da un file in {{global}} o {{project}} del workspace e aggiunge le regole di conductor.md per il conductor. Scegli i file in ogni chat. I file aggiungono solo note; non possono dare a un worker nuovi strumenti o accessi."
+        "conductor_worker_guidance_desc": "Una chat conductor segue conductor.md in {{rulesGlobal}} o {{rulesProject}} del workspace, e può dare a un worker note da {{global}} o {{project}} del workspace. Scegli i file in ogni chat. I file aggiungono solo note, mai strumenti o accessi.",
+        "conductor_worker_guidance_doc": "Come funzionano conductor.md e la cartella workers/"
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",

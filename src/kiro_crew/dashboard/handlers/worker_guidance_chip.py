@@ -63,6 +63,8 @@ def _answer(workspace: Any, record: Any) -> dict[str, Any]:
         # Files past the per-layer cap: listed nowhere, still usable by name.
         "omitted": omitted,
         "rules": worker_guidance.rules_paths(workspace),
+        # Both conductor.md places, read or not, so the person learns where they go.
+        "rule_layers": worker_guidance.rules_layers(workspace),
         "allowed": list(settings.allowed) if settings else [],
         "default": settings.default if settings else "",
         "workspace": str(workspace) if workspace else "",

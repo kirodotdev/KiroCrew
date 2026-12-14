@@ -4797,11 +4797,18 @@
       "default_when_none": "Default for tasks with none picked",
       "default_none": "None",
       "rules_label": "Conductor rules",
-      "rules_none": "None yet. Add conductor.md under {{global}} or the workspace's {{project}}.",
+      "rules_global": "Global",
+      "rules_project": "This workspace",
+      "rules_global_scope": "Reaches every chat on a built-in conductor.",
+      "rules_project_scope": "Reaches chats on a built-in conductor in this workspace.",
+      "rules_found": "Found",
+      "rules_missing": "No file yet",
+      "rules_unusable": "Not read. Check that the file is not empty, is a real file and not a link, is under 32 KB, is saved as UTF-8 and can be read.",
+      "rules_no_workspace": "This chat has no workspace",
       "steering_label": "Workspace steering",
       "steering_note": "Steering files also apply to this chat.",
       "steering_open": "See steering in this chat",
-      "edit_by_hand": "Edit the guidance files and conductor.md by hand. A change applies to the next task the conductor hands out.",
+      "edit_by_hand": "Edit these files by hand at the paths above. A guidance change reaches the next task handed out. A conductor.md change reaches conductor chats started after it.",
       "item_chip_hint": "Worker guidance from {{path}}",
       "omitted": "{{n}} more files are not listed. The conductor can still use one by its name."
     },
@@ -11357,7 +11364,8 @@
         "chat_runtime_sharing_harness_desc": "When on, new chats on this harness share one background program. When off, each chat runs its own.",
         "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
         "conductor_worker_guidance": "Worker guidance for conductor chats",
-        "conductor_worker_guidance_desc": "A conductor chat can hand a worker notes from a file in {{global}} or the workspace's {{project}}, and follows conductor.md rules. You pick files per chat. Files only add notes; they cannot give a worker new tools or access."
+        "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} or the workspace's {{project}}. You pick files per chat. Files only add notes, never tools or access.",
+        "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work"
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",

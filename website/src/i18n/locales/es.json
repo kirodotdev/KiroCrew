@@ -8597,11 +8597,18 @@
       "default_when_none": "Predeterminada para tareas sin ninguna elegida",
       "default_none": "Ninguna",
       "rules_label": "Reglas del conductor",
-      "rules_none": "Aún no hay ninguno. Añade conductor.md en {{global}} o {{project}} del espacio de trabajo.",
+      "rules_global": "Global",
+      "rules_project": "Este espacio de trabajo",
+      "rules_global_scope": "Llega a todos los chats con un conductor integrado.",
+      "rules_project_scope": "Llega a los chats con un conductor integrado de este espacio de trabajo.",
+      "rules_found": "Encontrado",
+      "rules_missing": "Aún no hay archivo",
+      "rules_unusable": "No se lee. Comprueba que el archivo no esté vacío, sea un archivo real y no un enlace, ocupe menos de 32 KB, esté guardado en UTF-8 y se pueda leer.",
+      "rules_no_workspace": "Este chat no tiene espacio de trabajo",
       "steering_label": "Steering del workspace",
       "steering_note": "Los archivos de steering también se aplican a este chat.",
       "steering_open": "Ver el steering de este chat",
-      "edit_by_hand": "Edita a mano los archivos de guía y conductor.md. Un cambio se aplica a la próxima tarea que asigne el conductor.",
+      "edit_by_hand": "Edita estos archivos a mano en las rutas de arriba. Un cambio en una guía llega a la próxima tarea asignada. Un cambio en conductor.md llega a los chats de conductor que empiecen después.",
       "item_chip_hint": "Guía para workers de {{path}}",
       "omitted": "Hay {{n}} archivos más sin listar. El conductor aún puede usarlos por su nombre."
     },
@@ -13636,7 +13643,8 @@
         "kas_subagents_permissions": "Un subagente ejecuta sin aprobación solo lo que su chat ejecuta sin aprobación. Una lista denyByDefault sigue aplicándose aunque la shell esté aprobada de antemano.",
         "chat_runtime_sharing_harness_desc": "Activado: los chats nuevos en este harness comparten un programa en segundo plano. Desactivado: cada chat ejecuta el suyo.",
         "conductor_worker_guidance": "Guía para workers en chats de conductor",
-        "conductor_worker_guidance_desc": "Permite que un chat de conductor dé a un tipo de worker notas de un archivo en {{global}} o {{project}} del espacio de trabajo y añade reglas de conductor.md para el conductor. Eliges los archivos en cada chat. Los archivos solo añaden notas; no pueden dar a un worker nuevas herramientas ni accesos."
+        "conductor_worker_guidance_desc": "Un chat de conductor sigue conductor.md de {{rulesGlobal}} o {{rulesProject}} del espacio de trabajo, y puede dar a un worker notas de {{global}} o {{project}} del espacio de trabajo. Eliges los archivos en cada chat. Los archivos solo añaden notas, nunca herramientas ni accesos.",
+        "conductor_worker_guidance_doc": "Cómo funcionan conductor.md y la carpeta workers/"
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
