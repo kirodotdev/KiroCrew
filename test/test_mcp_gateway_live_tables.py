@@ -90,6 +90,18 @@ def test_past_the_bound_a_folder_of_a_gone_runtime_is_dropped(tmp_path: Path):
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_full_session_table_forgets_its_oldest_gone_runtime_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No pid names no live runtime: such entries go, oldest first (``live_bound``)."""
+    monkeypatch.setattr(folder_scope, "_MAX_SESSIONS", 2)
+    for key in ("s1", "s2", "s3", "s4"):
+        folder_scope.record_session_folder(key, str(tmp_path))
+    assert list(folder_scope._FOLDERS) == ["s3", "s4"]
+    assert folder_scope._EVICTED[0] == 2
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_forget_drops_the_runtimes_too_so_a_later_fill_drops_nothing(tmp_path: Path) -> None:
     for key in ("g1", "g2"):
         folder_scope.record_session_folder(key, str(tmp_path))
