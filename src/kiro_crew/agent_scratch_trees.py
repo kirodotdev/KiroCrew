@@ -58,34 +58,10 @@ _FORMER_ROW = "\x00former"
 _PARENTS_ROW = "\x00parents"
 
 #: Largest index this module will read. A row is a session key plus a directory
-#: name, and rows whose tree is gone are pruned (:func:`_prune_due`).
+#: name, and rows whose tree is gone are pruned on every write.
 _TREE_INDEX_MAX_BYTES = 1 << 20
 
-#: Rows the last prune kept. The next write prunes once the index has doubled
-#: past it (and never below :data:`_PRUNE_FLOOR` rows), so a burst of N session
-#: starts stats each tree a bounded number of times instead of once per start:
-#: N starts each stating every row was N^2 stats (7% of the gateway's held GIL
-#: at 100 chats). A row whose tree is gone until then is one a reader already
-#: re-checks (:func:`recorded_tree` stats the tree it returns).
-_ROWS_AT_LAST_PRUNE = 0
-_PRUNE_FLOOR = 64
-
-
-def _prune_due(rows: dict[str, str]) -> bool:
-    return len(rows) >= max(_PRUNE_FLOOR, 2 * _ROWS_AT_LAST_PRUNE)
-
-
 _TREE_INDEX_LOCK = threading.Lock()
-
-
-#: The document last parsed, under the identity of the file it came from: path,
-#: device, inode, size and mtime. Every start read the whole index several times
-#: (3% of the gateway's held GIL at 100 chats); an unchanged file is parsed once.
-#: The open and its checks still run on every read; only the parse is reused, and
-#: each reader gets its own top-level copy (no caller edits a nested row).
-#: shortcut: an in-place rewrite of the same size within one mtime tick reads stale;
-#: every writer here renames a new file in (a new inode), so none does that.
-_INDEX_PARSED: tuple[tuple[object, ...], dict[str, object]] | None = None
 
 
 def _read_index_document(root: Path, *, strict: bool = False) -> dict[str, object]:
@@ -95,7 +71,10 @@ def _read_index_document(root: Path, *, strict: bool = False) -> dict[str, objec
     over the size cap, not a JSON object) raises :class:`OSError` instead: the
     quarantine marks it may have held cannot be shown to be absent.
     """
-    global _INDEX_PARSED
+    if runtime_fabric_on():
+        from kiro_crew.agent_scratch_trees_fabric import read_index_document  # noqa: PLC0415
+
+        return read_index_document(root, strict=strict)
     index = root / TREE_INDEX_FILENAME
     agent_scratch._refuse_linked(index, TREE_INDEX_FILENAME)
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -113,12 +92,6 @@ def _read_index_document(root: Path, *, strict: bool = False) -> dict[str, objec
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _TREE_INDEX_MAX_BYTES:
             return unusable("is not a regular file under the size cap")
-        identity: tuple[object, ...] | None = None
-        if runtime_fabric_on():
-            identity = (str(index), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-            parsed = _INDEX_PARSED
-            if parsed is not None and parsed[0] == identity:
-                return dict(parsed[1])
         data = bounded_read_fd(fd, _TREE_INDEX_MAX_BYTES + 1)
     finally:
         os.close(fd)
@@ -128,10 +101,7 @@ def _read_index_document(root: Path, *, strict: bool = False) -> dict[str, objec
         return unusable("does not parse")
     if not isinstance(rows, dict):
         return unusable("is not a JSON object")
-    if identity is None:
-        return rows
-    _INDEX_PARSED = (identity, rows)
-    return dict(rows)
+    return rows
 
 
 def _read_tree_index(root: Path) -> dict[str, str]:
@@ -358,33 +328,16 @@ def _retire_tree_binding(key: str) -> None:
         _exclude_tree_disk_fallback(key)
 
 
-#: Live bindings the last sweep kept; swept again once doubled, as the disk rows are.
-_LIVE_AT_LAST_SWEEP = 0
-
-
-def _sweep_live_bindings() -> None:
-    """Retire every live binding whose tree is gone; live lock held."""
-    global _LIVE_AT_LAST_SWEEP
-    for old_key, old_tree in list(_TREE_INDEX_LIVE.items()):
-        if not agent_scratch._is_plain_dir(old_tree):
-            _retire_tree_binding(old_key)
-    _LIVE_AT_LAST_SWEEP = len(_TREE_INDEX_LIVE)
-
-
 def _admit_tree_binding(key: str, tree: Path, ticket: int | None) -> bool:
     global _TREE_INDEX_RETIRED_TICKET
-    if not runtime_fabric_on():
+    if runtime_fabric_on():
+        from kiro_crew.agent_scratch_trees_fabric import sweep_when_due  # noqa: PLC0415
+
+        sweep_when_due(key)
+    else:
         for old_key, old_tree in list(_TREE_INDEX_LIVE.items()):
             if not agent_scratch._is_plain_dir(old_tree):
                 _retire_tree_binding(old_key)
-    # With the runtime fabric on, swept once the table doubled or is full, not on
-    # every admit: N starts each stating every binding were N^2 stats. A binding
-    # whose tree is gone until then is one ``recorded_tree`` already refuses to hand
-    # back.
-    elif len(_TREE_INDEX_LIVE) >= max(_PRUNE_FLOOR, 2 * _LIVE_AT_LAST_SWEEP) or (
-        key not in _TREE_INDEX_LIVE and len(_TREE_INDEX_LIVE) >= _TREE_INDEX_MAX_ENTRIES
-    ):
-        _sweep_live_bindings()
     if ticket is not None:
         if ticket <= _TREE_INDEX_TICKETS.get(key, -1):
             return False
@@ -466,12 +419,12 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
                     return False
                 rows = _read_tree_index(root)
                 rows[key] = tree.name
-                if not runtime_fabric_on():
+                if runtime_fabric_on():
+                    from kiro_crew.agent_scratch_trees_fabric import prune_when_due  # noqa: PLC0415
+
+                    rows = prune_when_due(root, rows)
+                else:
                     rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
-                elif _prune_due(rows):
-                    global _ROWS_AT_LAST_PRUNE
-                    rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
-                    _ROWS_AT_LAST_PRUNE = len(rows)
                 payload = _index_payload(root, rows, parent=(key, parent) if parent else None)
                 if len(payload.encode("utf-8")) > _TREE_INDEX_MAX_BYTES:
                     logger.warning(
