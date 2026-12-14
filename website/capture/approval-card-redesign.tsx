@@ -103,7 +103,8 @@ const SCENES: Record<string, { content: string; meta: Record<string, unknown> }>
     content: 'Running: git push',
     meta: {
       tool_purpose: 'Publish the placeholder branch',
-      tool_input: JSON.stringify({ command: 'git push origin main' }), is_shell: '1', is_read_only: '',
+      // More than the command, so the Override menu prints the call it also runs.
+      tool_input: JSON.stringify({ command: 'git push origin main', cwd: '/srv/placeholder-app' }), is_shell: '1', is_read_only: '',
       full_command: 'git push origin main', base_command: 'git',
       deny_override_rule: 'git-publish-push-protected-branch-name', deny_override_command: 'git push origin main',
       trust_command_grantable: '1', trust_grantable: '1',

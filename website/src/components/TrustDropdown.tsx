@@ -5,11 +5,12 @@ import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioItem, DropdownMenuRadioSegments, DropdownMenuSeparator,
 } from './ui/dropdown-menu'
 import { baseCommandLabel, trustBasePattern } from '../utils/trustPatterns'
-import { GRANT_DURATIONS, grantEndsAt, grantTtlSeconds, type GrantDuration } from '../utils/grantDuration'
+import { GRANT_DURATIONS, grantEndsAt, type GrantDuration } from '../utils/grantDuration'
 import { fmtTime } from '../i18n/format'
 
 import { i18nT } from '../i18n/t'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
+import { CommandFamily } from './chat-input/commandFamily'
 import { COMMAND_WRAP, CommandText, CuedMenuContent, CuedScrollBox, PendingCallItem, pageScrollBox, type PendingCall } from './chat-input/CuedScrollBox'
 import { Btn } from './ui'
 interface TrustDropdownProps {
@@ -103,38 +104,26 @@ type Lifetime = GrantDuration | 'session'
 /** Menu order: shortest first, so the widest lifetime is the last one read. */
 const LIFETIMES: readonly Lifetime[] = [...GRANT_DURATIONS, 'session']
 
-/** Whole-sentence keys per scope and lifetime. A scope and a lifetime are never
- *  glued from two fragments: where the lifetime sits around the scope differs
- *  per language, and a fragment pair can only express the English order. Flat
- *  maps of literal keys, indexed directly, so the key-reference gate can check
- *  each one exists. */
-const COMMAND_SCOPE_KEYS: Record<Lifetime, string> = {
-  hour: 'components.trustDropdown.scope_command_hour',
-  today: 'components.trustDropdown.scope_command_today',
-  session: 'components.trustDropdown.scope_command_session',
-}
-
-const CALL_SCOPE_KEYS: Record<Lifetime, string> = {
-  hour: 'components.trustDropdown.scope_call_hour',
-  today: 'components.trustDropdown.scope_call_today',
-  session: 'components.trustDropdown.scope_call_session',
-}
-
-const BASE_SCOPE_KEYS: Record<Lifetime, string> = {
-  hour: 'components.trustDropdown.scope_base_hour',
-  today: 'components.trustDropdown.scope_base_today',
-  session: 'components.trustDropdown.scope_base_session',
-}
-
 /** The rows the duration choice applies to: only these grants record a lifetime. */
 const TIMED_ROWS = new Set(['trust_command', 'trust_base'])
-/** The rows whose grant always lasts the session, whatever the duration says. */
-const SESSION_ROWS = new Set(['trust_reads', 'trust'])
+/** The rows under the "Until this chat ends" heading: their grant lasts the
+ *  chat whatever the duration says. All tools has its own section, whose
+ *  caption says the same. */
+const SESSION_ROWS = new Set(['trust_reads'])
 
 const DURATION_KEYS: Record<Lifetime, string> = {
   hour: 'components.trustDropdown.duration_hour',
   today: 'components.trustDropdown.duration_today',
   session: 'components.trustDropdown.duration_session',
+}
+
+/** The caption under the duration choice: when the chosen lifetime ends. The
+ *  rows name only what they trust, so this is where the lifetime is read, and
+ *  each timed row is described by it. The hour's line takes the clock time. */
+const DURATION_ENDS_KEYS: Record<Lifetime, string> = {
+  hour: 'components.trustDropdown.duration_hour_until',
+  today: 'components.trustDropdown.duration_today_until',
+  session: 'components.trustDropdown.duration_session_until',
 }
 
 /** The all-tools grant as the menu's only control. It is the widest grant and
@@ -435,6 +424,14 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
 function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   const [lifetime, setLifetime] = useState<Lifetime>('session')
+  // When a timed lifetime ends, fixed at the moment it is chosen: the caption
+  // states this time and a row sends the seconds left until it, so the grant
+  // never outlasts what the caption said however long the menu stays open.
+  const [deadline, setDeadline] = useState(0)
+  const chooseLifetime = (choice: Lifetime) => {
+    setLifetime(choice)
+    setDeadline(choice === 'session' ? 0 : grantEndsAt(choice, new Date()))
+  }
   // The all-tools grant is the widest one here and names no command, so it
   // takes two clicks: the first arms the row, which then says what a second
   // click does. In the menu, choosing a duration or closing the menu disarms
@@ -444,14 +441,13 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   const durationEndsId = useId()
   const durationRowRef = useStackWhenOverflowing(open)
   const basePattern = trustBasePattern(baseCommand)
-  const baseLabel = baseCommandLabel(baseCommand)
   const showCommand = hasCommand
   const showBase = hasCommand && isShell && showTrustBase
   const showReads = !!trustReadsLabelKey
   const showAlways = !!(alwaysAllowTool || alwaysAllowRefusal)
   const allConfirmLabel = i18nT('components.trustDropdown.scope_all_confirm')
   const allLabel = armed ? allConfirmLabel : i18nT(trustAllLabelKey ?? 'components.trustDropdown.scope_all')
-  const idleAllLabel = i18nT(trustAllLabelKey ?? 'components.trustDropdown.trust_all_tools')
+  const idleAllLabel = i18nT(trustAllLabelKey ?? 'components.trustDropdown.trust_all_tools_chat')
   // The same row as `PlainTrustMenu`'s: a refused grant stays visible, with its reason.
   const alwaysBody = <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} />
   // Every row also runs the pending call, which the open menu covers on the
@@ -466,7 +462,18 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
 
   // The lifetime is measured at the click, so "until midnight" ends at the
   // midnight the user is in when they choose it.
-  const ttl = (): [] | [number] => (lifetime === 'session' ? [] : [grantTtlSeconds(lifetime, new Date())])
+  const ttl = (): [] | [number] => (lifetime === 'session' ? [] : [Math.ceil((deadline - Date.now()) / 1000)])
+  // A timed row picked after its lifetime has run out (the hour passed, or
+  // midnight did) grants nothing: the menu stays open on that lifetime taken
+  // afresh, with its new end in the caption, for a second, informed pick.
+  const timed = (fire: () => void) => (e: Event) => {
+    if (lifetime !== 'session' && deadline - Date.now() < 1000) {
+      e.preventDefault()
+      chooseLifetime(lifetime)
+      return
+    }
+    fire()
+  }
 
   // A ONE-tier menu is not a menu (see `PlainTrustMenu`): the control carries
   // the tier's own label. Only the tiers that take no lifetime can stand
@@ -504,23 +511,21 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       // file write, its one file), whatever the call's other arguments. So that
       // row prints the server's own label for the scope, whole, as
       // `PlainTrustMenu` does, rather than claim this exact call.
+      // The lifetime is the duration choice's, read in its caption.
       body: commandNoun === 'call' ? (
         <span className="min-w-0 whitespace-pre-wrap">
-          <Trans
-            i18nKey={CALL_SCOPE_KEYS[lifetime]}
-            components={{ mono: <span data-testid="trust-call-scope" className={`bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}><CommandText text={fullCommand} /></span> }}
-          />
+          <span data-testid="trust-call-scope" className={`bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}><CommandText text={fullCommand} /></span>
         </span>
       ) : (
         <span className="min-w-0">
-          {i18nT(COMMAND_SCOPE_KEYS[lifetime])}
+          {i18nT('components.trustDropdown.scope_command')}
           {/* The whole command, verbatim: the grant is an exact-string match,
               so the string must be readable where it is chosen. In its own
               bounded box with edge cues, so the rows below stay in view. */}
           <CuedScrollBox testId="trust-command-full" className={`mt-1 max-h-[30vh] bg-bg-elevated px-1.5 py-0.5 rounded font-mono whitespace-pre-wrap ${COMMAND_WRAP} border border-border`}><CommandText text={fullCommand} /></CuedScrollBox>
         </span>
       ),
-      select: () => onAction('trust_command', fullCommand, ...ttl()),
+      select: timed(() => onAction('trust_command', fullCommand, ...ttl())),
     })
   }
   if (showBase) {
@@ -529,10 +534,10 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       icon: <ShieldPlus size={12} className="shrink-0 text-accent" />,
       body: (
         <span className="min-w-0">
-          <Trans i18nKey={BASE_SCOPE_KEYS[lifetime]} components={{ mono: <span data-testid="trust-base-scope" className={`font-mono ${COMMAND_WRAP}`}>{baseLabel}</span> }} />
+          <Trans i18nKey="components.trustDropdown.scope_base" components={{ mono: <span data-testid="trust-base-scope"><CommandFamily baseCommand={baseCommand} /></span> }} />
         </span>
       ),
-      select: () => onAction('trust_base', basePattern, ...ttl()),
+      select: timed(() => onAction('trust_base', basePattern, ...ttl())),
     })
   }
   if (showAlways) {
@@ -556,8 +561,14 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
     rows.push({
       id: 'trust',
       icon: <ShieldCheck size={12} className="shrink-0 text-warn" />,
-      // The widest grant reads in the warning tone, and heavier once armed.
-      body: <span className={`min-w-0 text-warn-text ${armed ? 'font-semibold' : ''}`} aria-live="polite">{allLabel}</span>,
+      // The widest grant reads in the warning tone, and heavier once armed. Its
+      // caption says it lasts the chat whatever the duration choice says.
+      body: (
+        <span className="min-w-0">
+          <span className={`block text-warn-text ${armed ? 'font-semibold' : ''}`} aria-live="polite">{allLabel}</span>
+          <span data-testid="trust-all-caption" className="block text-[11px] text-muted">{i18nT('components.trustDropdown.scope_all_caption')}</span>
+        </span>
+      ),
       select: e => {
         if (armed) { onAction('trust'); return }
         // The first click only arms the row: the menu stays open and the row
@@ -572,7 +583,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
     if (!next) {
       // A choice made and then left belongs to that opening only.
       setArmed(false)
-      setLifetime('session')
+      chooseLifetime('session')
     }
     setOpen(next)
   }
@@ -597,7 +608,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
             // choice (`useStackWhenOverflowing`).
             <div ref={durationRowRef} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pt-1 pb-1.5">
               <span id={durationLabelId} className="shrink-0 max-w-full text-[12px] text-muted">{i18nT('components.trustDropdown.duration_label')}</span>
-              <DropdownMenuRadioSegments value={lifetime} aria-labelledby={durationLabelId} aria-describedby={lifetime === 'hour' ? durationEndsId : undefined}>
+              <DropdownMenuRadioSegments value={lifetime} aria-labelledby={durationLabelId} aria-describedby={durationEndsId}>
                 {LIFETIMES.map(choice => (
                   <DropdownMenuRadioItem
                     key={choice}
@@ -605,31 +616,31 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
                     segment
                     // Choosing a lifetime changes what the rows below grant; it
                     // grants nothing itself, so the menu stays open.
-                    onSelect={e => { e.preventDefault(); setLifetime(choice); setArmed(false) }}
+                    onSelect={e => { e.preventDefault(); chooseLifetime(choice); setArmed(false) }}
                   >
                     {i18nT(DURATION_KEYS[choice])}
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioSegments>
-              {/* The clock time an hour's grant would end, as of this render:
-                  a caption under the track, so no segment grows a second line. */}
-              {lifetime === 'hour' && (
-                <span id={durationEndsId} data-testid="trust-duration-ends" className="basis-full text-[11px] text-muted">
-                  {i18nT('components.trustDropdown.duration_hour_until', { time: fmtTime(grantEndsAt('hour', new Date())) })}
-                </span>
-              )}
+              {/* When the chosen lifetime ends (for the hour, the clock time as of
+                  this render): a caption under the track, so no segment grows a
+                  second line, and the one place the rows' lifetime is read. */}
+              <span id={durationEndsId} data-testid="trust-duration-ends" className="basis-full text-[11px] text-muted">
+                {i18nT(DURATION_ENDS_KEYS[lifetime], lifetime === 'hour' ? { time: fmtTime(deadline) } : undefined)}
+              </span>
             </div>
           )}
           {rows.map((row, i) => (
             <Fragment key={row.id}>
               {/* A rule under the rows the duration covers, so it reads as theirs
-                  alone, and a heading over the rows that always last the session. */}
-              {i > 0 && !TIMED_ROWS.has(row.id) && TIMED_ROWS.has(rows[i - 1].id) && <DropdownMenuSeparator />}
+                  alone; a heading over the rows that always last the chat; and
+                  All tools in a section of its own. */}
+              {i > 0 && ((!TIMED_ROWS.has(row.id) && TIMED_ROWS.has(rows[i - 1].id)) || row.id === 'trust') && <DropdownMenuSeparator />}
               {SESSION_ROWS.has(row.id) && (i === 0 || !SESSION_ROWS.has(rows[i - 1].id)) && (
                 // A plain line, as the Duration label above is: it names the rows, it is not one.
                 <div data-testid="trust-session-rows" className="px-2 pt-1 pb-0.5 text-[11px] text-muted">{i18nT('components.trustDropdown.session_rows_label')}</div>
               )}
-              <TrustRow disabled={row.disabled} onSelect={row.select}>
+              <TrustRow disabled={row.disabled} onSelect={row.select} aria-describedby={TIMED_ROWS.has(row.id) ? durationEndsId : undefined}>
                 {row.icon}
                 {row.body}
               </TrustRow>
