@@ -38,6 +38,7 @@ from kiro_crew.cli_server_stop import (
     _config_dir_owner,
     _force_stop_command,
     _refuse_desktop_supervised,
+    _refuse_if_held_off,
     _refuse_if_lock_held,
     _refuse_lock_holder,
     _refuse_service_alias,
@@ -1103,6 +1104,10 @@ def _restart(cli_port: int | None = None) -> None:
     # runs, and the line stays true when a refusal below follows it.
     _print_running_cron_runs()
     if cli_port is None:
+        # ``systemctl restart`` and ``launchctl kickstart -k`` end the gateway
+        # without asking it, so ask first. The foreground path below asks again
+        # in ``_stop``, right before it ends the gateway.
+        _refuse_if_held_off(port)
         report = service_controller.restart_service()
         if report:
             sel().log_api_access(
