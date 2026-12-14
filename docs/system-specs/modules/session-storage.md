@@ -57,9 +57,15 @@ A conversation's bytes live in two places, owned by two programs:
 A third store rides along when the session recorded one: its crew logs,
 `<data home>/crew-log/sessions/<unit>/`, one unit per ACP session id the
 conversation ran under (a reset or model switch starts a new one). A unit joins
-the session whose transcript its header's `slot` names, else the replay log with
-its own id, else it is a row of its own. Its bytes and newest mtime count toward
-the session, and a session any of whose units is mapped is active.
+the session whose transcript its header's `slot` names (`<slot>` or
+`dashboard_<slot>`), or instead the transcript the restore paths' slot-name rule
+resolves the name to whenever the session key the unit's opening recorded names
+that one, so a cron job's `cron-<job_id>` tab joins `cron_<job_id>`. The key
+decides because that rule reads only a name and a person can name a dashboard tab
+`cron-<job_id>` too; a unit an older build wrote records none and keeps the
+header's own transcript. Failing both, a unit joins the replay log with its own
+id, else it is a row of its own. Its bytes and newest mtime count toward the
+session, and a session any of whose units is mapped is active.
 A report that cannot list every unit answers with what it could; `move_to_trash`
 refuses instead, because a session staged without its crew logs would leave them
 behind attached to no row.
