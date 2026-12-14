@@ -38,7 +38,6 @@ from kiro_crew.crew_log.store_segment_reads import (
     _read_header_line,
     read_head,
 )
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.session_ledger import _store_name, is_link
 
 
@@ -276,7 +275,7 @@ _PROVED_ROWS: (
 #: that miss the cache together share one listing. The O(1) cache hit never takes it.
 _SLOT_INDEX_BUILD = threading.Lock()
 
-#: The runtime fabric's shared listings (``store_units_fabric.shared_listing``): how
+#: The runtime fabric's shared listings (``fabric_store_units.shared_listing``): how
 #: many started and finished, whether one is running, and the latest one's outcome.
 #: Guarded by :data:`_SLOT_SCAN_DONE`. Unused with the fabric off.
 _SLOT_SCAN_STATE: "dict[str, Any]" = {"started": 0, "done": 0, "running": False, "outcome": None}
@@ -442,8 +441,12 @@ def session_units_by_slot(
     # it and then finds that listing's map by fingerprint, instead of reading every
     # header again beside it: at startup many pool threads ask at once, and N parallel
     # full scans cost each of them about N times one scan, all of it holding the GIL.
+    # Imported here, not at module level: the store facade serves every name an owner
+    # binds, and the switch is not one of its names.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     if runtime_fabric_on():
-        from kiro_crew.crew_log.store_units_fabric import shared_listing
+        from kiro_crew.crew_log.fabric_store_units import shared_listing
 
         return shared_listing(root, strict=strict, omit_disproved=omit_disproved)
     with _SLOT_INDEX_BUILD:

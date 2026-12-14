@@ -148,6 +148,7 @@ from kiro_crew.crew_log.store_retention import (  # noqa: F401
     _TREE_EDGE_TYPES,
     _TYPE_SESSION_CLOSED,
     _TYPE_SESSION_OPENED,
+    SpawnWindow,
     _expired_unit,
     _expired_unit_id,
     _is_terminal_close,
@@ -300,7 +301,6 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.crew_log.store_retention import SpawnWindow  # noqa: F401
     from kiro_crew.crew_log.store_units import _slot_index  # noqa: F401
 
 if TYPE_CHECKING:  # names it serves from outside the store family, from their homes

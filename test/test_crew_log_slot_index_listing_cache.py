@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.crew_log import store, store_units, store_units_fabric
+from kiro_crew.crew_log import fabric_store_units, store, store_units
 from kiro_crew.crew_log.schema import KIND_SESSION
 from kiro_crew.crew_log.store import CrewLog
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -486,7 +486,7 @@ def _held_first_listing(monkeypatch: pytest.MonkeyPatch, fail: "BaseException | 
     """Hold the first listing inside the gate until released; count every listing."""
     import threading
 
-    real_list = store_units_fabric._list_slot_index
+    real_list = fabric_store_units._list_slot_index
     inside, release = threading.Event(), threading.Event()
     listed: list[int] = []
 
@@ -500,7 +500,7 @@ def _held_first_listing(monkeypatch: pytest.MonkeyPatch, fail: "BaseException | 
         return real_list(*args, **kwargs)
 
     gate = _ArrivalCondition(store_units._SLOT_SCAN_DONE)
-    monkeypatch.setattr(store_units_fabric, "_list_slot_index", held_list)
+    monkeypatch.setattr(fabric_store_units, "_list_slot_index", held_list)
     monkeypatch.setattr(store, "_SLOT_SCAN_DONE", gate)
     return inside, release, listed, gate
 
@@ -561,7 +561,7 @@ def test_an_interrupted_listing_is_no_answer_and_its_waiters_list_again(
 
     _create("acp-cut-0")
     _forget_the_map()
-    real_list = store_units_fabric._list_slot_index
+    real_list = fabric_store_units._list_slot_index
     inside, release, listed, gate = _held_first_listing(monkeypatch)
     died = threading.Event()
 
@@ -588,7 +588,7 @@ def test_an_interrupted_listing_is_no_answer_and_its_waiters_list_again(
         thread.start()
     for _ in waiters:
         assert gate.waiting.acquire(timeout=FALLBACK_TIMEOUT_SECS)
-    monkeypatch.setattr(store_units_fabric, "_list_slot_index", dies_once)
+    monkeypatch.setattr(fabric_store_units, "_list_slot_index", dies_once)
     release.set()
     for thread in [first, *waiters]:
         thread.join(FALLBACK_TIMEOUT_SECS)
@@ -803,7 +803,7 @@ def test_the_shared_listing_reads_the_clock_before_the_root_stat(
     real_clock, real_stat, real_list = (
         store_units._monotonic_ns,
         store_units._root_stat_key,
-        store_units_fabric._list_slot_index,
+        fabric_store_units._list_slot_index,
     )
 
     def clock() -> int:
@@ -820,7 +820,7 @@ def test_the_shared_listing_reads_the_clock_before_the_root_stat(
 
     monkeypatch.setattr(store, "_monotonic_ns", clock)
     monkeypatch.setattr(store, "_root_stat_key", stat)
-    monkeypatch.setattr(store_units_fabric, "_list_slot_index", listing)
+    monkeypatch.setattr(fabric_store_units, "_list_slot_index", listing)
     store.session_units_by_slot()
     at = calls.index("list")
     assert calls[at - 2 : at] == ["clock", "stat"], calls
@@ -834,7 +834,7 @@ def test_a_strict_caller_checks_the_names_its_own_listing_returned(
     _create("acp-own-0")
     stray = _root() / "acp-stray-0"
     _forget_the_map()
-    real_list = store_units_fabric._list_slot_index
+    real_list = fabric_store_units._list_slot_index
 
     def listing_then_replaced(*args: Any, **kwargs: Any) -> Any:
         result = real_list(*args, **kwargs)
@@ -845,7 +845,7 @@ def test_a_strict_caller_checks_the_names_its_own_listing_returned(
         store._slot_index = (cached[0], cached[1], ("acp-stray-0",))  # type: ignore[attr-defined]
         return result
 
-    monkeypatch.setattr(store_units_fabric, "_list_slot_index", listing_then_replaced)
+    monkeypatch.setattr(fabric_store_units, "_list_slot_index", listing_then_replaced)
     assert SLOT in store.session_units_by_slot(strict=True)
 
 
@@ -1148,7 +1148,7 @@ def test_an_error_inside_the_kept_path_writes_nothing(
         store, "_proved_header", lambda _d: (_ for _ in ()).throw(RuntimeError("x"))
     )
     with pytest.raises(RuntimeError):
-        store_units_fabric._list_slot_index(_root(), store_units._root_stat_key(_root()), clock())
+        fabric_store_units._list_slot_index(_root(), store_units._root_stat_key(_root()), clock())
     assert _state() == before and before[1][1] == memo_copy, "a global moved before the tail"
 
 
