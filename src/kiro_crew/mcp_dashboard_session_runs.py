@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 from urllib.parse import quote
 
 from kiro_crew.conductor_patrol import reply_line
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_dashboard_caller_scope import (
     CREW_MODE_FOLDER_NOTE,
     _caller_app_scope,
@@ -25,7 +26,6 @@ from kiro_crew.mcp_dashboard_caller_scope import (
     _inherited_caller_folder,
     _refuse_tree_shaping_if_unverifiable,
 )
-from kiro_crew.mcp_dashboard_dispatch_batch import _dispatch_outcome, run_work_dispatch_batch
 from kiro_crew.mcp_dashboard_folder_tree import _chat_folder_paths
 from kiro_crew.mcp_dashboard_references import (
     _ensure_chat_folder_path,
@@ -315,11 +315,6 @@ class _RefusalCodes:
         return self._client.delete(path, body, session_key=session_key)
 
 
-#: How long a ``session_create`` call waits for its reply: the create window plus
-#: room for the create itself, since a create past the window waits for it.
-_CREATE_TIMEOUT_SECS = 360.0
-
-
 def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool = False) -> _Created:
     """Run ``session_create``'s folder walk and create call, and return the reply.
 
@@ -344,12 +339,12 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
     if args.get("message") is not None:
         # Also before the preflight: a message the route refuses creates no folder.
         payload["message"] = args["message"]
-    if args.get("ledger_item_id"):
-        payload["ledger_item_id"] = args["ledger_item_id"]
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
-    if args.get("mcp_servers") is not None:
-        payload["mcp_servers"] = args["mcp_servers"]
+    if runtime_fabric_on():
+        from kiro_crew.mcp_dashboard_fabric import add_create_fields  # noqa: PLC0415 -- on only
+
+        add_create_fields(payload, args)
     for switch in ("include_memory", "include_lessons"):
         # Only a False is sent: an absent or true switch keeps its group, and a
         # body without the key is the one this call always sent.
@@ -399,13 +394,15 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             # the child's project the caller's instead of the folder's.
             payload["folder_inherited"] = True
     try:
-        created = _post_once(
-            ctx,
-            "/api/session-control/create",
-            payload,
+        if runtime_fabric_on():
+            from kiro_crew.mcp_dashboard_fabric import CREATE_TIMEOUT_SECS  # noqa: PLC0415
+
             # A create past the window waits for it rather than failing.
-            timeout=_CREATE_TIMEOUT_SECS,
-        )
+            created = _post_once(
+                ctx, "/api/session-control/create", payload, timeout=CREATE_TIMEOUT_SECS
+            )
+        else:
+            created = _post_once(ctx, "/api/session-control/create", payload)
     except DashboardError as refused:
         if refused.body.get("transport_error"):
             lost = redact(
@@ -435,8 +432,12 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
         return preview_off
     if args.get("requires") is not None and "crew" not in args and not args.get("work_item"):
         return "Error: requires is taken only with crew or work_item."
-    if args.get("mcp_servers") is not None and ("crew" in args or args.get("work_item")):
-        return "Error: mcp_servers is taken only for a session on this gateway, not with crew."
+    if runtime_fabric_on():
+        from kiro_crew.mcp_dashboard_fabric import create_refusal  # noqa: PLC0415 -- on only
+
+        refused_here = create_refusal(args)
+        if refused_here:
+            return refused_here
     if args.get("work_item") and "crew" not in args:
         from kiro_crew.remote_dispatch import remote_dispatch_enabled
 
@@ -516,9 +517,12 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _mcp_receipt_line(resp: dict[str, Any]) -> str:
-    from kiro_crew.worker_mcp_selection import receipt_line
+    """The worker MCP receipt with the runtime fabric on; off, nothing, as on main."""
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import receipt_line  # noqa: PLC0415 -- on only
 
-    return receipt_line(resp)
+        return receipt_line(resp)
+    return ""
 
 
 def _first_message_line(
@@ -1550,6 +1554,22 @@ def _run_session_summary(args: dict[str, Any], ctx: ToolContext) -> str:
 _WORK_RECORD_ROUTE = "/api/work-ledger/record"
 
 
+def _dispatch_create_fields(args: dict[str, Any], item_id: str) -> dict[str, Any]:
+    """The runtime fabric's fields of work_dispatch's create; off, none, as on main."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_dashboard_fabric import dispatch_create_fields  # noqa: PLC0415
+
+        return dispatch_create_fields(args, item_id)
+    return {}
+
+
+def _dispatch_outcome(refused: DashboardError) -> tuple[str, str]:
+    """``(outcome, code)`` of a failed step: a lost reply is never a refusal."""
+    if refused.body.get("transport_error"):
+        return "outcome_unknown", ""
+    return "refused", refused.code
+
+
 def _dispatch_cleanup(
     ctx: ToolContext, step: str, item_id: str, target: str, error: object = ""
 ) -> list[str]:
@@ -1564,8 +1584,11 @@ def _dispatch_cleanup(
             (f"close session `{target}`", "/api/session-control/close", {"target": target})
         )
     if item_id:
-        why = f": {redact(str(error))[:1500]}" if error else ""
-        decision = f"work_dispatch failed at step {step}{why}; nothing was sent."
+        decision = f"work_dispatch failed at step {step}; nothing was sent."
+        if runtime_fabric_on():
+            from kiro_crew.mcp_dashboard_fabric import cleanup_decision  # noqa: PLC0415
+
+            decision = cleanup_decision(step, error)
         body = {"action": "close", "item_id": item_id, "state": "abandoned", "decision": decision}
         actions.append((f"close item `{item_id}` as abandoned", _WORK_RECORD_ROUTE, body))
     for label, route, body in actions:
@@ -1610,7 +1633,11 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     preview_off = mcp_refusal(args) or worker_guidance.mcp_refusal(args)
     if preview_off is not None:
         return preview_off
-    if args.get("items") is not None or args.get("retry_unbound"):
+    if runtime_fabric_on() and (args.get("items") is not None or args.get("retry_unbound")):
+        from kiro_crew.mcp_dashboard_dispatch_batch import (  # noqa: PLC0415 -- on only
+            run_work_dispatch_batch,
+        )
+
         return run_work_dispatch_batch(args, ctx)
     not_sent = "seed: not sent"
     look = (
@@ -1650,15 +1677,13 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     opened = _create_session(
         {
             "title": args.get("session_title") or args["title"],
-            # Not counted against the create window: the item bounds it.
-            "ledger_item_id": item_id,
             **{
                 k: args[k]
                 for k in ("agent", "agent_kind", "folder", "model", "reasoning_effort", "backend")
                 if args.get(k)
             },
             **({"skills": args["skills"]} if args.get("skills") is not None else {}),
-            **({"mcp_servers": args["mcp_servers"]} if args.get("mcp_servers") is not None else {}),
+            **_dispatch_create_fields(args, item_id),
         },
         ctx,
         keep_walk=True,

@@ -2,8 +2,8 @@
 
 Kept out of :mod:`kiro_crew.mcp_dashboard_session_runs` (the one-item dispatch's
 module) for size: the batch is one request, and the gateway does the rest
-(:mod:`kiro_crew.dashboard.work_dispatch_batch`). It is the lower owner of the two, so
-that module imports this one and never the reverse.
+(:mod:`kiro_crew.dashboard.work_dispatch_batch`). That module imports this one only
+with the runtime fabric on, and this one takes ``_dispatch_outcome`` from it.
 """
 
 from __future__ import annotations
@@ -11,17 +11,10 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew import budget_report
+from kiro_crew.mcp_dashboard_session_runs import _dispatch_outcome
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
-
-
-def _dispatch_outcome(refused: DashboardError) -> tuple[str, str]:
-    """``(outcome, code)`` of a failed step: a lost reply is never a refusal."""
-    if refused.body.get("transport_error"):
-        return "outcome_unknown", ""
-    return "refused", refused.code
-
 
 #: The gateway route a batch ``work_dispatch`` creates its items through.
 _WORK_DISPATCH_ROUTE = "/api/work-ledger/dispatch"
