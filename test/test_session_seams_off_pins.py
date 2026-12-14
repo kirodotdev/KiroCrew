@@ -233,3 +233,83 @@ def test_off_the_fork_route_judges_mains_live_cap(tmp_path, monkeypatch):
         ],
     ]
     assert not _loaded(_CREATE_FABRIC)
+
+
+def _tree_parent_calls(monkeypatch, *modules) -> list[tuple]:
+    """Record every call of main's ``_slot_tree_parent`` through *modules*; make the
+    fabric's reader refuse to run. The recorder answers "tree not known"."""
+    calls: list[tuple] = []
+
+    def _main(*args):
+        calls.append(args)
+        return False, "", {}
+
+    for module in modules:
+        monkeypatch.setattr(module, "_slot_tree_parent", _main)
+    try:
+        fab = importlib.import_module(_CREATE_FABRIC)
+    except ImportError:  # main has no such module
+        fab = None
+    if fab is not None:
+
+        def _fabric(*_a):
+            raise AssertionError("off, the tree is read with main's one-argument reader")
+
+        monkeypatch.setattr(fab, "slot_tree_parent", _fabric)
+    return calls
+
+
+def test_off_a_handoff_reads_the_tree_with_mains_call(monkeypatch):
+    """``session_handoff._move_tree_edge``: main's ``_slot_tree_parent(slot.key)``."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.session_control_parts import session_handoff
+
+    calls = _tree_parent_calls(monkeypatch, session_handoff)
+    monkeypatch.setattr(emit, "enabled", lambda: True)
+    monkeypatch.setattr(session_handoff, "_live_sid_of", lambda _state, key: f"sid-{key}")
+    moved = asyncio.run(
+        session_handoff._move_tree_edge(object(), SimpleNamespace(key="chat-w"), "chat-to")
+    )
+    # B=41b3bb88f3c value: [moved, calls] of this handoff edge move
+    assert [moved, calls] == [False, [("chat-w",)]]
+
+
+def test_off_an_adoption_reads_the_tree_with_mains_call(tmp_path, monkeypatch):
+    """``session_tree.adopt_target``: main's ``_slot_tree_parent(slot.key)``."""
+    import test_session_control_tree as tree_helpers
+
+    from kiro_crew.crew_log import session_tree_projection as stp
+    from kiro_crew.dashboard.session_control_parts import session_tree
+
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crewhome"))
+    monkeypatch.setenv(emit.CREW_LOG_ENV, "1")
+    monkeypatch.setattr(
+        "kiro_crew.executors.maintenance_executor",
+        lambda: type("_NoPool", (), {"submit": staticmethod(lambda *a, **k: None)}),
+    )
+    monkeypatch.setattr(
+        emit,
+        "slot_previous_store",
+        lambda slot: tree_helpers._STORE_HEADS.get(slot, ("", True, True)),
+    )
+    stp.reset_for_tests()
+    stp.projection().ensure_seeded()
+    state = _make_state(tmp_path)
+    caller = tree_helpers._live(state, _slot(state, "chat-1"), "sid-caller")
+    tree_helpers._live(state, _slot(state, "chat-2"), "sid-target")
+    calls = _tree_parent_calls(monkeypatch, session_tree)
+    try:
+        asyncio.run(sc.adopt_target(state, caller_session_key=_key(caller), target="chat-2"))
+        code = ""
+    except sc.SessionControlError as exc:
+        code = exc.code
+    finally:
+        stp.reset_for_tests()
+        tree_helpers._SIDS.clear()
+        tree_helpers._STORE_HEADS.clear()
+        sc._tree_pending_slots.clear()
+        sc._tree_pending_edges.clear()
+    # B=41b3bb88f3c value: [refusal code, calls] of this adoption
+    assert [code, calls] == ["tree_not_ready", [("chat-2",)]]
