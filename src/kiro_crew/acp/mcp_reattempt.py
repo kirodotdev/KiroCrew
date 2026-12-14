@@ -192,6 +192,8 @@ def start_reattempt_reason(error_message: object, handle: Any, server: str) -> s
     """Why the readiness barrier's one re-attempt may fire, as its log line says, or ``""``."""
     if is_start_timeout_failure(error_message):
         return "timed out starting"
+    if not runtime_fabric_on():
+        return ""
     token = getattr(handle, "stub_session_token", "") or ""
     if is_front_connection_failure(error_message, token, server):
         return "lost its front connection starting"
