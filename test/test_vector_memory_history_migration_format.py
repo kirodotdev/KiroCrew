@@ -31,11 +31,14 @@ def test_history_paragraphs_keeps_a_titled_heading_and_the_legacy_format(tmp_pat
     store = MemoryStore(workspace=tmp_path)
     history = tmp_path / "memory" / "history"
     history.mkdir(parents=True, exist_ok=True)
+    # ``newline=""``: ``read_entry`` decodes bytes, so a translated ``\r\n`` would
+    # stay in the paragraph on Windows.
     (history / "2026-01-02.md").write_text(
         "# 2026-01-02\n\n"
         "#### 10:00 deploy chat\nWe agreed to ship the gateway on Friday.\n\n"
         "[2026-01-02 11:00] The legacy bracketed entry still imports.\n",
         encoding="utf-8",
+        newline="",
     )
     found = _paragraphs(store, tmp_path)
     assert found == [

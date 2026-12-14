@@ -5851,6 +5851,10 @@ POSIX it is `Path(a) == Path(b)`. A file already near the line cap can fold in
 place with `platform_compat.strip_extended_length_prefix(str(path))` instead,
 which the ratchet below accepts too. Inside product code the rule is
 `strip_extended_length_prefix` on both sides ([platform-compat](platform-compat.md)).
+A path in a tool's output is a path too: `git worktree list --porcelain` prints
+`C:/...` with forward slashes, so `str(path) in output` is false on Windows and
+`not in` passes without checking anything. Parse the lines and compare each with
+`same_path` (`test/test_taskrunner_retry_worktree.py`).
 `shutil` is one module for the whole process, so a fake installed for a plain
 `shutil.rmtree` caller is also what `rmtree_force` reaches: fold in every `rmtree`
 fake, not only in the ones whose caller uses `rmtree_force` today.
@@ -5876,7 +5880,11 @@ module with `write_text`, so the served body carried `\r\n` and the LF swap was 
 than the CRLF original by one byte per line. When the test compares bytes or sizes,
 write the fixture with `write_bytes(text.encode("utf-8"))`, `write_text(text,
 encoding="utf-8", newline="")` or `open(path, "w", encoding="utf-8", newline="")`.
-Keep `write_text` for fixtures the code under test reads back as text.
+The same holds when the reader decodes bytes itself, as `MemoryFiles.read_entry`
+does: the `\r\n` survives into the parsed text, so an assert on that text with an LF
+literal fails on Windows alone
+(`test/test_vector_memory_history_migration_format.py`). Keep `write_text` only for
+fixtures the code under test opens in text mode.
 
 ### A frozen list of a surface other branches keep growing
 
