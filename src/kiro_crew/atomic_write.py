@@ -497,7 +497,7 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     if budget_s is not None:
         _replace_with_budget(src, dst, budget_s)
         return
-    _retry_sharing_window(os.replace, src, dst)
+    _retry_sharing_window(os.replace, src, dst, clear_read_only=True)
 
 
 def replace_with_retry_checked(
@@ -518,7 +518,7 @@ def replace_with_retry_checked(
         before_each()
         os.replace(source, target)
 
-    _retry_sharing_window(_checked_replace, src, dst)
+    _retry_sharing_window(_checked_replace, src, dst, clear_read_only=True)
 
 
 def rename_with_retry(src: Path | str, dst: Path | str) -> None:
@@ -532,10 +532,47 @@ def rename_with_retry(src: Path | str, dst: Path | str) -> None:
     _retry_sharing_window(os.rename, src, dst)
 
 
+def _clear_read_only_destination(dst: Path | str) -> bool:
+    """Clear the Windows read-only attribute on the file at *dst*; True if it was set.
+
+    Windows refuses to replace a file that carries the read-only attribute
+    (``WinError 5``), and no retry clears it, so the rename would sleep through its
+    whole budget and fail. POSIX replaces such a file, since the rename needs
+    write access to the folder only, so clearing it here gives a replace the same
+    result on both. On Windows ``st_mode`` lacks ``S_IWRITE`` exactly when the
+    attribute is set, and ``os.chmod`` only toggles that attribute, so the file's
+    ACL is untouched and a refusal the ACL makes still fails the next attempt.
+    A link or other name surrogate is left alone, as ``rmtree_force`` leaves it.
+    """
+    try:
+        info = os.lstat(dst)
+        if (
+            stat.S_ISREG(info.st_mode)
+            and not info.st_mode & stat.S_IWRITE
+            and not platform_compat.lstat_is_name_surrogate(info)
+        ):
+            os.chmod(dst, stat.S_IMODE(info.st_mode) | stat.S_IWRITE)
+            # The path stays out: a caller's path can name a secret (a token file).
+            logger.info("cleared the read-only attribute on a destination to replace it")
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _retry_sharing_window(
-    rename: Callable[[str, str], None], src: Path | str, dst: Path | str
+    rename: Callable[[str, str], None],
+    src: Path | str,
+    dst: Path | str,
+    *,
+    clear_read_only: bool = False,
 ) -> None:
-    """The count arm of :func:`replace_with_retry`, for any by-name rename."""
+    """The count arm of :func:`replace_with_retry`, for any by-name rename.
+
+    *clear_read_only* is for a rename that replaces: a refused attempt over a
+    read-only destination clears the attribute and tries again at once (see
+    :func:`_clear_read_only_destination`). A no-overwrite rename leaves it unset.
+    """
     for attempt in range(_REPLACE_MAX_ATTEMPTS - 1):
         try:
             rename(str(src), str(dst))
@@ -543,6 +580,8 @@ def _retry_sharing_window(
         except PermissionError:
             if not platform_compat.IS_WINDOWS:
                 raise
+            if clear_read_only and _clear_read_only_destination(dst):
+                continue
             if on_event_loop():
                 logger.debug(
                     "atomic rename contended at %s on the event loop; "
@@ -573,6 +612,7 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
     started = time.monotonic()
     backoff = _REPLACE_BUDGET_MIN_BACKOFF_SECONDS
     attempts = 0
+    cleared = False
     while True:
         try:
             os.replace(str(src), str(dst))
@@ -581,6 +621,10 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
             attempts += 1
             if not platform_compat.IS_WINDOWS:
                 raise
+            # Once: a cleared attribute that comes back is left to the budget.
+            if not cleared and _clear_read_only_destination(dst):
+                cleared = True
+                continue
             if on_event_loop():
                 logger.debug(
                     "atomic rename contended at %s on the event loop; "
