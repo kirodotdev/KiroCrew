@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import json
 import logging
 import weakref
 from collections.abc import Awaitable, Callable
@@ -86,6 +85,7 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
 )
 from kiro_crew.dashboard.handlers.work_ledger_store_route import _bootstrap, _write
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics import work as work_metrics
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import WORK_LEDGER_RECORD_SCHEMA, ValidationError, validate_tool_args
@@ -451,18 +451,10 @@ async def _record_conductor_write(
                 key,
                 item.item_id,
             )
-        if (
-            action in ("close", "bind")
-            and item is not None
-            and item.worker_session_key
-            and not item.worker_instance_id
-        ):
-            # A grant never outlives its item (``work_grant_mcp``): dropped at its
-            # close, and again when a new item binds, which covers every other end.
-            # A remote item's key names a peer's slot, never a local worker's record.
-            from kiro_crew.dashboard.handlers.work_grant_mcp import drop_grants
+        if runtime_fabric_on():
+            from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
 
-            await drop_grants(state, item.worker_session_key)
+            await fabric.drop_item_grants(state, action, item)
         if action == "goal":
             await asyncio.to_thread(_mark_goal_recorded, key)
         # Counted here and not a line earlier: every refusal above returns, and a
@@ -486,10 +478,10 @@ async def _record_conductor_write(
         remote = bool(getattr(item, "worker_instance_id", None))
         crew_store = _crew_store(key) if action == "bind" and not remote else ""
         worker_slot = getattr(item, "worker_session_key", "") or ""
-        if action == "bind" and worker_slot and not remote:
-            from kiro_crew.dashboard.quiet_workers import note_bound  # a leaf, not a served name
+        if runtime_fabric_on():
+            from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
 
-            note_bound(state, worker_slot)
+            fabric.note_bind(state, action, worker_slot, remote)
         if item is not None and crew_store and worker_slot:
             # The crew-side record of the fact the entry above recorded: a dispatch
             # is a crew handing one item to a target, and ``bind`` is the action
@@ -594,22 +586,18 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     # a refusal, so ANY presence of the key counts as one (rfc-work-dispatch.md,
     # record-route amendment).
     dispatch = DISPATCH_FIELD in body
-    # ``accept_eval settle=true close_workers=true`` marks its ``close``: once the
-    # close lands, the item's worker chat is closed too. Kept off the schema (the
-    # ``work_ledger_record`` tool's input), so the write itself is unchanged. Only
-    # with the runtime fabric on: off the field stays in the body and the schema
-    # refuses it, as main does.
-    from kiro_crew.edition_locks import runtime_fabric_on
+    close_worker = False
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
 
-    marks = (DISPATCH_FIELD, CLOSE_WORKER_FIELD) if runtime_fabric_on() else (DISPATCH_FIELD,)
-    close_worker = CLOSE_WORKER_FIELD in marks and body.get(CLOSE_WORKER_FIELD) is True
+        body, close_worker = fabric.pop_close_worker(body)
     # A dispatch's worker guidance and the agent it will open, which the create
     # judges (``worker_guidance``); like the mark, never seen by the schema.
     dispatch_extra = {k: body.get(k) for k in _DISPATCH_GUIDANCE_FIELDS if k in body}
     body = {
         k: v
         for k, v in body.items()
-        if k not in marks and not (dispatch and k in _DISPATCH_GUIDANCE_FIELDS)
+        if k != DISPATCH_FIELD and not (dispatch and k in _DISPATCH_GUIDANCE_FIELDS)
     }
     try:
         cleaned = validate_tool_args(_drop_nulls(body), WORK_LEDGER_RECORD_SCHEMA)
@@ -694,379 +682,27 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         resp = await _forward_remote_decide(state, key, cleaned, resp)
     elif resp.status == 200 and cleaned.get("item_id"):
         await _close_remote_item(state, key, str(cleaned["item_id"]), request)
-        if close_worker and action == "close":
-            resp = await _close_worker_chat(state, key, str(cleaned["item_id"]), resp)
+        if runtime_fabric_on() and close_worker and action == "close":
+            from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
+
+            resp = await fabric._close_worker_chat(state, key, str(cleaned["item_id"]), resp)
     if action == "goal" and resp.status == 200 and not _code_channel_caller(request):
         # A dispatch follows a goal: its worker's session starts now, in the background.
         await ready_worker.open_after_goal(request, state)
     return resp
 
 
-async def _batch_record(
-    state: DashboardState,
-    key: str,
-    body: dict[str, Any],
-    *,
-    dispatch: bool = False,
-    attested_caller: str = "",
-    guidance: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    """One conductor write as *key*, the record route's own checks and commit.
-
-    For the batch dispatch (``work_dispatch_batch``), which writes as the conductor
-    from the gateway and has no request of its own: the schema, the crew-log field
-    screen, the acting unit and the dirty-cache refusal, then
-    :func:`_record_conductor_write`. A bind also passes the bind checks the route
-    applies under ``HANDOFF_LOCK``; the session-ownership check is the one it skips,
-    because the batch opened that session itself as *key* a moment before. A create
-    records *guidance*, the record :func:`_dispatch_guidance` judged, as the route's does.
-    """
-    import json
-
-    try:
-        cleaned = validate_tool_args(_drop_nulls(body), WORK_LEDGER_RECORD_SCHEMA)
-        cleaned = crew_log_emit.safe_work_fields(cleaned)
-    except (ValidationError, crew_log_emit.WorkFieldError) as exc:
-        return 400, {"error": str(exc), "code": work_ledger.CODE_INVALID_VALUE}
-    if guidance:
-        cleaned["guidance"] = guidance
-    action = str(cleaned.get("action") or "")
-    operation = "work_dispatch_batch"
-    # The board's own unit when the conductor's session is not loaded (a restart's start pass).
-    unit, urefusal = await asyncio.to_thread(_acting_unit, state, key, operation, action, key)
-    refusal: web.Response | None = urefusal
-    if refusal is None:
-        refusal = await _refuse_if_dirty(key, key, operation)
-    if refusal is None:
-        assert unit is not None
-        guard: contextlib.AbstractAsyncContextManager[Any] = (
-            session_managers.HANDOFF_LOCK if action == "bind" else contextlib.nullcontext()
-        )
-        async with guard:
-            if action == "bind":
-                worker = cleaned.get("worker_session_key")
-                refusal = await _refuse_granted_bind_too_deep(state, key, worker)
-                if refusal is None:
-                    refusal = await _refuse_dispatched_worker(key, worker)
-            if refusal is None:
-                refusal = await _record_conductor_write(
-                    state,
-                    key,
-                    unit,
-                    action,
-                    cleaned,
-                    operation=operation,
-                    dispatch=dispatch,
-                    attested_caller=attested_caller if action == "bind" else "",
-                )
-    payload = json.loads(refusal.text) if refusal.text else {}
-    return refusal.status, payload
-
-
-def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -> tuple[Any, Any]:
-    """``(write, bind)`` for a batch's starts: *key*'s own record writes and bind checks.
-
-    *attested_caller* is the dispatch request's :func:`conductor_patrol.attested_caller_slot`,
-    passed to a bind as the one-item route passes it; a restart's start pass has none.
-    """
-
-    async def _write(action: str, fields: dict[str, Any]) -> str:
-        body = {"action": action, **fields}
-        status, payload = await _batch_record(state, key, body, attested_caller=attested_caller)
-        return "" if status == 200 else str(payload.get("error") or status)
-
-    async def _bind(item_id: str, worker: str) -> str:
-        return await _write("bind", {"item_id": item_id, "worker_session_key": worker})
-
-    return _write, _bind
-
-
-async def retry_unbound_as(
-    state: DashboardState,
-    key: str,
-    fence: bool | None,
-    label: str,
-    *,
-    refused: str = "",
-    max_starts: int | None = None,
-    dry_run: bool = False,
-    attested_caller: str = "",
-) -> tuple[int, int]:
-    """Queue a start for every unstarted item of *key*'s stored batches, audited as *label*.
-
-    Unstarted: open, never bound (no worker now, no retired binding), in a stored
-    batch, no start queued. The one rule for the route's ``retry_unbound`` and the
-    start pass after a restart (``work_dispatch_batch.restart_unstarted``).
-    ``(items queued, queued before)``.
-    """
-    from kiro_crew.dashboard import work_dispatch_batch as batch
-
-    write, bind = _batch_writers(state, key, attested_caller)
-    board = work_ledger.conductor_dir(key)
-    items = await asyncio.to_thread(work_ledger.list_work_items, key)
-    # Read after the items: a batch whose items are all closed is removed by this read.
-    closed = frozenset(item.item_id for item in items if item.is_terminal)
-    stored = await asyncio.to_thread(batch.stored_specs, board, closed)
-    starts = await asyncio.to_thread(batch.start_counts, board) if max_starts else {}
-    # Read after the last await and added before the next, so two choosers running
-    # together never both queue one item.
-    queued = batch.queued_item_ids(key)
-    retry = [
-        item.item_id
-        for item in items
-        if not item.is_terminal
-        and not item.worker_session_key
-        and not item.retired_bindings
-        and item.item_id in stored
-        and item.item_id not in queued
-    ]
-    # The restart pass's bound on starts; the route's own retry has none.
-    spent = {i for i in retry if max_starts and starts.get(i, 0) >= max_starts}
-    retry = [i for i in retry if i not in spent]
-    said = batch.spent_decision(max_starts or 0)
-    unsaid = [i.item_id for i in items if i.item_id in spent and i.decision != said and not i.ask]
-    if dry_run:  # what a call would do: starts, and decides still owed
-        return len(retry) + len(unsaid), len(queued)
-    for item_id in unsaid:  # starts nothing, so it is owed whatever the gate answers
-        why = await write("decide", {"item_id": item_id, "decision": said})
-        if why:
-            logger.warning("batch dispatch: the decide on item %r was refused: %r", item_id, why)
-    if refused:  # counted and audited as a denied call, nothing queued
-        _audit(
-            key, "work_dispatch_batch", "denied", resources=f"{label} {len(retry)}", error=refused
-        )
-        return len(retry), len(queued)
-    by_session: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    sessions: dict[str, dict[str, Any]] = {}
-    for item_id in retry:
-        stored_session, stored_spec = stored[item_id]
-        tag = json.dumps(stored_session, sort_keys=True)
-        sessions[tag] = stored_session
-        by_session.setdefault(tag, []).append((item_id, stored_spec))
-    batch.STARTS.add(key, retry)
-    for tag, queue in by_session.items():
-        batch.spawn(
-            batch.start_items(state, key, sessions[tag], queue, fence=fence, write=write, bind=bind)
-        )
-    _audit(key, "work_dispatch_batch", "ok", resources=f"{label} {len(retry)}")
-    return len(retry), len(queued)
-
-
-def batch_item_unstarted(key: str, item_id: str) -> bool:
-    """Whether *item_id* on *key*'s board is open with no worker: one item read. BLOCKING."""
-    item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id)
-    return (
-        item is not None
-        and not item.is_terminal
-        and not item.worker_session_key
-        and not item.retired_bindings
-    )
-
-
-def batch_note_start(key: str, item_id: str) -> bool:
-    """Record a start of *item_id* on *key*'s board before it is made; whether it was. BLOCKING."""
-    from kiro_crew.dashboard import work_dispatch_batch as batch
-
-    try:
-        batch.note_start(work_ledger.conductor_dir(session_ledger.ledger_key(key)), item_id)
-    except (WorkLedgerError, OSError):
-        return False
-    return True
-
-
-def batch_board_ready(key: str) -> bool:
-    """Whether *key* has a board holding stored batches. BLOCKING."""
-    from kiro_crew.dashboard import work_dispatch_batch as batch
-
-    try:
-        if work_ledger.read_conductor(key) is None:
-            return False
-        return (work_ledger.conductor_dir(key) / batch.BATCH_DIR).is_dir()
-    except (WorkLedgerError, OSError):
-        return False
-
-
 async def api_work_dispatch_batch(request: web.Request) -> web.Response:
-    """POST /api/work-ledger/dispatch — ``work_dispatch`` with ``items``.
+    """POST /api/work-ledger/dispatch: the runtime fabric's batch dispatch.
 
-    Creates every item now (as marked dispatch creates: never opens a ledger), stores
-    the batch template, queues the session starts in the gateway
-    (:mod:`kiro_crew.dashboard.work_dispatch_batch`) and answers at once with the
-    counts and only the items that were not created. ``retry_unbound=true`` instead
-    queues a start for every open item of a stored batch that has no worker and no
-    queued start (a start that failed, or a queue a restart dropped).
+    Main has no such route; ``mcp_routes`` registers it only with the switch on. Off
+    it answers as a path the router does not hold.
     """
-    from kiro_crew.budget_report import forecast_reply
-    from kiro_crew.dashboard import work_dispatch_batch as batch
-    from kiro_crew.edition_locks import runtime_fabric_on
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
 
-    if not runtime_fabric_on():
-        # Main has no batch route: not found, before anything is read or created. The
-        # MCP tool relays this answer, so the gateway alone decides.
-        return web.json_response(
-            {
-                "error": "work_dispatch takes one item here: `items` and `retry_unbound` "
-                "need the Runtime Fabric feature preview, which is off. Dispatch each "
-                "item in its own call.",
-                "code": "not_found",
-            },
-            status=404,
-        )
-    key, refusal = await _caller_key(request, "work_dispatch_batch")
-    if refusal is not None:
-        return refusal
-    assert key is not None
-    body, bad = await _json_object(request)
-    if bad is not None:
-        return bad
-    assert body is not None
-    state: DashboardState = request.app["state"]
-    if _code_channel_caller(request):
-        return _refuse_403(
-            "code_channel", "a code channel's conductor dispatches one item per call"
-        )
-    if await asyncio.to_thread(work_ledger.read_conductor, key) is None:
-        return _refuse_409(
-            work_ledger.CODE_NO_LEDGER,
-            "work_dispatch never opens a work ledger; record your goal first "
-            "(work_ledger_record action=goal)",
-        )
-    fence, denied = await asyncio.to_thread(batch.scope_fence, key)
-    if denied:
-        return _refuse_403(denied, "this session's memory scope may not open sessions")
-
-    attested = await conductor_patrol.attested_caller_slot(request, state)
-    _write, _bind = _batch_writers(state, key, attested)
-    if body.get("retry_unbound") is True:
-        retried, queued_before = await retry_unbound_as(
-            state, key, fence, "retry", attested_caller=attested
-        )
-        return web.json_response({"retried": retried, "queued_before": queued_before})
-
-    try:
-        template, specs = batch.plan(body)
-    except batch.BatchError as exc:
-        return _refuse_400(exc.code, str(exc))
-    # The one-item create's guidance check, once for the batch's one agent: a refusal
-    # creates nothing, and every item records the same guidance.
-    guided: dict[str, Any] = {}
-    extra = {"worker_agent": template["agent"], "worker_agent_kind": template.get("agent_kind")}
-    if "guidance" in body:
-        extra["guidance"] = body["guidance"]
-    grefusal = await _dispatch_guidance(request, key, extra, guided)
-    if grefusal is not None:
-        return grefusal
-    created: dict[str, dict[str, Any]] = {}
-    not_created: list[dict[str, Any]] = []
-    # Each spec is stored under an id minted here BEFORE its item is created with that id,
-    # so an item never exists without its spec; a spec whose create never ran names no
-    # item, and retry_unbound starts only items, so it is never dispatched.
-    minted = {i: work_ledger.mint_item_id() for i, p in enumerate(specs) if not isinstance(p, str)}
-    batch_id = work_ledger.mint_item_id().replace("it_", "b_")
-    board = work_ledger.conductor_dir(key)
-    if minted:
-        planned_specs = {minted[i]: specs[i] for i in minted}
-        await asyncio.to_thread(batch.store_specs, board, batch_id, template, planned_specs)
-    for index, planned in enumerate(specs):
-        if isinstance(planned, str):
-            not_created.append({"index": index, "code": "invalid_value", "error": planned})
-            continue
-        spec: dict[str, Any] = planned
-        preset = work_ledger.PRESET_ITEM_ID.set(minted[index])
-        try:
-            status, payload = await _batch_record(
-                state,
-                key,
-                {"action": "create", "title": spec["title"], "acceptance": spec["acceptance"]},
-                dispatch=True,
-                guidance=guided.get("guidance"),
-            )
-        finally:
-            work_ledger.PRESET_ITEM_ID.reset(preset)
-        item_id = str((payload.get("item") or {}).get("item_id") or "")
-        if status != 200 or not item_id:
-            not_created.append(
-                {
-                    "index": index,
-                    "code": str(payload.get("code") or status),
-                    "error": str(payload.get("error") or "the reply named no item")[:300],
-                }
-            )
-            continue
-        created[item_id] = spec
-    if len(created) < len(minted):  # the stored file keeps only the items that exist
-        await asyncio.to_thread(batch.store_specs, board, batch_id, template, created)
-    if created:
-        session = {k: template[k] for k in batch.SESSION_FIELDS if k in template}
-        batch.STARTS.add(key, list(created))
-        batch.spawn(
-            batch.start_items(
-                state, key, session, list(created.items()), fence=fence, write=_write, bind=_bind
-            )
-        )
-    _audit(
-        key,
-        "work_dispatch_batch",
-        "ok" if created else "denied",
-        resources=f"{len(created)} created, {len(not_created)} not",
-    )
-    ids = list(created)
-    return web.json_response(
-        {
-            **forecast_reply(body, len(created)),  # only when asked (``forecast_n``)
-            "batch_id": batch_id,
-            "created": len(created),
-            "first_item_id": ids[0] if ids else None,
-            "last_item_id": ids[-1] if ids else None,
-            "starting": len(created),
-            "not_created": not_created[:50],
-            "not_created_total": len(not_created),
-        }
-    )
-
-
-async def _close_worker_chat(
-    state: DashboardState, key: str, item_id: str, resp: web.Response
-) -> web.Response:
-    """Close the worker chat of *item_id*, which this write just closed.
-
-    The same archival ``session_close`` performs, as the conductor (``close_target``
-    checks the conductor may close it: it opened it). A local worker only; a remote
-    item's slot is :func:`_close_remote_item`'s. The outcome rides on the reply as
-    ``worker_closed`` (``true``, or the refusal's code); a refusal leaves the item
-    closed and the chat open, which the conductor's ``session_close`` can still do.
-    """
-    import json
-
-    from kiro_crew.dashboard import session_control as sc
-
-    try:
-        payload = json.loads(resp.body) if isinstance(resp.body, bytes | str) else None
-    except ValueError:
-        payload = None
-    if not isinstance(payload, dict):
-        return resp
-    item = payload.get("item") or {}
-    worker = str(item.get("worker_session_key") or "")
-    if not worker or item.get("worker_instance_id"):
-        return resp
-    outcome: Any = True
-    try:
-        await sc.close_target(state, caller_session_key=key, target=worker)
-    except sc.SessionControlError as exc:
-        outcome = exc.code or "refused"
-    except Exception:  # noqa: BLE001 - the item is closed; the chat close is best effort
-        logger.exception("work ledger: closing %s's worker chat failed", item_id)
-        outcome = "close_failed"
-    _audit(
-        key,
-        "work_ledger_record.close_worker",
-        "ok" if outcome is True else "failure",
-        resources=item_id,
-        error="" if outcome is True else str(outcome),
-    )
-    payload["worker_closed"] = outcome
-    return web.json_response(payload)
+        return await fabric.api_work_dispatch_batch(request)
+    raise web.HTTPNotFound()
 
 
 async def _record_conductor_retire(
@@ -1252,9 +888,6 @@ async def _dispatch_guidance(
 
 #: The body field ``work_dispatch`` marks its step-1 create with.
 DISPATCH_FIELD = "dispatch"
-
-#: The body field ``accept_eval settle=true close_workers=true`` marks a close with.
-CLOSE_WORKER_FIELD = "close_worker"
 
 
 async def holds_ledger(session_key: str) -> bool:

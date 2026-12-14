@@ -60,7 +60,6 @@ from kiro_crew import _facade_mirror
 #   ``work_ledger_bind_checks`` -- the checks a conductor's bind or dispatch must pass
 #   ``work_ledger_store_route`` -- the ledger a write opens and the store call it routes to
 #   ``work_ledger_conductor`` -- the conductor's record and rebuild writes
-#   ``work_ledger_grant`` -- the item read and decision write ``work_grant_mcp`` makes
 #   ``work_ledger_handback`` -- the hand-back a delivered ``session_send`` stamps
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
@@ -72,7 +71,6 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.work_ledger_bind_checks",
     "kiro_crew.dashboard.handlers.work_ledger_store_route",
     "kiro_crew.dashboard.handlers.work_ledger_conductor",
-    "kiro_crew.dashboard.handlers.work_ledger_grant",
     "kiro_crew.dashboard.handlers.work_ledger_handback",
 )  # the loop below imports them in this order
 for _owner in _OWNERS:
@@ -111,15 +109,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.work_ledger_conductor import (  # noqa: F401
         _DISPATCH_GUIDANCE_FIELDS,
         _RELEASE_LOCKS,
-        CLOSE_WORKER_FIELD,
         CODE_WORKER_RELEASE_UNRECORDED,
         DISPATCH_FIELD,
         RECORD_ACTIONS,
-        _batch_record,
-        _batch_writers,
         _close_remote_item,
         _close_warning,
-        _close_worker_chat,
         _count_crew_mode_run,
         _count_recorded,
         _dispatch_guidance,
@@ -135,18 +129,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_work_dispatch_batch,
         api_work_ledger_rebuild,
         api_work_ledger_record,
-        batch_board_ready,
-        batch_item_unstarted,
-        batch_note_start,
         holds_ledger,
         release_deleted_worker,
         release_on_handoff,
-        retry_unbound_as,
-    )
-    from kiro_crew.dashboard.handlers.work_ledger_grant import (  # noqa: F401
-        holds_open_item,
-        read_own_item,
-        record_decision,
     )
     from kiro_crew.dashboard.handlers.work_ledger_handback import (  # noqa: F401
         _HANDBACK_OPERATION,
