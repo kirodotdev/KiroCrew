@@ -1253,8 +1253,11 @@ def test_the_pin_tool_keeps_level_one_for_a_tree_without_newer_seams(monkeypatch
     assert _measure_tree(monkeypatch, tmp_path, tool, {}, 1)["minAppSdkLevel"] == 1
 
 
-@pytest.mark.parametrize("level", [0, 99])
-def test_the_pin_tool_refuses_a_level_this_build_cannot_run_before_any_git_call(monkeypatch, level):
+@pytest.mark.parametrize("above", [False, True])
+def test_the_pin_tool_refuses_a_level_this_build_cannot_run_before_any_git_call(monkeypatch, above):
+    from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
+
+    level = APP_SDK_LEVEL + 1 if above else 0
     tool = _pin_tool(monkeypatch)
     cloned = []
     monkeypatch.setattr(tool, "_clone", lambda *args: cloned.append(args))
