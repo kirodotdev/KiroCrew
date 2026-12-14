@@ -17803,7 +17803,12 @@ an added `sessionApproval` disables the app until re-consent.
 `auto-app-updates.json` under the data home records, per app, the version last tried
 and its outcome (an app uninstalled while the check ran records nothing and posts
 nothing), with a copy kept in memory for the life of the process so a ledger
-write that fails does not make a settled version a candidate again. `updated` posts "`<name>` updated to `<version>`", the version the
+write that fails does not make a settled version a candidate again. Each write
+replaces the whole file from its own read of it, retried through a Windows sharing
+violation; a missing or malformed file reads as empty, and any other read error
+skips the write and logs it, so one refused read never erases the other apps'
+outcomes. A file that stays unreadable is left as it is, with that warning at each
+write, until it is repaired or removed. `updated` posts "`<name>` updated to `<version>`", the version the
 installed record reports afterwards. An apply that succeeds but leaves the installed
 version where it was (the clone carries an older `app.json` than the index row says)
 is `no_change`: one note, and that published version is not retried, so the app is
