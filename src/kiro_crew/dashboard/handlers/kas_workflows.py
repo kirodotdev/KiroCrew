@@ -317,16 +317,21 @@ def _mark_running_turn(slot: Any, message: str) -> None:
     the ``--approval yolo`` grant from its later calls and from a run its model
     starts when channel content started the run or its origin was not kept. Read
     before the router drops the message's token.
+
+    A channel run's end also sets ``_others_wrote`` when no turn task runs: a
+    chat that Pause all holds or a send has reserved is idle on Kiro Agent's
+    side, so Kiro Agent's own turn reads the end in its session.
     """
     from kiro_crew.kas_workflows import router as router_mod
 
     router = getattr(router_mod, "_ROUTER", None)
-    if getattr(slot, "turn_running", False) is True and router is not None:
-        if router.observe_from_channel(message):
-            slot._turn_run_from_channel = True
-            # Channel content reached the chat, as other work does
-            # (``deny_override``), so its sub-agents get no YOLO pass after this.
-            slot._others_wrote = True
+    if router is None or not router.observe_from_channel(message):
+        return
+    # Channel content reached the chat, as other work does (``deny_override``),
+    # so its sub-agents and later background turns get no YOLO answer after this.
+    slot._others_wrote = True
+    if getattr(slot, "turn_running", False) is True:
+        slot._turn_run_from_channel = True
 
 
 def observe_turn_starter(state: Any) -> Any:

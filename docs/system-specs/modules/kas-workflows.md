@@ -219,7 +219,9 @@ Every run has a visible parent, the chat it belongs to:
   Agent folds the end into that turn, so the observe turn starter
   (`handlers/kas_workflows.observe_turn_starter`, `_mark_running_turn`) gives the
   running turn the same mark, and sets `_others_wrote`, before the token is
-  dropped. A run a dashboard turn
+  dropped. A chat that Pause all holds or a send has reserved, with no turn
+  running, gets `_others_wrote` too, since Kiro Agent's own turn reads the end
+  in its session. A run a dashboard turn
   or the launch route started leaves the turn as it was. A
   first claim of a session whose process
   drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started

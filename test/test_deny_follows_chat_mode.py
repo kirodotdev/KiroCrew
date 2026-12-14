@@ -398,7 +398,7 @@ class TestASpawnedChildFollowsItsRootChatsYolo:
 
 class TestAChannelRunsEndReachingTheChat:
     """The end of a run channel content started reaches the owner's chat: the chat
-    counts as one other work reached (``_others_wrote``), so a sub-agent of it gets
+    counts as one that other work reached (``_others_wrote``), so a sub-agent of it gets
     no YOLO pass of a deny rule, whichever order the end and the spawn come in."""
 
     @staticmethod
@@ -488,6 +488,25 @@ class TestAChannelRunsEndReachingTheChat:
         run = self._run(state, "a1", arrived_follows)
         # Then: the run gets no YOLO pass
         assert await self._pass(run) == set()
+
+    @pytest.mark.parametrize("hold", ["reserved", "paused"])
+    def test_an_end_reaching_a_held_idle_chat_ends_the_childs_pass(self, monkeypatch, hold):
+        from kiro_crew.dashboard.deny_override import spawned_child_yolo_waivers
+        from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+        # Given: an idle chat with no turn task, held by a send's reservation or Pause all
+        state, slot = self._owner_chat(monkeypatch, turn_running=False)
+        if hold == "reserved":
+            slot._turn_admission_reserved = True
+        else:
+            monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda s: s is slot)
+        reason = f"{DENY_REASON_PREFIX}{_CHMOD_777}"
+        assert spawned_child_yolo_waivers("dashboard:chat-1", "deny-rules", reason) == {_CHMOD_777}
+        # When: the end of a run channel content started reaches the chat
+        assert observe_turn_starter(state)("chat-1", "run ended") is False
+        # Then: a sub-agent of the chat gets no YOLO pass
+        assert spawned_child_yolo_waivers("dashboard:chat-1", "deny-rules", reason) == set()
+        assert slot._turn_run_from_channel is False
 
     @pytest.mark.asyncio
     async def test_an_observe_turn_ends_the_pass_of_a_child_from_an_earlier_turn(self, monkeypatch):
