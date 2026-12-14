@@ -8060,7 +8060,8 @@
       "esc_to_cancel_click_mic_to_send": "İptal için Esc, taslak için Shift+tıklama, göndermek için mikrofona tıklayın",
       "esc_to_cancel_enter_to_send": "İptal için Esc, göndermek için Enter",
       "listening": "Dinleniyor",
-      "muted": "Sessize alındı"
+      "muted": "Sessize alındı",
+      "no_sound_from_microphone": "Mikrofonunuzdan ses gelmiyor. Sessize mi alındı?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "Şuradan etkinleştirin:",
@@ -8107,6 +8108,7 @@
       "settings": "{{speak}} ayarları (Metin okuma)"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "Mikrofonunuzdan ses gelmiyor. Sessize mi alındı?",
       "default_microphone": "Varsayılan mikrofon",
       "dictation_kept_for_model": "Dikteniz saklanıyor ve yazıya dökülecek.",
       "dictation_kept_or_discard": "Dikteniz saklanıyor ve yazıya dökülecek; beklemeyi bırakmak için dikteyi atabilirsiniz.",
