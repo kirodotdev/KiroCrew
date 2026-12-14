@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from path_identity import same_path
+from path_identity import lists_worktree
 from taskrunner_helpers import _make_mock_sessions
 
 from conftest import requires_git
@@ -70,13 +70,8 @@ async def _retry(runner: TaskRunner, execute: object) -> None:
 
 
 async def _has_worktree(run: TaskRun) -> bool:
-    """Whether git lists ``run.worktree_path``; git prints it with ``/`` on Windows."""
     listing = await git_coord._git(run.repo_root, "worktree", "list", "--porcelain")
-    return any(
-        same_path(line.removeprefix("worktree "), run.worktree_path)
-        for line in listing.splitlines()
-        if line.startswith("worktree ")
-    )
+    return lists_worktree(listing, run.worktree_path)
 
 
 @requires_git

@@ -38,6 +38,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     repo_fixture,
     sandboxed_git_fixture,
 )
+from path_identity import lists_worktree
 from test_chat_agent_selection import _finished
 from test_crewmate_worker_approval import home  # noqa: F401
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
@@ -437,7 +438,7 @@ def test_a_worktree_add_that_times_out_leaves_no_branch_and_no_folder(repo, tmp_
     dest = cw.path_for(ws, "atlas", repo)
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/atlas/tasklog") == ""
-    assert dest not in _git(repo, "worktree", "list", "--porcelain")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
     # The next turn builds it whole.
     monkeypatch.setattr(wt, "_run_git", real)
     again = cw.ensure("atlas", ws, repo)

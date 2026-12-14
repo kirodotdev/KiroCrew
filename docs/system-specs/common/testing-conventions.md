@@ -5853,8 +5853,9 @@ which the ratchet below accepts too. Inside product code the rule is
 `strip_extended_length_prefix` on both sides ([platform-compat](platform-compat.md)).
 A path in a tool's output is a path too: `git worktree list --porcelain` prints
 `C:/...` with forward slashes, so `str(path) in output` is false on Windows and
-`not in` passes without checking anything. Parse the lines and compare each with
-`same_path` (`test/test_taskrunner_retry_worktree.py`).
+`not in` passes without checking anything. Ask `lists_worktree(porcelain, path)`
+from `test/path_identity.py`, which compares each `worktree` line with `same_path`
+(`test/test_taskrunner_retry_worktree.py`).
 `shutil` is one module for the whole process, so a fake installed for a plain
 `shutil.rmtree` caller is also what `rmtree_force` reaches: fold in every `rmtree`
 fake, not only in the ones whose caller uses `rmtree_force` today.

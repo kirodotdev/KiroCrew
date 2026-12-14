@@ -17,6 +17,8 @@ from pathlib import Path
 
 from kiro_crew.platform_compat import strip_extended_length_prefix
 
+_WORKTREE_LINE = "worktree "
+
 
 def _key(path: str | os.PathLike[str]) -> Path:
     text = os.fspath(path)
@@ -33,3 +35,16 @@ def same_path(a: str | os.PathLike[str], b: str | os.PathLike[str]) -> bool:
     link still differs from its target.
     """
     return _key(a) == _key(b)
+
+
+def lists_worktree(porcelain: str, path: str | os.PathLike[str]) -> bool:
+    """Whether ``git worktree list --porcelain`` output *porcelain* names *path*.
+
+    git prints ``C:/...`` on Windows, so ``str(path) in porcelain`` is false there
+    for a listed worktree; each ``worktree`` line is compared with :func:`same_path`.
+    """
+    return any(
+        same_path(line[len(_WORKTREE_LINE) :], path)
+        for line in porcelain.splitlines()
+        if line.startswith(_WORKTREE_LINE)
+    )
