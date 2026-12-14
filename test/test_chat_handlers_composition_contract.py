@@ -566,8 +566,8 @@ slot_detail | _DurablePrefixMismatch | class
 slot_detail | _durable_prefix_counter | function
 slot_detail | _bounded_slot_page | function
 slot_detail | api_chat_slot_detail | async function
-resume | _normalise_structured_content | function
-resume | _redact_history_rows | function
+resume_redact | _normalise_structured_content | function
+resume_redact | _redact_history_rows | function
 resume | _materialise_slot_from_history | function
 resume | _hydrate_slot_from_history | function
 resume | api_chat_slot_resume | async function
@@ -1544,7 +1544,7 @@ _SYNC_IO_PLANTS = {"time": "time.sleep(1)", "os": 'os.system("true")'}
 _SYNC_IO_REACH_PENDING = frozenset({"resume", "slot_lifecycle"})
 
 #: Owners that define no coroutine, so the gate has nothing in them to reach.
-_SYNC_ONLY_OWNERS: frozenset[str] = frozenset({"send_binding", "slot_ownership"})
+_SYNC_ONLY_OWNERS: frozenset[str] = frozenset({"resume_redact", "send_binding", "slot_ownership"})
 
 
 def _sync_io_gate() -> types.ModuleType:

@@ -3514,6 +3514,8 @@ specified compatibility change.
     identity the caller pinned (`_pinned_live_outcome`);
   - `resume_live` — answering a resume an open slot already satisfies
     (`_live_slot_for_resume`, its payload, and the session identity it matches on);
+  - `resume_redact` — the read-side redaction of the rows a resume or an import
+    brings back (`_redact_history_rows`, `_normalise_structured_content`);
   - `resume_window` — catching a live slot's in-memory window up with its
     transcript on disk (`_reconcile_slot_window`);
   - `slot_lifecycle` — the shared close path (`close_slot`) and delete, and the idle
