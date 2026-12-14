@@ -300,8 +300,8 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       '(notifications.play-sounds-only-during-set-hours), which reveals them',
   },
   'PortabilityTab.tsx': {
-    counts: { input: 6, SimpleSelect: 1 },
-    reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
+    counts: { input: 7, SimpleSelect: 1 },
+    reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box and its per-template command confirmation box (each rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
   },
   'MemoryTab.tsx': {
     counts: { Toggle: 1, SimpleSelect: 1, Input: 1, Textarea: 1, input: 2 },

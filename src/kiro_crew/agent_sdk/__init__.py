@@ -160,6 +160,14 @@ def agents_dir_competing_claim(
     return _claim(agent, agents_dir, own_file)
 
 
+def spec_starts_commands(spec: dict) -> bool:
+    """Whether agent spec *spec* declares an MCP server or a hook, the fields that launch commands."""
+    # Imported lazily for the same reason as fits_tool_result.
+    from kiro_crew.acp.project_agent_commands import spec_starts_commands as _starts
+
+    return _starts(spec)
+
+
 def shell_command_from_tool_params(params: dict) -> str | None:
     """The shell command the tool gate scans in a tool call's *params*, or None."""
     from kiro_crew.acp.types import _command_from_tool_params as _command
@@ -312,6 +320,7 @@ __all__ = [
     "watch_agent_turns",
     "tool_row_text",
     "agents_dir_competing_claim",
+    "spec_starts_commands",
     "ContextPromptProvider",
     "ContextStreamEvent",
     "CONTEXT_EVENT_AGENT_CHANGED",

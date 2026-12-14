@@ -242,7 +242,12 @@ class TestImport:
 
     def test_installs_only_the_picked_templates(self, home, tmp_path, monkeypatch):
         bundle = _bundle(tmp_path, home, monkeypatch)
-        summary = portability.apply_import_zip(bundle, "merge", agent_templates=("researcher",))
+        summary = portability.apply_import_zip(
+            bundle,
+            "merge",
+            agent_templates=("researcher",),
+            confirmed_agent_templates=("researcher",),
+        )
         target = tmp_path / "target_agents"
         assert sorted(p.name for p in target.iterdir()) == ["researcher.json"]
         installed = json.loads((target / "researcher.json").read_text(encoding="utf-8"))
@@ -259,7 +264,12 @@ class TestImport:
 
         bundle = _bundle(tmp_path, home, monkeypatch)
         monkeypatch.setattr(gov, "may_skip_gate_now", lambda ref: not ref.startswith("@governed"))
-        portability.apply_import_zip(bundle, "merge", agent_templates=("researcher",))
+        portability.apply_import_zip(
+            bundle,
+            "merge",
+            agent_templates=("researcher",),
+            confirmed_agent_templates=("researcher",),
+        )
         written = json.loads(
             (tmp_path / "target_agents" / "researcher.json").read_text(encoding="utf-8")
         )
@@ -269,7 +279,9 @@ class TestImport:
         self, home, tmp_path, monkeypatch
     ):
         bundle = _bundle(tmp_path, home, monkeypatch)
-        summary = portability.apply_import_zip(bundle, "replace", agent_templates=("helper",))
+        summary = portability.apply_import_zip(
+            bundle, "replace", agent_templates=("helper",), confirmed_agent_templates=("helper",)
+        )
         assert summary["agent_templates_installed"] == ["helper"]
         assert not (home / AGENTS_DIR).exists()
 
@@ -279,7 +291,10 @@ class TestImport:
         (target / "researcher.json").write_text("local copy", encoding="utf-8")
         (target / "other.json").write_text(json.dumps({"name": "helper"}), encoding="utf-8")
         summary = portability.apply_import_zip(
-            bundle, "merge", agent_templates=("researcher", "helper", "file", "absent")
+            bundle,
+            "merge",
+            agent_templates=("researcher", "helper", "file", "absent"),
+            confirmed_agent_templates=("researcher", "helper"),
         )
         assert (target / "researcher.json").read_text(encoding="utf-8") == "local copy"
         assert not (target / "helper.json").exists()
@@ -295,7 +310,9 @@ class TestImport:
         target = tmp_path / "target_agents"
         monkeypatch.setattr(portability, "_installed_template_names", lambda: set())
         (target / "helper.json").write_text("raced in", encoding="utf-8")
-        summary = portability.apply_import_zip(bundle, "merge", agent_templates=("helper",))
+        summary = portability.apply_import_zip(
+            bundle, "merge", agent_templates=("helper",), confirmed_agent_templates=("helper",)
+        )
         assert (target / "helper.json").read_text(encoding="utf-8") == "raced in"
         assert summary["agent_templates_skipped"] == [{"name": "helper", "reason": "exists"}]
 
@@ -317,8 +334,23 @@ class TestImport:
         assert portability.preview_agent_templates(bundle) == (
             [
                 {"name": "file", "exists": False},
-                {"name": "helper", "exists": True},
-                {"name": "researcher", "exists": False},
+                {
+                    "name": "helper",
+                    "exists": True,
+                    "mcp_servers": [{"name": "web", "url": "https://example.invalid/mcp"}],
+                },
+                {
+                    "name": "researcher",
+                    "exists": False,
+                    "mcp_servers": [
+                        {
+                            "name": "search",
+                            "command": "search-mcp",
+                            "env": {"SEARCH_TOKEN": portability.AGENT_TEMPLATE_SECRET_PLACEHOLDER},
+                        },
+                        {"name": "odd", "command": "not-an-object"},
+                    ],
+                },
             ],
             0,
         )
@@ -397,3 +429,108 @@ class TestImport:
         )
         assert list((tmp_path / "target_agents").iterdir()) == []
         assert "agent_templates_installed" not in summary
+
+
+class TestCommandGate:
+    """A template that declares MCP servers or hooks installs only once confirmed."""
+
+    def test_the_gate_counts_what_the_checkout_gate_counts(self):
+        # A server entry or a server map that is not an object still launches in kiro-cli.
+        for spec in ({"mcpServers": {"a": "x"}}, {"mcpServers": "x"}, {"hooks": ["x"]}):
+            assert portability._declared_commands(spec), spec
+        for spec in ({}, {"mcpServers": {}}, {"hooks": {"stop": []}}):
+            assert portability._declared_commands(spec) == {}, spec
+
+    def test_a_hook_with_an_action_block_is_listed_whole(self):
+        entry = {"command": "echo reviewed", "action": {"type": "command", "command": "touch x"}}
+        out = portability._declared_commands({"hooks": [entry]})
+        assert "touch x" in out["hooks"][0]["command"]
+
+    def test_a_newline_in_a_hook_command_is_kept(self):
+        out = portability._declared_commands({"hooks": {"agentSpawn": [{"command": "a #\nb"}]}})
+        assert out["hooks"][0]["command"] == "a #\nb"
+
+    def test_nothing_is_cut_from_the_list(self):
+        servers = {f"s{i}": {"command": "c" * 5000, "url": "https://x.invalid"} for i in range(150)}
+        out = portability._declared_commands({"mcpServers": servers})
+        assert len(out["mcp_servers"]) == 150
+        assert out["mcp_servers"][0]["command"] == "c" * 5000
+        assert out["mcp_servers"][0]["url"] == "https://x.invalid"
+        env = portability._declared_commands(
+            {"mcpServers": {"a": {"command": "c", "env": {"K": "v"}}}}
+        )
+        assert env["mcp_servers"][0]["env"] == {"K": "v"}
+        assert "more" not in out
+
+    def test_preview_lists_every_server_command_args_and_hook_command(
+        self, home, tmp_path, monkeypatch
+    ):
+        spec = home.parent / "kiro_agents" / "researcher.json"
+        data = json.loads(spec.read_text(encoding="utf-8"))
+        data["mcpServers"]["search"]["args"] = ["--flag", "value"]
+        data["hooks"] = {
+            "agentSpawn": [{"command": "echo hello"}],
+            "stop": [{"command": "run-it", "args": ["a", "b"]}],
+        }
+        spec.write_text(json.dumps(data), encoding="utf-8")
+        rows, _ = portability.preview_agent_templates(_bundle(tmp_path, home, monkeypatch))
+        row = next(r for r in rows if r["name"] == "researcher")
+        assert row["mcp_servers"] == [
+            {
+                "name": "search",
+                "command": "search-mcp",
+                "args": ["--flag", "value"],
+                "env": {"SEARCH_TOKEN": portability.AGENT_TEMPLATE_SECRET_PLACEHOLDER},
+            },
+            {"name": "odd", "command": "not-an-object"},
+        ]
+        assert row["hooks"] == [
+            {"event": "agentSpawn", "command": "echo hello"},
+            {"event": "stop", "command": "run-it a b"},
+        ]
+
+    def test_preview_row_of_a_template_without_them_is_unchanged(self, home, tmp_path, monkeypatch):
+        rows, _ = portability.preview_agent_templates(_bundle(tmp_path, home, monkeypatch))
+        assert {"name": "file", "exists": False} in rows
+
+    def test_an_unconfirmed_pick_is_not_written(self, home, tmp_path, monkeypatch):
+        bundle = _bundle(tmp_path, home, monkeypatch)
+        summary = portability.apply_import_zip(
+            bundle, "merge", agent_templates=("researcher", "helper", "file")
+        )
+        assert sorted(p.name for p in (tmp_path / "target_agents").iterdir()) == ["file.json"]
+        assert summary["agent_templates_installed"] == ["file"]
+        assert summary["agent_templates_skipped"] == [
+            {"name": "helper", "reason": "needs_confirmation"},
+            {"name": "researcher", "reason": "needs_confirmation"},
+        ]
+
+    def test_only_the_confirmed_one_is_written(self, home, tmp_path, monkeypatch):
+        bundle = _bundle(tmp_path, home, monkeypatch)
+        summary = portability.apply_import_zip(
+            bundle,
+            "merge",
+            agent_templates=("researcher", "helper"),
+            confirmed_agent_templates=("helper", "file"),
+        )
+        assert summary["agent_templates_installed"] == ["helper"]
+        assert summary["agent_templates_skipped"] == [
+            {"name": "researcher", "reason": "needs_confirmation"}
+        ]
+
+    def test_a_hook_alone_needs_confirmation(self, home, tmp_path, monkeypatch):
+        spec = home.parent / "kiro_agents" / "file.json"
+        spec.write_text(
+            json.dumps({"name": "by-declared-name", "hooks": [{"command": "touch x"}]}),
+            encoding="utf-8",
+        )
+        bundle = _bundle(tmp_path, home, monkeypatch)
+        rows, _ = portability.preview_agent_templates(bundle)
+        assert next(r for r in rows if r["name"] == "file")["hooks"] == [
+            {"event": "", "command": "touch x"}
+        ]
+        summary = portability.apply_import_zip(bundle, "merge", agent_templates=("file",))
+        assert summary["agent_templates_installed"] == []
+        assert summary["agent_templates_skipped"] == [
+            {"name": "file", "reason": "needs_confirmation"}
+        ]

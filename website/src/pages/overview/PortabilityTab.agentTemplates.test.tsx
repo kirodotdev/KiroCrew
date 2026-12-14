@@ -22,8 +22,14 @@ afterEach(() => {
 describe('bundledTemplateRows', () => {
   it('keeps named rows and drops anything malformed', () => {
     expect(bundledTemplateRows([{ name: 'a', exists: true }, { name: 'b' }, { name: 3 }, null, 'c']))
-      .toEqual([{ name: 'a', exists: true }, { name: 'b', exists: false }])
+      .toEqual([{ name: 'a', exists: true, commands: [] }, { name: 'b', exists: false, commands: [] }])
     expect(bundledTemplateRows(undefined)).toEqual([])
+    expect(bundledTemplateRows([{
+      name: 'a',
+      exists: false,
+      mcp_servers: [{ name: 's', command: 'srv', args: ['-x', 'y'] }, { name: 'r', command: 'http', url: 'https://e.invalid/mcp' }],
+      hooks: [{ event: 'stop', command: 'run-it' }],
+    }])[0].commands).toEqual(['s: srv -x y', 'r: http https://e.invalid/mcp', 'stop: run-it'])
   })
 })
 
@@ -178,5 +184,42 @@ describe('PortabilityTab agent templates on import', () => {
     }), { status: 200 })))
     const list = await chooseArchive()
     expect(within(list).getByTestId('portability-preview-templates-more').textContent).toContain('3')
+  })
+
+  it('lists the commands of a template and enables Import and sends the confirmation only when ticked', async () => {
+    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.includes('preview')
+        ? {
+          ok: true,
+          manifest,
+          agent_templates: [{
+            name: 'risky',
+            exists: false,
+            mcp_servers: [{ name: 'srv', command: 'run-srv', args: ['--go'] }],
+            hooks: [{ event: 'agentSpawn', command: 'echo hi' }],
+          }],
+        }
+        : { ok: true, summary: { items: ['config (merged)'] } },
+    ), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<PortabilityTab />)
+    fireEvent.change(screen.getByLabelText(/choose import file/i), { target: { files: [new File(['PK'], 'e.zip')] } })
+    const list = await screen.findByTestId('portability-preview-templates')
+    const commands = within(list).getByTestId('portability-preview-template-commands-risky')
+    expect(commands.textContent).toContain('srv: run-srv --go')
+    expect(commands.textContent).toContain('agentSpawn: echo hi')
+    const pick = within(list).getByRole('checkbox', { name: 'risky' }) as HTMLInputElement
+    const allow = within(list).getByRole('checkbox', { name: /run these commands/ }) as HTMLInputElement
+    expect(allow.checked).toBe(false)
+    expect(allow.disabled).toBe(true)
+    fireEvent.click(pick)
+    expect(allow.disabled).toBe(false)
+    const importButton = screen.getByRole('button', { name: /^import$/i }) as HTMLButtonElement
+    expect(importButton.disabled).toBe(true)
+    expect(screen.getByTestId('portability-import-needs-confirmation')).toBeTruthy()
+    fireEvent.click(allow)
+    await waitFor(() => expect(importButton.disabled).toBe(false))
+    fireEvent.click(importButton)
+    await waitFor(() => expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain('confirm_agent_commands=*'))
   })
 })

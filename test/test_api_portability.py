@@ -562,6 +562,45 @@ async def test_import_refuses_a_bad_agent_template_pick(picked: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_import_refuses_a_bad_command_confirmation() -> None:
+    module = _handler_module()
+    async with TestClient(TestServer(_make_app(module))) as client:
+        response = await client.post(
+            "/api/portability/import",
+            params={"confirm_agent_commands": "../escape"},
+            data=_zip_upload(),
+            headers={"X-Test-User": "owner"},
+        )
+        body = await response.json()
+
+    assert response.status == 400
+    assert body["code"] == "invalid_agent_templates"
+    assert "confirm_agent_commands" in body["error"]
+
+
+@pytest.mark.asyncio
+async def test_import_star_confirms_every_picked_template(monkeypatch) -> None:
+    module = _handler_module()
+    seen: dict = {}
+
+    def fake_apply(zip_path, mode, **kwargs):
+        seen.update(kwargs)
+        return {"items": []}
+
+    monkeypatch.setattr(module, "apply_import_zip", fake_apply)
+    monkeypatch.setattr(module, "validate_import_zip", lambda p: (True, "", {"version": 2}))
+    async with TestClient(TestServer(_make_app(module))) as client:
+        await client.post(
+            "/api/portability/import",
+            params={"agent_templates": "a,b", "confirm_agent_commands": "*"},
+            data=_zip_upload(),
+            headers={"X-Test-User": "owner"},
+        )
+
+    assert seen.get("confirmed_agent_templates") == ("a", "b")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/api/portability/export", "/api/portability/import"])
 async def test_an_unknown_component_is_coded(path: str) -> None:
     module = _handler_module()
