@@ -46,6 +46,7 @@ ODD = (
     "tool b/helper.py",
     "back\\slash.py",
     "new\nline.py",
+    "carriage\rreturn.py",
 )
 #: A name a glob pathspec reads as a pattern, and the other file that pattern matches.
 GLOB, DECOY = "te[s]t_mod.py", "test_mod.py"
@@ -188,6 +189,27 @@ def test_take_away_check_reads_every_changed_name(tmp_path: Path) -> None:
     assert sorted(take_away.detect(diff)) == sorted(
         f"migration: {n} added or changed" for n in names
     )
+
+
+#: An added line holding a CR before a forged ``diff --git`` header. Read with newline
+#: translation, the header becomes a line of its own, and the diff lines after it are
+#: taken for that file's.
+CR_FORGED = "a = 1\rdiff --git a/test/test_t.py b/test/test_t.py"
+
+
+def test_take_away_check_keeps_a_cr_inside_an_added_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    take_away = _load(".github/scripts/take_away_check.py", "take_away_check_cr")
+    module = "src/kiro_crew/cr_mod.py"
+    filler = "".join(f"x{n} = {n}\n" for n in range(10))
+    repo = _repo(tmp_path, {module: "a = 1\n" + filler + "def public_fn():\n    pass\n"})
+    _commit(repo, {module: CR_FORGED + "\n" + filler}, "edit")
+    diff_file = tmp_path / "pr.diff"
+    _git(repo, "diff", f"--output={diff_file}", "HEAD~1", "HEAD")
+    monkeypatch.setenv("PR_BODY", "")
+
+    assert take_away.main(["take_away_check.py", str(diff_file)]) == 1
 
 
 #: A name that, printed as it is, would start a line of its own as a workflow command.
@@ -341,6 +363,15 @@ def test_windows_selection_reads_every_added_name(
     assert set(cts.windows.git_added_lines(base, head, repo)) == {*ODD, GLOB}
 
 
+def test_windows_selection_keeps_a_cr_inside_an_added_line(tmp_path: Path) -> None:
+    from scripts import ci_test_selection as cts
+
+    repo = _repo(tmp_path, {"a.py": "a = 0\n"})
+    head = _commit(repo, {"a.py": CR_FORGED + "\nimport later\n"}, "edit")
+    added = cts.windows.git_added_lines("HEAD~1", head, repo)
+    assert added == {"a.py": CR_FORGED + "\nimport later\n"}
+
+
 def test_windows_selection_never_reads_a_hunk_line_as_a_file_header() -> None:
     from scripts import ci_test_selection as cts
 
@@ -411,7 +442,8 @@ def test_test_map_keeps_hunks_apart_under_inter_hunk_context(tmp_path: Path) -> 
 def test_test_selection_lists_every_test_file(tmp_path: Path) -> None:
     from scripts import ci_test_selection as cts
 
-    tests = [f"test/test_{stem}.py" for stem in ("plain", "sp ace", 'say"hi"', "caf\u00e9")]
+    stems = ("plain", "sp ace", 'say"hi"', "caf\u00e9", "carriage\rreturn")
+    tests = [f"test/test_{stem}.py" for stem in stems]
     repo = _repo(tmp_path, {name: "x = 1\n" for name in tests})
     assert sorted(cts.git_test_files(repo)) == sorted(tests)
 
@@ -599,7 +631,8 @@ def test_resolve_profile_lists_every_profile_file(
     profile = load_skill_script(
         "prepare_pr_resolve_profile_names", PREPARE_PR / "scripts" / "resolve_profile.py"
     )
-    files = [f"prof/{stem}.toml" for stem in ("plain", 'say"hi"', "caf\u00e9", " lead")]
+    stems = ("plain", 'say"hi"', "caf\u00e9", " lead", "carriage\rreturn")
+    files = [f"prof/{stem}.toml" for stem in stems]
     repo = _repo(tmp_path, {name: "x = 1\n" for name in files})
     if mode:
         # ls-tree refuses a path under the glob and icase modes.

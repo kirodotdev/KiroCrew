@@ -553,14 +553,12 @@ def release_sections(version: str) -> list[str]:
 def only_changelog_differs(base_ref: str) -> bool:
     """True when ``CHANGELOG.md`` is the only tracked path that differs from ``base_ref``."""
     try:
+        # Bytes, decoded here: text mode turns a CR inside a name into a newline.
         out = subprocess.run(
             ["git", "diff", "--name-only", "--no-renames", "-z", base_ref],
             capture_output=True,
             check=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        ).stdout
+        ).stdout.decode("utf-8", "replace")
     except (subprocess.CalledProcessError, FileNotFoundError):
         return False
     return [path for path in out.split("\0") if path] == [CHANGELOG]
