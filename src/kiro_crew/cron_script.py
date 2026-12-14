@@ -763,13 +763,15 @@ def run_script_sandboxed(
 
 _MAX_COMMAND_OUTPUT = 65536  # 64KB cap
 
-# How much of a failed command's stderr its run keeps, taken from the END. Room
-# for a long traceback in full, inside the history trace's 50KB cap.
+# How much of a failed command's stderr its run keeps, in characters, taken from
+# the END. Room for a long traceback in full, inside the history trace's 50KB cap
+# while the text takes one byte a character.
 _MAX_COMMAND_STDERR = 32 * 1024
 
-# How much of a failed command's stdout its run keeps, taken from the START.
-# The trace keeps its head and stdout comes first, so with the stderr above
-# this fits the 50KB cap and the stderr end is not cut away behind stdout.
+# How much of a failed command's stdout its run keeps, in characters, taken from
+# the START. The trace keeps its head and stdout comes first, so with the stderr
+# above this fits the 50KB cap, and the stderr end is not cut away behind stdout,
+# while the text takes one byte a character.
 _MAX_FAILED_COMMAND_STDOUT = 16 * 1024
 
 # A failed run's stdout cut moves back to a line break only when that loses at

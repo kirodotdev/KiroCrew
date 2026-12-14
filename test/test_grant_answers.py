@@ -29,12 +29,16 @@ from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_META_KEY
 from kiro_crew.dashboard.grant_answers import (
     ANSWERED_BY_TRUST,
     ANSWERED_BY_YOLO,
+    YOLO_ANSWERS_META_KEY,
+    YOLO_SWEPT_META_KEY,
     elicitation_answered_by,
     grant_answering,
     held_for_a_person,
     is_confirm_only,
     note_grant_approved_call,
+    note_yolo_swept,
     override_answered_by,
+    yolo_would_answer,
 )
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK, LLMEvent
@@ -168,6 +172,10 @@ def _turn(**attrs):
     return turn
 
 
+#: The agent's own call, on a backend whose transport marks a sub-agent's.
+_OWN_CALL = SimpleNamespace(child_calls_marked=True, sub_session_id="", native_child_call=False)
+
+
 def test_yolo_answers_first_then_the_chats_own_trust():
     owners_trust = {"_trust": True, "_trust_owner_set": True}
     assert grant_answering(_State(True), _owner_slot(**owners_trust), _turn()) == ANSWERED_BY_YOLO
@@ -203,12 +211,65 @@ def test_no_grant_answers_off_the_owners_own_turn(slot_attrs, turn_attrs, state)
 @pytest.mark.parametrize("key", [_RM_ROOT, "git-publish-push-protected-branch-name"])
 def test_yolo_answers_a_held_rule_and_trust_leaves_it_to_a_person(key):
     owners_trust = _owner_slot(_trust=True, _trust_owner_set=True)
-    assert override_answered_by(_State(True), _owner_slot(), _turn(), key) == ANSWERED_BY_YOLO
-    assert override_answered_by(_State(True), owners_trust, _turn(), key) == ANSWERED_BY_YOLO
-    assert override_answered_by(_State(False), owners_trust, _turn(), key) == ""
+    assert (
+        override_answered_by(_State(True), _owner_slot(), _turn(), key, _OWN_CALL)
+        == ANSWERED_BY_YOLO
+    )
+    assert (
+        override_answered_by(_State(True), owners_trust, _turn(), key, _OWN_CALL)
+        == ANSWERED_BY_YOLO
+    )
+    assert override_answered_by(_State(False), owners_trust, _turn(), key, _OWN_CALL) == ""
     # A YOLO that does not reach the chat leaves it to the chat's Trust, which holds it.
-    assert override_answered_by(_State(True, reaches=False), owners_trust, _turn(), key) == ""
-    assert override_answered_by(_State(False), owners_trust, _turn(), _CHMOD_777) == "trust"
+    assert (
+        override_answered_by(_State(True, reaches=False), owners_trust, _turn(), key, _OWN_CALL)
+        == ""
+    )
+    assert (
+        override_answered_by(_State(False), owners_trust, _turn(), _CHMOD_777, _OWN_CALL) == "trust"
+    )
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        SimpleNamespace(child_calls_marked=True, sub_session_id="child-1", native_child_call=False),
+        SimpleNamespace(child_calls_marked=True, sub_session_id="", native_child_call=True),
+        # codex, or any backend whose transport cannot tell a child's call apart.
+        SimpleNamespace(child_calls_marked=False, sub_session_id="", native_child_call=False),
+    ],
+    ids=["acp_sub_session", "native_child", "unmarked_backend"],
+)
+def test_yolo_answers_a_childs_card_and_trust_leaves_it_to_a_person(event):
+    owners_trust = _owner_slot(_trust=True, _trust_owner_set=True)
+    assert override_answered_by(_State(True), _owner_slot(), _turn(), _CHMOD_777, event) == "yolo"
+    assert override_answered_by(_State(False), owners_trust, _turn(), _CHMOD_777, event) == ""
+
+
+def test_yolo_answers_a_background_turns_card_and_trust_leaves_it_to_a_person():
+    background = {"_turn_owner_sent": False, "_turn_mode_opener": True}
+    turn = _turn()
+    yolo = override_answered_by(
+        _State(True), _owner_slot(**background), turn, _CHMOD_777, _OWN_CALL
+    )
+    assert yolo == ANSWERED_BY_YOLO
+    owners_trust = _owner_slot(_trust=True, _trust_owner_set=True, **background)
+    assert override_answered_by(_State(False), owners_trust, turn, _CHMOD_777, _OWN_CALL) == ""
+
+
+@pytest.mark.parametrize(
+    "slot_attrs",
+    [
+        # A cron delivery, an app message, a peer chat's or a teammate's turn.
+        {"_turn_mode_opener": False},
+        {"_turn_mode_opener": True, "_turn_foreign_steered": True},
+        {"_turn_mode_opener": True, "_turn_channel_narrowed": True},
+        {"_turn_mode_opener": True, "_app": "some-app"},
+    ],
+)
+def test_yolo_answers_no_card_on_another_turn(slot_attrs):
+    slot = _owner_slot(_turn_owner_sent=False, **slot_attrs)
+    assert override_answered_by(_State(True), slot, _turn(), _CHMOD_777, _OWN_CALL) == ""
 
 
 @pytest.mark.parametrize(
@@ -623,7 +684,7 @@ def test_trust_someone_else_set_answers_nothing():
     owner marker: the override card still waits for the owner."""
     slot = _owner_slot(_trust=True)
     assert grant_answering(_State(False), slot, _turn()) == ""
-    assert override_answered_by(_State(False), slot, _turn(), _CHMOD_777) == ""
+    assert override_answered_by(_State(False), slot, _turn(), _CHMOD_777, _OWN_CALL) == ""
     slot._trust_owner_set = True
     assert grant_answering(_State(False), slot, _turn()) == ANSWERED_BY_TRUST
 
@@ -669,3 +730,228 @@ def test_every_writer_that_can_turn_trust_on_also_writes_the_owner_marker():
                 missing.append(f"{path.relative_to(root)}:{name}")
     assert seen >= 8, seen
     assert missing == []
+
+
+# ── turning YOLO on answers an open card YOLO would not have drawn ──
+
+
+def _soft_event(eligible: bool = True):
+    return SimpleNamespace(child_unconditional_grant_eligible=eligible)
+
+
+@pytest.mark.parametrize(
+    ("turn_attrs", "eligible", "expected"),
+    [
+        ({}, True, True),
+        # A card's own turn and a held Bot limit keep their card under YOLO.
+        ({"_card_origin": True}, True, False),
+        ({"_bot_limit_held": True}, True, False),
+        # A call the YOLO rung never takes (an unverified child request).
+        ({}, False, False),
+    ],
+)
+def test_yolo_would_answer_a_soft_confirm_card(turn_attrs, eligible, expected):
+    turn = _turn(**{"_bot_limit_held": False, "_no_auto_approve": True, **turn_attrs})
+    answers = yolo_would_answer(_owner_slot(), turn, _soft_event(eligible), override_card=False)
+    assert answers is expected
+
+
+@pytest.mark.parametrize(
+    ("slot_attrs", "turn_attrs", "expected"),
+    [
+        ({}, {}, True),
+        # The soft-confirm term on the same call: YOLO turns it off, so no card.
+        ({}, {"_web_ask": "soft_confirm"}, True),
+        # A web ask or a first-use AWS call on the same call, a card's turn, a held
+        # Bot limit, a turn the owner did not send, a chat no person drives: YOLO
+        # would have drawn the card there too.
+        ({}, {"_web_ask": "web_fetch"}, False),
+        ({}, {"_web_ask": "aws_first_use"}, False),
+        ({}, {"_card_origin": True}, False),
+        ({}, {"_bot_limit_held": True}, False),
+        ({"_turn_owner_sent": False}, {}, False),
+        ({"_app": "some-app"}, {}, False),
+    ],
+)
+def test_yolo_would_answer_an_override_card(slot_attrs, turn_attrs, expected):
+    turn = _turn(**{"_bot_limit_held": False, "_web_ask": "", **turn_attrs})
+    slot = _owner_slot(**slot_attrs)
+    assert yolo_would_answer(slot, turn, _soft_event(), override_card=True) is expected
+
+
+def _sweep(
+    monkeypatch,
+    mode: str,
+    cards: dict[str, dict[str, str]],
+    *,
+    reaches=True,
+    owner_sent=True,
+    live=True,
+):
+    """Run *mode*'s sweep over open *cards* (request id -> card meta); the futures."""
+    import asyncio
+
+    from kiro_crew.dashboard import chat_handlers
+
+    monkeypatch.setattr(chat_handlers, "_mark_permission_resolved", lambda *a: False)
+    monkeypatch.setattr(chat_handlers, "native_resolution_target", lambda _m: {})
+    monkeypatch.setattr(chat_handlers, "sel", MagicMock())
+    loop = asyncio.new_event_loop()
+    try:
+        slot = _make_helper_slot()
+        slot._turn_owner_sent = owner_sent
+        for rid, meta in cards.items():
+            slot.messages.append(
+                {
+                    "role": "permission",
+                    "content": "x",
+                    "cls": json.dumps({"request_id": rid, **meta}),
+                }
+            )
+            slot._approval_futures[rid] = loop.create_future()
+        state = MagicMock()
+        state.yolo_reaches.return_value = reaches
+        state.is_yolo_active.return_value = live
+        chat_handlers._sweep_pending_approvals(state, slot, mode, lambda c: c)
+        swept = {
+            json.loads(m["cls"])["request_id"]
+            for m in slot.messages
+            if json.loads(m["cls"]).get(YOLO_SWEPT_META_KEY) == "1"
+        }
+        return {
+            rid: ((f.result(), rid in swept) if f.done() else None)
+            for rid, f in slot._approval_futures.items()
+        }
+    finally:
+        loop.close()
+
+
+_YOLO_CARDS = {
+    "soft": {"web_ask_rule": "1", "soft_confirm": "aws-s3-rm-rb", YOLO_ANSWERS_META_KEY: "1"},
+    "override": {DENY_OVERRIDE_META_KEY: _RM_ROOT, YOLO_ANSWERS_META_KEY: "1"},
+    # Cards YOLO would have drawn too: a first-use AWS confirmation, an override
+    # card on a turn no grant answers.
+    "aws": {"web_ask_rule": "1", "aws_first_use": "1"},
+    "held-override": {DENY_OVERRIDE_META_KEY: _RM_ROOT},
+}
+
+
+def test_turning_yolo_on_answers_only_the_cards_yolo_would_not_have_drawn(monkeypatch):
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
+
+    # Each answered card is marked as YOLO's, so its path pins nothing; an
+    # override card is answered Allow once (re-judged).
+    assert _sweep(monkeypatch, "yolo", _YOLO_CARDS) == {
+        "soft": ("approved", True),
+        "override": (DENY_OVERRIDE_ONCE, True),
+        "aws": None,
+        "held-override": None,
+    }
+
+
+def test_an_override_card_waits_once_the_turn_is_no_longer_the_owners(monkeypatch):
+    # A teammate's steer after the card was drawn: no grant answers an override.
+    answered = _sweep(monkeypatch, "yolo", _YOLO_CARDS, owner_sent=False)
+    assert answered == {
+        "soft": ("approved", True),
+        "override": None,
+        "aws": None,
+        "held-override": None,
+    }
+
+
+def test_a_yolo_turned_off_before_the_sweep_answers_nothing(monkeypatch):
+    # Normal won the race: the grant is gone by the time the YOLO request sweeps.
+    assert _sweep(monkeypatch, "yolo", _YOLO_CARDS, live=False) == dict.fromkeys(_YOLO_CARDS)
+
+
+@pytest.mark.parametrize(("mode", "reaches"), [("trust", True), ("yolo", False)])
+def test_trust_or_a_yolo_that_does_not_reach_the_chat_leaves_them_open(monkeypatch, mode, reaches):
+    answered = _sweep(monkeypatch, mode, _YOLO_CARDS, reaches=reaches)
+    assert answered == dict.fromkeys(_YOLO_CARDS)
+
+
+@pytest.mark.asyncio
+async def test_a_soft_confirm_card_is_drawn_with_the_yolo_mark(tmp_path):
+    from unittest.mock import patch
+
+    from chat_runner_coverage_helpers import _complete, _permission, _runner_state, _settle, _slot
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.security import soft_confirm
+
+    command = "aws s3 rb s3://bucket --force"
+    event = _permission(
+        title=command,
+        tool_input=json.dumps({"command": command}),
+        tool_kind="execute",
+        is_shell=True,
+    )
+    state, client = _runner_state(tmp_path)
+    slot = _slot()
+    _set_stream(client, [event, _complete()])
+    off = soft_confirm.OffState(all_off=False, off_ids=frozenset(), on_ids=frozenset())
+    soft_confirm.reset_cache()
+    try:
+        with (
+            patch.object(chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock()),
+            patch.object(chat_runner, "_name_grant_refusal_for", new=AsyncMock()),
+            patch.object(soft_confirm, "off_state", return_value=off),
+            patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+        ):
+            slot._empty_response_retries = 2
+            await chat_runner._run_chat(state, slot, "hello")
+            await _settle(slot)
+    finally:
+        soft_confirm.reset_cache()
+    [card] = [json.loads(m["cls"]) for m in slot.messages if m.get("role") == "permission"]
+    assert card.get("soft_confirm") == "aws-s3-rm-rb"
+    assert card.get(YOLO_ANSWERS_META_KEY) == "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("swept", "pinned", "outcome", "reason"),
+    [(True, False, "auto_approved", "yolo"), (False, True, "approved", "interactive")],
+    ids=["yolo-sweep", "person"],
+)
+async def test_a_card_yolo_answered_pins_nothing_and_is_audited_as_yolos(
+    tmp_path, swept, pinned, outcome, reason
+):
+    """Only a person's click records the program behind the command as witnessed."""
+    from unittest.mock import patch
+
+    from chat_runner_coverage_helpers import _complete, _permission, _runner_state, _settle, _slot
+
+    from kiro_crew.dashboard import chat_runner
+
+    state, client = _runner_state(tmp_path)
+    slot = _slot()
+    _set_stream(
+        client,
+        [_permission(title="Running: touch x", tool_input='{"command": "touch x"}'), _complete()],
+    )
+
+    def _answer_when_registered():
+        future = slot._approval_futures.get("req-cov-1")
+        if future is not None and not future.done():
+            future.set_result("approved")
+            if swept:
+                note_yolo_swept(slot.messages, "req-cov-1")
+
+    state.push_slots_update.side_effect = _answer_when_registered
+    slot._empty_response_retries = 2
+    with (
+        patch.object(chat_runner, "pin_human_approval") as pin,
+        patch.object(chat_runner, "sel") as sel,
+    ):
+        await chat_runner._run_chat(state, slot, "hello")
+        await _settle(slot)
+    client.approve_tool.assert_awaited_once()
+    assert pin.called is pinned
+    [audit] = [
+        c.kwargs
+        for c in sel.return_value.log_tool_invocation.call_args_list
+        if c.kwargs.get("request_id") == "req-cov-1"
+    ]
+    assert (audit["outcome"], audit["metadata"]["reason"]) == (outcome, reason)

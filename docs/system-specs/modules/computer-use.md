@@ -1549,8 +1549,10 @@ Three outcomes, and the third is the one that matters:
   `_refusal_with_state` walks it at the configured budgets without pixels, applies
   the floors, the ceiling and the redaction, and caches it: the `Error:` line, a
   blank line, `Current state:`, then the tree, and the model's next call can act on
-  its indices. A window the policy refuses, or a walk that fails, leaves the plain
-  refusal ending in `Call computer_get_state to read it`;
+  its indices. A window the policy refuses is not reported as already running: the
+  reply is the refusal any verb gives for that window, with no read, and nothing is
+  started. A walk that fails leaves the plain refusal ending in
+  `Call computer_get_state to read it`;
 - **no window inside 30s** → **success with a caveat**, not a failure. The process
   really did start. Reporting failure is what makes a model launch again, and the
   second attempt is what produces two copies of the application.

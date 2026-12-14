@@ -1,8 +1,8 @@
 """A planned run sent to chat shows its steps' non-ASCII text as written.
 
 The plan's ``## Tasks JSON`` block is part of the message the chat shows the
-person (``POST /api/taskrunner/{id}/to-chat``) and the text the dashboard puts in
-the composer (``GET .../plan-context``). Escaped, every accented letter, CJK
+person (``POST /api/taskrunner/{id}/to-chat``) and the text
+``GET .../plan-context`` returns. Escaped, every accented letter, CJK
 character, em dash or emoji in a step reads as ``\\uXXXX`` there, beside the same
 step written plainly in ``## Execution Plan``.
 """

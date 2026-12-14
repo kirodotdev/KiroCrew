@@ -132,7 +132,7 @@ class RevokedNonceStore:
             text = retry_read_sharing_window(lambda: path.read_text(encoding="utf-8"), path)
         except FileNotFoundError:
             return True
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             # The revocations are still on disk; reading them as none would let a logged-out
             # cookie back in, and the next logout would write the empty set over the file.
             logger.warning("could not read revoked-nonce store; failing closed", exc_info=True)
@@ -142,9 +142,13 @@ class RevokedNonceStore:
         except json.JSONDecodeError:
             logger.warning("could not read revoked-nonce store; starting empty", exc_info=True)
             return True
+        entries = data.get("revoked_nonces", []) if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            logger.warning("could not read revoked-nonce store; failing closed")
+            return False
         now = time.time()
         with self._lock:
-            for entry in data.get("revoked_nonces", []):
+            for entry in entries:
                 if isinstance(entry, dict) and "nonce" in entry and "exp" in entry:
                     try:
                         exp = float(entry["exp"])

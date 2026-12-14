@@ -594,6 +594,8 @@ async def api_spawn(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
+    from kiro_crew.dashboard import deny_override
+
     # The attempt holding the caller's own session when this request arrived, read
     # before the handler awaits anything (the body, the attestation read, the
     # memory-mode read): a tool call reaches the gateway under the turn that issued
@@ -601,6 +603,12 @@ async def api_spawn(request: web.Request) -> web.Response:
     # attempt to the spawn. Used below only when the body names that same session.
     caller_session = request.headers.get("X-Session-Key", "")
     arrived_under = _session_turn_holding(request, state, caller_session or None)
+    # Whether the issuing turn's deny refusals follow its chat's mode, read here for
+    # the same reason, and only for an internal caller presenting its own session
+    # (``deny_override.spawned_child_follows_chat_mode``): a header alone proves nothing.
+    arrived_follows = request.get("internal_auth") is True and (
+        deny_override.spawned_child_follows_chat_mode(state, caller_session)
+    )
     try:
         body = await request.json()
     except Exception:
@@ -934,7 +942,11 @@ async def api_spawn(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admitted_scope
 
     _card_seen = bool(parent_session) and card_turn_seen(request, parent_session)
-    with admitted_scope(child_admission):
+    # The run task this spawn creates copies it (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``).
+    _follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.set(
+        arrived_follows and bool(parent_session) and parent_session == caller_session
+    )
+    with admitted_scope(child_admission), deny_override.spawn_follows_reset(_follows):
         info = await _spawn_on_loop(
             state,
             task,

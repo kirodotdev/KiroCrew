@@ -275,6 +275,29 @@ async def test_a_steer_that_is_not_the_owners_clears_the_running_turns_mark(
     )
     assert slot._turn_user_sent is True
     assert slot._turn_owner_sent is owner_origin
+    # A teammate's text also stops the turn's deny refusals following the chat's mode,
+    # and marks the chat for its later background turns.
+    assert slot._turn_foreign_steered is (not owner_origin)
+    assert slot._others_wrote is (not owner_origin)
+
+
+@pytest.mark.asyncio
+async def test_a_loop_wake_steer_keeps_the_turn_following_the_chats_mode() -> None:
+    """A loop's work-ledger wake is the chat's own automation, not foreign text."""
+    from kiro_crew.dashboard import chat_delivery
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("chat-1")
+    slot._turn_owner_sent = True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    await chat_delivery.steer_into_running_turn(
+        MagicMock(), slot, "wake", nudge_meta={"cycle": 1, "loop_id": "loop-1"}
+    )
+    assert slot._turn_owner_sent is False
+    assert slot._turn_foreign_steered is False
+    assert slot._others_wrote is False
 
 
 @pytest.mark.asyncio

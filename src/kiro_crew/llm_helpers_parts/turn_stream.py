@@ -166,18 +166,19 @@ def _join_continued(before: str, after: str) -> str:
     return f"{before}\n\n{after}" if before and after else before + after
 
 
-async def _discard_failed_prompt(provider: LLMProvider) -> None:
+async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> None:
     """Drop a prompt that failed before any output from the backend's history before
     it is re-sent, as the dashboard's retry does, so the model does not read every
-    attempt as another request. Fail-soft: the re-send goes out either way.
+    attempt as another request. Fail-soft: the re-send goes out either way. *who*
+    names the retrying turn in the log line.
     """
     try:
         discarded = await provider.discard_unanswered_prompt() is True
     except Exception:
-        logger.info("stream_and_collect: could not drop the failed prompt", exc_info=True)
+        logger.info("%s: could not drop the failed prompt", who, exc_info=True)
         return
     if discarded:
-        logger.info("stream_and_collect: dropped the failed prompt before re-sending it")
+        logger.info("%s: dropped the failed prompt before re-sending it", who)
 
 
 async def stream_and_collect(
