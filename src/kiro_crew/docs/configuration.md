@@ -243,7 +243,10 @@ therefore needs a `credential_process` in that file that reads nothing under
 the hidden stores. SSO, static keys, and a `credential_process` that needs a
 sign-in cookie or key kept in one of them, such as `~/.midway`, cannot work
 there. If a Codex session or turn fails with an AWS credential error, the
-error names the stores that were hidden.
+error names the stores that were hidden. On native Windows, a helper that reads
+the OS certificate store also fails there with `UnknownIssuer`; the
+[Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-and-copilot-cli-the-harness-mask)
+gives a CA bundle and an `agent.env` setting that fix it.
 
 A command you approve in a Codex chat runs with Codex's own access: it can read
 every file Codex reads, including Codex's sign-in file `~/.codex/auth.json`.

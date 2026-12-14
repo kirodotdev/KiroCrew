@@ -372,7 +372,10 @@ kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes \
 ```
 
 Crew needs DNS and HTTPS to the Kiro runtime and control plane and, with the
-relay, to the relay host. The svid-fetcher reaches the EKS Pod Identity agent
+relay, to the relay host. If you replace the 443 rule with your own allowlist,
+include the relay issuer's key set host too; see
+[Behind a firewall or proxy](../../../src/kiro_crew/docs/remote-crew.md#behind-a-firewall-or-proxy).
+The svid-fetcher reaches the EKS Pod Identity agent
 over its Unix socket, which NetworkPolicy does not affect. Crew does not use
 the agent's credentials endpoint (`169.254.170.23` and `fd00:ec2::23`, TCP 80);
 set `networkPolicy.podIdentityAgentCredentials=true` only when agent tools need
