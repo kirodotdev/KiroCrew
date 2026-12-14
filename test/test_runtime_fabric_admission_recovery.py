@@ -445,7 +445,7 @@ def test_off_an_admission_slot_holds_nothing_unheld():
 # ── a pre-warm past its permits (``dashboard/chat_turn/eager_spawn.py``) ────────
 
 
-async def _third_prewarm(monkeypatch) -> tuple[list[str], int]:
+async def _third_prewarm(monkeypatch, *, fabric: bool) -> tuple[list[str], int]:
     """Two pre-warms hold both permits; what a third does."""
     from unittest.mock import patch
 
@@ -458,9 +458,12 @@ async def _third_prewarm(monkeypatch) -> tuple[list[str], int]:
     from kiro_crew.testing.wait import async_wait_until
 
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
-    sem = PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
-    monkeypatch.setattr(chat_runner, "_eager_spawn_sem", sem)  # off: main's permits
-    monkeypatch.setattr(chat_eager_spawn_fabric, "_SEM", sem)  # on: the fabric's
+    if fabric:
+        sem: Any = PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+        monkeypatch.setattr(chat_eager_spawn_fabric, "_SEM", sem)
+    else:  # main's permit object: a plain asyncio.Semaphore
+        sem = asyncio.Semaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+        monkeypatch.setattr(chat_runner, "_eager_spawn_sem", sem)
     gate = asyncio.Event()
     sessions = _sessions(gate)
     pairs = _slots(3, sessions)
@@ -473,21 +476,21 @@ async def _third_prewarm(monkeypatch) -> tuple[list[str], int]:
         first = [asyncio.create_task(_eager_spawn(state, slot)) for slot, state in pairs[:2]]
         await async_wait_until(lambda: len(sessions.started) == 2)
         third = asyncio.create_task(_eager_spawn(pairs[2][1], pairs[2][0]))
-        await async_wait_until(lambda: third.done() or sem.queued == 1)
-        queued = sem.queued
+        await async_wait_until(lambda: third.done() or getattr(sem, "queued", 0) == 1)
+        queued = getattr(sem, "queued", 0)
         gate.set()
         await asyncio.wait_for(asyncio.gather(*first, third), default_timeout())
     return sorted(sessions.started), queued
 
 
 def test_off_a_prewarm_past_both_permits_is_skipped_and_starts_nothing(monkeypatch):
-    started, queued = asyncio.run(_third_prewarm(monkeypatch))
+    started, queued = asyncio.run(_third_prewarm(monkeypatch, fabric=False))
     assert queued == 0 and started == ["dashboard:t0", "dashboard:t1"]
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_a_prewarm_past_both_permits_waits_its_turn(monkeypatch):
-    started, queued = asyncio.run(_third_prewarm(monkeypatch))
+    started, queued = asyncio.run(_third_prewarm(monkeypatch, fabric=True))
     assert queued == 1 and started == ["dashboard:t0", "dashboard:t1", "dashboard:t2"]
 
 
