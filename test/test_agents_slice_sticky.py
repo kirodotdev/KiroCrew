@@ -47,7 +47,8 @@ _STATE = (
     "_SLICE_OOM_SEEN",
     "_SLICE_MEMHIGH_RESTORED",
 )
-_ENV = ("KIROCREW_RUNTIME_FABRIC", "KIROCREW_MEMORY_GUARDS")
+_ENV = ("KIROCREW_RUNTIME_FABRIC",)
+_REAL_SHARES = limits_off._shares
 _REAL_BACKEND_SHARES = limits_off._backend_shares
 
 
@@ -97,7 +98,6 @@ def _host(monkeypatch, tmp_path: Path, *, ram_gib: int = 32) -> _Manager:
     monkeypatch.setattr(sandbox_slice.subprocess, "run", manager)
     monkeypatch.setattr(sandbox_cgroup, "_CGROUP_SCOPE_EPOCH", 7)
     monkeypatch.delenv("KIROCREW_POD", raising=False)
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: True)
     for name in _STATE:
@@ -113,10 +113,8 @@ def _host(monkeypatch, tmp_path: Path, *, ram_gib: int = 32) -> _Manager:
 def _as(monkeypatch, *, fabric: bool, lifted: bool = True) -> None:
     """Run as a process with the fabric *fabric* and, when on, host memory *lifted*."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
-    if lifted:
-        monkeypatch.delenv("KIROCREW_MEMORY_GUARDS", raising=False)
-    else:
-        monkeypatch.setenv("KIROCREW_MEMORY_GUARDS", "1")
+    # Host memory is in force only where chats do not share.
+    monkeypatch.setattr(limits_off, "_shares", _REAL_SHARES if lifted else lambda: False)
 
 
 def _gwstart(manager: _Manager) -> list[list[str]]:

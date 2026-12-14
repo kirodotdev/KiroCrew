@@ -187,6 +187,6 @@ def test_the_doc_quotes_the_fabrics_caps_too(doc_text: str) -> None:
     assert limits_off.LEDGER_ITEMS in limits_off.OFF_BY_DEFAULT
     assert (
         f"no cap on open items per conductor by default ({FABRIC_MAX_ITEMS_PER_CONDUCTOR} with\n"
-        f"`{limits_off.MEMORY_GUARDS_ENV}=1`, {UNSHARED_MAX_ITEMS_PER_CONDUCTOR} where chats do "
+        f"`KIROCREW_MEMORY_GUARDS=1`, {UNSHARED_MAX_ITEMS_PER_CONDUCTOR} where chats do "
         "not share processes)" in doc_text
     )

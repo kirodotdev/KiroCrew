@@ -36,8 +36,6 @@ NON_KAS = (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX)
 @pytest.fixture
 def kas_sharing(monkeypatch):
     """A gateway on KAS whose chats share, with nothing stored and no guard switch."""
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: backend == ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_stored", lambda dotted_key: False)
@@ -753,8 +751,6 @@ def _gateway(monkeypatch, cell: str) -> None:
     from kiro_crew import edition_locks
 
     mode, backend = cell.split("-")
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: backend)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda b: b == ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_stored", lambda dotted_key: False)
@@ -816,18 +812,6 @@ def test_on_a_lifting_gateway_a_pick_walks_once_and_reads_each_backends_cap_once
     calls.update(main_cap=0, spawn_backend=0, run_reads=0)
     mgr._admission.root_start_ok({"backend": ACP_BACKEND_CLAUDE})
     assert calls == {"main_cap": 2, "spawn_backend": 1, "run_reads": runs}, calls
-
-
-@pytest.mark.parametrize("backend", NON_KAS)
-def test_under_the_memory_guards_switch_a_claude_start_still_meets_mains_32(
-    kas_sharing, monkeypatch, backend
-):
-    """KIROCREW_MEMORY_GUARDS turns the count lifts off (LIVE_SLOTS reads unlifted) while
-    the gateway's auto cap stays raised: main's 32 must still hold a claude or codex start."""
-    monkeypatch.setenv(limits_off.MEMORY_GUARDS_ENV, "1")
-    assert not limits_off.gateway_lifted(limits_off.LIVE_SLOTS)
-    harness, mgr = _gateway_with_runs(8, [backend] * 32)
-    assert _spawn_held(harness, mgr, backend).queued
 
 
 def test_a_counted_run_with_no_start_backend_is_read_once_and_kept(kas_sharing, monkeypatch):

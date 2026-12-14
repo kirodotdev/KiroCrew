@@ -281,7 +281,7 @@ def test_with_no_reading_yet_nothing_is_held(table, monkeypatch):
 def test_with_the_budget_off_nothing_is_held(table, monkeypatch):
     budget = _Budget(monkeypatch)
     budget.read(0)
-    monkeypatch.setenv(agent_budget.OFF_ENV, "1")
+    monkeypatch.setattr(agent_budget.AgentBudget, "enabled", property(lambda self: False))
     assert budget.budget.founding_room_mb() is None
     assert asyncio.run(_founded_by_respawn()) == 10
 
@@ -547,7 +547,9 @@ def test_held_floor_foundings_never_park_for_ever(table, monkeypatch, caplog):
         await finished(asyncio.gather(tasks[2], return_exceptions=True), "the ended starts")
         await _settle()
         assert len(ro.RUNTIME_OWNERSHIP._place_waiters) == 1
-        monkeypatch.setenv(agent_budget.OFF_ENV, "1")  # budget off mid-wait
+        monkeypatch.setattr(
+            agent_budget.AgentBudget, "enabled", property(lambda self: False)
+        )  # budget off mid-wait
         clock.shift += agent_budget.LIMIT_TTL_SECS + 1
         await finished(tasks[1], "the held start after the budget went off")
         assert len(made) == 2 and ro.RUNTIME_OWNERSHIP._place_waiters == []
@@ -837,7 +839,7 @@ def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monke
         elif way_out == "cancelled":
             held.cancel()
         elif way_out == "budget_off":
-            monkeypatch.setenv(agent_budget.OFF_ENV, "1")
+            monkeypatch.setattr(agent_budget.AgentBudget, "enabled", property(lambda self: False))
             ro.RUNTIME_OWNERSHIP._wake_place_waiters()
         else:  # founded / raised: the claims end, the charges age out, and it founds
             for i in range(4):

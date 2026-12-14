@@ -23,6 +23,16 @@ _isolated_home = work_ledger_helpers._isolated_home
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
+@pytest.fixture
+def items_cap_in_force(monkeypatch):
+    """The open-item cap in force: the cases that judge the bound itself. Where chats
+    share it is lifted by default, and where they do not the unshared bound applies."""
+    from kiro_crew import limits_off, work_ledger_writes
+
+    monkeypatch.setattr(work_ledger_writes, "_ledger_items_lifted", lambda: False)
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)
+
+
 # ── caps refuse, and a refusal changes no bytes ───────────────────────────
 
 
@@ -33,6 +43,7 @@ def test_the_guarded_open_cap_and_the_goal_ceiling():
     assert wl.FABRIC_MAX_GOAL_CONCURRENCY_CAP >= 1000
 
 
+@pytest.mark.usefixtures("items_cap_in_force")
 def test_the_item_cap_refuses_one_past_the_bound():
     wl.ensure_conductor(CONDUCTOR, goal="g")
     _lift_goal_cap()
@@ -43,19 +54,6 @@ def test_the_item_cap_refuses_one_past_the_bound():
         wl.apply_conductor_action(CONDUCTOR, "create", title="one too many", acceptance={})
     assert caught.value.code == wl.CODE_ITEM_CAP_EXCEEDED
     assert sorted(p.name for p in wl.items_dir(CONDUCTOR).iterdir()) == before
-
-
-def test_the_measuring_switch_lifts_the_item_cap_and_the_default_goal_cap(monkeypatch):
-    from kiro_crew import limits_off
-
-    monkeypatch.setenv(limits_off.ENV, "work_ledger")
-    wl.ensure_conductor(CONDUCTOR, goal="g")
-    for index in range(wl.FABRIC_MAX_ITEMS_PER_CONDUCTOR + 2):
-        wl.apply_conductor_action(CONDUCTOR, "create", title=f"t{index}", acceptance={})
-    assert len(wl.list_work_items(CONDUCTOR)) == wl.FABRIC_MAX_ITEMS_PER_CONDUCTOR + 2
-
-
-# ── the goal's concurrency cap ───────────────────────────────────────────────
 
 
 def _create_n(count: int, prefix: str = "t") -> list[str]:
@@ -94,6 +92,7 @@ def _refused_create(title: str = "one too many") -> wl.WorkLedgerError:
     return caught.value
 
 
+@pytest.mark.usefixtures("items_cap_in_force")
 def test_with_no_user_bound_the_goal_cap_is_the_stores_open_bound():
     """No fixed number sits below the store's bound: resource_status sizes the wave.
 
@@ -176,6 +175,7 @@ def test_a_lowered_concurrency_cap_refuses_until_enough_items_land():
     wl.apply_conductor_action(CONDUCTOR, "create", title="fits", acceptance={})
 
 
+@pytest.mark.usefixtures("items_cap_in_force")
 def test_the_stores_open_cap_still_wins_at_the_concurrency_ceiling():
     """A concurrency cap above the guarded store bound leaves the store to refuse
     the next open item, under its own code."""
@@ -187,6 +187,7 @@ def test_the_stores_open_cap_still_wins_at_the_concurrency_ceiling():
     assert _refused_create().code == wl.CODE_ITEM_CAP_EXCEEDED
 
 
+@pytest.mark.usefixtures("items_cap_in_force")
 def test_a_board_that_never_records_a_goal_has_no_goal_concurrency_cap():
     """A queue board (pipeline, security) writes no ``goal``; only the store's open
     cap bounds its fan-out."""
@@ -216,6 +217,7 @@ def test_a_stored_concurrency_cap_out_of_range_reads_as_the_default():
     assert wl.ConductorRecord.from_dict({"concurrency_cap": 9}).concurrency_cap == 9
 
 
+@pytest.mark.usefixtures("items_cap_in_force")
 def test_a_header_from_before_the_concurrency_cap_is_bounded_by_the_default():
     """An upgraded board gets the default cap, not an unbounded fan-out."""
     wl.ensure_conductor(CONDUCTOR)
@@ -423,6 +425,7 @@ def test_a_board_that_never_records_a_goal_counts_its_whole_history():
     assert header.goal_items_used == 21
 
 
+@pytest.mark.usefixtures("items_cap_in_force")
 @pytest.mark.parametrize("terminal_state", sorted(wl.TERMINAL_ITEM_STATES))
 def test_closed_items_do_not_count_toward_the_item_cap(terminal_state: str):
     """The cap bounds LIVE fan-out: closing an item frees its seat.
@@ -456,6 +459,7 @@ def test_closed_items_do_not_count_toward_the_item_cap(terminal_state: str):
     assert "open items" in str(caught.value)
 
 
+@pytest.mark.usefixtures("items_cap_in_force")
 def test_closed_items_stay_on_disk_listed_and_readable_past_the_cap():
     """Freeing a seat changes nothing about the closed item's own record."""
     wl.ensure_conductor(CONDUCTOR, goal="g")
@@ -601,7 +605,7 @@ def test_a_given_cap_equal_to_a_shipped_default_is_enforced_while_lifted(monkeyp
     gave it: then the next create past it is refused."""
     from kiro_crew import limits_off
 
-    monkeypatch.setenv(limits_off.ENV, "work_ledger")
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)  # the items are lifted
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=given)
     assert json.loads(_header_path().read_text(encoding="utf-8"))["concurrency_cap_set"] is True
@@ -615,7 +619,7 @@ def test_a_header_with_a_default_cap_and_no_mark_stays_lifted(monkeypatch):
     today's reading: lifted, its default-equal cap is not a bound."""
     from kiro_crew import limits_off
 
-    monkeypatch.setenv(limits_off.ENV, "work_ledger")
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)  # the items are lifted
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=32)
     raw = json.loads(_header_path().read_text(encoding="utf-8"))

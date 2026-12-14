@@ -143,15 +143,11 @@ async def test_a_burst_founds_no_more_engines_than_the_host_ceiling(monkeypatch)
 def test_the_ceiling_follows_host_memory(monkeypatch):
     from kiro_crew import limits_off, platform_compat
 
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 32 * 1024)
     assert ro.engine_ceiling() == 40
     monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 1024)
     assert ro.engine_ceiling() == 4
     monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 0)
-    assert ro.engine_ceiling() == limits_off.UNLIMITED
-    monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 32 * 1024)
-    monkeypatch.setenv(limits_off.ENV, limits_off.START_BURST)
     assert ro.engine_ceiling() == limits_off.UNLIMITED
 
 

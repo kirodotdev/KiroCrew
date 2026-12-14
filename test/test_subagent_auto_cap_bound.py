@@ -40,8 +40,6 @@ def _load(monkeypatch, tmp_path, agent: dict, shares: bool) -> KiroCrewConfig:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("KIROCREW_HOME", str(home))
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     (home / "config.json").write_text(json.dumps({"agent": agent}), encoding="utf-8")
     _invalidate_config_cache()
     cfg = KiroCrewConfig.load()

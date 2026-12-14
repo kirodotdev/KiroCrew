@@ -6,9 +6,6 @@ started founded its own KAS ("no live process in this trust scope"):
 ``share_principal_of`` answered each worker's own key. The worker now takes the
 creator this process stamped on its caller (``inherit_live_creator``), never one
 read from disk. A caller with no live creator passes on nobody.
-
-Also here: ``KIROCREW_NO_LIMITS`` lifts the per-caller session-create window
-(``create_rate``) a 32-worker dispatch ran into (``create_rate_limited``).
 """
 
 from __future__ import annotations
@@ -17,9 +14,7 @@ import pytest
 from sharing_isolated import _people_isolated  # noqa: F401
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
 
-from kiro_crew import limits_off
 from kiro_crew.acp import chat_runtime_sharing as sharing
-from kiro_crew.dashboard import create_rate_limit as crl
 from kiro_crew.shared_crew import identity
 from kiro_crew.shared_crew.attribution import live_slot_creator, stamp_creator
 from kiro_crew.shared_crew.contracts import ActorContext, Transport
@@ -54,22 +49,3 @@ def test_a_caller_with_no_live_creator_passes_on_nobody(crewmate, reader):  # no
     assert live_slot_creator(worker).is_unknown
     key = f"dashboard:{worker.key}"
     assert sharing.share_principal_of(key) == key
-
-
-def test_the_measuring_switch_lifts_the_session_create_window(monkeypatch):
-    crl.reset_for_tests()
-    try:
-        for n in range(crl.MAX_SESSION_CREATES_PER_WINDOW):
-            assert crl.allow_create(crl.SESSION_CREATE, "dashboard:conductor", now=float(n))
-        assert not crl.allow_create(crl.SESSION_CREATE, "dashboard:conductor", now=30.0)
-        monkeypatch.setenv(limits_off.ENV, "create_rate")
-        assert crl.allow_create(crl.SESSION_CREATE, "dashboard:conductor", now=31.0)
-        assert crl.has_create_budget(crl.SESSION_CREATE, "dashboard:conductor", now=31.0)
-        # Only the session window: folders keep theirs, and an unattributed caller
-        # is still refused.
-        assert not crl.allow_create(crl.SESSION_CREATE, "", now=31.0)
-        for n in range(crl.MAX_FOLDER_CREATES_PER_WINDOW):
-            crl.allow_create(crl.FOLDER_CREATE, "dashboard:conductor", now=float(n))
-        assert not crl.allow_create(crl.FOLDER_CREATE, "dashboard:conductor", now=32.0)
-    finally:
-        crl.reset_for_tests()

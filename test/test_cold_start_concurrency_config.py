@@ -557,8 +557,6 @@ def test_each_runtime_has_its_own_session_new_gate(monkeypatch: pytest.MonkeyPat
         lambda: SimpleNamespace(agent=SimpleNamespace(session_start_concurrency=3)),
     )
     assert runtime_start.runtime_session_start_gate(_Runtime()).limit == 3
-    monkeypatch.setenv(limits_off.ENV, "start_gates")
-    assert runtime_start.runtime_session_start_gate(_Runtime()).limit == U
 
 
 @pytest.mark.parametrize(("shares", "cold"), [(False, 8), (True, U)])

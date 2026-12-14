@@ -33,7 +33,7 @@ A reading that could not be taken (no probe on this platform, a failed read,
 :data:`NOT_READ`) is not a low one: while ``HOST_MEMORY`` is lifted the width is
 then :func:`machine_slots`, and with no machine reading either there is no width
 limit (the order, the overdraft, the throttle hold and the learned cap still
-apply). With ``KIROCREW_MEMORY_GUARDS=1`` an unread host holds the line at its
+apply). While ``HOST_MEMORY`` is in force an unread host holds the line at its
 floor, as it always has. A measured reading, however low, sizes it.
 
 A slot belongs to a session KEY, and a key holds at most one however often it
@@ -106,8 +106,8 @@ and stop counting, one state per held turn moved by one function. Any other
 throttle holds new agent turns for
 :data:`THROTTLE_HOLD_SECS`, or for the server's retry-after when it sent one. A
 person's turns and a conductor's own are never held by either.
-``KIROCREW_NO_AGENT_BUDGET=1`` in the gateway's environment turns the budget off;
-it is not a setting.
+The budget runs only with the runtime fabric on (``limits_off.AGENT_BUDGET`` is
+fabric-only); it has no switch of its own.
 """
 
 from __future__ import annotations
@@ -118,7 +118,6 @@ import importlib as _importlib
 import itertools
 import logging
 import math
-import os
 import sys as _sys
 import threading
 import time
@@ -169,7 +168,6 @@ LIMIT_TTL_SECS = 30.0
 WARM_SECS = 120.0
 #: Shortest gap between two limit re-reads a waiting line schedules.
 _RECHECK_MIN_SECS = 1.0
-OFF_ENV = "KIROCREW_NO_AGENT_BUDGET"
 #: Bound on remembered parent links; the oldest goes first.
 _MAX_PARENTS = 8192
 #: The suffix of :meth:`AgentBudget.weigh_whole`'s placeholder key.
@@ -433,7 +431,7 @@ class AgentBudget:
     def enabled(self) -> bool:
         from kiro_crew import limits_off
 
-        return os.environ.get(OFF_ENV) != "1" and not limits_off.lifted(limits_off.AGENT_BUDGET)
+        return not limits_off.lifted(limits_off.AGENT_BUDGET)
 
     @property
     def in_use(self) -> float:
@@ -670,6 +668,8 @@ class AgentBudget:
 
     def note_parent(self, key: str, parent: str) -> None:
         """Record that *key*'s work runs under *parent*'s (a sub-agent of a chat)."""
+        if not self.enabled:
+            return
         key, parent = canonical_key(key), canonical_key(parent)
         if key and parent and key != parent:
             self._parents[key] = parent
@@ -695,6 +695,8 @@ class AgentBudget:
         *account* names the sign-in the throttled turn ran under (``""``: the
         gateway's own); the cap starts over when it changes.
         """
+        if not self.enabled:
+            return
         self._width().note_throttle(self._clock())
         if per_account and self._cap_on():
             key = canonical_key(key) if key else ""

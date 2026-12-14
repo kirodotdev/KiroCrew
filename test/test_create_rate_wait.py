@@ -23,7 +23,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _slot,
 )
 
-from kiro_crew import limits_off, session_ledger
+from kiro_crew import session_ledger
 from kiro_crew import work_ledger as wl
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard import create_rate_limit as rl
@@ -52,7 +52,6 @@ class _FakeTime:
 @pytest.fixture(autouse=True)
 def _home(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
-    _floor_monkeypatch.delenv(limits_off.ENV, raising=False)
     _invalidate_config_cache()
     yield
     _invalidate_config_cache()
@@ -191,7 +190,6 @@ def test_a_create_loop_through_the_verb_is_slowed_but_never_refused(tmp_path, mo
 
 def test_a_thousand_ledger_workers_are_not_counted_against_the_window(tmp_path, monkeypatch):
     """The conductor's dispatches for its own open items never wait and none is refused."""
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
 
     async def never(*_a, **_k):
         raise AssertionError("a ledger dispatch waited on the create window")
@@ -244,7 +242,6 @@ def test_a_refused_create_leaves_its_item_exempt_for_the_retry(tmp_path, monkeyp
     from kiro_crew.dashboard import work_dispatch_batch as batch
     from kiro_crew.dashboard.session_control_parts import session_create
 
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
     state = _make_state(tmp_path)
     lead = _lead(state, monkeypatch)
     conductor = session_ledger.ledger_key(lead.key)

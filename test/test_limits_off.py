@@ -1,8 +1,8 @@
-"""``KIROCREW_NO_LIMITS`` lifts the memory and concurrency limits for a measuring run.
+"""``limits_off``: which memory and concurrency limits the runtime fabric lifts.
 
-``1`` lifts every one; a comma list lifts the ones it names. With the start burst
-lifted, a burst of chats lands on ONE process, which is what the measuring run needs
-to see. The share rule (one known person) is not a limit and stays.
+The runtime fabric switch is the only switch: no environment variable lifts or
+restores a limit. With the switch off every limit reads as main's (main has no
+``limits_off``: a name main enforces stays in force, a fabric-only one reads lifted).
 """
 
 from __future__ import annotations
@@ -20,36 +20,92 @@ from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
 from kiro_crew.agent_budget import AgentBudget
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
-#: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
+#: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``); the
+#: off cases put the switch back off themselves.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
+#: Environment variable names that no limit reads.
+_UNREAD_ENV = (
+    "KIROCREW_NO_LIMITS",
+    "KIROCREW_MEMORY_GUARDS",
+    "KIROCREW_START_LIMITS",
+    "KIROCREW_NO_AGENT_BUDGET",
+    "KIROCREW_NO_HIBERNATE",
+)
+_ON_VALUES = ("1", "all", ",".join(sorted(limits_off.NAMES)))
 
-@pytest.mark.parametrize("raw", ["1", "all", "ALL", " on "])
-def test_the_switch_lifts_every_limit(monkeypatch, raw):
-    monkeypatch.setenv(limits_off.ENV, raw)
-    assert all(limits_off.lifted(name) for name in limits_off.NAMES)
+
+def _answers() -> tuple:
+    from kiro_crew import session_idle_clock
+
+    kas = SimpleNamespace(
+        provider=SimpleNamespace(is_kas_backend=True, memory_mode="persistent", _client=None)
+    )
+    return (
+        {name: limits_off.lifted(name) for name in sorted(limits_off.NAMES)},
+        limits_off.lifted_unless_set(limits_off.SESSIONS_PER_CREATOR, "session.max_per_creator"),
+        AgentBudget(read_free=lambda: 0).enabled,
+        session_idle_clock.hibernate_limit(kas, 10**6),
+    )
 
 
-def test_a_list_lifts_only_what_it_names(monkeypatch):
-    monkeypatch.setenv(limits_off.ENV, "agent_budget, session_cap")
-    assert limits_off.lifted(limits_off.AGENT_BUDGET)
-    assert limits_off.lifted(limits_off.SESSION_CAP)
-    assert not limits_off.lifted(limits_off.MEMORY_GATE)
-    monkeypatch.delenv(limits_off.ENV)
-    assert not any(limits_off.lifted(name) for name in limits_off.NAMES)
+@pytest.mark.parametrize("fabric", ["off", "on"])
+@pytest.mark.parametrize("raw", _ON_VALUES)
+def test_no_environment_variable_changes_a_limit(monkeypatch, fabric, raw):
+    """Each of those names, set to an on value, changes no answer."""
+    if fabric == "off":
+        monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC")
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)
+    for env in _UNREAD_ENV:
+        monkeypatch.delenv(env, raising=False)
+    plain = _answers()
+    for env in _UNREAD_ENV:
+        monkeypatch.setenv(env, raw)
+        assert _answers() == plain, env
+        monkeypatch.delenv(env)
+
+
+def test_off_every_limit_reads_as_main(monkeypatch):
+    """Off, main's value: a limit main enforces is in force, a fabric-only one is lifted,
+    no raised default applies, and no config is read to decide it."""
+    from kiro_crew.config import live
+
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+
+    def no_read(*_a, **_k):
+        raise AssertionError("config read with the runtime fabric off")
+
+    monkeypatch.setattr(live, "adopted", no_read)
+    monkeypatch.setattr(limits_off, "_stored", no_read)
+    for name in limits_off.NAMES:
+        assert limits_off.lifted(name) is (name in limits_off.FABRIC_ONLY), name
+        assert limits_off.gateway_lifted(name) is (name in limits_off.FABRIC_ONLY), name
+    # B=41b3bb88f3c value: KiroCrewConfig().session.max_per_creator
+    assert limits_off.unless_unshared("session.max_per_creator", 10**6, 50) == 50
+    assert limits_off.shares_processes() is False
+    assert limits_off._default_backend() is None
+    assert limits_off._backend_refusal("kas") is None
+    assert limits_off.refused_by_structure("kas", unknown_ready=False) is False
+    assert AgentBudget(read_free=lambda: 0).enabled is False
+
+
+def test_a_disabled_budget_records_nothing(monkeypatch):
+    """Off the budget's ``note_*`` writers return at once: no parent link, no throttle
+    hold, no timer, no park mark."""
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    budget = AgentBudget(read_free=lambda: 0)
+    assert budget.enabled is False
+    budget.note_parent("subagent:a", "chat-1-1")
+    budget.note_throttle(key="chat-1-1", retry_after=5.0)
+    budget.note_in_tool("chat-1-1", True)
+    assert budget._parents == {}
+    assert budget._throttle_until == 0.0 and budget._hold_handle is None
+    assert budget._in_tool == {}
 
 
 def test_a_zero_cap_is_no_cap():
     assert chat_runtime_cap(sharing_enabled=True, configured=0) == limits_off.UNLIMITED
     assert chat_runtime_cap(sharing_enabled=False, configured=0) == 1
-
-
-def test_the_session_cap_and_the_agent_budget_lift(monkeypatch):
-    monkeypatch.setenv(limits_off.ENV, "session_cap,agent_budget")
-    assert chat_runtime_cap(sharing_enabled=True, configured=10) == limits_off.UNLIMITED
-    # Sharing off is not a limit: one process per session stays.
-    assert chat_runtime_cap(sharing_enabled=False, configured=10) == 1
-    assert AgentBudget(read_free=lambda: 0).enabled is False
 
 
 class _Runtime:
@@ -61,12 +117,10 @@ class _Runtime:
 
 
 def test_no_start_waits_for_a_place_and_a_burst_spreads_over_engines(monkeypatch):
-    """No chat start waits for another (the start-place budget is lifted by default;
-    ``KIROCREW_START_LIMITS=1`` turns it back on). The start burst stays: it makes
-    no start wait, it sends the next start to a new engine, since 25 at once on one
-    node thread took 50 s to connect their MCP servers."""
-    monkeypatch.delenv(limits_off.START_LIMITS_ENV, raising=False)
-    monkeypatch.delenv(limits_off.ENV, raising=False)
+    """No chat start waits for another where chats share (the start-place budget is
+    lifted there). The start burst stays: it makes no start wait, it sends the next
+    start to a new engine, since 25 at once on one node thread took 50 s to connect
+    their MCP servers."""
     assert limits_off.START_OFF_BY_DEFAULT == {limits_off.START_PLACES}
     assert ro.start_burst() == ro.START_BURST
     assert ro.burst_processes() == limits_off.UNLIMITED
@@ -92,59 +146,28 @@ def test_no_start_waits_for_a_place_and_a_burst_spreads_over_engines(monkeypatch
         assert len({id(a.runtime) for a in placed}) == 8
     finally:
         ro._reset_for_tests()
-    monkeypatch.setenv(limits_off.START_LIMITS_ENV, "1")
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
     assert ro.burst_processes() != limits_off.UNLIMITED
 
 
-def test_a_lifted_sub_agent_queue_never_staggers(monkeypatch):
-    from kiro_crew.subagent_manager.admission.pump import _PumpMixin
-
-    monkeypatch.setenv(limits_off.ENV, "subagent_queue")
-    pump = SimpleNamespace(_manager=None)
-    assert _PumpMixin._should_stagger_queue_impl(pump, 0.0) == (False, True)
-
-
-def test_a_lifted_process_cap_sets_no_scope_task_ceiling(monkeypatch):
-    from kiro_crew import sandbox_cgroup
-
-    assert sandbox_cgroup._cgroup_limits_from_config(rl=None)[0] != limits_off.UNLIMITED
-    monkeypatch.setenv(limits_off.ENV, "process_cap")
-    assert sandbox_cgroup._cgroup_limits_from_config(rl=None)[0] == limits_off.UNLIMITED
-
-
-def test_the_start_gates_lift(monkeypatch):
-    """``start_gates`` widens the session/new gate, the ``_bg`` gate, the cold-start
-    permits and the runtime spawn admission: a burst on one process is otherwise
-    queued at 8 starts on a 32-core host, about 13 a minute."""
+def test_the_start_gates_keep_their_widths(monkeypatch):
+    """The session/new gate, the cold-start permits and the runtime spawn admission are
+    not lifted by default: their configured widths hold."""
     from kiro_crew import cold_start_sizing, session_start_sizing
-    from kiro_crew.acp import runtime_start
 
     agent = SimpleNamespace(
         session_start_concurrency="auto",
         cold_start_concurrency="auto",
         runtime_spawn_concurrency=2,
     )
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     assert cold_start_sizing.cached_runtime_spawn_concurrency(agent) == 2
     assert session_start_sizing.cached_session_start_concurrency(4) == 4
-    monkeypatch.setenv(limits_off.ENV, "start_gates")
-    assert session_start_sizing.effective_session_start_concurrency("auto") == limits_off.UNLIMITED
-    assert session_start_sizing.cached_session_start_concurrency(4) == limits_off.UNLIMITED
-    assert cold_start_sizing.cached_cold_start_concurrency(agent) == limits_off.UNLIMITED
-    assert cold_start_sizing.cached_runtime_spawn_concurrency(agent) == limits_off.UNLIMITED
-
-    async def bg_width():
-        return (await runtime_start.bg_runtime_session_start_gate()).limit
-
-    assert asyncio.run(bg_width()) == limits_off.UNLIMITED
 
 
-def test_the_memory_only_limits_are_lifted_unless_turned_back_on(monkeypatch):
+def test_the_memory_only_limits_are_lifted_where_chats_share(monkeypatch):
     """Mechanism audit: a limit that only kept a host's memory and that sharing made
-    redundant stays in the code, lifted by default; ``KIROCREW_MEMORY_GUARDS=1``
-    turns it back on, and ``KIROCREW_NO_LIMITS`` reaches the rest."""
-    monkeypatch.delenv(limits_off.ENV, raising=False)
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
+    redundant stays in the code, lifted where chats share; where they do not, every
+    limit is in force."""
     assert limits_off.OFF_BY_DEFAULT == {
         limits_off.MEMORY_GATE,
         limits_off.TASK_STEPS,
@@ -157,18 +180,14 @@ def test_the_memory_only_limits_are_lifted_unless_turned_back_on(monkeypatch):
     assert all(limits_off.lifted(name) for name in limits_off.OFF_BY_DEFAULT)
     kept = limits_off.NAMES - limits_off.OFF_BY_DEFAULT - limits_off.START_OFF_BY_DEFAULT
     assert not any(limits_off.lifted(name) for name in kept)
-    monkeypatch.setenv(limits_off.MEMORY_GUARDS_ENV, "1")
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
+    monkeypatch.setattr(limits_off, "_refused_by_structure", lambda: False)
     assert not any(limits_off.lifted(name) for name in limits_off.NAMES)
-    monkeypatch.setenv(limits_off.ENV, "task_steps,background_turns")
-    assert limits_off.lifted(limits_off.TASK_STEPS)
-    assert limits_off.lifted(limits_off.BACKGROUND_TURNS)
-    assert not limits_off.lifted(limits_off.MEMORY_GATE)
 
 
 def test_a_lifted_task_step_cap_leaves_an_explicit_setting(monkeypatch):
     from kiro_crew.taskrunner_parts.run_inputs import _clamp_parallel_steps
 
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
     assert _clamp_parallel_steps(0, None) == limits_off.UNLIMITED
     assert _clamp_parallel_steps(5, None) == 5
 
@@ -179,22 +198,14 @@ def test_a_backend_that_does_not_share_keeps_mains_limits(monkeypatch, backend):
     from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
 
     ids = {"kiro": ACP_BACKEND_KIRO, "claude": ACP_BACKEND_CLAUDE, "codex": ACP_BACKEND_CODEX}
-    monkeypatch.delenv(limits_off.ENV, raising=False)
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
-    monkeypatch.delenv(limits_off.START_LIMITS_ENV, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ids[backend])
     for name in (*limits_off.OFF_BY_DEFAULT, *limits_off.START_OFF_BY_DEFAULT):
         assert not limits_off.lifted(name), name
-    # The explicit switch still lifts them for a measurement.
-    monkeypatch.setenv(limits_off.ENV, "1")
-    assert all(limits_off.lifted(n) for n in limits_off.OFF_BY_DEFAULT)
 
 
 def test_a_sharing_backend_keeps_the_default_lifts(monkeypatch):
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
 
-    monkeypatch.delenv(limits_off.ENV, raising=False)
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: True)
     assert all(limits_off.lifted(n) for n in limits_off.OFF_BY_DEFAULT)
@@ -204,19 +215,15 @@ def test_a_sharing_backend_keeps_the_default_lifts(monkeypatch):
 
 def test_the_running_agent_budget_stays_finite_by_default(monkeypatch):
     """Even on a sharing backend, the global running-agent budget is a finite
-    count unless a measurement run lifts it by name."""
+    count, and nothing lifts it."""
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
 
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, "KIROCREW_NO_AGENT_BUDGET"):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: True)
     assert not limits_off.lifted(limits_off.AGENT_BUDGET)
     # Finite because the machine is: no fixed count stands in for it.
     budget = AgentBudget(read_free=lambda: 10**9, read_machine=lambda: 2032)
     assert budget.enabled and budget.limit() == 2032
-    monkeypatch.setenv(limits_off.ENV, limits_off.AGENT_BUDGET)
-    assert AgentBudget(read_free=lambda: 0).enabled is False
 
 
 def test_a_limit_the_user_set_is_not_lifted_by_default(monkeypatch, tmp_path):
@@ -228,8 +235,6 @@ def test_a_limit_the_user_set_is_not_lifted_by_default(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(home))
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_shares", lambda: True)
     (home / "config.json").write_text(json.dumps({"session": {}}), encoding="utf-8")
     _invalidate_config_cache()
@@ -241,9 +246,6 @@ def test_a_limit_the_user_set_is_not_lifted_by_default(monkeypatch, tmp_path):
     assert not limits_off.lifted_unless_set(
         limits_off.SESSIONS_PER_CREATOR, "session.max_per_creator"
     )
-    # The measurement switch still lifts it.
-    monkeypatch.setenv(limits_off.ENV, limits_off.SESSIONS_PER_CREATOR)
-    assert limits_off.lifted_unless_set(limits_off.SESSIONS_PER_CREATOR, "session.max_per_creator")
     _invalidate_config_cache()
 
 
@@ -257,8 +259,6 @@ def test_the_per_creator_cap_the_user_set_refuses(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(home))
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_shares", lambda: True)
     (home / "config.json").write_text(
         json.dumps({"session": {"max_per_creator": 12}}), encoding="utf-8"
@@ -284,8 +284,6 @@ def _write_home(monkeypatch, tmp_path, body):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("KIROCREW_HOME", str(home))
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_shares", lambda: True)
     (home / "config.json").write_text(json.dumps(body), encoding="utf-8")
     _invalidate_config_cache()
@@ -420,27 +418,6 @@ def test_a_home_main_wrote_has_every_cap_lifted(monkeypatch, tmp_path):
         stored = json.loads((tmp_path / "home" / "config.json").read_text(encoding="utf-8"))
         assert stored["agent"]["chat_runtime_sharing_max_sessions"] == 10
         assert stored["session"]["max_per_creator"] == 50
-    finally:
-        _invalidate_config_cache()
-
-
-def test_under_the_memory_guards_a_main_home_runs_as_a_fresh_one(monkeypatch, tmp_path):
-    """``KIROCREW_MEMORY_GUARDS=1`` holds the per-creator cap but not the raised engine
-    width: a main home under the guards reads as a fresh one, 64 sessions an engine."""
-    import json
-
-    from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
-
-    _write_home(monkeypatch, tmp_path, json.loads(_MAIN_CONFIG.read_text(encoding="utf-8")))
-    monkeypatch.setenv(limits_off.MEMORY_GUARDS_ENV, "1")
-    try:
-        cfg = KiroCrewConfig.load()
-        assert cfg.agent.chat_runtime_sharing_max_sessions == 10
-        assert chat_runtime_cap(sharing_enabled=True, configured=10) == 64
-        assert cfg.session.max_per_creator == 50
-        assert not limits_off.lifted_unless_set(
-            limits_off.SESSIONS_PER_CREATOR, "session.max_per_creator"
-        )
     finally:
         _invalidate_config_cache()
 

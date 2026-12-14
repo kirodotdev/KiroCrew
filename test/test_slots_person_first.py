@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
 
-from kiro_crew import cpu_lane, limits_off
+from kiro_crew import cpu_lane
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.state import DashboardState
@@ -75,7 +75,6 @@ def pass_clock(monkeypatch, tmp_path) -> _Clock:
     fake = _Clock()
     monkeypatch.setattr(slots_push, "_pass_clock", fake)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     return fake
 
 
@@ -296,22 +295,6 @@ async def test_a_turn_admitted_mid_pass_holds_its_next_slice_on_the_same_budget(
 
 
 @pytest.mark.asyncio
-async def test_no_limits_cpu_lane_lifts_the_wait(monkeypatch, pass_clock):
-    monkeypatch.setenv(limits_off.ENV, limits_off.CPU_LANE)
-    built: list[str] = []
-    state = _state(monkeypatch, pass_clock, built, n=SOME)
-    lists = _lists(monkeypatch, state)
-    turn = _Turn()
-    cpu_lane.person_frame_open(turn)
-    try:
-        _push(state)
-        await _runs_to_its_end_unheld(state._slots_pass_task)
-        assert len(lists) == 1
-    finally:
-        cpu_lane.person_frame_close(turn)
-
-
-@pytest.mark.asyncio
 async def test_a_short_list_and_an_inline_push_still_send_at_once(monkeypatch, pass_clock):
     built: list[str] = []
     state = _state(monkeypatch, pass_clock, built, n=40)  # under _SLICED_PASS_MIN_ROWS
@@ -492,7 +475,6 @@ def test_a_close_for_a_turn_that_never_waited_wakes_nobody():
 
 @pytest.mark.asyncio
 async def test_a_timed_out_or_cancelled_wait_leaves_no_waiter(monkeypatch):
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", DEFAULT_INTERVAL_SECS)
     gate = cpu_lane._background_gate()
     turn = _Turn()
@@ -541,7 +523,6 @@ class _TickingClock:
 @pytest.mark.asyncio
 async def test_a_rounds_second_wait_times_out_on_what_its_budget_has_left(monkeypatch):
     """The second wait of a round runs its REAL timeout: the budget left, not a whole budget."""
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     clock = _TickingClock()
     monkeypatch.setattr(cpu_lane, "_now", clock)
     monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", FALLBACK_TIMEOUT_SECS)

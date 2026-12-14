@@ -15,7 +15,7 @@ import contextvars
 
 import pytest
 
-from kiro_crew import cpu_lane, executors, limits_off
+from kiro_crew import cpu_lane, executors
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, default_timeout
 
@@ -28,7 +28,6 @@ _QUEUED = executors._EMBED_ADMISSION_WIDTH + 2
 
 @pytest.fixture(autouse=True)
 def _gates(_floor_monkeypatch):
-    _floor_monkeypatch.delenv(limits_off.ENV, raising=False)
     # No background build may go early at its bound here: the person must get a
     # slot because none is held, not because the waits ran out.
     _floor_monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", FALLBACK_TIMEOUT_SECS)

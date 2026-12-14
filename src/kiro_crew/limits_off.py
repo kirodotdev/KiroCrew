@@ -1,15 +1,14 @@
-"""One switch that lifts the gateway's memory and concurrency limits, for measuring.
+"""Which of the gateway's memory and concurrency limits the runtime fabric lifts.
 
 Every limit named here exists to keep a host from running out of memory. With chat
-processes shared, the right values are measured rather than guessed, so each can be
-lifted for a measurement run: ``KIROCREW_NO_LIMITS=1`` (or ``all``) lifts every one,
-and a comma list (``KIROCREW_NO_LIMITS=start_burst,session_cap``) lifts only those.
-Read from the gateway's environment at each check; it is not a setting.
+processes shared, several are redundant, so the fabric lifts them by default
+(:data:`OFF_BY_DEFAULT`, :data:`START_OFF_BY_DEFAULT`). The runtime fabric preview
+switch (``edition_locks.runtime_fabric_on``) is the only switch: there is no
+environment variable or setting of its own.
 
-With the runtime fabric preview off (``edition_locks.runtime_fabric_on``) every name
-reads as main does: a limit main has stays in force, and one the fabric adds
-(:data:`FABRIC_ONLY`) reads as lifted, since main has none. Neither environment
-variable changes that.
+With the runtime fabric preview off every name reads as main does: a limit main has
+stays in force, and one the fabric adds (:data:`FABRIC_ONLY`) reads as lifted, since
+main has none.
 
 A session arriving on a backend whose chats do not share (a Bot pinned to Claude, a
 ``spawn_run backend=codex`` child, a crewmate pin) keeps main's limits even on a
@@ -26,11 +25,8 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import os
 import threading
 from typing import Final, Iterator
-
-ENV: Final = "KIROCREW_NO_LIMITS"
 
 #: Sessions one shared chat process may serve
 #: (``agent.chat_runtime_sharing_max_sessions``).
@@ -128,12 +124,10 @@ NAMES: Final = frozenset(
     }
 )
 
-#: Re-enables :data:`OFF_BY_DEFAULT` (``1``); read like :data:`ENV`, not a setting.
-MEMORY_GUARDS_ENV: Final = "KIROCREW_MEMORY_GUARDS"
 #: Limits that only keep a host from running out of memory and that sharing made
 #: redundant: one more session on a shared process costs megabytes, not the
 #: gigabytes these were sized for, and the agent budget already admits active work
-#: by free memory. Lifted unless :data:`MEMORY_GUARDS_ENV` turns them back on. The
+#: by free memory. Lifted wherever chats share processes. The
 #: agent budget, the cgroup memory and task ceilings and the host memory guard,
 #: which keep a host up, are not in it.
 #:
@@ -159,16 +153,13 @@ OFF_BY_DEFAULT: Final = frozenset(
     }
 )
 
-#: Re-enables :data:`START_OFF_BY_DEFAULT` (``1``); read like :data:`ENV`.
-START_LIMITS_ENV: Final = "KIROCREW_START_LIMITS"
 #: The start limit that made a chat WAIT for a place on the shared processes. Off by
 #: default: no chat start waits for another. :data:`START_BURST`
 #: is not in it: it makes no start wait either, it sends the fifth concurrent start
 #: on one engine to a new one. With it off, 100 chats started on 4 engines, about 25
 #: at once each, and one node thread connecting 25 sessions' MCP servers took
 #: 50 s (s20: first token p50 83 s against 69 s with it on), and engines that
-#: busy were the ones declared dead. :data:`START_LIMITS_ENV` turns the
-#: place budget back on.
+#: busy were the ones declared dead.
 START_OFF_BY_DEFAULT: Final = frozenset({START_PLACES})
 
 #: The limits the runtime fabric adds and main does not have. With the fabric off they
@@ -177,9 +168,6 @@ FABRIC_ONLY: Final = frozenset({AGENT_BUDGET, CPU_LANE, START_PLACES, START_BURS
 
 #: What a lifted count limit reads as: larger than anything a host can run.
 UNLIMITED: Final = 1_000_000
-
-_ALL: Final = frozenset({"1", "all", "true", "yes", "on"})
-
 
 _reentry = threading.local()
 
@@ -236,9 +224,11 @@ def _default_backend() -> str | None:
 
     Read off the adopted config; ``None`` while that read is under way on this
     thread (a check made from inside the config load) or fails, which keeps the
-    limits on.
+    limits on. With the runtime fabric off: ``None``, read from nothing.
     """
-    if getattr(_reentry, "active", False):
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on() or getattr(_reentry, "active", False):
         return None
     _reentry.active = True
     try:
@@ -286,9 +276,12 @@ def _backend_refusal(backend: str, unknown_ready: bool = True, pin: str = "") ->
     run here, on the engine the last KAS start found (none yet counts as sharing,
     unless *unknown_ready* is False).
     The limits lifted by default exist because one process per session made each chat
-    cost hundreds of megabytes; a refused gateway still runs that way.
+    cost hundreds of megabytes; a refused gateway still runs that way. With the
+    runtime fabric off: ``None``, read from nothing.
     """
-    if getattr(_reentry, "active", False):
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on() or getattr(_reentry, "active", False):
         return None
     _reentry.active = True
     try:
@@ -423,13 +416,9 @@ def lifted_unless_set(name: str, dotted_key: str) -> bool:
     """:func:`lifted`, except that a DEFAULT lift yields to a value the owner set.
 
     For a limit with a setting of its own: the new defaults never override a number
-    someone wrote in ``config.json``. :data:`ENV` naming the limit still lifts it.
+    someone wrote in ``config.json``.
     """
-    if not lifted(name):
-        return False
-    raw = os.environ.get(ENV, "").strip().lower()
-    named = raw in _ALL or name in {part.strip() for part in raw.split(",")}
-    return named or not _stored(dotted_key)
+    return lifted(name) and not _stored(dotted_key)
 
 
 def lifted(name: str) -> bool:
@@ -438,28 +427,13 @@ def lifted(name: str) -> bool:
     The defaults (:data:`OFF_BY_DEFAULT`, :data:`START_OFF_BY_DEFAULT`) lift only on
     a gateway whose chats share processes (:func:`_backend_shares`); a gateway on
     Kiro CLI, Claude, Codex or any other process-per-session backend keeps main's
-    limits. :data:`ENV` lifts what it names on every backend. With the runtime
-    fabric off: :data:`FABRIC_ONLY` lifted, everything else in force, as on main.
+    limits. With the runtime fabric off: :data:`FABRIC_ONLY` lifted, everything else
+    in force, as on main.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if not runtime_fabric_on():
         return name in FABRIC_ONLY
-    if (
-        name in OFF_BY_DEFAULT
-        and os.environ.get(MEMORY_GUARDS_ENV, "").strip().lower() not in _ALL
-        and (_shares() or (name in COUNT_LIFTS and _refused_by_structure()))
-    ):
+    if name in OFF_BY_DEFAULT and (_shares() or (name in COUNT_LIFTS and _refused_by_structure())):
         return True
-    if (
-        name in START_OFF_BY_DEFAULT
-        and os.environ.get(START_LIMITS_ENV, "").strip().lower() not in _ALL
-        and _shares()
-    ):
-        return True
-    raw = os.environ.get(ENV, "").strip().lower()
-    if not raw:
-        return False
-    if raw in _ALL:
-        return True
-    return name in {part.strip() for part in raw.split(",")}
+    return name in START_OFF_BY_DEFAULT and _shares()

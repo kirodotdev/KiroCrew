@@ -35,8 +35,6 @@ _ALL_DEFAULT_LIFTS = (*limits_off.OFF_BY_DEFAULT, *limits_off.START_OFF_BY_DEFAU
 @pytest.fixture
 def kas_gateway(monkeypatch):
     """A gateway on KAS whose chats share, with nothing stored and no guard switch."""
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: backend == ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_stored", lambda dotted_key: False)
@@ -77,8 +75,6 @@ def test_a_kas_arrival_right_after_a_claude_one_in_the_same_task_keeps_every_lif
 
 @pytest.mark.parametrize("backend", NON_KAS)
 def test_an_arrival_never_adds_a_lift_the_gateway_does_not_make(monkeypatch, backend):
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: backend)
     with limits_off.arriving(ACP_BACKEND_KAS):
         assert not any(_lifts().values())
@@ -390,8 +386,6 @@ def test_a_claude_claim_weighs_mains_cost_on_a_kas_gateway(kas_gateway, monkeypa
 def test_a_claude_or_codex_gateway_prices_a_claim_at_one_slot(monkeypatch):
     from kiro_crew import agent_budget
 
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV):
-        monkeypatch.delenv(env, raising=False)
     for gateway in (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX):
         monkeypatch.setattr(limits_off, "_default_backend", lambda gateway=gateway: gateway)
         assert agent_budget.main_price(gateway) is False
@@ -583,11 +577,10 @@ def test_an_owners_stored_per_creator_cap_refuses_every_create_as_main(
 def test_a_live_slot_lift_does_not_tighten_the_per_creator_count(
     kas_gateway, tmp_path, monkeypatch, backend
 ):
-    """``KIROCREW_NO_LIMITS=live_slots``: 60 KAS sessions of the creator still do not
-    count against a claude or codex create's per-creator cap, as without the variable."""
+    """With live slots lifted (the default on a sharing KAS gateway): 60 KAS sessions
+    of the creator still do not count against a claude or codex create's per-creator cap."""
     from session_control_helpers import _agent_resolves
 
-    monkeypatch.setenv(limits_off.ENV, limits_off.LIVE_SLOTS)
     state, conductor = _creator_with_held_slots(tmp_path, 60)
     _agent_resolves(monkeypatch, "default")
     assert _create_code(state, conductor, backend) == ""

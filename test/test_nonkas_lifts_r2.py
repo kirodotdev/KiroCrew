@@ -1,8 +1,8 @@
 """What no session on the sharing backend (KAS), and no limit the operator lifted, may meet.
 
 A non-KAS session on a sharing KAS gateway keeps main's limits (``limits_off.arriving``,
-``agent_budget.main_price``). A KAS session there keeps the answer it had before, an
-explicit ``KIROCREW_NO_LIMITS`` holds on every backend, and a Claude or Codex gateway
+``agent_budget.main_price``). A KAS session there keeps the answer it had before, and a
+Claude or Codex gateway
 gains nothing and refuses nothing new. Each site that judges an arrival or a price is
 pinned here with a claude and a codex cell beside the KAS one.
 """
@@ -28,8 +28,6 @@ NON_KAS = (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX)
 @pytest.fixture
 def kas_gateway(monkeypatch):
     """A gateway on KAS whose chats share, with nothing stored and no guard switch."""
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: backend == ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_stored", lambda dotted_key: False)
@@ -37,59 +35,11 @@ def kas_gateway(monkeypatch):
 
 @pytest.fixture
 def non_kas_gateway(monkeypatch, request):
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: request.param)
     return request.param
 
 
 # -- R1: an explicit operator lift holds on every backend -------------------------------
-
-
-@pytest.mark.parametrize("raw", ["all", limits_off.SUBAGENT_QUEUE])
-@pytest.mark.parametrize("backend", (ACP_BACKEND_KAS, *NON_KAS))
-def test_an_explicit_sub_agent_lift_holds_main_cap_off_every_backend(
-    kas_gateway, monkeypatch, raw, backend
-):
-    from kiro_crew.subagent_manager.admission import start_backend
-
-    monkeypatch.setenv(limits_off.ENV, raw)
-    assert start_backend.main_cap(backend) is None
-
-
-@pytest.mark.parametrize("non_kas_gateway", NON_KAS, indirect=True)
-@pytest.mark.parametrize("backend", NON_KAS)
-def test_an_explicit_lift_holds_on_a_claude_or_codex_gateway(non_kas_gateway, monkeypatch, backend):
-    from kiro_crew import agent_budget
-    from kiro_crew.subagent_manager.admission import start_backend
-
-    monkeypatch.setenv(limits_off.ENV, "all")
-    assert start_backend.main_cap(backend) is None
-    # A lifted host-memory guard on a gateway whose chats do not share prices nothing new.
-    assert agent_budget.main_price(backend) is False
-
-
-@pytest.mark.parametrize("backend", (ACP_BACKEND_KAS, *NON_KAS))
-def test_the_gate_starts_any_root_spawn_under_an_explicit_lift(kas_gateway, monkeypatch, backend):
-    """40 running under a cap of 64, ``KIROCREW_NO_LIMITS=subagent_queue``: the base
-    started a claude, a codex and a KAS root spawn alike."""
-    from admission_gate_helpers import _TestSpawnAdmissionGateHarness
-
-    from kiro_crew.subagent import SubagentManager
-
-    monkeypatch.setenv(limits_off.ENV, limits_off.SUBAGENT_QUEUE)
-    harness = _TestSpawnAdmissionGateHarness()
-    mgr = harness._mgr()
-    mgr._user_max_concurrent = mgr._max_concurrent = 64
-    mgr._running_count = 40
-    with patch.object(SubagentManager, "_run", new=AsyncMock(return_value=None)):
-        info, _events, _sel = harness._spawn_capturing_queued(
-            mgr, memory=(True, 64.0), backend=backend
-        )
-    assert info is not None and not info.queued, info
-
-
-# -- R2: a KAS claim's price, whatever the config watcher holds -------------------------
 
 
 def test_a_kas_claim_keeps_its_price_with_no_config_snapshot(kas_gateway, monkeypatch):
@@ -343,33 +293,6 @@ def test_a_queued_rows_stored_record_resolves_as_its_live_record(kas_gateway, mo
     stored = live.to_record()
     assert start_backend.spawn_backend(live, None) == member
     assert start_backend.spawn_backend(stored, None) == member
-
-
-@pytest.mark.parametrize("backend", NON_KAS)
-def test_every_explicit_lift_reaches_a_claude_or_codex_arrival(kas_gateway, monkeypatch, backend):
-    """``KIROCREW_NO_LIMITS`` lifts what it names whatever backend arrives: the memory
-    floor, the pressure hold, the start width, the counts."""
-    from kiro_crew import cold_start_sizing
-    from kiro_crew.config import live
-    from kiro_crew.session_allocation import new_cold_start_semaphore
-    from kiro_crew.start_priority import StartPriority
-    from kiro_crew.subagent_manager.admission import gate_execution
-    from kiro_crew.subagent_manager.admission.fairness import _FairnessMixin
-
-    monkeypatch.setenv(limits_off.ENV, "all")
-    with limits_off.arriving(backend):
-        assert all(limits_off.lifted(name) for name in limits_off.OFF_BY_DEFAULT)
-    gate = SimpleNamespace(floor_lifted=lambda: gate_execution.floor_lifted(None))  # type: ignore[arg-type]
-    assert _FairnessMixin.floor_lifted_for(gate, None, backend) is True  # type: ignore[arg-type]
-    admission = SimpleNamespace(_manager=SimpleNamespace(_memory_pressure_hold=lambda **_k: 2))
-    assert _FairnessMixin.pressure_for(admission, {}, None, backend) is None  # type: ignore[arg-type]
-    monkeypatch.setattr(live, "adopted", lambda: SimpleNamespace(agent=SimpleNamespace()))
-    sem = new_cold_start_semaphore(limits_off.UNLIMITED)
-    cold_start_sizing.unshared_permit(sem, backend, StartPriority.BACKGROUND)
-    assert cold_start_sizing._UNSHARED[sem].limit > limits_off.UNLIMITED
-
-
-# -- r7: a fork of a Bot's own worker is judged on the Bot's pin, where it runs ---------
 
 
 @pytest.fixture

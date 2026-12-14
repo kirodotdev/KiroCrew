@@ -32,11 +32,11 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.fixture
 def lifted(monkeypatch):
     """The default on a gateway whose chats share processes."""
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
     monkeypatch.setattr(limits_off, "_shares", lambda: True)
 
 
-def test_the_bound_is_capped_with_the_limits_on() -> None:
+def test_the_bound_is_capped_where_chats_do_not_share(monkeypatch) -> None:
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
     assert parent_places_capped() is True
 
 

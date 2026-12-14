@@ -168,7 +168,7 @@ async def test_the_row_carries_the_key_only_when_true(budget, monkeypatch):
     async with _turn(budget, permits, _PARENT, _WAKE):
         plain = _prepare(manager, "a wake's")
     assert "_person_child" not in plain.params and "_person_child" not in plain.record.params
-    monkeypatch.setenv(agent_budget.OFF_ENV, "1")
+    monkeypatch.setattr(agent_budget.AgentBudget, "enabled", property(lambda self: False))
     async with _turn(budget, permits, _PARENT, _PERSON):
         off = _prepare(manager, "budget off")
     assert "_person_child" not in off.params and "_person_child" not in off.record.params
@@ -374,7 +374,7 @@ async def test_a_spawn_no_turn_holds_is_plain(budget):
 
 @pytest.mark.asyncio
 async def test_with_the_budget_off_the_latch_reads_false(budget, monkeypatch):
-    monkeypatch.setenv(agent_budget.OFF_ENV, "1")
+    monkeypatch.setattr(agent_budget.AgentBudget, "enabled", property(lambda self: False))
     manager, permits = _manager()
     async with _turn(budget, permits, _PARENT, _PERSON):
         info = await _run(manager, "work", parent_session_key=_PARENT)

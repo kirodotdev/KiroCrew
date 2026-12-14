@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
-import os
 from typing import Any, Iterator, Protocol
 
 from kiro_crew.metrics.usage_attrs import TRIGGER_USER, current_trigger
@@ -116,10 +115,6 @@ AUTOMATED_HIBERNATE_AFTER_SECS = 60
 #: queues. The same window as kiro-cli's own idle session timeout.
 SHARED_HIBERNATE_AFTER_SECS = 1800
 
-#: Set to ``1`` to keep idle sessions resident until the ordinary idle timeout.
-#: Deliberately not a setting: it exists to back the behaviour out, not to tune it.
-HIBERNATE_OFF_ENV = "KIROCREW_NO_HIBERNATE"
-
 
 def turn_waiting(owner: object, key: str) -> bool:
     """Whether *owner* names *key* as a session a turn was admitted onto but has not yet taken."""
@@ -139,7 +134,7 @@ def hibernate_limit(session: object, limit: int) -> int:
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    if limit <= 0 or os.environ.get(HIBERNATE_OFF_ENV) == "1" or not runtime_fabric_on():
+    if limit <= 0 or not runtime_fabric_on():
         return limit
     provider = getattr(session, "provider", None)
     if getattr(provider, "is_kas_backend", False) is not True:  # harness-ok: KAS only

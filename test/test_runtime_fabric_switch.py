@@ -85,37 +85,29 @@ def test_the_two_sets_cover_every_name():
 @pytest.mark.parametrize(
     "env",
     [
-        {
-            limits_off.ENV: None,
-            limits_off.MEMORY_GUARDS_ENV: None,
-            limits_off.START_LIMITS_ENV: None,
-        },
-        {
-            limits_off.ENV: "1",
-            limits_off.MEMORY_GUARDS_ENV: None,
-            limits_off.START_LIMITS_ENV: None,
-        },
-        {limits_off.ENV: None, limits_off.MEMORY_GUARDS_ENV: "1", limits_off.START_LIMITS_ENV: "1"},
+        {},
+        {"KIROCREW_NO_LIMITS": "1"},
+        {"KIROCREW_MEMORY_GUARDS": "1", "KIROCREW_START_LIMITS": "1"},
+        {"KIROCREW_NO_AGENT_BUDGET": "1", "KIROCREW_NO_HIBERNATE": "1"},
     ],
-    ids=["no-env", "no-limits-env", "guards-env"],
+    ids=["no-env", "no-limits-env", "guards-env", "budget-hibernate-env"],
 )
 def test_fabric_off_reads_main_for_every_name(fabric_env, sharing_gateway, name, env):
+    """Main's answer off: each limit main has (its own key at main) in force, each one
+    the fabric adds lifted, main's number kept. The retired variables, which nothing
+    reads now, change none of it."""
     for key, value in env.items():
-        if value is None:
-            fabric_env.delenv(key, raising=False)
-        else:
-            fabric_env.setenv(key, value)
+        fabric_env.setenv(key, value)
     assert limits_off.lifted(name) is (name in FABRIC_ADDS)
+    # B=41b3bb88f3c value: KiroCrewConfig().session.max_per_creator
     assert limits_off.unless_unshared("session.max_per_creator", 256, 50) == 50
+    # B=41b3bb88f3c value: KiroCrewConfig().agent.subagent_auto_max
     assert limits_off.unless_unshared(None, 256, 32) == 32
     assert limits_off.shares_processes() is False
 
 
 def test_fabric_on_keeps_the_candidates_reading(fabric_env, sharing_gateway):
     fabric_env.setenv(FABRIC_ENV, "1")
-    # The suite runs with the memory guards on (``conftest_limits_on``); this asks
-    # for the default lifts.
-    fabric_env.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
     assert limits_off.lifted(limits_off.SESSIONS_PER_CREATOR) is True
     assert limits_off.lifted(limits_off.AGENT_BUDGET) is False
     assert limits_off.unless_unshared("session.max_per_creator", 256, 50) == 256

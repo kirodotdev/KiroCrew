@@ -20,7 +20,6 @@ from kiro_crew.session import SessionManager
 from kiro_crew.session_idle_clock import (
     AUTOMATED_HIBERNATE_AFTER_SECS,
     HIBERNATE_AFTER_SECS,
-    HIBERNATE_OFF_ENV,
     SHARED_HIBERNATE_AFTER_SECS,
 )
 
@@ -137,17 +136,6 @@ async def test_only_a_resumable_kas_session_hibernates(kw):
     await _turn(manager)
     # The memory mode comes from the session's execution record, set at the start.
     manager._sessions[KEY].provider.memory_mode = kw.get("memory_mode", "persistent")
-    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
-    await manager._expire_idle(TIMEOUT)
-    assert KEY in manager._sessions
-    await manager.close_all()
-
-
-@pytest.mark.asyncio
-async def test_the_off_switch_keeps_the_session_resident(monkeypatch):
-    monkeypatch.setenv(HIBERNATE_OFF_ENV, "1")
-    manager, _expired = _manager()
-    await _turn(manager)
     await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     assert KEY in manager._sessions

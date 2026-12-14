@@ -99,8 +99,6 @@ def gateway(monkeypatch):
         bot = SimpleNamespace(acp_backend=state.pin, member_id=BOT)
         return SimpleNamespace(agent=agent, agents={BOT: bot}, mcp_gateway=mcp)
 
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(live, "snapshot", snapshot)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: state.backend)
     monkeypatch.setattr(execution_context, "read_session_execution", lambda k, **_kw: state.record)

@@ -50,9 +50,7 @@ def _host(monkeypatch, *, total_gb: float, available_gb: float, mac: bool = Fals
 
 
 def _default_path(monkeypatch) -> None:
-    """A shared engine with no guard switch: ``HOST_MEMORY`` lifted."""
-    monkeypatch.delenv(limits_off.ENV, raising=False)
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
+    """A shared engine: ``HOST_MEMORY`` lifted."""
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: True)
     assert limits_off.lifted(limits_off.HOST_MEMORY)
@@ -88,8 +86,9 @@ async def test_a_256_gb_linux_host_holds_1000_turns_at_once_by_default(monkeypat
 
 
 def test_the_memory_read_path_has_no_fixed_ceiling_either(monkeypatch):
-    """``KIROCREW_MEMORY_GUARDS=1`` (the suite's default) reads memory as before, but
-    the 256 clamp is gone: the machine is the ceiling."""
+    """Where chats do not share (``HOST_MEMORY`` in force) memory is read as before,
+    but the 256 clamp is gone: the machine is the ceiling."""
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
     _host(monkeypatch, total_gb=256, available_gb=250)
     assert AgentBudget().limit() == (250 * 1024 - 2048) // 128 == 1984
 
@@ -166,7 +165,7 @@ def test_a_mac_by_default_is_as_wide_as_the_machine_whatever_it_reads(monkeypatc
 def test_a_mac_with_the_guards_on_is_as_wide_as_the_machine_too(monkeypatch):
     """The guards on (as on a Claude or Codex gateway) leave a Mac's width the
     machine's: the reading held a Mac with memory to spare at four slots."""
-    monkeypatch.setenv(limits_off.MEMORY_GUARDS_ENV, "1")
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
     _host(monkeypatch, total_gb=16, available_gb=0.3, mac=True)
     assert AgentBudget().limit() == 112
     _host(monkeypatch, total_gb=16, available_gb=60, mac=True)
@@ -250,7 +249,7 @@ async def test_a_measured_reading_of_nothing_free_still_queues(monkeypatch):
     ],
 )
 def test_with_the_guards_on_an_unread_host_holds_the_floor_as_before(monkeypatch, reader):
-    monkeypatch.setenv(limits_off.MEMORY_GUARDS_ENV, "1")
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
     _host(monkeypatch, total_gb=256, available_gb=250)
     if reader is None:
 

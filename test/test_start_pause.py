@@ -11,7 +11,7 @@ import contextlib
 
 import pytest
 
-from kiro_crew import limits_off, start_pause
+from kiro_crew import start_pause
 from kiro_crew.dashboard import loop_watchdog
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -24,7 +24,6 @@ _BOUND_SECS = 10.0
 
 @pytest.fixture(autouse=True)
 def _clean(_floor_monkeypatch):
-    _floor_monkeypatch.delenv(limits_off.ENV, raising=False)
     start_pause.reset_for_tests()
     clock = [1000.0]
     _floor_monkeypatch.setattr(start_pause, "_now", lambda: clock[0])
@@ -44,12 +43,6 @@ def test_paging_pauses_starts_for_the_pause_window(_clean):
     clock[0] += start_pause.PAUSE_SECS - 1
     assert start_pause.paused()
     clock[0] += 2
-    assert not start_pause.paused()
-
-
-def test_no_limits_turns_the_pause_off(_clean, monkeypatch):
-    start_pause.note_paging()
-    monkeypatch.setenv(limits_off.ENV, limits_off.START_PAUSE)
     assert not start_pause.paused()
 
 

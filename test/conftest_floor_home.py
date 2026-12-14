@@ -30,9 +30,9 @@ from conftest_floor_guards import floor_guard
 # here, when the rootdir ``conftest.py`` loads this part at its own import: once per
 # process (each xdist worker imports it), before any test module imports
 # ``kiro_crew``, so every pytest run, in every test tree, starts off. For tests under
-# ``test/`` only, as with ``_memory_guards_on``,
-# ``test/conftest_limits_on._runtime_fabric_off`` also puts the variable back after
-# each test, and the ``runtime_fabric_on`` fixture turns it on for a marked test.
+# ``test/`` only, ``test/conftest_limits_on._runtime_fabric_off`` also puts the
+# variable back after each test, and the ``runtime_fabric_on`` fixture turns it on
+# for a marked test.
 os.environ.pop("KIROCREW_RUNTIME_FABRIC", None)
 
 # ── how this run names the directories it leaves in the platform temp root ────

@@ -1,9 +1,8 @@
 """One conductor running 1000 workers is refused nothing by default.
 
 The open-item cap, the per-creator session cap and the global live-session ceiling
-only guard memory, so they are lifted unless ``KIROCREW_MEMORY_GUARDS=1`` turns them
-back on (``limits_off.OFF_BY_DEFAULT``). The suite floor sets that variable, so each
-test here deletes it to read the shipped default.
+only guard memory, so they are lifted where chats share processes
+(``limits_off.OFF_BY_DEFAULT``).
 """
 
 from __future__ import annotations
@@ -31,8 +30,6 @@ WORKERS = 1000
 @pytest.fixture(autouse=True)
 def _shipped_default(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
-    _floor_monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
-    _floor_monkeypatch.delenv(limits_off.ENV, raising=False)
 
 
 def test_a_conductor_opens_a_thousand_items_and_none_is_refused():
@@ -95,9 +92,12 @@ def test_a_creator_holding_a_thousand_sessions_may_open_another(tmp_path):
     assert creator_slot_cap_refusal(state, "chat-lead") is None
 
 
-def test_the_live_session_ceiling_is_lifted_and_comes_back_with_the_guards(_floor_monkeypatch):
+def test_the_live_session_ceiling_is_lifted_and_comes_back_where_chats_do_not_share(
+    _floor_monkeypatch,
+):
     assert live_slot_cap(MAX_LIVE_SLOTS) == limits_off.UNLIMITED
-    _floor_monkeypatch.setenv(limits_off.MEMORY_GUARDS_ENV, "1")
+    _floor_monkeypatch.setattr(limits_off, "_shares", lambda: False)
+    _floor_monkeypatch.setattr(limits_off, "_refused_by_structure", lambda: False)
     assert live_slot_cap(MAX_LIVE_SLOTS) == MAX_LIVE_SLOTS
 
 
@@ -110,9 +110,6 @@ def test_the_count_caps_are_lifted_by_default_only_on_shared_kas(monkeypatch, sh
     caps = (limits_off.LEDGER_ITEMS, limits_off.SESSIONS_PER_CREATOR)
     for name in caps:
         assert limits_off.lifted(name) is shares_kas
-    # A measuring run still lifts them anywhere.
-    monkeypatch.setenv(limits_off.ENV, "1")
-    assert all(limits_off.lifted(name) for name in caps)
 
 
 # -- a gateway whose chats share nothing keeps the counts set before sharing ---------

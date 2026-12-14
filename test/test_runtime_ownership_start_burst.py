@@ -134,20 +134,15 @@ def test_a_burst_past_the_process_budget_waits_for_a_place(clock, monkeypatch):
 def test_a_burst_spreads_over_a_quarter_of_the_cores(monkeypatch, cpus, processes):
     """Each process answers its starts on one node thread, so a burst goes as fast
     as the processes it spreads over: 5 on a 32-core host left 100 chats waiting
-    26 s for a start place."""
+    26 s for a start place. The place budget is in force where chats do not share."""
     from types import SimpleNamespace
 
-    from kiro_crew import session_start_sizing
+    from kiro_crew import limits_off, session_start_sizing
+
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
 
     monkeypatch.setattr(session_start_sizing, "host_capacity", lambda: SimpleNamespace(cpus=cpus))
     assert ro.burst_processes() == processes
-
-
-def test_a_lifted_place_budget_founds_instead_of_waiting(monkeypatch):
-    from kiro_crew import limits_off
-
-    monkeypatch.setenv(limits_off.ENV, "start_places")
-    assert ro.burst_processes() == limits_off.UNLIMITED
 
 
 def test_a_wait_for_a_place_is_start_queue_time(clock, monkeypatch):

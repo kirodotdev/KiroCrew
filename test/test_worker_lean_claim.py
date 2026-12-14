@@ -392,8 +392,6 @@ def _held_weight(price: str) -> float:
 def kas_gateway(world, monkeypatch):
     from kiro_crew import limits_off
 
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     return world
 
@@ -836,30 +834,6 @@ def test_a_pool_workers_turn_carries_the_own_engine_price(isolated, monkeypatch)
 
 
 # -- pins for mutations the review found uncaught --------------------------------------
-
-
-def test_registry_mode_with_the_guards_on_keeps_the_raised_counts(
-    kas_gateway, monkeypatch, tmp_path
-):
-    """T4: a structural refusal is not "shares nothing": with the guards on, the 51st
-    worker and the 33rd open item are still admitted."""
-    from kiro_crew import kas_registry_loopback, limits_off
-    from kiro_crew import work_ledger as wl
-    from kiro_crew.config.loader import _invalidate_config_cache
-    from kiro_crew.dashboard.state_parts.slot_directory import max_slots_per_creator
-
-    monkeypatch.setattr(kas_registry_loopback, "host_is_registry_governed", lambda: True)
-    monkeypatch.setenv(limits_off.MEMORY_GUARDS_ENV, "1")
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
-    _invalidate_config_cache()
-    assert max_slots_per_creator() == 256
-    assert not _creator_refused(50)
-    wl.ensure_conductor("chat-1-1", goal="g")
-    for index in range(33):
-        wl.apply_conductor_action(
-            "chat-1-1", "create", title=f"w{index}", acceptance={"kind": "human_approval"}
-        )
-    _invalidate_config_cache()
 
 
 def test_a_heavier_fairest_pick_is_not_granted_past_the_limit():

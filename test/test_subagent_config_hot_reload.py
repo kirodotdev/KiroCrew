@@ -515,8 +515,6 @@ class TestALiveSharingSwitchMovesTheAutoCap:
         from kiro_crew import limits_off
 
         monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 174.7)
-        for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV):
-            monkeypatch.delenv(env, raising=False)
         cfg_file = tmp_path / "config.json"
         local = tmp_path / "config.local.json"
         _write(cfg_file, {"agent": {}})

@@ -42,7 +42,8 @@ BOARD = 300
 def _lifted(_floor_monkeypatch: pytest.MonkeyPatch, _clean_slots: None) -> None:  # noqa: F811
     from kiro_crew import limits_off
 
-    _floor_monkeypatch.setenv(limits_off.ENV, "work_ledger")
+    # A gateway whose chats share: the open-item cap is lifted.
+    _floor_monkeypatch.setattr(limits_off, "_shares", lambda: True)
     # The conductor's own tab is open, so no item reads orphaned.
     _dispatched(CONDUCTOR_A, "")
 

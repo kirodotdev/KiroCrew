@@ -54,7 +54,6 @@ def _budget(readers: _Readers, **kw: Any) -> AgentBudget:
 
 @pytest.fixture(autouse=True)
 def _budget_on(_floor_monkeypatch):
-    _floor_monkeypatch.delenv(agent_budget.OFF_ENV, raising=False)
     _floor_monkeypatch.setattr(agent_budget.AgentBudget, "enabled", property(lambda self: True))
 
 

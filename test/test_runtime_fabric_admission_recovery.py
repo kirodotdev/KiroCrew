@@ -32,7 +32,7 @@ from test_transient_resume import rung  # noqa: F401
 from test_transient_resume import _die, _died_slot, _rows, _start_settled  # noqa: F401
 from test_transient_resume import _state as _chat_state
 
-from kiro_crew import cpu_lane, limits_off, session_ledger, start_pause
+from kiro_crew import cpu_lane, session_ledger, start_pause
 from kiro_crew import work_ledger as wl
 from kiro_crew.agent_budget import AGENT_BUDGET
 from kiro_crew.config.loader import _invalidate_config_cache
@@ -49,7 +49,6 @@ from kiro_crew.validation_parts import input_bounds
 @pytest.fixture(autouse=True)
 def _home(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
-    _floor_monkeypatch.delenv(limits_off.ENV, raising=False)
     _invalidate_config_cache()
     yield
     _invalidate_config_cache()
