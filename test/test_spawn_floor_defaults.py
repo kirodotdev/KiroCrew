@@ -166,6 +166,7 @@ def test_the_scenarios_run_at_the_shipped_defaults() -> None:
 @pytest.mark.timeout(30)
 async def test_an_unreadable_floor_still_prices_at_the_default(monkeypatch, tmp_path) -> None:
     """The gate's fallback is the same constant, not a stale literal."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     real = KiroCrewConfig.load()
 
     class _Agent:
@@ -194,6 +195,7 @@ async def test_an_unreadable_floor_still_prices_at_the_default(monkeypatch, tmp_
 @pytest.mark.asyncio
 @pytest.mark.timeout(30)
 async def test_4_5_gib_admits_the_first_and_second_dedicated_start(monkeypatch, tmp_path):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     host = _Host(monkeypatch, tmp_path, 4.5)
     mgr, started = await _manager(monkeypatch, eligible=False)
     try:
@@ -215,6 +217,7 @@ async def test_4_5_gib_admits_the_first_and_second_dedicated_start(monkeypatch, 
 @pytest.mark.asyncio
 @pytest.mark.timeout(30)
 async def test_2_4_gib_queues_a_dedicated_start(monkeypatch, tmp_path):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     host = _Host(monkeypatch, tmp_path, 2.4)
     mgr, started = await _manager(monkeypatch, eligible=False)
     try:
@@ -237,6 +240,7 @@ async def test_2_4_gib_queues_a_dedicated_start(monkeypatch, tmp_path):
 async def test_a_shared_start_admits_where_a_dedicated_one_waits(
     monkeypatch, tmp_path, free_gb, eligible, admitted
 ):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     host = _Host(monkeypatch, tmp_path, free_gb)
     mgr, started = await _manager(monkeypatch, eligible=eligible)
     try:
@@ -285,6 +289,7 @@ async def test_a_shared_wave_carries_its_price_to_the_next_admission(monkeypatch
 )
 async def test_a_start_the_run_will_not_share_is_priced_dedicated(monkeypatch, tmp_path, override):
     """The gate's prediction is the run's own decision, not a copy of it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     host = _Host(monkeypatch, tmp_path, 2.8)  # admits a shared start, not a dedicated one
     mgr, started = await _manager(monkeypatch, eligible=True)
     try:
@@ -298,6 +303,7 @@ async def test_a_start_the_run_will_not_share_is_priced_dedicated(monkeypatch, t
 @pytest.mark.asyncio
 @pytest.mark.timeout(30)
 async def test_a_role_model_pin_prices_every_start_dedicated(monkeypatch, tmp_path):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _write_agent_config({"role_models": {"subagent": "pinned-model"}})
     host = _Host(monkeypatch, tmp_path, 2.8)
     mgr, started = await _manager(monkeypatch, eligible=True)
@@ -313,6 +319,7 @@ async def test_a_role_model_pin_prices_every_start_dedicated(monkeypatch, tmp_pa
 @pytest.mark.timeout(30)
 async def test_a_learned_settled_size_raises_the_dedicated_price(monkeypatch, tmp_path):
     """A burst of dedicated starts is reserved at what each will settle at."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     host = _Host(monkeypatch, tmp_path, 4.5)
     mgr, started = await _manager(monkeypatch, eligible=False)
     mgr._learned_settled_gb = {"kirocrew": 1.4, "other": 9.0}
@@ -492,6 +499,7 @@ async def test_the_top_up_waits_on_the_kernel_pressure_hold(
 ) -> None:
     """A shared start turning dedicated meets the pressure hold too, under the
     top-up's own bound; the figure clears the floor here, so only the hold waits."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import platform_compat
 
     _Host(monkeypatch, tmp_path, 16.0)
@@ -588,6 +596,7 @@ async def test_the_gate_reads_memory_off_the_event_loop(monkeypatch, tmp_path, m
     loop: the in-memory wait's wake re-pumps it, and an inline pump there would
     read the host on the loop on every retry.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
 
     # Production's pump: a coroutine whose store reads run off the loop. The
@@ -659,6 +668,7 @@ async def test_a_non_durable_row_whose_dispatch_raises_goes_back_to_the_window(
     the gate sees it. A non-durable row has no store copy, so a read that raises
     there (a pool that cannot start a thread) must put it back in the window, to
     start on a later pass, instead of dropping the only copy of accepted work."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     real_policy = subagent_mod.parent_spawn_policy
     failing: list[bool] = []
 
@@ -721,6 +731,7 @@ async def test_a_stop_reaches_a_non_durable_row_the_pump_is_dispatching(
     with the floor on or off, or the gate's host-memory read), by any of the
     stop paths, must still find it, report it stopped, and keep the pump from
     starting it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     blocking: list[bool] = []
     entered = threading.Event()
     release = threading.Event()
@@ -780,6 +791,7 @@ async def test_a_non_durable_row_is_held_from_its_pop_through_the_pass_grants(
     pick before it dispatches. A non-durable row is held from the pop: a stop
     landing during a grant still finds it (and the pass does not start it), and
     a grant that raises sends it back to the window instead of losing it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.subagent_manager.admission import (
         MEMORY_WAIT_UNTIL_KEY,
         SpawnAdmissionCoordinator,
@@ -839,6 +851,7 @@ async def test_a_spawn_with_no_row_registers_its_parent_wait_off_the_loop(
     registration (a parent blocked in ``spawn_sub_agents`` yields its slot,
     taskq.waits W3) reads the store's ledger, so it is awaited off the loop,
     as the durable path does, and never taken synchronously by the gate."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _Host(monkeypatch, tmp_path, 2.4)
     mgr, started = await _manager(monkeypatch, eligible=False)
     store = mgr._taskq
@@ -875,6 +888,7 @@ async def test_a_memory_wait_woken_early_still_starts(monkeypatch, tmp_path, sto
     whatever falls due within its clock resolution: 15.6 ms on Windows). A
     non-durable memory wait woken before its not-before stamp must re-arm, not
     drain a pass that skips it and leaves nothing armed."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     host = _Host(monkeypatch, tmp_path, 2.4)
     mgr, started = await _manager(monkeypatch, eligible=False)
     admit_wait = 0.3
@@ -913,6 +927,7 @@ async def test_an_unanswered_gate_read_waits_and_never_reads_on_the_loop(
     ``_HOST_READ_OFF_LOOP_SECS``, or a pool that cannot start a thread, read
     nothing: the start waits as ``low_memory`` (never fails open on a host
     nobody measured) and starts on the re-check once the pool answers."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
 
     # Production's pump, as in the off-loop test above: its re-check reads off
@@ -1038,6 +1053,7 @@ async def test_governance_tightened_during_the_read_still_refuses(
     governance before the read and forbidden during it is refused, not run.
     ``persistent`` is the default path, whose row ``spawn_async`` committed
     before the read: the refusal fails that row, so it cannot run later."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import taskq as _taskq
 
     _Host(monkeypatch, tmp_path, 8.0)  # ample: only governance can stop it
@@ -1083,6 +1099,7 @@ async def test_governance_tightened_during_a_drain_read_fails_the_row(
     """The coroutine pump's re-check of a deferred row reads the floor off the
     loop too; a governance change made during that read fails the row
     (``_refuse_row``) instead of starting it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import taskq as _taskq
     from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
 
@@ -1118,6 +1135,7 @@ async def test_admission_closing_during_the_read_fails_the_committed_row(
     """``spawn_async`` commits a durable row before it reads the floor. If gateway
     admission closes during that read, the caller is refused, so the row is
     failed with it: left queued, it would run once admission reopens."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import taskq as _taskq
 
     _Host(monkeypatch, tmp_path, 8.0)
@@ -1156,6 +1174,7 @@ async def test_only_a_read_that_answered_unmeasurable_proceeds_unchecked(
     defer audit and wait label carry no ``available_gb`` figure. A read that
     measured a short host waits as ``low_memory`` too, and both carry the
     figure it measured."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import logging
 
     _Host(monkeypatch, tmp_path, 8.0)

@@ -71,6 +71,7 @@ async def _allowance_reads(monkeypatch) -> list[str]:
 async def test_off_a_shared_prewarm_still_takes_a_place_under_the_cap(monkeypatch):
     """41b3bb88f3c (run): admission reads the allowance and the start allowance, and the
     finished handshake reads the allowance again for the population cap."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert await _allowance_reads(monkeypatch) == ["allowance", "start", "allowance"]
 
 

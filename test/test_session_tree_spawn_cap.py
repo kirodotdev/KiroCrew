@@ -636,7 +636,8 @@ def _off_out(name, proj, cells):
 
 
 @pytest.mark.parametrize("checkpoint", [False, True])
-def test_few_old_children_with_the_fabric_off(checkpoint):
+def test_few_old_children_with_the_fabric_off(checkpoint, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     never = _off_write(logless=5, ran=2 * CAP, old_logless=True)
     proj = _off_restart(checkpoint)
     _off_out(
@@ -648,7 +649,10 @@ def test_few_old_children_with_the_fabric_off(checkpoint):
 
 
 @pytest.mark.parametrize("checkpoint", [False, True])
-def test_adopt_release_after_restart_with_the_fabric_off(checkpoint, _floor_monkeypatch):
+def test_adopt_release_after_restart_with_the_fabric_off(
+    checkpoint, _floor_monkeypatch, monkeypatch
+):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _floor_monkeypatch.setattr(stp, "TREE_UNIT_CAP", CAP + 1)
     never = _off_write(logless=CAP + 6)
     proj = _off_restart(checkpoint)
@@ -664,7 +668,8 @@ def test_adopt_release_after_restart_with_the_fabric_off(checkpoint, _floor_monk
     )
 
 
-def test_forgotten_child_with_the_fabric_off():
+def test_forgotten_child_with_the_fabric_off(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.crew_log.session_tree import TREE_UNIT_CAP
 
     proj = stp.projection()
@@ -694,10 +699,11 @@ def test_forgotten_child_with_the_fabric_off():
     )
 
 
-def test_over_cap_hint_from_a_checkpoint_with_the_fabric_off(_floor_monkeypatch):
+def test_over_cap_hint_from_a_checkpoint_with_the_fabric_off(_floor_monkeypatch, monkeypatch):
     # The checkpoint restart only: its spawn totals vary from run to run on the base,
     # so the pin reads the cut and the hint, never a count. The base has no
     # ``spawns_only``; it reads as False there.
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     for module in (stp, session_tree_mod):
         _floor_monkeypatch.setattr(module, "TREE_UNIT_CAP", 8)
     never = _off_write(logless=12)
@@ -713,7 +719,8 @@ def test_over_cap_hint_from_a_checkpoint_with_the_fabric_off(_floor_monkeypatch)
 
 
 @pytest.mark.parametrize("checkpoint", [False, True])
-def test_one_sweep_with_the_fabric_off(checkpoint):
+def test_one_sweep_with_the_fabric_off(checkpoint, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.crew_log.schema import KIND_SESSION
     from kiro_crew.crew_log.store_removal import remove_unit
 
@@ -735,7 +742,8 @@ def test_one_sweep_with_the_fabric_off(checkpoint):
     )
 
 
-def test_capped_reconcile_with_the_fabric_off():
+def test_capped_reconcile_with_the_fabric_off(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _off_write(logless=0, ran=CAP + 6)
     proj = stp.projection()
     proj.ensure_seeded()
@@ -749,7 +757,8 @@ def test_capped_reconcile_with_the_fabric_off():
     )
 
 
-def test_hidden_with_the_fabric_off(_floor_monkeypatch):
+def test_hidden_with_the_fabric_off(_floor_monkeypatch, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _floor_monkeypatch.setattr(session_tree_mod, "SPAWNED_PER_UNIT_CAP", 3)
     kids = ["W1", "W2", "W3", "W4", "W5", "W6"]
     _off_open("s-l", "L")

@@ -267,6 +267,7 @@ class TestOrderingPathsBypassTheStretch:
 
 def test_with_the_fabric_off_a_slow_pass_does_not_stretch_the_window(state, monkeypatch):
     """Main sizes the window from the bytes only; the pass-time share is the fabric's."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.state_parts import slots_push
 
     _fill(state, 3)

@@ -202,6 +202,7 @@ def test_the_switch_defaults_off_and_reads_only_a_real_bool():
 
 
 def test_switch_off_advertises_exactly_todays_schemas(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
     # The session_harness preview filters `backend`; held on so only `crew` varies here.
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
@@ -216,6 +217,7 @@ def test_switch_off_advertises_exactly_todays_schemas(monkeypatch):
 
 
 def test_switch_on_adds_crew_to_the_five_tools_only(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: True)
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
     monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)

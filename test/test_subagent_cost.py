@@ -106,6 +106,7 @@ def test_auto_cap_prices_slots_at_a_typical_run(
     # 171.8 GB available, 20% buffer, pool of 2, ~2 GB a slot, the heavy agent's
     # p90 reserved once: floor((171.8 * 0.8 - 2 * 2 - heavy_peak) / 2). Pricing
     # every slot at that p90 instead would swing the term between 32 and 4.
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _seed(cost_log, _heavy_agent_window(heavy))
     monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 171.8)
     cfg = types.SimpleNamespace(
@@ -152,6 +153,7 @@ def test_one_huge_whole_run_peak_does_not_pin_the_cap(cost_log, monkeypatch):
     # from the runtime's own settled size, so the build's peak does not count.
     # The TaskRunner's figure keeps the whole-run reserve: nothing re-checks
     # memory when one of its steps starts.
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import time
 
     ts = time.time()

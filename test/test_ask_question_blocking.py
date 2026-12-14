@@ -784,8 +784,10 @@ def test_wait_ignores_the_request_body(attested):
     assert _run(go()) == [attested.ASK_WAIT_SLICE_SECS] * 3
 
 
-def test_off_a_wait_with_peek_waits_mains_slice(attested):
+def test_off_a_wait_with_peek_waits_mains_slice(attested, monkeypatch):
     """Switch off, main ignores the body: a ``peek`` wait still takes the fixed slice."""
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
     async def go():
         st = _HandlerState()

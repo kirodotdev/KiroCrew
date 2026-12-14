@@ -623,9 +623,12 @@ def test_a_long_later_segment_creates_nothing() -> None:
     assert gw.folder_posts == [] and gw.create_posts == []
 
 
-def test_a_spent_create_budget_refuses_the_dry_run(tmp_path, _session_control_on) -> None:
+def test_a_spent_create_budget_refuses_the_dry_run(
+    tmp_path, _session_control_on, monkeypatch
+) -> None:
     """A caller out of create budget is refused by the preview, so no folder
     is made for a create the rate guard would then refuse."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     caller = state.get_or_create_slot("chat-1")
     for _ in range(create_rate_limit.MAX_SESSION_CREATES_PER_WINDOW):

@@ -380,6 +380,7 @@ def _made_by(state, caller, child: str, lineage: set[str]) -> bool:
 def test_off_a_mint_between_turns_stamps_no_creator_session_as_main(tmp_path, monkeypatch):
     """With the Runtime Fabric off no map is read: the stamp is main's empty one, so
     the starter fence answers as main and refuses."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     caller = _creator(state, trust=True)
     _agent_resolves(monkeypatch, "default")

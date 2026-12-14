@@ -594,6 +594,7 @@ def test_crossing_handoffs_cannot_both_pass_and_save_a_loop(tmp_path, monkeypatc
 
 def test_a_handoff_to_a_receiver_at_the_slot_cap_is_refused(tmp_path, monkeypatch):
 
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     lead, conductor, worker = _team(state)
     own = _slot(state, "chat-own")
