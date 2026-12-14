@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "d4fa08b4e84"
+MAIN_BASE = "4f355400397"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -651,6 +651,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_turn.queue_drain", "_start_next_queued_turn"),
         ("kiro_crew.dashboard.chat_turn.recovery", "_shared_dependency_delay"),
         ("kiro_crew.dashboard.chat_turn.turn_admission", "_turn_admit"),
+        # Main's live-session block, which holds two of _turn_admit's timing marks.
+        ("kiro_crew.dashboard.chat_turn.live_session_settle", "_settle_live_session"),
         ("kiro_crew.dashboard.chat_turn.turn_failures", "_on_acp_error_card"),
         ("kiro_crew.dashboard.chat_turn.turn_failures", "_on_error"),
         ("kiro_crew.dashboard.create_rate_limit", "allow_create"),
