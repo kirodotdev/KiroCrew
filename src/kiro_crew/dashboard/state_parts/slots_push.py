@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from aiohttp import web
 
 from kiro_crew.dashboard.state_parts import refresh_coalesce as _refresh_coalesce
+from kiro_crew.dashboard.state_parts import slots_frame as _slots_frame
 from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for, _websocket_for
 from kiro_crew.dashboard.state_parts.sidebar_stores import _safe_folder_tree
 from kiro_crew.dashboard.state_parts.slots_diff import (
@@ -567,11 +568,18 @@ def _do_slots_broadcast(
     # decisions for a non-owner who received nothing, so the generic frame then
     # carries the bare list.
     user_view = bool(diff_user) or _user_view_socket_open(self, legacy_only=legacy_only)
-    slots_data, slots_data_ws, owner_slots = self.serialize_slot_views(
-        owner=bool(owner_ws_clients or diff_owner),
-        bare=bare,
-        **({} if user_view else {"user": False}),
-    )
+    if bare is None:
+        slots_data, slots_data_ws, owner_slots = self.serialize_slot_views(
+            owner=bool(owner_ws_clients or diff_owner),
+            **({} if user_view else {"user": False}),
+        )
+    else:  # rows a sliced pass built (runtime fabric only)
+        slots_data, slots_data_ws, owner_slots = _slots_frame.slot_views(
+            self,
+            owner=bool(owner_ws_clients or diff_owner),
+            bare=bare,
+            **({} if user_view else {"user": False}),
+        )
     if not user_view:
         slots_data_ws = slots_data
     # With a diff socket open every row is serialized on its own, since the

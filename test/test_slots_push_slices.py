@@ -489,15 +489,15 @@ async def test_a_failing_sliced_pass_is_logged_and_the_next_push_still_publishes
     sent = _sent(monkeypatch, state)
     state.register_ws(_Ws("owner"), owner=True)
     _sliced(state)
-    real = state.serialize_slot_views
+    real = slots_frame.slot_views
     fail = [True]
 
-    def views(**kwargs):
+    def views(self, **kwargs):
         if fail[0]:
             raise TypeError("not serializable")
-        return real(**kwargs)
+        return real(self, **kwargs)
 
-    monkeypatch.setattr(state, "serialize_slot_views", views)
+    monkeypatch.setattr(slots_frame, "slot_views", views)
     state._slots_broadcast_last = -1e9
     with caplog.at_level("ERROR", logger="kiro_crew.dashboard.state"):
         state.push_slots_update()

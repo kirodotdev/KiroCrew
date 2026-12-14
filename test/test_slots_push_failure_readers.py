@@ -19,7 +19,7 @@ from dashboard_source_link_unlink_helpers import PR_A, _identity_key, _request, 
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_source_link_unlink
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_push_fabric
+from kiro_crew.dashboard.state_parts import slots_frame, slots_push_fabric
 
 SLOTS = 40
 
@@ -41,10 +41,12 @@ def _long_failing_state(monkeypatch, tmp_path) -> DashboardState:
             state.get_or_create_slot(f"chat-{i}")
     state._slots_last_pass_secs = 1.0
 
-    def views(**_kwargs):
+    def views(_state, **_kwargs):
         raise TypeError("a slot field is not serializable")
 
-    monkeypatch.setattr(state, "serialize_slot_views", views)
+    # Both passes build their views here: an inline one through serialize_slot_views,
+    # a sliced one from its own rows.
+    monkeypatch.setattr(slots_frame, "slot_views", views)
     state._slots_broadcast_interval = 0.0
     state._slots_broadcast_last = -1e9
     return state

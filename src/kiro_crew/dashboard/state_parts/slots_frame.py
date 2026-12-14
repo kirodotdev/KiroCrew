@@ -1332,6 +1332,13 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
 
 
 def serialize_slot_views(
+    self: DashboardState, *, owner: bool, user: bool = True
+) -> tuple[list[dict], list[dict], list[dict] | None]:
+    """One serialization pass, three audience views of the slot list (:func:`slot_views`)."""
+    return slot_views(self, owner=owner, user=user)
+
+
+def slot_views(
     self: DashboardState, *, owner: bool, user: bool = True, bare: list[dict] | None = None
 ) -> tuple[list[dict], list[dict], list[dict] | None]:
     """One serialization pass, three audience views of the slot list.
