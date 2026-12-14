@@ -337,6 +337,7 @@ function createManagedLane({
   // the run in flight instead, mirroring the feed lane's `checking` guard while
   // still resolving only when that run has finished.
   let checkInFlight = null;
+  let checkInFlightInstalledOnly = false;
   function managedCheck({ installedOnly = false } = {}) {
     // Policy stand-down: if a security policy provider governs this install,
     // the managed lane's own check/apply must not run — both would otherwise
@@ -355,7 +356,15 @@ function createManagedLane({
       emit("installing", { version: foundVersion });
       return Promise.resolve();
     }
+    // A full check that arrives while an installed-only look runs cannot take
+    // that look's local-only verdict: it runs once the look settles. Callers
+    // of the same scope share one run.
+    if (checkInFlight && checkInFlightInstalledOnly && !installedOnly) {
+      const full = () => managedCheck();
+      return checkInFlight.then(full, full);
+    }
     if (!checkInFlight) {
+      checkInFlightInstalledOnly = installedOnly;
       checkInFlight = runManagedCheck({ installedOnly }).finally(() => { checkInFlight = null; });
     }
     return checkInFlight;
