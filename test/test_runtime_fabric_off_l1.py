@@ -334,3 +334,53 @@ def test_a_patch_of_a_fabric_key_is_refused_off_as_an_unknown_key(fabric, monkey
         assert specs == [None] * len(_FABRIC_PATHS)
     else:
         assert all(spec is not None for spec in specs)
+
+
+def _config_set(tmp_path, fabric, key, value):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    stored = {"work_ledger": {"auto_resume": False}}
+    (home / "config.json").write_text(json.dumps(stored), encoding="utf-8")
+    env = {
+        **os.environ,
+        "KIROCREW_HOME": str(home),
+        "KIROCREW_RUNTIME_FABRIC": fabric,
+        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+    }
+    probe = (
+        "import sys; sys.argv = ['kirocrew', *sys.argv[1:]]; from kiro_crew import cli; cli.main()"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", probe, "config", "set", key, value],
+        env=env,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    written = json.loads((home / "config.json").read_text(encoding="utf-8"))
+    return out.returncode, out.stdout, out.stderr, written.get("work_ledger", {})
+
+
+@pytest.mark.parametrize("key", ["work_ledger.auto_resume", "dashboard.session_create_rate"])
+def test_off_config_set_of_a_fabric_key_is_refused_as_mains_unknown_key(key, tmp_path):
+    rc, stdout, stderr, ledger = _config_set(tmp_path, "0", key, "5" if "rate" in key else "true")
+    # B=41b3bb88f3c value: `kirocrew config set <key> <value>` on this file
+    said = f"❌ Unknown key: {key}\n"
+    if key == "work_ledger.auto_resume":
+        said += (
+            "   It is in config.json, but this version does not read it, "
+            "so setting it changes nothing.\n"
+        )
+    assert (rc, stdout, stderr, ledger) == (1, "", said, {"auto_resume": False})
+
+
+def test_on_config_set_of_a_fabric_key_writes_it(tmp_path):
+    rc, stdout, stderr, ledger = _config_set(tmp_path, "1", "work_ledger.auto_resume", "true")
+    assert (rc, stdout, ledger.get("auto_resume")) == (
+        0,
+        "✅ work_ledger.auto_resume = true\n",
+        True,
+    ), stderr
+

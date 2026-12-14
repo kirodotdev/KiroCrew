@@ -328,6 +328,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
 
         cfg = KiroCrewConfig.load()
         d = cfg.to_dict()
+        _drop_unserved_fabric_keys(d, main_kept=False)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
         sel().log_api_access(
@@ -1331,12 +1332,14 @@ def _refuse_unknown_key(key: str, parsed: object, *, overlay: bool = False) -> N
             return
     cfg = KiroCrewConfig.load()
     d = cfg.to_dict()
+    _drop_unserved_fabric_keys(d, main_kept=False)
     # ``to_dict()`` re-emits keys a modelled section does not declare, so a
     # save keeps them. They exist in the document but no code reads them, so
     # existence is judged without them (the dashboard's config view does the
     # same); ``preserved`` says the refusal is about such a key.
     preserved = _dict_get(d, key) is not _MISSING
     drop_extra_section_keys(d, getattr(cfg, "_extra_keys", {}))
+    _drop_unserved_fabric_keys(d, main_kept=True)
     preserved = preserved and _dict_get(d, key) is _MISSING
     stored = _dict_set(d, key, parsed)
     declared = _declared_entry(key)
@@ -1461,12 +1464,37 @@ def _declared_entry(key: str) -> ConfigEntry | None:
     Imported lazily to mirror ``config.validation``: the registry is built at
     import time, and the CLI's other verbs should not pay for it.
     """
-    from kiro_crew.config.schema import SCHEMA_REGISTRY
+    from kiro_crew.config.schema import SCHEMA_REGISTRY, served
 
     for entry in SCHEMA_REGISTRY:
         if entry.path == key:
-            return entry
+            # Off, the runtime fabric's own settings are not declared, as on main.
+            return entry if served(key) else None
     return None
+
+
+#: The runtime fabric's settings main's loader dropped from a stored file
+#: (``ResourceLimitsConfig.from_raw`` keeps only the keys it models), so main's
+#: ``to_dict()`` never held them. Main kept the others as keys it does not read.
+_FABRIC_KEYS_MAIN_DROPPED = frozenset({"resource_limits.background_cpu_weight"})
+
+
+def _drop_unserved_fabric_keys(d: dict, *, main_kept: bool) -> None:
+    """Remove from *d* the runtime fabric's settings :func:`schema.served` refuses:
+    the ones main kept when *main_kept*, else the ones main's loader dropped.
+
+    Off, a stored one is still in ``to_dict()`` (``resolution.drop_fabric_fields``
+    keeps it), so ``config get`` and ``config set`` answer for it as main did.
+    """
+    from kiro_crew.config.resolution import _FABRIC_FIELDS
+    from kiro_crew.config.schema import served
+
+    for section, name in _FABRIC_FIELDS:
+        path, block = f"{section}.{name}", d.get(section)
+        if (path in _FABRIC_KEYS_MAIN_DROPPED) == main_kept or not isinstance(block, dict):
+            continue
+        if not served(path):
+            block.pop(name, None)
 
 
 #: Declared JSON Schema type -> the Python types ``_parse_value`` may produce for
