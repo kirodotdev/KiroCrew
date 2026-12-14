@@ -747,8 +747,7 @@ async def apply_turn_effort(self: AcpProvider, level: str) -> bool:
     client = self._client
     backend = client.backend
     if (
-        backend in ACP_BACKENDS_EFFORT_AT_LAUNCH
-        or not self.capabilities.effort_via_config_option
+        not self.capabilities.effort_via_config_option
         or not self.supports_effort()
         or not client.supports_config_option(effort_config_option_id(backend))
     ):
