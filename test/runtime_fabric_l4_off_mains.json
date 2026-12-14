@@ -192,6 +192,32 @@
     }
    ]
   ],
+  "turn_seams": {
+   "calls": [
+    [
+     "taken",
+     "info-1"
+    ],
+    [
+     "taken",
+     "info-1"
+    ],
+    [
+     "yield",
+     "info-1",
+     "sig-429"
+    ],
+    [
+     "sleep",
+     2.5
+    ]
+   ],
+   "park": "parked",
+   "shared": [
+    true,
+    false
+   ]
+  },
   "unmeasurable": {
    "done": false,
    "error": "",

@@ -382,6 +382,51 @@ def _spawn_async_case(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return {"store": got[0], "info": got[1]}
 
 
+def _turn_seams_case() -> dict[str, Any]:
+    """The turn body's shared-slot check, dependency park and retry sleep."""
+    from kiro_crew.subagent_manager import turn_session
+
+    calls: list[Any] = []
+
+    class _Turn:
+        def __init__(self, taken: bool) -> None:
+            self.taken = taken
+
+        def _kas_shared_slot_taken(self, info: Any) -> bool:
+            calls.append(["taken", info])
+            return self.taken
+
+    class _Manager:
+        async def _yield_for_dependency(self, info: Any, signal: Any) -> str:
+            calls.append(["yield", info, signal])
+            return "parked"
+
+    async def _sleep(delay: float) -> None:
+        calls.append(["sleep", delay])
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        # Main has no such functions: its turn body (run_turn.py) inlined each answer.
+        if hasattr(turn_session, "may_take_shared_slot"):
+            out["shared"] = [
+                turn_session.may_take_shared_slot(_Turn(t), "info-1") for t in (False, True)
+            ]
+            out["park"] = await turn_session.park_for_dependency(
+                "subagent:a1", _Manager(), "info-1", "sig-429"
+            )
+            with patch("asyncio.sleep", _sleep):  # flake-ok: records the retry delay, no wait
+                await turn_session.sleep_before_retry("subagent:a1", 2.5)
+        else:
+            out["shared"] = [not _Turn(t)._kas_shared_slot_taken("info-1") for t in (False, True)]
+            out["park"] = await _Manager()._yield_for_dependency("info-1", "sig-429")
+            with patch("asyncio.sleep", _sleep):  # flake-ok: records the retry delay, no wait
+                await asyncio.sleep(2.5)
+        out["calls"] = calls
+        return out
+
+    return asyncio.run(go())
+
+
 def scenario_admission(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     cases = {
         "tree": _tree_case(),  # first: the gate cases below share the data home's store
@@ -395,6 +440,7 @@ def scenario_admission(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[s
             monkeypatch, free=(True, 8.0), busy=True, level=2, parent="subagent:busy"
         ),
         "spawn_async_queued": _spawn_async_case(monkeypatch),
+        "turn_seams": _turn_seams_case(),
         "shared": _shared_case(tmp_path),
     }
     return _plain(cases)
