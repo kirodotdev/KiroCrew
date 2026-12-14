@@ -816,15 +816,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         held = agent_holders(state)
         from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-        create_slot = state.get_or_create_slot
+        minter = state
         if runtime_fabric_on():
             from kiro_crew.fabric_slot_directory import (  # noqa: PLC0415 -- on only
-                fresh_creator,
+                fresh_minter,
             )
 
-            create_slot = fresh_creator(state)
+            minter = fresh_minter(state)
         try:
-            slot = create_slot(
+            slot = minter.get_or_create_slot(
                 name,
                 agent=agent,
                 workspace=workspace,
