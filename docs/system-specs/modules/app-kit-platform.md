@@ -16198,7 +16198,7 @@ install summary, approved by an install and held when an update adds or changes 
 `commands()` lists commands only. `GithubCliSDK.run` calls `ownership_refusal` after the
 host check, with the approved prefix (`approved_branch_prefix`) and a reader that runs the
 gateway's own fixed read through `run_gh`, recorded as `<command id> ownership read
-host=<host>`. No approved prefix refuses (`branch_prefix_missing`). An open's stdin is read
+host=<host>`. No approved prefix refuses the three (`branch_prefix_missing`). An open's stdin is read
 as JSON: an object whose keys are only `title`, `body`, `head`, `base`, `draft` and
 `maintainer_can_modify` (no `head_repo`, no `issue`), whose `head` is a branch under the
 prefix (no `owner:` form) and whose `base` is a branch that is not, both short names
@@ -16214,7 +16214,9 @@ under the prefix (`branch_not_owned`); a read that fails or does not parse is
 something after it and is a plain short name of `[A-Za-z0-9._/-]`, not `refs/`-led, with no
 `..`, no empty or `.`-led segment, no `.lock` segment end and no trailing `/` or `.`. A pull request's head
 ref and head repository do not change after it opens, so the read and the write agree.
-`PATCH repos/{owner}/{repo}/pulls/{number}` is not held this way yet (#50492). A later
+`PATCH repos/{owner}/{repo}/pulls/{number}` (`EDIT_PULL`) is held the same way, with the
+re-request review's REST read and refusals, when the app has an approved prefix; an app
+with none owns no pull request, so its edit is not held. A later
 Crew API endpoint that writes pull requests for an app calls the same `ownership_refusal`.
 
 **Not here.** No backend SDK spelling ships: both apps that run `gh` serve their routes

@@ -275,15 +275,18 @@ def _without_short_timeouts(agent: dict[str, Any]) -> dict[str, Any]:
     """*agent*, an entry with no settings stamp, with its short ``timeout`` values replaced.
 
     Such an entry is a sub-agent target, whose block reaches KAS as written. Only a
-    server with a ``timeout`` below :data:`MIN_MCP_TIMEOUT_MS` changes, as
-    :func:`_with_timeout` changes it, with kiro-cli's 120 s as the default. *agent*
-    itself is returned when no server has one.
+    server with a ``timeout``, or a ``timeoutMs`` alias, below :data:`MIN_MCP_TIMEOUT_MS`
+    changes, as :func:`_with_timeout` changes it, with kiro-cli's 120 s as the default.
+    *agent* itself is returned when no server has one.
     """
     block = agent.get("mcpServers")
     if not isinstance(block, dict):
         return agent
     short = {
-        n for n, e in block.items() if isinstance(e, dict) and _is_short_timeout(e.get("timeout"))
+        n
+        for n, e in block.items()
+        if isinstance(e, dict)
+        and (_is_short_timeout(e.get("timeout")) or _is_short_timeout(e.get("timeoutMs")))
     }
     if not short:
         return agent
@@ -421,7 +424,7 @@ def finish_settings_mcp(agent: dict[str, Any]) -> dict[str, Any]:
     those names exactly; a ``{a,b}`` glob is expanded per branch, and a glob
     KAS cannot match is carried as written (the session-start notice names it).
     An entry without a stamp is returned as is, unless a server in its block has
-    a ``timeout`` below a second (:func:`_without_short_timeouts`).
+    a ``timeout`` or ``timeoutMs`` below a second (:func:`_without_short_timeouts`).
 
     Every user server the block keeps gets the ``timeout`` here. A server the
     hoist moves to the session-level array carries a ``_meta.kiro.timeout``

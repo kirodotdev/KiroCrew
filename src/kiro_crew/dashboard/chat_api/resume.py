@@ -391,7 +391,7 @@ def _hydrate_slot_from_history(
     metadata field set resume has always applied and never the remote binding
     (RFC 7.1b); see the parameter docs on the public function.
     """
-    from kiro_crew.dashboard.slot_persistence import metadata_codec
+    from kiro_crew.dashboard.slot_persistence import metadata_codec, write_guards
 
     # Every field a resume reads from the line goes through the one field table
     # (``slot_persistence.metadata_codec``), from the SNAPSHOT the guards
@@ -435,6 +435,7 @@ def _hydrate_slot_from_history(
         messages = all_messages[-window_limit:]
     # Stable count of messages older than what we loaded into memory
     slot._disk_older_count = max(0, disk_total - len(messages))
+    slot._disk_older_generation = write_guards.rotation_generation(meta)
     # Durable-only view of the same prefix, recomputed from the on-disk rows —
     # the base absolute message positions are built over. ``islice`` avoids
     # copying the whole prefix on the event loop. See ``init_transcript_fields`` in
@@ -1149,6 +1150,7 @@ async def _resume_slot_from_history_noted(
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
     from kiro_crew.dashboard.handlers.work_grant_mcp import drop_closed_grant
+    from kiro_crew.dashboard.slot_persistence import write_guards
     from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
 
     restore_cfg, effort_marker, keeps_mode, _dropped = await asyncio.to_thread(
@@ -1451,7 +1453,8 @@ async def _resume_slot_from_history_noted(
         # restore, and nothing of ours that would reopen at the next start.
         return not current or not _same_transcript(current) or "closed" in current
 
-    meta = post_read_meta
+    # The rows were read under the first line's generation; a later one recounts.
+    rows_generation, meta = write_guards.rotation_generation(meta), post_read_meta
     # Late twin of the transcript-ownership refusal above, on the post-await
     # snapshot: a delete and same-key recreate inside the reads replaces the
     # metadata line, so ownership the old snapshot earned says nothing about the
@@ -1553,6 +1556,7 @@ async def _resume_slot_from_history_noted(
         keeps_mode=keeps_mode,
         first_row_at=first_row_at,
     )
+    slot._disk_older_generation = rows_generation
     if _member_binding is None:
         # Restore the protected choice read before construction, not the
         # editable transcript's provisional agent name.
