@@ -66,7 +66,7 @@ def test_on_a_bound_worker_nobody_opened_is_quiet(monkeypatch) -> None:
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(run())
-    assert state.consolidator.worker_check is quiet_workers.has_binding
+    assert state.consolidator._fabric_worker_check is quiet_workers.has_binding
 
 
 # -- consolidation lanes ---------------------------------------------------------

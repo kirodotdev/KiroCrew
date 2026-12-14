@@ -29,17 +29,19 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.crew_log.checkpoint import PrefixWitness, witness_mapping
 from kiro_crew.crew_log.schema import KIND_MEMBER
 from kiro_crew.eventlog import members_projections, types
-from kiro_crew.eventlog.activity_index import ActivityIndex, session_recorded
 from kiro_crew.eventlog.log import APPEND_CONTENTION_SECONDS, MemberLog
 from kiro_crew.eventlog.members_projections import all_units
 from kiro_crew.eventlog.types import Event
+
+if TYPE_CHECKING:
+    from kiro_crew.eventlog.activity_index import ActivityIndex
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.projection import EMPTY_WATERMARK, DirectoryCheckpointStore, ProjectionRegistry
 
@@ -610,7 +612,8 @@ class MemberEventLogService:
         # Slugs whose legacy fold has completed under this process. See
         # :meth:`_migrate_legacy` for why the memo is per process and not a file.
         self._legacy_folded: set[str] = set()
-        # Per slug, built on the first ``session_recorded`` call for it.
+        # Per slug, built on the first ``activity_index.recorded_in`` call for it
+        # (runtime fabric only; empty with it off).
         self._activity: dict[str, ActivityIndex] = {}
 
     # Wiring
@@ -1453,33 +1456,6 @@ class MemberEventLogService:
             if log is None:
                 return []
             return log.history(before, limit)
-
-    def session_recorded(self, slug: str, session: str, member: str) -> bool:
-        """Whether *slug*'s log holds a participation entry for *session* by *member*.
-
-        The answer a scan of the whole log for an ``activity/record`` entry whose
-        ``session`` and ``member`` both match would give, from the slug's
-        :class:`~kiro_crew.eventlog.activity_index.ActivityIndex`: brought up to date
-        from the events past its floor, or rebuilt from the whole log when the log
-        was reloaded since it was built. Holds the slug's lock for the events read,
-        which after the first call is the entries appended since the last one.
-        """
-        lock = self._slug_lock(slug)
-        with lock:
-            log = self._get_log(slug)
-            if log is None:
-                return False
-            index = self._activity.get(slug)
-            if index is None or not index.holds_for(log):
-                # The read the whole-log scan made. It can load the log, so the
-                # generation is read after it: the one the events came from.
-                events = log.history(None, None)
-                index = ActivityIndex(log, log.load_generation)
-                index.add(events)
-                self._activity[slug] = index
-            else:
-                index.add(log.iter_held_events_after(index.floor))
-            return session_recorded(index, session, member)
 
     def last_seq(self, slug: str) -> int:
         lock = self._slug_lock(slug)

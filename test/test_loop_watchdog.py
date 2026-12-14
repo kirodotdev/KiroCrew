@@ -1708,3 +1708,35 @@ def test_a_poll_with_no_new_beat_takes_no_sample() -> None:
     for _ in range(5):
         wd.check()
     assert not wd.lagging
+
+
+def test_off_a_paging_loop_pauses_no_start(monkeypatch) -> None:
+    """With the runtime fabric off the paging deferral pauses no start, as on main."""
+    from kiro_crew import start_pause
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    start_pause.reset_for_tests()
+    fx = _PagingFixture()
+    try:
+        fx.poll_at(10.0)
+        fx.poll_at(15.0, add_faults=40)
+        assert len(fx.paging_lines()) == 1
+        assert not start_pause.paused()
+    finally:
+        fx.wd.stop()
+        start_pause.reset_for_tests()
+
+
+@pytest.mark.parametrize(("fabric", "rearmed"), [("0", True), ("1", False)])
+def test_a_deferral_shorter_than_the_pending_alarm(monkeypatch, fabric, rearmed) -> None:
+    """Off, a deferral re-arms at the asked time even before a later pending alarm,
+    as on main; on, the later one holds (the busy cap is shorter than the paging grace)."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    fx = _PagingFixture()
+    try:
+        fx.wd._alarm_due_at = fx.clock.t + 500.0
+        generation = fx.wd._beat_generation
+        assert fx.wd._rearm_alarm(10.0, unless_beat_since=generation) is True
+        assert (fx.arms == [10.0]) is rearmed
+    finally:
+        fx.wd.stop()

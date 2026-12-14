@@ -768,6 +768,7 @@ def test_the_refused_cell_record_is_bounded(monkeypatch):
     assert not crew_log.slot_fold_over_ceiling(slots[0], "work")
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_4000_item_board_is_kept_warm():
     """A conductor's 4,000-item board was refused by the table (350 MiB charged against
     256 MiB: each item's small ``acceptance`` and ``artifacts`` charged a whole 64 KiB

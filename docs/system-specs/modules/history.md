@@ -324,18 +324,18 @@ the chained page read only when that file holds fewer than *limit* rows and the
 chain has other members. The open-tab restore reads a sidebar row's tail through
 it, so a row's boot cost follows the tail rather than the transcript.
 
-The tab-id chain index (`TranscriptReadProjection._rebuild_tab_id_index`) globs and
+With the runtime fabric off, every write naming a tab id drops the tab-id chain index and the next chained read rebuilds it. With it on (`history_projection_reads_fabric`, called from one seam per write path) the index (`TranscriptReadProjection._rebuild_tab_id_index`) globs and
 stats every `dashboard_chat-*` transcript, so it is kept and amended rather than
 dropped. A slot save writes its transcript itself and then names its tab id
 (`note_tab_id`); a tab id the built index has no chain for starts one with that key
 when one directory listing shows no transcript other than this key's own missing
-from the names the index covers (`_tab_index_names`) and no chain holds the key
-(`_joins_as_only_new_file`). Dropping the index there made a ramp of new chats
+from the names the index covers (the log's `_tab_index_names`, which only the fabric's rebuild records) and no chain holds the key
+(`joins_as_only_new_file`). Dropping the index there made a ramp of new chats
 rebuild it once per chat, 21% of the gateway's GIL over 2000 sessions.
 `update_metadata` and `update_metadata_if` drop it only when the tab id moved from one
 value to another: a key's FIRST tab id (a session-control birth, a save's
 `merge_empty_window`, a backfill) joins its chain in place through
-`note_created_tab_key`, the path a transcript created with a tab id takes, unless the
+`history_projection_reads_fabric.note_created_tab_key`, the path a transcript created with a tab id takes, unless the
 key already sits in another chain. On a bench of 400 worker starts those births were
 400 of 417 drops.
 
@@ -3520,7 +3520,7 @@ the model read the window (`_CONSOLIDATION_STALE`, "conversation changed during
 extraction") keeps the window pending and waits
 `_CONSOLIDATION_STALE_RETRY_SECS` (300 s) before the next turn may start another,
 so a live chat does not start and bill a discarded pass on every turn.
-Global history extraction uses its own lazily created consolidation lane sessions (`consolidation_gate.CONSOLIDATE_KEYS`, `_consolidate` the first) to extract:
+Global history extraction uses its own lazily created consolidation lane sessions (`consolidation_gate.keys()`: `_consolidate` alone with the runtime fabric off, every lane's key with it on) to extract:
 - `history_entry` → appended to today's daily history file
 - `preferences_update` → overwrites `preferences.md` if changed
 - `projects_update` → overwrites `projects.md` if changed

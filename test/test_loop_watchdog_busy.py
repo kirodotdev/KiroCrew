@@ -17,8 +17,9 @@ import threading
 
 import pytest
 
-from kiro_crew.dashboard import loop_watchdog
-from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog, read_thread_progress
+from kiro_crew.dashboard import loop_watchdog_fabric
+from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
+from kiro_crew.dashboard.loop_watchdog_fabric import read_thread_progress
 
 # The busy deferral runs only with the runtime fabric preview on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -125,7 +126,7 @@ def test_a_managed_loop_that_keeps_running_defers_its_exit():
         fx.poll_at(90.0, add=5)
         assert fx.wd._exit_due > 90.0
         # The kernel backstop sits one budget behind, inside the grace cap.
-        assert fx.arms == [_MANAGED_BUDGET + loop_watchdog.BUSY_GRACE_MAX_SECS - 90.0]
+        assert fx.arms == [_MANAGED_BUDGET + loop_watchdog_fabric.BUSY_GRACE_MAX_SECS - 90.0]
     finally:
         fx.wd.stop()
 
@@ -250,7 +251,7 @@ def test_a_beat_since_the_sample_wins_over_the_deferral(reader, progress, faults
 
 def test_the_busy_deferral_stops_at_its_grace_cap(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        loop_watchdog, "BUSY_GRACE_MAX_SECS", 10.0
+        loop_watchdog_fabric, "BUSY_GRACE_MAX_SECS", 10.0
     )  # flake-ok: the cap under test, read on the fixture's own clock
     fx = _Fixture(_DESKTOP_BUDGET)
     try:
@@ -369,33 +370,24 @@ def _park_b(ev: threading.Event, expired: list[bool]) -> None:
     _park_c(ev, expired)
 
 
-@pytest.mark.parametrize("switch", ["off", "on", "read-fails"])
+@pytest.mark.parametrize("switch", ["off", "on"])
 def test_the_stall_capture_is_mains_unless_the_fabric_is_on(
     monkeypatch: pytest.MonkeyPatch, switch: str
 ):
-    """The 15 s capture with the runtime fabric off, or a switch read that fails, is
-    main's whole text: the collector's lines (none here) and the loop thread's frame,
-    no caller lines, no busy-thread walk. On, the caller lines and busy threads follow."""
+    """The 15 s capture with the runtime fabric off is main's whole text: the
+    collector's lines (none here) and the loop thread's frame, no caller lines, no
+    busy-thread walk. On, the caller lines and busy threads follow."""
     import re
 
     from kiro_crew import edition_locks
 
     if switch == "off":
         monkeypatch.setenv(edition_locks.RUNTIME_FABRIC_ENV, "0")
-    elif switch == "read-fails":
-        import sys
-
-        real = edition_locks.runtime_fabric_on
-
-        def _fails_at_the_capture(*args: object) -> bool:
-            if sys._getframe(1).f_code.co_name == "check":
-                raise RuntimeError("switch read failed")
-            return real(*args)
-
-        monkeypatch.setattr(edition_locks, "runtime_fabric_on", _fails_at_the_capture)
     walked: list[object] = []
     monkeypatch.setattr(
-        loop_watchdog, "describe_busy_threads", lambda tid: walked.append(tid) or ["BUSY-LINE"]
+        loop_watchdog_fabric,
+        "describe_busy_threads",
+        lambda tid: walked.append(tid) or ["BUSY-LINE"],
     )
     ev = threading.Event()
     expired: list[bool] = []

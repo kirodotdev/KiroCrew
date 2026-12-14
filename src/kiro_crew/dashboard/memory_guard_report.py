@@ -66,6 +66,7 @@ async def record_guard_report(
             summary,
             apply=work_ledger.apply_guard_report,
             operation=_OPERATION,
+            label="memory guard",
         )
     except Exception:
         logger.exception("memory guard: report on %s's item failed", worker_slot_key)
@@ -81,13 +82,17 @@ async def record_gateway_report(
     *,
     apply: Any,
     operation: str,
+    label: str = "",
 ) -> str:
     """Commit *apply*'s report on a worker's item and record it as the worker's own.
 
     *apply* is the ledger write (``work_ledger.apply_guard_report`` or
     ``apply_setup_failure_report``), called as ``apply(conductor_key, item_id,
     summary=...)``. Returns the item id, or ``""`` when nothing was written.
+    *label* starts this function's log lines (*operation* when empty); the memory
+    guard passes ``"memory guard"``, main's prefix.
     """
+    label = label or operation
     unit, refusal = await asyncio.to_thread(
         wlh._acting_unit, state, worker_key, operation, item_id, conductor_key
     )
@@ -110,10 +115,10 @@ async def record_gateway_report(
                     functools.partial(apply, conductor_key, item_id, summary=summary)
                 )
             except WorkLedgerError as exc:
-                logger.info("%s: no report on item %s (%s)", operation, item_id, exc.code)
+                logger.info("%s: no report on item %s (%s)", label, item_id, exc.code)
                 return ""
             if result is None:
-                logger.info("%s: item %s holds a done or reasoned report", operation, item_id)
+                logger.info("%s: item %s holds a done or reasoned report", label, item_id)
                 return ""
             item, event = result["item"], result["event"]
             landed = False
@@ -151,7 +156,7 @@ async def record_gateway_report(
             except Exception:
                 # Raised after the commit (the entry could not be built): undo it
                 # below like any record that did not land.
-                logger.exception("%s: report on %s could not be recorded", operation, item_id)
+                logger.exception("%s: report on %s could not be recorded", label, item_id)
             if not landed:
                 await wlh._refuse_unrecorded(
                     worker_key, operation, item.item_id, conductor_key, snapshot

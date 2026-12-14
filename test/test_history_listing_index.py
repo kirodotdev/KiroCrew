@@ -1207,6 +1207,7 @@ def test_a_numeric_string_close_time_reads_as_epoch_seconds(tmp_path) -> None:
     assert ConversationLog(base_dir=d).list_sessions()[0]["closed_at"] == 1_700_000_000.0
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_names_pass_moves_only_the_names_that_came_or_went(tmp_path) -> None:
     d = _plain_dir(tmp_path, 200)
     env = _attach(ConversationLog(base_dir=d))

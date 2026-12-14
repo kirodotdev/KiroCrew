@@ -407,6 +407,19 @@ def detect_provider_switch(session_map: "SessionMap", session_key: str, new_prov
     return True
 
 
+def _stateless_keys() -> frozenset[str]:
+    """The session keys that keep no conversation: main's set, plus with the runtime
+    fabric on the consolidation lanes' keys (``consolidation_gate.keys()``). The gate
+    is imported only on, so it does not load at start with the fabric off, as on main."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import consolidation_gate  # noqa: PLC0415 -- on only
+
+        return _STATELESS_KEYS | frozenset(consolidation_gate.keys())
+    return _STATELESS_KEYS
+
+
 def _load_bg_runtime_types() -> tuple[Any, type[BaseException]]:
     """Load runtime types lazily across the session/acp import cycle."""
     from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeDead
@@ -433,7 +446,7 @@ class SessionManager:
             background_agent=BACKGROUND_AGENT,
             subagent_prefix=_SUBAGENT_PREFIX,
             stateless_prefixes=_STATELESS_PREFIXES,
-            stateless_keys=_STATELESS_KEYS,
+            stateless_keys=_stateless_keys(),
             provider_label_default=PROVIDER_LABEL_DEFAULT,
             provider_label_claude=PROVIDER_LABEL_CLAUDE,
         )
@@ -506,7 +519,7 @@ class SessionManager:
                 max_pool=_MAX_POOL,
                 background_key=BACKGROUND_KEY,
                 stateless_prefixes=_STATELESS_PREFIXES,
-                stateless_keys=_STATELESS_KEYS,
+                stateless_keys=_stateless_keys(),
                 close_all_concurrency=_CLOSE_ALL_CONCURRENCY,
                 drain_active_turns_timeout_secs=_DRAIN_ACTIVE_TURNS_TIMEOUT_SECS,
                 unbind_reason_session_destroyed=UNBIND_REASON_SESSION_DESTROYED,

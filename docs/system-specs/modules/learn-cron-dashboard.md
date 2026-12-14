@@ -3434,7 +3434,7 @@ The owners, lowest layer first:
   Each round of the pass, so each list it sends, waits `cpu_lane.THREAD_HOLD_MAX_SECS`
   (2 s) in all, then runs sliced as before; a round made because a push landed while a
   round ran, or because an inline pass superseded it, is a new round with a fresh 2 s.
-  `KIROCREW_NO_LIMITS=cpu_lane` lifts the wait. A push during the yields or the wait before a
+  With the runtime fabric off there is no wait. A push during the yields or the wait before a
   round's first row is that round's, so it adds no round; one inside a running round is served
   by the next round. A close wakes the waiters only for a turn the window held. The
   inline pass and lists under 100 rows never wait. What a person sees: with 100 slots
