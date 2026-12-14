@@ -10,6 +10,7 @@ that order. The sub-agent runs it cuts are recorded with them.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -219,6 +220,9 @@ _REMOVED = {
     "meta": {"notice": "install_removed"},
 }
 
+#: The process started before the card above was written.
+_STARTED = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc).timestamp()
+
 
 @pytest.mark.asyncio
 async def test_a_chat_an_update_cut_by_removing_the_install_resumes_with_the_restart(home):
@@ -227,6 +231,7 @@ async def test_a_chat_an_update_cut_by_removing_the_install_resumes_with_the_res
     that brings the new version in is the first chance they have to run again, so
     the record names them after the turns it cuts itself."""
     state = SimpleNamespace(
+        start_time=_STARTED,
         _slots={
             "cut-by-removal": _idle_chat([_REMOVED]),
             "running": _slot(started=5.0),
@@ -234,7 +239,7 @@ async def test_a_chat_an_update_cut_by_removing_the_install_resumes_with_the_res
             "answered-after": _idle_chat(
                 [_REMOVED, {"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
             ),
-        }
+        },
     )
     await restart_resume.record_running_slots(state)
     recorded = json.loads(restart_resume.intent_path().read_text(encoding="utf-8"))
@@ -242,7 +247,25 @@ async def test_a_chat_an_update_cut_by_removing_the_install_resumes_with_the_res
 
 
 @pytest.mark.asyncio
+async def test_a_card_an_earlier_process_wrote_is_left_to_the_person(home):
+    """A card from before this process started already had its restart: the chat
+    is not rerun unattended at every later restart."""
+    later = datetime(2026, 12, 13, 11, 0, tzinfo=timezone.utc).timestamp()
+    state = SimpleNamespace(
+        start_time=later,
+        _slots={
+            "old-card": _idle_chat([_REMOVED]),
+            "no-stamp": _idle_chat([{**_REMOVED, "ts": ""}]),
+            "running": _slot(started=5.0),
+        },
+    )
+    await restart_resume.record_running_slots(state)
+    recorded = json.loads(restart_resume.intent_path().read_text(encoding="utf-8"))
+    assert recorded == ["running"]
+
+
+@pytest.mark.asyncio
 async def test_the_desktop_apps_stop_records_them_too(home):
-    state = SimpleNamespace(_slots={"cut-by-removal": _idle_chat([_REMOVED])})
+    state = SimpleNamespace(start_time=_STARTED, _slots={"cut-by-removal": _idle_chat([_REMOVED])})
     await restart_resume.record_running_slots(state, stop=True)
     assert "cut-by-removal" in restart_resume.read_last_stop()
