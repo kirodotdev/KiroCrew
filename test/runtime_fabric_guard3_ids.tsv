@@ -151,8 +151,6 @@ test/test_kas_route_sharing_preview.py::test_the_spawn_takes_the_bundle_with_the
 test/test_kas_subagent_sharing.py::TestPlacementReason::test_it_names_the_failed_check[chat-shared]	OFF-BEHAVIOUR	L1b	kas subagent sharing refusal not given
 test/test_kas_subagent_sharing.py::TestProviderEligibility::test_a_kas_parent_on_a_chat_shared_process_is_not_eligible	OFF-BEHAVIOUR	L1b	kas subagent sharing refusal not given
 test/test_kill_chokepoint_ratchet.py::test_kill_primitive_bypass_count_does_not_grow	MOVED-SEAM	L6b	patched/imported name moved, or shape/inventory test
-test/test_liveness_facade.py::test_only_the_facade_imports_an_owner_in_production_code	MOVED-SEAM	L6a	patched/imported name moved, or shape/inventory test
-test/test_liveness_facade.py::test_the_owners_import_downward_and_never_the_facade	MOVED-SEAM	L6a	patched/imported name moved, or shape/inventory test
 test/test_llm_pool_session_worker.py::TestZeroTools::test_the_repair_is_counted_and_resets_the_background_sessions	OFF-BEHAVIOUR	L6b	background task-name list differs
 test/test_mate_worker_conducts.py::TestOnTheWorkerGetsTheKit::test_the_conductor_grants_join_allowed_tools	OFF-BEHAVIOUR	L1	worker tool set has extra names (work_grant_mcp)
 test/test_mate_worker_conducts.py::TestTheBotsLimitsReachTheDashboardVerbs::test_a_revoked_verb_stays_revoked[no-file]	OFF-BEHAVIOUR	L1	worker tool set has extra names (work_grant_mcp)
