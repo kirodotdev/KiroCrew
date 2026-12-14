@@ -3928,12 +3928,35 @@ When the two disagree, the schema wins.
 `edition_locks.runtime_fabric_on()`, which reads only that variable, so a live config
 edit moves nothing until a restart, and every child the gateway starts (the MCP
 gateway daemon, a stub, an engine) inherits the gateway's answer instead of reading
-the config. A process that was neither started as a gateway nor given the variable
-reads off; an LTS build reads off. With it off, the three defaults it raises read as
+the config. A command no gateway started and that was not given the variable (a
+`kirocrew` command from a person's terminal) reads the stored switch once at start,
+from the raw `config.json` and `config.local.json`, silently, and sets the variable
+only when it reads on (`cli.main`); any failure leaves it unset, which reads off. A
+config load that runs before any freeze passes its raw document to
+`runtime_fabric_on(document)` (the stub base, the sharing-cap clamp, the in-memory
+adoption of `mcp_gateway.enabled`), so one process gives one answer. Between a
+stored change and the gateway's restart, a terminal command follows the stored value
+and the gateway its frozen one. That window is safe only because code on main's path
+reads what a fabric-on process wrote, and the reverse, without error (config keys,
+work ledger records and caps, crew log entries, cron records). An app backend gets
+an allowlisted environment and reads off. An LTS build reads off. With it off, the
+three defaults it raises read as
 main's (`session.max_per_creator` 50, `agent.subagent_auto_max` 32,
-`agent.chat_runtime_sharing_max_sessions` 10); with it on, a gateway whose chats
-share reads 256, 64 and 64 where the owner stored no other number
-(`limits_off.unless_unshared`). No superseded-default row adopts them.
+`agent.chat_runtime_sharing_max_sessions` 10, clamped to 1..64 as on main); with it
+on, a gateway whose chats share reads 256, 64 and 64 where the owner stored no other
+number (`limits_off.unless_unshared`), and the sharing cap is clamped to 0..512. No
+superseded-default row adopts them.
+
+With it off, config reads are main's: `config.live.adopted()` is a
+`KiroCrewConfig.load()`, the permission floor reads `load().hooks`, a whole-document
+save writes no runtime-fabric key that is at its default (a stored value that
+differs stays, as main kept a key it did not know;
+`resolution.drop_fabric_fields`), and the settings help of a key main has is main's.
+`kirocrew config get` and `config set` answer for the fabric's own settings as main
+did: `config set` exits 1 with `Unknown key`, and `config get` shows a stored value
+main kept (`cli_config._drop_unserved_fabric_keys`).
+With it on, the watcher's snapshot answers `adopted()`, and the fabric's help for
+such a key is in its section's `config/<section>_fabric.py` `HELP` table.
 
 The broker's admission keys are in that `mcp_gateway.*` set and ride the
 daemon's argv from `GatewayManager._spawn_once`: `spawn_concurrency_initial`

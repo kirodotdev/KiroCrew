@@ -206,17 +206,10 @@ def freeze_runtime_fabric(cfg: Any) -> bool:
     The answer goes into this process's environment, so it holds for the life of the
     process whatever a later config edit says, and every child inherits it at its
     start instead of reading the config itself. With the fabric off, a stored
-    ``chat_runtime_sharing: true`` shares nothing, and one line says so.
+    ``chat_runtime_sharing: true`` keeps main's meaning.
     """
     on = preview_on(RUNTIME_FABRIC, cfg)
     os.environ[RUNTIME_FABRIC_ENV] = "1" if on else "0"
-    if not on and preview_on("chat_runtime_sharing", cfg):
-        # WARNING: gateway.log records WARNING and above, and a person reads it there.
-        logger.warning(
-            "dashboard.feature_previews.chat_runtime_sharing is stored true and has no "
-            "effect: chats share engines only with the %s preview on",
-            RUNTIME_FABRIC,
-        )
     return on
 
 

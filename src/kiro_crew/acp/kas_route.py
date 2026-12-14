@@ -11,8 +11,8 @@ and the gateway installs the pinned engine if it is missing
 The rule, in order:
 
 1. ``agent.kas_bundle`` on: the bundle route, as configured.
-1a. The retired ``chat_runtime_sharing`` preview turned on by hand, never true now
-   (sharing on by default moves no route), the route open to the switch
+1a. The ``chat_runtime_sharing`` feature preview on (with the runtime fabric off;
+   on, sharing on by default moves no route), the route open to the switch
    (rule 2) and no ``KIROCREW_KIRO_BIN`` (rule 4): the bundle route
    (:func:`sharing_preview_selects_bundle`). A spawn whose engine cannot be
    installed or started continues with the rules below.
@@ -95,10 +95,10 @@ REASON_KIRO_CLI_SIGNED_OUT = "kiro_cli_signed_out"
 #: (the operator's ``KIROCREW_KIRO_BIN``, or a stored Kiro CLI pick): only
 #: kiro-cli's own sign-in starts it, so its remedy is ``kiro-cli login``.
 REASON_KIRO_CLI_LAUNCHER = "kiro_cli_launcher"
-#: The retired by-hand ``chat_runtime_sharing`` preview's route, never taken now
-#: (``chat_runtime_sharing_preview_on`` answers False): a shared chat must run on
+#: The ``chat_runtime_sharing`` feature preview is on (with the runtime fabric off;
+#: on, ``chat_runtime_sharing_preview_on`` answers False): a shared chat must run on
 #: an engine that answers several chats at once, and Crew's pinned engine is the
-#: one Crew can vouch for, so the preview moved KAS onto it without
+#: one Crew can vouch for, so the preview moves KAS onto it without
 #: ``agent.kas_bundle``. A spawn falls back to the default route when the engine
 #: cannot be installed or started (``KasHarness.resolve_spawn``).
 REASON_SHARING_PREVIEW = "chat_runtime_sharing"
@@ -138,8 +138,8 @@ class KasRoute:
     def automatic(self) -> bool:
         """Whether the bundle route was chosen without ``agent.kas_bundle``.
 
-        The relay cannot run here, or the retired by-hand sharing preview picked
-        Crew's engine (it never does): either way the setting is off and the gateway installs the
+        The relay cannot run here, or the ``chat_runtime_sharing`` preview picked
+        Crew's engine (never with the fabric on): either way the setting is off and the gateway installs the
         engine at the first chat.
         """
         return self.bundle and self.reason in (
@@ -307,9 +307,9 @@ def automatic_switch_allowed(pin: str = "") -> bool:
 def sharing_preview_selects_bundle(
     *, pin: str = "", environ: Mapping[str, str] | None = None
 ) -> bool:
-    """Whether the retired by-hand sharing preview moves this KAS spawn onto the bundle.
+    """Whether the ``chat_runtime_sharing`` preview moves this KAS spawn onto the bundle.
 
-    True only with the preview turned on by hand (an exact ``True``), a route still open to the switch (rule 2: a
+    True only with the preview on (never with the runtime fabric on), a route still open to the switch (rule 2: a
     stored Kiro CLI pick stays on kiro-cli), no ``KIROCREW_KIRO_BIN`` (rule 4:
     the operator's binary is never second-guessed), a usable Kiro Crew sign-in
     (the bundle runs no kiro-cli, so it starts on Crew's sign-in alone; a host
@@ -330,9 +330,9 @@ def sharing_preview_selects_bundle(
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
         from kiro_crew.config import live
 
-        # Only a preview turned on by hand moves the spawn: sharing on by default
-        # shares on the route the spawn already takes, where its engine allows.
-        # KAS's own switch off: no KAS chat can share, so the route stays.
+        # Only the stored preview moves the spawn (with the fabric on, sharing on by
+        # default shares on the route the spawn already takes, where its engine
+        # allows). KAS's own switch off: no KAS chat can share, so the route stays.
         cfg = live.adopted()
         if not (
             chat_runtime_sharing_preview_on(cfg)
@@ -504,8 +504,8 @@ def resolve_kas_route(
     names the failure.
     *pin* is the session's own Bot pin as stored (``crewmate_harness.route_pin``),
     judged by rule 2 as the spawn judges it; ``""`` asks about the installation.
-    The retired by-hand sharing preview's bundle route would be chosen before
-    the relay rules (:func:`sharing_preview_selects_bundle`); it is never taken. With the
+    With the ``chat_runtime_sharing`` preview on, the bundle route is chosen
+    before the relay rules (:func:`sharing_preview_selects_bundle`). With the
     automatic switch open, the relay carries ``crew_auth`` when the vault holds
     an identity and the spawn skips the launcher (:func:`crew_entry_skips_launcher`);
     a stored Kiro CLI pick answers the plain relay.

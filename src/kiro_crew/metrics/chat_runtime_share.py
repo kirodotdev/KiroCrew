@@ -58,9 +58,10 @@ import logging
 import math
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import emit_counter
 from kiro_crew.metrics.harness import ATTR_HARNESS, harness_for_backend
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, outstanding_leases
+from kiro_crew.runtime_ownership import outstanding_leases, table
 
 if TYPE_CHECKING:
     from opentelemetry.metrics import CallbackOptions, Meter, Observation
@@ -133,9 +134,24 @@ REFUSAL_REASONS: tuple[str, ...] = (
 #: ``8-10`` holds the default per-process cap
 #: (``agent.chat_runtime_sharing_max_sessions``, 10), so a full process reads apart
 #: from a half-full one; ``11+`` is only reachable with a raised cap.
-TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11-32", "33-64", "65+")
+TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11+")
 
 #: ``(upper edge INCLUSIVE, name)`` for every tenant bucket above ``3``.
+_MAIN_TENANT_RANGES: tuple[tuple[int, str], ...] = ((7, "4-7"), (10, "8-10"))
+
+#: The buckets a gateway with the runtime fabric on reports: its caps reach 64 and more.
+FABRIC_TENANT_BUCKETS: tuple[str, ...] = (
+    "0",
+    "1",
+    "2",
+    "3",
+    "4-7",
+    "8-10",
+    "11-32",
+    "33-64",
+    "65+",
+)
+
 _TENANT_RANGES: tuple[tuple[int, str], ...] = (
     (7, "4-7"),
     (10, "8-10"),
@@ -198,16 +214,18 @@ def _number(value: Any) -> float | None:
 
 
 def tenants_bucket(count: Any) -> str:
-    """A chat lease count as a member of :data:`TENANT_BUCKETS`, else ``other``."""
+    """A chat lease count as a member of :data:`TENANT_BUCKETS` (with the runtime fabric
+    on, :data:`FABRIC_TENANT_BUCKETS`), else ``other``."""
     n = _number(count)
     if n is None or n < 0:
         return OTHER
     if n < 4:
         return str(int(n))
-    for edge, name in _TENANT_RANGES:
+    fabric = runtime_fabric_on()
+    for edge, name in _TENANT_RANGES if fabric else _MAIN_TENANT_RANGES:
         if n <= edge:
             return name
-    return "65+"
+    return "65+" if fabric else "11+"
 
 
 def delay_bucket(seconds: Any) -> str:
@@ -266,7 +284,7 @@ def chat_leases_on(runtime: Any, session_key: Any = "") -> int:
         if not isinstance(session_key, str) or not session_key:
             return 0
         pid = getattr(runtime, "pid", None)
-        if not isinstance(pid, int) or session_key not in RUNTIME_OWNERSHIP.lease_keys_on_pid(pid):
+        if not isinstance(pid, int) or session_key not in table().lease_keys_on_pid(pid):
             return 0
         return int(outstanding_leases(runtime))
     except Exception:  # noqa: BLE001 -- a read for telemetry never breaks a turn
@@ -282,7 +300,7 @@ def on_shared_process(runtime: Any) -> bool:
     only its own session's registration lease names.
     """
     try:
-        return RUNTIME_OWNERSHIP.placed_by_sharing(runtime)
+        return table().placed_by_sharing(runtime)
     except Exception:  # noqa: BLE001 -- a read for telemetry never breaks a turn
         logger.debug("shared process read failed", exc_info=True)
         return False
@@ -427,7 +445,7 @@ def read_census(
     if not _in_use:
         return None
     if entries is None:
-        entries = RUNTIME_OWNERSHIP.keyed_lease_counts
+        entries = table().keyed_lease_counts
     counts = [int(n) for n in entries() if n > 0]
     return len(counts), sum(counts)
 

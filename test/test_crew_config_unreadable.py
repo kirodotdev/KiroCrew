@@ -55,6 +55,8 @@ READERS = {
     ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
     ("agent_parts/spec_upgrades.py", "_global_agent_model"): "default",
     ("cli_commands_security.py", "_security"): "default",
+    # The runtime fabric switch a command no gateway started reads once; unreadable is off.
+    ("cli.py", "main"): "default",
     ("dashboard/state_parts/dashboard_services.py", "effective_max_background_turns"): "default",
     ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
     ("dashboard/handlers/terminal_session.py", "_read_terminal_config"): "default",

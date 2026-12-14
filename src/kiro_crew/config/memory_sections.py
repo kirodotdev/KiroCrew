@@ -543,7 +543,7 @@ class MemoryConfig:
             "consolidated into memory until a person opens it: its work item's "
             "report is the record, and no model call is spent on it. Preferences, "
             "projects and lessons that only such a worker's transcript holds are "
-            "not learned. Set true to consolidate every worker like any other chat. "
+            "not learned. "
             "Only with the runtime_fabric feature preview on; with it off every "
             "worker is consolidated.",
         ),

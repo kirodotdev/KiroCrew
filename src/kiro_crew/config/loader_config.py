@@ -908,6 +908,7 @@ class KiroCrewConfig:
         # run, so the fill-only rule reads the final truth and a captured copy
         # can only ever FILL a gap, never overwrite a live value or undo a
         # deliberate deletion.
+        _resolution.drop_fabric_fields(d, self)
         _resolution.restore_extra_section_keys(d, self._extra_keys)
         return d
 

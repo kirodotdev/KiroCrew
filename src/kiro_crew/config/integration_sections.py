@@ -176,26 +176,16 @@ def _resolve_stub_base(
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
+    if runtime_fabric_on(document):
+        from kiro_crew.config.integration_sections_fabric import stub_base_on  # noqa: PLC0415
+
+        return stub_base_on(mcp_gateway_data, crew_by_sharing)
     roster = _resolve_stub_roster(mcp_gateway_data)
     overrides = _resolve_stub_overrides(mcp_gateway_data)
-    # With sharing on, the control plane is stubbed unless the operator said no:
-    # it needs no launch approval and is built to serve every session from one
-    # backend, so an install that shares has nothing left to decide about it.
-    fabric = runtime_fabric_on(document)
-    sharing = (
-        crew_by_sharing
-        and fabric
-        and _safe_bool(
-            mcp_gateway_data.get("enabled", field_default(McpGatewayConfig, "enabled")), True
-        )
-    )
-    if not overrides.get(MANAGED_STUB_LEADER, MANAGED_STUB_LEADER in roster or sharing):
+    if not overrides.get(MANAGED_STUB_LEADER, MANAGED_STUB_LEADER in roster):
         return roster
     present = set(roster)
-    # With the fabric off the base never names the leader: an override that does is
-    # appended after the followers by the override pass, in main's order.
-    leader = [MANAGED_STUB_LEADER] if fabric and MANAGED_STUB_LEADER not in present else []
-    return roster + leader + [name for name in MANAGED_STUB_FOLLOWERS if name not in present]
+    return roster + [name for name in MANAGED_STUB_FOLLOWERS if name not in present]
 
 
 def _resolve_stub_servers(
@@ -716,9 +706,7 @@ class McpGatewayConfig:
             "host -- pooled, private and the per-session exec a stub runs when the "
             "broker cannot serve it, charged identically. 0 (default) derives it "
             "from this machine's memory (total RAM, or a container's memory limit "
-            "when lower) at about 150 MB per backend, never below max_backends; "
-            "with the runtime_fabric feature preview on where this gateway's chats "
-            "share engines, 0 sets no ceiling.",
+            "when lower) at about 150 MB per backend, never below max_backends.",
             restart=True,
         ),
     )
@@ -749,12 +737,9 @@ class McpGatewayConfig:
             "MCP server names given a stub. The stub interposes a "
             "stub, which is what makes server-authored UI (MCP Apps) and backend "
             "sharing possible for that server — so it is the one per-server "
-            "decision. The roster an operator writes is empty by default; with "
-            "the Runtime Fabric preview and mcp_gateway.enabled on, Kiro Crew's own managed "
-            "servers are stubbed on top of it, "
-            "so the effective set starts as kirocrew-core and the servers that "
-            "follow it. An unstubbed server is launched by the session itself, and "
-            "an empty set means no broker runs at all. Whether "
+            "decision. Empty by default: an unstubbed server is launched by the "
+            "session itself, the same process topology as running without the "
+            "broker, and an empty list means no broker runs at all. Whether "
             "stubbed servers SHARE one backend is the separate global switch "
             "(mcp_gateway.enabled). Managed from MCP Management.",
             restart=True,

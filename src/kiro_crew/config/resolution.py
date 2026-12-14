@@ -449,6 +449,42 @@ def _collect_extra_section_keys(data: dict, cfg: object) -> dict:
     return captured
 
 
+#: The keys only the runtime fabric reads, per section: main never wrote them.
+_FABRIC_FIELDS: tuple[tuple[str, str], ...] = (
+    ("agent", "chat_runtime_sharing_isolate_people"),
+    ("agent", "learned_throttle_cap"),
+    ("agent", "workflow_default_width"),
+    ("dashboard", "session_create_rate"),
+    ("memory", "consolidate_dispatched_workers"),
+    ("resource_limits", "background_cpu_weight"),
+    ("work_ledger", "auto_resume"),
+    ("work_ledger", "auto_resume_tries"),
+)
+
+
+def drop_fabric_fields(emitted: dict, cfg: object) -> None:
+    """With the runtime fabric off, *emitted* without the fabric's keys at their
+    default, as main wrote it. A value that differs from the default was stored, and
+    main kept a stored key it did not know (:func:`restore_extra_section_keys`).
+
+    shortcut: a stored value equal to the default is dropped, where main kept it;
+    the answer read back is the same.
+    """
+    import dataclasses
+
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        return
+    for section, key in _FABRIC_FIELDS:
+        block, obj = emitted.get(section), getattr(cfg, section, None)
+        found = [f for f in dataclasses.fields(obj) if f.name == key] if obj else []
+        if not isinstance(block, dict) or not found or found[0].default is dataclasses.MISSING:
+            continue
+        if block.get(key) == found[0].default:
+            block.pop(key, None)
+
+
 def restore_extra_section_keys(emitted: dict, extra_keys: dict) -> None:
     """Fill captured unknown keys back into *emitted* (the to_dict() document).
 

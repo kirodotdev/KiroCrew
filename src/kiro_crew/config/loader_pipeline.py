@@ -1320,7 +1320,7 @@ def build_config(
     }
 
     cfg = config_cls(
-        agent=_build_agent_config(agent_data),
+        agent=_build_agent_config(agent_data, data),
         session=_build_session_config(session_data),
         taskrunner=_build_taskrunner_config(taskrunner_data),
         cron=_build_cron_config(cron_data),

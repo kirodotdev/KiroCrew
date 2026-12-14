@@ -401,12 +401,13 @@ class DashboardConfig:
         default_factory=dict,
         metadata=_meta(
             "Feature previews",
-            "Which unreleased dashboard features are turned on under Settings > "
-            "Developer > Feature previews, by name, each true or false. Kept here "
-            "so a switch stays as set on every browser, device and dashboard "
-            "address of this gateway. A name that is absent reads as off. Takes "
-            "effect on the next dashboard read; no restart, except runtime_fabric, "
-            "which takes effect after a gateway restart.",
+            (
+                "Which unreleased dashboard features are turned on under Settings > "
+                "Developer > Feature previews, by name, each true or false. Kept here "
+                "so a switch stays as set on every browser, device and dashboard "
+                "address of this gateway. A name that is absent reads as off. Takes "
+                "effect on the next dashboard read; no restart."
+            ),
             properties={
                 name: {
                     "type": "boolean",
@@ -486,13 +487,13 @@ class DashboardConfig:
         default=7,
         metadata=_meta(
             "Archive Idle Sessions After Days",
-            "When 450 or more sessions are open, archive sessions idle for this many "
-            "days to history, hourly, and post a notification. Pinned sessions, app "
-            "sessions, the open session, sessions with a running turn, a pending "
-            "approval or sub-agents, crew worker sessions and sessions an auto-nudge "
-            "loop drives are kept. 0 = never. With the runtime_fabric feature preview "
-            "on, worker sessions bound to an open work item are not counted toward "
-            "the 450.",
+            (
+                "When 450 or more sessions are open, archive sessions idle for this "
+                "many days to history, hourly, and post a notification. Pinned "
+                "sessions, app sessions, the open session, sessions with a running "
+                "turn, a pending approval or sub-agents, crew worker sessions and "
+                "sessions an auto-nudge loop drives are kept. 0 = never."
+            ),
             restart=True,
         ),
     )

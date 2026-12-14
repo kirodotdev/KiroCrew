@@ -473,22 +473,16 @@ def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) 
         return
     setattr(target, field, live_default)
     if dotted_key == "mcp_gateway.enabled":
-        # The stub set was resolved from the stored value, and sharing decides
-        # whether the control plane is in it, so it is resolved again.
-        from kiro_crew.config.integration_sections import _resolve_stub_servers
+        from kiro_crew.edition_locks import runtime_fabric_on
 
-        gateway = cfg.mcp_gateway  # the *target* above, typed
         # The previews this load read stand in for its raw document (before the freeze).
         previews = getattr(cfg.dashboard, "feature_previews", None)
-        gateway.stub_servers = _resolve_stub_servers(
-            {
-                "enabled": live_default,
-                "stub_servers": list(gateway.stub_roster),
-                "stub_overrides": dict(gateway.stub_overrides),
-                "cwd_use": dict(gateway.cwd_use),
-            },
-            document={"dashboard": {"feature_previews": previews}},
-        )
+        if runtime_fabric_on({"dashboard": {"feature_previews": previews}}):
+            from kiro_crew.config.integration_sections_fabric import (  # noqa: PLC0415
+                reresolve_stub_servers,
+            )
+
+            reresolve_stub_servers(cfg, live_default)
 
 
 #: LogRecord attribute that keeps a record off a short-lived command's terminal
