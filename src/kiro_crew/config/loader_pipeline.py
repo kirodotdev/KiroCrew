@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -880,6 +881,16 @@ def _parse_template_settings(raw: Any) -> dict[str, TemplateSettingsConfig]:
     return templates
 
 
+def _observe_ttl_hours(value: object, default: float) -> float:
+    """``slack.observe_ttl_hours``: >= 0, and finite in seconds too.
+
+    The gateway reads it as ``int(hours * 3600)``, which raises once the product
+    passes the largest float, so such a value loads as the default, as Infinity does.
+    """
+    hours = _safe_float(value, default, 0.0)
+    return hours if math.isfinite(hours * 3600) else default
+
+
 def _parse_app_updates(raw: dict[str, Any]) -> AppUpdatesConfig:
     """The ``app_updates`` section. An unreadable ``mode`` reads as ``off``.
 
@@ -1431,7 +1442,9 @@ def build_config(
             slack_data.get("dm_activation", top.default("slack_dm_activation"))
         ),
         observe_max_messages=slack_top.read("observe_max_messages", _safe_int, 1),
-        observe_ttl_hours=slack_top.read("observe_ttl_hours", _safe_float, 0.0),
+        observe_ttl_hours=slack_top.read(
+            "observe_ttl_hours", _observe_ttl_hours, unclamped=_safe_float
+        ),
         _extra_sections=extra_sections,
     )
 
@@ -1560,20 +1573,21 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # merged view: the overlay is user-owned prose we never rewrite,
         # and the stale materialization only ever landed in config.json.
         connections_marker = config_dir() / CONNECTIONS_UI_MIGRATION_MARKER
-        connections_migrating = False
-        if not connections_marker.exists():
-            if data.get("connections_ui") is False:
-                # ``data`` is the merged view. A false that config.local.json sets
-                # is served as it is, and config.json's own value is then the copy
-                # ``base_shadow`` keeps. Both come from the read that made ``doc``.
-                pinned = "connections_ui" in doc.overlay_keys
+        connections_migrating = not connections_marker.exists()
+        if connections_migrating and data.get("connections_ui") is False:
+            # ``data`` is the merged view. A false that config.local.json sets
+            # is served as it is, and config.json's own value is then the copy
+            # ``base_shadow`` keeps. Both come from the read that made ``doc``,
+            # and so does the base's writer stamp: a fresh home's own false is kept.
+            pinned = "connections_ui" in doc.overlay_keys
+            base = {k: v for k, v in data.items() if k not in doc.overlay_keys}
+            base.update(doc.base_shadow)
+            if _migration.connections_ui_strip_due(base, connections_marker=connections_marker):
                 if not pinned:
                     # In-memory half: this very load must already serve the
                     # launch default — the strip below is the on-disk echo.
                     cfg.connections_ui = True
-                if not pinned or doc.base_shadow.get("connections_ui") is False:
-                    pending.add(MIGRATE_CONNECTIONS_UI)
-            connections_migrating = True
+                pending.add(MIGRATE_CONNECTIONS_UI)
 
         # Adopt the auto-adopting superseded defaults. The in-memory half is
         # applied BELOW, after the write is confirmed -- never here. Applying it
