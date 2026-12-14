@@ -8625,7 +8625,9 @@ one place a count is computed. Controls split into two classes:
   `BUILTIN_DENIED_RULES`, `SUSPICIOUS_BASH_PATTERNS`, the MCP dispatch registries
   (`MCP_CORE_SCHEMAS` / `MCP_CRON_SCHEMAS`, **not** the `*_SCHEMA` naming
   convention — several registered tools are inline/shared schemas with no
-  module-level name), `sel.audit_sources()`, and the `token_auth` control (its TTL
+  module-level name; with the runtime fabric on, also its own tools' schemas,
+  `fabric_fields_on.FABRIC_SCHEMAS`, listed as `MCP_DASHBOARD_SCHEMAS`),
+  `sel.audit_sources()`, and the `token_auth` control (its TTL
   windows read from the enforcing module). For these drift is structurally
   impossible.
 - **Curated:** `_REDACTION_SINKS`, `_CREDENTIAL_FAMILIES`, `_EXFIL_HEURISTICS` (whose
