@@ -189,7 +189,7 @@ Bare `kirocrew --version` (exactly one argv entry) is answered by pre-dispatch
 fast-path guards — `_bootstrap.main` (which then skips importing `cli` on the
 console-script path) and `__main__` (same for the `python -m` path, which also
 covers the desktop launchers) — printing `kiro_crew.version_line()` and exiting 0.
-It is the one invocation that never reaches `cli.main()`: no platform boot, no
+It never reaches `cli.main()`: no platform boot, no
 sandbox hygiene, no project-dir resolution, no logging or data-home setup, and
 no editable-install self-heal (a broken checkout answers `--version` instead
 of healing or exiting 1).
@@ -202,6 +202,9 @@ The entry point itself is not negotiable: every command invocation
 binary) lands in `cli.main()`, whose prelude runs `boot_platform()`
 (fail-closed for non-standalone profiles), sandbox env hygiene, and
 `KIROCREW_PROJECT_DIR` resolution before any dispatch.
+The exception is an unusable `KIROCREW_PORT` (not an integer, or outside 1-65535): importing `kiro_crew.cli` reads it with `int()`, so both entries refuse it before that import (a slim MCP start declines it first), with the text and exit 1 of `cli.main()`'s own check, `port_env.refuse_unusable_port`.
+
+`_bootstrap.run_cli` runs the port refusal, the bare `--version` answer and the CLI. A write there that fails as the reader left (`kirocrew doctor | head -1`) ends quietly with exit 141 (128 + SIGPIPE), no signal handler, if stdout's own flush fails too or `poll()` says its reader left (on Windows a no-byte write alone decides): stdout, and stderr if that holds for it, go to `os.devnull`. On Windows stderr gets that no-byte write only if a second flush of it fails too, as a reader still there may take it as the end.
 
 ## Gateway mise environment
 
