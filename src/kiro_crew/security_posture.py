@@ -1003,6 +1003,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_directory.py",
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
+        # The fabric's sliced pass reads the redaction stamp only to rebuild rows.
+        "fabric_slots_push.py",
         "dashboard/state_parts/transcript_rows.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
