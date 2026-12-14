@@ -212,7 +212,6 @@ async def _run_inner_impl(
         await _await_owned(publication)
     finally:
         info._state_drain_active = False
-    from kiro_crew.subagent_manager import turn_off_cap as _off_cap
     from kiro_crew.subagent_manager import turn_session as _session
 
     parent_policy, ask_key = await _session.resolve_parent_policy(self, info)
@@ -365,7 +364,7 @@ async def _run_inner_impl(
     # parent's process holds a bounded number of children; the check reserves the
     # place in the same synchronous step, so racing starts cannot both take it.
     use_session_sharing = (
-        plan.shared and not inherits_remote and _off_cap.may_take_shared_slot(self, info)
+        plan.shared and not inherits_remote and _session.may_take_shared_slot(self, info)
     )
     # The run has placed itself: its reservation (or none) now counts toward the
     # parent's places instead of admission's prediction, and ``_exec_started``
@@ -1057,7 +1056,7 @@ async def _run_inner_impl(
                 await _send_text(_text.release_at_boundary())
                 if not acp_error_is_transient(exc):
                     raise
-                _off_cap.teach_throttle(exc, session_key, client)
+                _session.teach_throttle(exc, session_key, client)
                 # Post-activity: continue instead of re-running. "Activity"
                 # is ANY text chunk, approved tool turn, or auto-allowed
                 # tool call — a mutating tool may have executed before the
@@ -1123,7 +1122,9 @@ async def _run_inner_impl(
                     else None
                 )
                 if _signal is not None and not _signal.terminal:
-                    _parked = await _off_cap.park_off_cap(session_key, self._manager, info, _signal)
+                    _parked = await _session.park_for_dependency(
+                        session_key, self._manager, info, _signal
+                    )
                     if _parked is False:
                         raise
                     if _parked:
@@ -1225,7 +1226,7 @@ async def _run_inner_impl(
                     )
                 except Exception:
                     logger.debug("SEL audit for transient retry failed", exc_info=True)
-                await _off_cap.sleep_before_retry(session_key, delay)
+                await _session.sleep_before_retry(session_key, delay)
                 msg = _TRANSIENT_CONTINUE_MSG if _had_activity else full_message
 
     _complete_event: LLMEvent | None = None
