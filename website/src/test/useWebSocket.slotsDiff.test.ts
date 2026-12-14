@@ -237,13 +237,14 @@ describe('useWebSocket in the look-preview frame', () => {
     vi.unstubAllGlobals()
   })
 
-  it('opens no socket, so the parent tab keeps the only stream socket, and reads as connected', () => {
+  // Main's path: the frame opens its socket like any tab (the runtime fabric rework
+  // keeps it; the client cannot read the gateway's switch).
+  it('opens one socket, as main does', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     renderHook(() => useWebSocket(), {
       wrapper: ({ children }: { children: React.ReactNode }) => createElement(Provider, { store: globalStore },
         createElement(QueryClientProvider, { client: qc }, children)),
     })
-    expect(WS_INSTANCES).toHaveLength(0)
-    expect(globalStore.getState().dashboard.connected).toBe(true)
+    expect(WS_INSTANCES).toHaveLength(1)
   })
 })
