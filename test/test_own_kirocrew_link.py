@@ -630,6 +630,23 @@ class TestTheWindowsExeEntry:
 
         assert own_mod.windows_exe_stub() != b"PLANTED"
 
+    def test_a_venv_without_pip_reads_the_stub_from_the_shared_pip_its_pth_names(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        shared = tmp_path / "shared" / "Lib" / "site-packages"
+        distlib = shared / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        (distlib / "t64.exe").write_bytes(b"SHARED")
+        (distlib / "t64-arm.exe").write_bytes(b"SHARED")
+        site_packages = tmp_path / "venv" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / "pipx_shared.pth").write_text(
+            f"# shared libraries\nimport os\n{shared}\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+
+        assert own_mod.windows_exe_stub() == b"SHARED"
+
 
 @pytest.mark.usefixtures("real_exe_stub")
 @pytest.mark.skipif(os.name != "nt", reason="needs pip's Windows launcher stub")

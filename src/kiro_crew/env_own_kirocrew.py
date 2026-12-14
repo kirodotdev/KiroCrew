@@ -158,16 +158,45 @@ _SET_ASIDE_SUFFIX = ".deleteme"
 def windows_exe_stub() -> bytes | None:
     """pip's console launcher stub from THIS interpreter's prefix, else ``None``.
 
-    Read from ``<sys.prefix>\\Lib\\site-packages`` only, never through ``sys.path``,
-    so a ``pip`` package in the working directory or on ``PYTHONPATH`` cannot
-    become the binary every agent's ``kirocrew`` runs.
+    Read from ``<sys.prefix>\\Lib\\site-packages``, then from the directories its
+    ``.pth`` files name (a venv made without pip, as pipx makes them, reaches a
+    shared pip that way), never through ``sys.path``, so a ``pip`` package in the
+    working directory or on ``PYTHONPATH`` cannot become the binary every agent's
+    ``kirocrew`` runs.
     """
     name = "t64-arm.exe" if platform_compat.is_windows_on_arm() else "t64.exe"
-    stub = Path(sys.prefix, "Lib", "site-packages", "pip", "_vendor", "distlib", name)
+    site_packages = Path(sys.prefix, "Lib", "site-packages")
+    for root in (site_packages, *_pth_dirs(site_packages)):
+        try:
+            return Path(root, "pip", "_vendor", "distlib", name).read_bytes()
+        except OSError:
+            continue
+    return None
+
+
+def _pth_dirs(site_packages: Path) -> list[Path]:
+    """The directories the ``.pth`` files in *site_packages* add, read as ``site`` reads them.
+
+    Those files belong to the install as its prefix does. An ``import`` line is
+    skipped, never run.
+    """
     try:
-        return stub.read_bytes()
+        names = sorted(
+            n for n in os.listdir(site_packages) if n.endswith(".pth") and not n.startswith(".")
+        )
     except OSError:
-        return None
+        return []
+    dirs: list[Path] = []
+    for name in names:
+        try:
+            lines = (site_packages / name).read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, ValueError):
+            continue
+        for line in lines:
+            if not line.strip() or line.startswith(("#", "import ", "import\t")):
+                continue
+            dirs.append(site_packages / line.rstrip())
+    return dirs
 
 
 def windows_exe(stub: bytes, interpreter: str, child_argv: list[str]) -> bytes:
