@@ -137,13 +137,17 @@ def test_a_conducting_workers_fifth_create(crewmate, tmp_path, on):  # noqa: F81
 def test_the_threads_creates_follow_the_live_switch(crewmate, tmp_path):  # noqa: F811
     """Only a session holding the kit keeps the bound past a switch-off: the thread's
     own fifth create opens once the switch is off, while its conducting worker,
-    still running from before, is held to four."""
+    still running from before, is held to four, and with five open it is told to
+    close two, though no limit was lowered."""
     state, caller, _execution = crewmate
     worker = _conducting_worker(state, caller, tmp_path)
     _open_workers(state, caller, 3)
     _bot(tmp_path, worker_conducts=False)
     _refused(lambda: _template_child(state, worker))
     assert _create(state, caller)["target"] in state._slots
+    assert "close 2 sessions that have finished (session_close)" in (
+        _refused(lambda: _template_child(state, worker)).message
+    )
 
 
 def test_a_conducting_workers_fork_keeps_the_bound_until_its_next_start(

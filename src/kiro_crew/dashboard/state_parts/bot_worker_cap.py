@@ -141,7 +141,8 @@ def bot_worker_cap_refusal(
     else:
         limit = f"its owner allows {cap} at once"
         change = "Only the owner can change this limit, on the Bot's settings page."
-    # Above the limit (it was lowered while more were open) one close frees no seat.
+    # More can be open than the limit (it was lowered while they were open, or a
+    # conducting worker keeps the bound it started under): then one close frees no seat.
     closes = held - cap + 1
     close = "one that has finished" if closes == 1 else f"{closes} sessions that have finished"
     return (
