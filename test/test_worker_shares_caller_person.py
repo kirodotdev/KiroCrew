@@ -25,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 @pytest.fixture
 def reader(crewmate):  # noqa: F811
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
 
     state = crewmate[0]
     sharing_fabric.set_share_principal_reader(lambda key: _share_principal(state, key))
