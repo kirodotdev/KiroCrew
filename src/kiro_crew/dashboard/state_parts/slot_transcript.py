@@ -7,8 +7,8 @@ its OPTIONS parsing.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_channel_window_mtime``, ``_dirty_flag``, ``_dirty_gen``,
-``_disk_older_count``, ``_disk_older_durable_count``, ``_disk_tail_ts``,
-``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
+``_disk_older_count``, ``_disk_older_durable_count``, ``_disk_older_generation``,
+``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
 ``_guarded_history_writes``, ``_lazy_tail``, ``_lazy_window``, ``_messages``,
 ``_metadata_persist_inflight``, ``_pending_rewrite``, ``_question_pending``,
 ``_resumed_count``, ``_row_links_memo``, ``_row_redacted_memo``,
@@ -231,6 +231,9 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     self._disk_older_count = (
         0  # count of disk messages OLDER than in-memory window (stable, set at restore/resume)
     )
+    # The transcript's ``rotation_generation`` that count describes; a save on
+    # another one counts the prefix again (write_guards.prefix_rows_after_rotation).
+    self._disk_older_generation = 0
     # Bytes of newer-build row fields the messages keep (an upper bound; see
     # slot_persistence.message_entries.MAX_UNKNOWN_ROW_FIELDS_SLOT_BYTES).
     self._unknown_row_fields_bytes = 0

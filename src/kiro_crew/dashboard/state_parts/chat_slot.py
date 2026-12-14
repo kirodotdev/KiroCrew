@@ -326,6 +326,7 @@ class _ChatSlot:
         "_tab_id",
         "_channel_window_mtime",
         "_disk_older_count",
+        "_disk_older_generation",
         "_disk_older_durable_count",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
@@ -856,6 +857,7 @@ class _ChatSlot:
     _guarded_history_writes: set[Any]
     _channel_window_mtime: float
     _disk_older_count: int
+    _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
     _disk_window_len: int
