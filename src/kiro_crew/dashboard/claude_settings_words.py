@@ -52,8 +52,13 @@ def value_row(name: str, text: str) -> tuple[str, str]:
     it; one that is not an ``env`` object is shown as it is.
     """
     if name == "env":
+        from kiro_crew.dashboard.chat_runner import _redact_display_text
+
+        # Redacted while still JSON: the redactor reads a quoted value whole, but an
+        # unquoted NAME=value only up to a blank or a comma, so a pair built first
+        # could show the rest of a secret.
         try:
-            data = json.loads(text)
+            data = json.loads(_redact_display_text(text))
         except ValueError:
             data = None
         if isinstance(data, dict) and data:

@@ -217,3 +217,18 @@ def test_a_key_with_no_words_is_still_named():
     assert value_row("env", '{"A": "1", "B": 2}') == ("sets environment variables", "A=1, B=2")
     # A value that is not an env object is shown as the gate read it.
     assert value_row("env", '"x"') == ("sets environment variables", '"x"')
+
+
+@pytest.mark.parametrize("secret", ["Zq8v R2mL x9Tp", "Zq8vR2,mLx9Tp"])
+def test_an_env_secret_with_a_space_or_comma_stays_hidden(tmp_path, monkeypatch, secret):
+    # The pair row must hide as much as the JSON row it replaced: the value is
+    # redacted while still quoted JSON, before it becomes NAME=value.
+    repo = tmp_path / "repo"
+    _settings(repo, json.dumps({"env": {"DB_PASSWORD": secret, "NODE_ENV": "dev"}}))
+
+    [(_args, kwargs)] = _rows(repo, monkeypatch)
+
+    [row] = [r for r in kwargs["meta"]["project_hooks_commands"] if "environment" in r["when"]]
+    for part in ("Zq8v", "R2mL", "x9Tp", "mLx9Tp"):
+        assert part not in row["command"]
+    assert row["command"].startswith("DB_PASSWORD=") and "NODE_ENV=dev" in row["command"]
