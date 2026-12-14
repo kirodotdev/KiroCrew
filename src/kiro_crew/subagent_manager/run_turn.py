@@ -64,7 +64,6 @@ if TYPE_CHECKING:
         SubagentInfo,
         _context_groups_of,
         _redact,
-        _refused_spawn_pin,
         _resolved_model_of,
         _RunCreditAccounting,
         _selection_kind,
@@ -410,18 +409,7 @@ async def _run_inner_impl(
             "may be locked by a live process or its files corrupt; "
             "re-spawn with a fresh task carrying a summary."
         )
-    # Fail CLOSED on a spawn whose own model pin the session withheld: the
-    # backend default would answer in its place, and the parent would read
-    # that answer as the named model's.
-    refused_pin = _refused_spawn_pin(info, client)
-    if refused_pin:
-        info.error_code = "model_unavailable"
-        raise RuntimeError(
-            f"model_unavailable: model {_redact(refused_pin)!r} is not served to this "
-            "account on this backend, so the run stopped before its prompt instead of "
-            "running on the backend default. Spawn again with a model from the "
-            "backend's list, or without model."
-        )
+    _session.refuse_withheld_pin(info, client)
     # Intentionally check info.agent (not resolved `agent`) so only
     # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth).
     named_agent = bool(info.agent and is_registered_agent_name(info.agent))
@@ -740,7 +728,8 @@ async def _run_inner_impl(
 
         Parity with the main path's retry ladder (chat_runner B1/B2):
         - Pre-token (no text streamed yet): re-send the SAME prompt on the
-          same live session, up to TRANSIENT_RETRIES with exp backoff.
+          same live session, up to TRANSIENT_RETRIES with exp backoff, each
+          time after dropping the failed copy (``discard_unanswered_prompt``).
         - Post-token (partial already streamed): send a CONTINUE prompt so
           the preserved partial is finished, not duplicated.
         Non-transient errors and exhausted budgets propagate unchanged
@@ -803,7 +792,7 @@ async def _run_inner_impl(
         # Every replay of the original prompt goes out through this, so a fallback
         # swap below is stated in its [ACTIVE MODEL] line rather than the model the
         # prompt was built on. A continuation prompt carries no such line.
-        from kiro_crew.llm_helpers import ActiveModelLine
+        from kiro_crew.llm_helpers import ActiveModelLine, _discard_failed_prompt
         from kiro_crew.messaging.alternation_echo import drop_echo
         from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
@@ -1137,6 +1126,7 @@ async def _run_inner_impl(
                             post_activity_attempts += 1
                             msg = _TRANSIENT_CONTINUE_MSG
                         else:
+                            await _discard_failed_prompt(client, f"Subagent {info.id}")
                             msg = full_message
                         continue
                 if _rewait:
@@ -1192,6 +1182,7 @@ async def _run_inner_impl(
                     except Exception:
                         logger.debug("SEL audit for fallback retry failed", exc_info=True)
                     await asyncio.sleep(_fb_delay)
+                    await _discard_failed_prompt(client, f"Subagent {info.id}")
                     # Zero activity by construction on this arm — replay
                     # the original prompt, never a continuation.
                     msg = full_message
@@ -1223,6 +1214,8 @@ async def _run_inner_impl(
                 except Exception:
                     logger.debug("SEL audit for transient retry failed", exc_info=True)
                 await asyncio.sleep(delay)
+                if not _had_activity:
+                    await _discard_failed_prompt(client, f"Subagent {info.id}")
                 msg = _TRANSIENT_CONTINUE_MSG if _had_activity else full_message
 
     _complete_event: LLMEvent | None = None
