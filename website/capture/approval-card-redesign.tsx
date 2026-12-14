@@ -103,7 +103,8 @@ const SCENES: Record<string, { content: string; meta: Record<string, unknown> }>
     content: 'Running: git push',
     meta: {
       tool_purpose: 'Publish the placeholder branch',
-      tool_input: JSON.stringify({ command: 'git push origin main' }), is_shell: '1', is_read_only: '',
+      // More than the command, so the Override menu prints the call it also runs.
+      tool_input: JSON.stringify({ command: 'git push origin main', cwd: '/srv/placeholder-app' }), is_shell: '1', is_read_only: '',
       full_command: 'git push origin main', base_command: 'git',
       deny_override_rule: 'git-publish-push-protected-branch-name', deny_override_command: 'git push origin main',
       trust_command_grantable: '1', trust_grantable: '1',
@@ -204,15 +205,20 @@ function Harness() {
         <div className="self-end max-w-[80%] rounded-xl bg-accent-subtle px-3 py-2 text-[13px]">
           Placeholder request from the user.
         </div>
-        {/* Stand-in for the transcript's inline tool pill: registering a
-            visible node keeps the approval bar in its inline (non-ghost)
-            form, which is the state the mockup draws. */}
-        <div
-          className="self-start text-[13px] font-mono text-muted"
-          ref={el => { if (el && scene !== 'ghost') registerToolPill('tc-capture-1', el) }}
-        >
+        {/* Stand-in for the transcript's inline tool pill. */}
+        <div className="self-start text-[13px] font-mono text-muted">
           ▶ {seed.content}
         </div>
+        {/* Registering a node that stays in view keeps the approval bar in
+            its inline (non-ghost) form, which is the state the mockup draws.
+            Not the stand-in itself: a card tall enough to crowd this page
+            pushes it out of view, where the app's transcript, pinned to its
+            end, would keep the row on screen. */}
+        <span
+          aria-hidden
+          className="fixed bottom-0 left-0 w-px h-px"
+          ref={el => { if (el && scene !== 'ghost') registerToolPill('tc-capture-1', el) }}
+        />
       </div>
       <ChatInput
         value={value}

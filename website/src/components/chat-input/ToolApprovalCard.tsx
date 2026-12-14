@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { motion, useIsPresent } from 'framer-motion'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
@@ -180,6 +180,36 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
   )
 }
 
+/** The exact command Allow once runs, read in its own bounded box that fades at
+ *  the edge that hides text (a clean cut at a newline never reads as the end of
+ *  the command). `open` lifts the box's height cap; `onCut` reports, once, that
+ *  the box has cut the command, so the card can offer to open it. */
+function ApprovalCommand({ command, label, id, open, onCut, rowRef }: { command: string; label: string; id: string; open: boolean; onCut: () => void; rowRef: (el: HTMLDivElement | null) => void }) {
+  const [attachEdges, edges] = useScrollEdgesY<HTMLPreElement>()
+  const cut = edges.top || edges.bottom
+  useEffect(() => { if (cut) onCut() }, [cut, onCut])
+  return (
+    <div ref={rowRef} className="flex gap-3 rounded-md border border-border bg-bg-elevated px-2.5 py-2 text-[12px] leading-5 font-mono">
+      <span className={`shrink-0 max-w-[40%] select-none ${COMMAND_WRAP}`} style={{ color: 'var(--json-key)' }}>{label}</span>
+      {/* THE WHOLE COMMAND, AS SENT: this is where the string Allow once
+          runs is read (the Trust menu's exact-command row prints it
+          too). Hence
+          no shortening and no highlighter between the string and the
+          reader; `whitespace-pre-wrap` because collapsing a run of
+          spaces shows a different command than the one granted (a
+          space at a soft wrap hangs past the line's end rather than
+          starting the next line indented), and `COMMAND_WRAP` with
+          `CommandText` so it wraps at spaces and splits only a token
+          too long for the line (a sha, a base64 argument) rather than
+          widening the card. Bounded and scrollable,
+          as the override card's command is: a pathological command must
+          not push the buttons out of the pane. */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command. */}
+      <pre id={id} ref={attachEdges} tabIndex={0} role="region" aria-label={label} data-testid="approval-command" {...edgeAttrs(edges)} className={`m-0 flex-1 min-w-0 ${open ? '' : 'max-h-[30vh]'} overflow-y-auto whitespace-pre-wrap ${COMMAND_WRAP} font-mono text-text ${edgeMask(edges)}`}><CommandText text={command} /></pre>
+    </div>
+  )
+}
+
 /** The site-grant row's label, per class (#39990). A site grant lasts this session only. */
 const BROWSER_SITE_KEYS = {
   read: 'components.trustDropdown.trust_site_read_session',
@@ -204,11 +234,6 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
   const softConfirm = !!approvalSoftConfirm && !approvalDenyRule
   const siteKey = approvalBrowserTrustClass ? BROWSER_SITE_KEYS[approvalBrowserTrustClass] : undefined
-  // The exact command Allow once runs is read here, so the box fades at the
-  // edge that hides text (a clean cut at a newline never reads as the end of
-  // the command), and is keyed per request, so the next request opens at its
-  // own first line with its edges measured afresh.
-  const [attachCommandEdges, commandEdges] = useScrollEdgesY<HTMLPreElement>()
   // The request region (kind chips, command, arguments) is one scroller capped
   // so the card never rises past the pane's top or under the title overlay
   // (requestRegionCap.ts); it cues whatever the cap hides.
@@ -216,6 +241,20 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   const [regionEl, setRegionEl] = useState<HTMLDivElement | null>(null)
   const [attachRegionEdges, regionEdges, , attachRegionContent] = useScrollEdgesY<HTMLDivElement>()
   const setRegion = useCallback((node: HTMLDivElement | null) => { setRegionEl(node); attachRegionEdges(node) }, [attachRegionEdges])
+  // The command box's "Show full command": offered once the box has cut the
+  // command, or the request region's cap hides any of the box (a title overlay
+  // or pinned prompt leaves the region less room than the request), and
+  // outside the scrolling region, under it, so the way to read the rest is on
+  // screen even while the region itself is capped. Per request: the
+  // next one opens closed. Once offered it stays for that request, so it never
+  // comes and goes with the box's own cut (its line would change the region's
+  // height, and so the box's width, and so the cut).
+  const commandBoxId = useId()
+  const [commandView, setCommandView] = useState({ key: approvalKey, open: false, cut: false })
+  const commandOpen = commandView.key === approvalKey && commandView.open
+  const commandCut = commandView.key === approvalKey && commandView.cut
+  const markCommandCut = useCallback(() => setCommandView(v => (v.key === approvalKey && v.cut ? v : { key: approvalKey, open: v.key === approvalKey && v.open, cut: true })), [approvalKey])
+  const [commandRowEl, setCommandRowEl] = useState<HTMLDivElement | null>(null)
   const regionCap = useRequestRegionCap(cardEl, regionEl)
   // Too little room even for the region's floor: part of the request is past
   // the pane's top or under the title overlay, where no edge cue reaches. The
@@ -223,6 +262,26 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // which runs nothing, stays.
   const cramped = regionCap?.cramped ?? false
   const crampedId = useId()
+  useLayoutEffect(() => {
+    if (!regionEl || !commandRowEl) return
+    const check = () => {
+      const r = regionEl.getBoundingClientRect()
+      const b = commandRowEl.getBoundingClientRect()
+      if (b.height > 0 && (b.top < r.top - 1 || b.bottom > r.bottom + 1)) markCommandCut()
+    }
+    check()
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check)
+    ro?.observe(regionEl)
+    ro?.observe(commandRowEl)
+    regionEl.addEventListener('scroll', check, { passive: true })
+    return () => { ro?.disconnect(); regionEl.removeEventListener('scroll', check) }
+  }, [regionEl, commandRowEl, markCommandCut, regionCap?.cap])
+  // Opened, the region scrolls the box's top to its own, so the lifted cap
+  // shows the box from its first line.
+  useLayoutEffect(() => {
+    if (!commandOpen || !regionEl || !commandRowEl) return
+    regionEl.scrollTop += commandRowEl.getBoundingClientRect().top - regionEl.getBoundingClientRect().top
+  }, [commandOpen, regionEl, commandRowEl, regionCap?.cap])
 
   const kindLabel = approvalIsShell
     ? i18nT('components.chatInput.approval_kind_shell')
@@ -298,7 +357,10 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         data-testid="approval-request-region"
         {...edgeAttrs(regionEdges)}
         // 40svh, or less where the pane is shorter: see requestRegionCap.ts.
-        style={{ maxHeight: regionCap === null ? '40svh' : `min(40svh, ${regionCap.cap}px)` }}
+        // With the command opened, all the room up to the overlay's line, even
+        // past 40svh, and never past that line: a region lifted under a fixed
+        // overlay would hide lines no scroll reaches.
+        style={{ maxHeight: regionCap === null ? '40svh' : commandOpen ? `${regionCap.cap}px` : `min(40svh, ${regionCap.cap}px)` }}
         className={`px-3.5 overflow-y-auto ${approvalDenyRule ? 'min-h-0 shrink-[999]' : ''} ${edgeMask(regionEdges)}`}
       >
         <div ref={attachRegionContent} className="mt-2 mb-2.5 ml-1.5 border-l-2 pl-3 flex flex-col gap-2" style={{ borderLeftColor: 'color-mix(in srgb, var(--warn) 70%, transparent)' }}>
@@ -336,26 +398,9 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               )}
             </div>
           )}
-          {command && (
-            <div className="flex gap-3 rounded-md border border-border bg-bg-elevated px-2.5 py-2 text-[12px] leading-5 font-mono">
-              <span className={`shrink-0 max-w-[40%] select-none ${COMMAND_WRAP}`} style={{ color: 'var(--json-key)' }}>{commandKey}</span>
-              {/* THE WHOLE COMMAND, AS SENT: this is where the string Allow once
-                  runs is read (the Trust menu's exact-command row prints it
-                  too). Hence
-                  no shortening and no highlighter between the string and the
-                  reader; `whitespace-pre-wrap` because collapsing a run of
-                  spaces shows a different command than the one granted (a
-                  space at a soft wrap hangs past the line's end rather than
-                  starting the next line indented), and `COMMAND_WRAP` with
-                  `CommandText` so it wraps at spaces and splits only a token
-                  too long for the line (a sha, a base64 argument) rather than
-                  widening the card. Bounded and scrollable,
-                  as the override card's command is: a pathological command must
-                  not push the buttons out of the pane. */}
-              {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command. */}
-              <pre key={approvalKey} ref={attachCommandEdges} tabIndex={0} role="region" aria-label={commandKey} data-testid="approval-command" {...edgeAttrs(commandEdges)} className={`m-0 flex-1 min-w-0 max-h-[30vh] overflow-y-auto whitespace-pre-wrap ${COMMAND_WRAP} font-mono text-text ${edgeMask(commandEdges)}`}><CommandText text={command} /></pre>
-            </div>
-          )}
+          {/* Keyed per request, so the next one opens at its own first line,
+              closed, with its edges measured afresh. */}
+          {command && <ApprovalCommand key={approvalKey} command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} />}
           {payload && (
             <CuedScrollBox key={approvalKey} className="max-h-[160px] [&>div]:my-0" testId="approval-input" label={i18nT('components.chatInput.approval_input_label')}>
               <FormattedPayloadCard text={payload}>
@@ -365,12 +410,24 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           )}
         </div>
       </div>
+      {command && (commandCut || commandOpen) && (
+        <Btn
+          type="button"
+          data-testid="approval-command-toggle"
+          aria-expanded={commandOpen}
+          aria-controls={commandBoxId}
+          onClick={() => setCommandView({ key: approvalKey, cut: true, open: !commandOpen })}
+          className="mx-3.5 mb-1.5 self-start shrink-0 p-0 border-0 bg-transparent text-[12px] leading-4 font-body text-accent hover:underline hover:bg-transparent"
+        >
+          {i18nT(commandOpen ? 'components.chatInput.approval_title_less' : 'components.chatInput.approval_command_more')}
+        </Btn>
+      )}
+      {cramped && <p id={crampedId} role="status" data-testid="approval-cramped" className="m-0 px-3.5 pb-1.5 text-[12px] text-warn-text select-none shrink-0">{i18nT('components.chatInput.approval_cramped')}</p>}
       {/* `data-approval-actions` is the probe `queryPendingApprovalAction`
           resolves, and the reject chord's event arrives on the row. A `data-`
           hook rather than button text because every catalog translates the labels.
           Each menu here is `modal`: it opens over the request, so on touch an
           outside tap only closes it and never also lands on Allow once. */}
-      {cramped && <p id={crampedId} role="status" data-testid="approval-cramped" className="m-0 px-3.5 pb-1.5 text-[12px] text-warn-text select-none shrink-0">{i18nT('components.chatInput.approval_cramped')}</p>}
       <div ref={approvalActionsRef} data-approval-actions data-testid="approval-actions-row" className="flex gap-1.5 flex-wrap items-center justify-end px-3.5 pb-2.5 select-none shrink-0">
         {approvalDenyRule ? (
           // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
@@ -404,6 +461,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               // A browser site grant: the command row names the site and what is
               // trusted on it, and has one lifetime, so it keeps the plain menu.
               trustCommandLabelKey={siteKey}
+              // The plain menu's all-tools row, in this card's one scope word.
+              trustAllLabelKey={siteKey ? 'components.trustDropdown.trust_all_tools_chat' : undefined}
               confirmTrustAll
               trustReadsLabelKey={approvalIsReadOnly ? 'components.chatInput.trust_reads' : undefined}
               showTrustAll={approvalTrustAllGrantable || approvalTrustCommandGrantable}
