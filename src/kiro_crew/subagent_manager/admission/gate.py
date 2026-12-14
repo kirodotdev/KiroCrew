@@ -1505,7 +1505,9 @@ class _GateMixin(ManagerComponent):
         pressure_level = (
             None
             if _dispatch_now or _is_child or memory_wait is not None
-            else self._manager._admission.pressure_for({}, execution, backend, floor_gb=floor_gb)
+            else self._manager._admission.pressure_for(
+                {}, execution, backend, floor_gb=floor_gb, shared_parent=shared_parent
+            )
         )
         verdict = (
             self._manager._memory_pressure_holds(

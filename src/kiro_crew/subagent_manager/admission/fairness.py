@@ -380,6 +380,7 @@ class _FairnessMixin(ManagerComponent):
         backend: str | None,
         floor_gb: float | None = None,
         row: Any = None,
+        shared_parent: str | None = None,
     ) -> int | None:
         """The memory-pressure hold's level for a root start, read once per *memo* (a
         pump pass keeps one), as main reads it once per pass. With the runtime fabric on,
@@ -390,7 +391,7 @@ class _FairnessMixin(ManagerComponent):
             return memo[None]
         from .fairness_fabric import pressure_for  # noqa: PLC0415 -- on only
 
-        return pressure_for(self, memo, execution, backend, floor_gb, row)
+        return pressure_for(self, memo, execution, backend, floor_gb, row, shared_parent)
 
     def pick_window_index(
         self,

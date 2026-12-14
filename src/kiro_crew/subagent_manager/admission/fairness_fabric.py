@@ -111,6 +111,7 @@ def pressure_for(
     backend: str | None,
     floor_gb: float | None,
     row: Any,
+    shared_parent: str | None = None,
 ) -> int | None:
     """The pressure hold's level for a root start on its own backend, read once per
     backend in *memo* (a pump pass keeps one). Not read where that backend's floor is
@@ -121,7 +122,11 @@ def pressure_for(
     if "lifts" not in memo:
         memo["lifts"] = gateway_lifted(MEMORY_GATE)
     start_backend = None
-    if memo["lifts"]:
+    if memo["lifts"] and shared_parent is not None:  # it runs on its parent's process
+        start_backend = getattr(
+            fair._manager._get_parent_runtime(shared_parent), "acp_backend", None
+        )
+    elif memo["lifts"]:
         start_backend = _row_backend(row) if row is not None else spawn_backend(execution, backend)
     if start_backend not in memo:
         with arriving(start_backend):

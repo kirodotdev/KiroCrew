@@ -95,3 +95,31 @@ class TestSharedStartOffKeepsMainsFloor(_TestSpawnAdmissionGateHarness):
         monkeypatch.setattr(mgr, "_get_parent_runtime", lambda _key: host)
         info, _events, _sel = self._spawn_capturing_queued(mgr, floor_gb=2.0)
         assert info is not None and info.queued_reason == "low_memory"
+
+
+#: The same judgement for the macOS pressure hold: a shared start runs on its parent's
+#: process, so a Kiro CLI parent's shared start is held on a KAS gateway.
+@pytest.mark.usefixtures("runtime_fabric_on")
+class TestSharedStartPressureFollowsTheParent(_TestSpawnAdmissionGateHarness):
+    @pytest.mark.parametrize("backend,held", [("kas", False), ("kiro", True)])
+    def test_a_shared_start_is_held_by_pressure_on_a_kiro_parent(
+        self, monkeypatch: pytest.MonkeyPatch, backend: str, held: bool
+    ) -> None:
+        from kiro_crew import platform_compat
+        from kiro_crew.subagent import SubagentInfo
+
+        monkeypatch.setattr(platform_compat, "memory_pressure_level", lambda: 2)
+        monkeypatch.setattr(subagent_mod, "session_mcp_roster_gb", lambda: 0.0)
+        mgr = self._mgr()
+        mgr._agents["busy"] = SubagentInfo(
+            id="busy", task="w", parent_session_key="sess-0", _pid=4242
+        )
+        monkeypatch.setattr(mgr, "_sharing_plan", lambda *_a, **_k: SimpleNamespace(shared=True))
+        monkeypatch.setattr(
+            mgr, "_get_parent_runtime", lambda _key: SimpleNamespace(acp_backend=backend)
+        )
+
+        info, _events, _sel = self._spawn_capturing_queued(mgr, memory=(True, 64.0), floor_gb=2.0)
+
+        assert info is not None
+        assert (info.queued_reason == "memory_pressure") is held
