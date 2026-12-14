@@ -13,6 +13,9 @@ import pytest
 
 from kiro_crew import platform_compat, turn_timing
 
+#: These lines are the runtime fabric's: its timing points run only with the switch on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 START = 1000.0
 AWAKE_GAP_SECS = 3.0
 SLEPT_SECS = 4000.0
