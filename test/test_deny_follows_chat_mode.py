@@ -455,7 +455,10 @@ class TestAChannelRunsEndReachingTheChat:
         refusal = Refusal.host(
             "hook_deny", f"{DENY_REASON_PREFIX}{_CHMOD_777}", "policy", {"rule_id": "deny-rules"}
         )
-        ask = SimpleNamespace(wire=SimpleNamespace(client=_Client()), event=_shell_event())
+        # ``deny_commit`` as ``tool_permission.Ask`` starts it: the pass reads it.
+        ask = SimpleNamespace(
+            wire=SimpleNamespace(client=_Client()), event=_shell_event(), deny_commit=None
+        )
         return await spawned_child_deny_pass("dashboard:chat-1", run, ask, refusal)
 
     @pytest.mark.asyncio
