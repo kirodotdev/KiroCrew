@@ -609,8 +609,9 @@ def agent_confinement_evidence(cgroup_path: str = "/proc/self/cgroup") -> str | 
     # The single name for the slice is sandbox_tiers (beside _IN_SANDBOX_MARKER),
     # a lower layer this module already depends on — never a literal.
     try:
-        with open(cgroup_path, encoding="utf-8") as fh:
-            if _CGROUP_AGENTS_SLICE in fh.read():
+        # Bytes: the kernel prints a group's path raw, so it need not be UTF-8.
+        with open(cgroup_path, "rb") as fh:
+            if _CGROUP_AGENTS_SLICE.encode() in fh.read():
                 return f"this process is in the {_CGROUP_AGENTS_SLICE} cgroup scope"
     except OSError:
         pass
@@ -639,8 +640,8 @@ def agent_confinement_is_kirocrew_own(cgroup_path: str = "/proc/self/cgroup") ->
     if os.environ.get(_IN_SANDBOX_MARKER):
         return True
     try:
-        with open(cgroup_path, encoding="utf-8") as fh:
-            return _CGROUP_AGENTS_SLICE in fh.read()
+        with open(cgroup_path, "rb") as fh:
+            return _CGROUP_AGENTS_SLICE.encode() in fh.read()
     except OSError:
         return False
 
