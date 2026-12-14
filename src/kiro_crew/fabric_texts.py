@@ -16,22 +16,8 @@ deletes the off ones and this module.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
 
 from kiro_crew.edition_locks import runtime_fabric_on
-
-
-def __getattr__(name: str) -> Any:
-    """``ON_TEXTS``, read from :mod:`kiro_crew.fabric_texts_on`.
-
-    shortcut: kept only for ``conductor_patrol._ON_RUN_PATROL_MESSAGES``, which reads
-    it at import; delete once that table imports it from ``fabric_texts_on``.
-    """
-    if name == "ON_TEXTS":
-        from kiro_crew import fabric_texts_on
-
-        return fabric_texts_on.ON_TEXTS
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _on_text(name: str) -> str | None:
