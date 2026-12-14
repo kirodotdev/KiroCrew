@@ -340,20 +340,24 @@ def spawn(
     _person_child: bool | None = None,
     _first_run_key: str | None = None,
 ) -> SubagentInfo | None:
-    from kiro_crew.agent_budget import admitting, person_child
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    if _person_child is None:
-        # The agent budget's line class (``agent_budget.person_child``), read on the
-        # FIRST entry only, inside the parent's turn. Every re-entry (a queue drain,
-        # the store's accept, a claim, a memory read, a restart survivor) carries it
-        # in its params, so the parent's turn is never read again, and a row queued
-        # before the field existed reads False.
-        again = _from_queue or _store_accepted or _recovering_row or _claimed is not None
-        _person_child = _memory_reading is None and not again
-        _person_child = _person_child and person_child(parent_session_key, self._sessions)
-    result = admitting(
-        _person_child,
-        self._admission.spawn_impl,
+    spawn_impl: Any = self._admission.spawn_impl
+    if runtime_fabric_on():
+        from kiro_crew.agent_budget import admitting, person_child  # noqa: PLC0415
+
+        if _person_child is None:
+            # The agent budget's line class (``agent_budget.person_child``), read on the
+            # FIRST entry only, inside the parent's turn. Every re-entry (a queue drain,
+            # the store's accept, a claim, a memory read, a restart survivor) carries it
+            # in its params, so the parent's turn is never read again, and a row queued
+            # before the field existed reads False.
+            again = _from_queue or _store_accepted or _recovering_row or _claimed is not None
+            _person_child = _memory_reading is None and not again
+            _person_child = _person_child and person_child(parent_session_key, self._sessions)
+        latch, impl = _person_child, spawn_impl
+        spawn_impl = lambda *a, **k: admitting(latch, impl, *a, **k)  # noqa: E731
+    result = spawn_impl(
         task,
         parent_session_key,
         agent,
@@ -454,7 +458,13 @@ def prepare_spawn(
     here, and with ``_stop_before_memory_read`` stops at its memory read."""
     kwargs.pop("_from_queue", None)
     kwargs.pop("_store_accepted", None)
-    from kiro_crew.agent_budget import admitting, person_child
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        prepared = self._admission.spawn_impl(task, _prepare_only=True, **kwargs)
+        assert not isinstance(prepared, ClaimPoint)  # never requested here
+        return prepared
+    from kiro_crew.agent_budget import admitting, person_child  # noqa: PLC0415 -- on only
 
     if kwargs.get("_person_child") is None:  # a first entry: latched as ``spawn`` does
         kwargs["_person_child"] = person_child(kwargs.get("parent_session_key", ""), self._sessions)
