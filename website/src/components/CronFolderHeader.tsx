@@ -70,7 +70,7 @@ export default function CronFolderHeader({ folder, jobCount, collapsed, onToggle
   return (
     <>
       <TableRow className="bg-bg-elevated/50 hover:bg-transparent">
-        <TableCell colSpan={colSpan} className="px-2.5 py-1.5">
+        <TableCell colSpan={colSpan} className="px-2 py-1.5">
           <div className="flex items-center gap-2">
             {editing ? (
               <>
@@ -105,7 +105,9 @@ export default function CronFolderHeader({ folder, jobCount, collapsed, onToggle
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Btn className="!p-1 !border-none ml-auto" aria-label={i18nT('pages.schedulePage.cronFolders.folder_actions')}>
+                {/* Same box as a job row's overflow trigger (!px-1.5, 1px border), with
+                    the border transparent, so both menus line up in the last column. */}
+                <Btn className="!px-1.5 !border-transparent ml-auto" aria-label={i18nT('pages.schedulePage.cronFolders.folder_actions')}>
                   <MoreHorizontal size={14} />
                 </Btn>
               </DropdownMenuTrigger>

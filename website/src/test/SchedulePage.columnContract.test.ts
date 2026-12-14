@@ -248,3 +248,47 @@ describe('SchedulePage jobs table resizable columns', () => {
     expect(src).toMatch(/useEffect\(\(\) => \{ remeasureJobsEdges\(\) \}, \[jobCols\.extra, remeasureJobsEdges\]\)/)
   })
 })
+
+/**
+ * Run, Cancel, Resume and Delete are different words, so a flex row of them
+ * gave every row a different width and the buttons after the first drifted
+ * sideways from row to row. The fix gives the first button a fixed grid track
+ * and lets it fill that track, and the folder row's overflow trigger takes the
+ * same box as a job row's. jsdom has no layout engine, so the classes that
+ * carry the alignment are pinned here as source. Comments are stripped first.
+ */
+const FOLDER_HEADER = join(__dirname, '..', 'components', 'CronFolderHeader.tsx')
+
+const stripComments = (raw: string) =>
+  raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1')
+
+describe('SchedulePage Actions column alignment', () => {
+  it('lays the row actions out on a grid whose first track is a fixed width', async () => {
+    const src = await loadSource()
+    const grid = src.match(/<div className="grid grid-cols-\[(\d+(?:\.\d+)?rem)_1fr_auto\][^"]*">/)
+    expect(grid, 'the row actions must sit on a grid with a fixed first track, not a flex row').not.toBeNull()
+  })
+
+  it('makes both the Run and the Cancel button fill that first track', async () => {
+    const src = await loadSource()
+    const row = src.slice(src.indexOf('grid-cols-[3.6rem_1fr_auto]'))
+    const end = row.indexOf('<CronRowActions')
+    expect(end).toBeGreaterThan(-1)
+    const buttons = row.slice(0, end)
+    const filled = buttons.match(/relative w-full justify-center !px-2 aria-disabled:cursor-progress/g) ?? []
+    expect(filled, 'Cancel and Run must both carry w-full justify-center').toHaveLength(2)
+  })
+
+  it('anchors Delete at the start of its track so it does not follow the first button width', async () => {
+    const src = await loadSource()
+    expect(src).toMatch(/aria-busy=\{isDeleting\(j\.id\) \|\| undefined\} className="relative justify-self-start !px-2 /)
+  })
+
+  it('gives the folder overflow trigger the same box as the job overflow trigger', async () => {
+    const folder = stripComments(await readFile(FOLDER_HEADER, 'utf8'))
+    const job = stripComments(await readFile(join(__dirname, '..', 'components', 'CronRowActions.tsx'), 'utf8'))
+    expect(job).toContain('className="!px-1.5"')
+    expect(folder, 'the folder trigger needs the job trigger padding').toMatch(/className="!px-1\.5 !border-transparent ml-auto"/)
+    expect(folder, 'the earlier !p-1 !border-none box made the two menus differ in width').not.toContain('!p-1 !border-none')
+  })
+})
