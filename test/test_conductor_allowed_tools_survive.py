@@ -232,6 +232,19 @@ def _events(sel_events: list[dict[str, Any]], operation: str) -> list[dict[str, 
     return [e for e in sel_events if e.get("operation") == operation]
 
 
+def _shipped_history(name: str) -> frozenset[str]:
+    """Main's history of *name*, with the fabric's shipped grants on only (as the one
+    read site, ``conductor_agents._governed_grants``, reads it)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    history = conductor_agents._SHIPPED_GRANT_HISTORY[name]
+    if not runtime_fabric_on():
+        return history
+    from kiro_crew.fabric_fields_on import SHIPPED_GRANTS
+
+    return history | SHIPPED_GRANTS.get(name, frozenset())
+
+
 @pytest.fixture(params=[False, True], ids=["off", "on"])
 def fabric_either_way(request: pytest.FixtureRequest) -> None:
     """Off and on: the on tuple holds the on-only grants the off tuple never ships."""
@@ -522,7 +535,7 @@ class TestUserGrantsSurviveRegeneration:
         user's at the next start."""
         getattr(agent, installer)()
         written = set(_read(agents_dir, filename)["allowedTools"])
-        assert written <= conductor_agents._SHIPPED_GRANT_HISTORY[name]
+        assert written <= _shipped_history(name)
 
     @pytest.mark.usefixtures("fabric_either_way")
     def test_every_grant_the_current_tuple_ships_is_in_the_history(
@@ -539,7 +552,7 @@ class TestUserGrantsSurviveRegeneration:
         check: current ⊆ history, which is what lets a future retirement need no
         step -- the retired grant is already named."""
         shipped = _shipped_tuple(monkeypatch, installer)
-        assert set(shipped) <= conductor_agents._SHIPPED_GRANT_HISTORY[name]
+        assert set(shipped) <= _shipped_history(name)
         # Under the accepting ceiling of this rig the written list IS the tuple.
         assert _read(agents_dir, filename)["allowedTools"] == list(shipped)
 
@@ -1075,7 +1088,7 @@ class TestLedgerAliasPreservesUnderItsOwnName:
         self, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         shipped = _shipped_tuple(monkeypatch, "_install_ledger_conductor_agent")
-        assert set(shipped) <= conductor_agents._SHIPPED_GRANT_HISTORY["kirocrew-ledger-conductor"]
+        assert set(shipped) <= _shipped_history("kirocrew-ledger-conductor")
 
 
 class TestTheHistoryClaimsOnlyWhatAReleaseShipped:
