@@ -1776,20 +1776,11 @@ class OrphanStallMonitor(ManagerComponent):
         # walk still wedged on a stuck fd keeps suppressing resubmission instead
         # of letting each later sweep strand another blocked worker.
         submitted_gen = info._stall_gen
-        # Read here, not bound: the component's functions run on the facade's globals.
-        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
-        executor_factory = subprocess_executor
-        if runtime_fabric_on():
-            # Runtime Fabric: the consults' own pool (``executors.liveness_executor``).
-            from kiro_crew.executors import liveness_executor  # noqa: PLC0415
-
-            executor_factory = liveness_executor
         verdict = await consult_offloaded(
             info,
             info._stall_oracle.check_tool,
             (info._pid, tool),
-            executor_factory=executor_factory,
+            executor_factory=subprocess_executor,
             log_label=f"stall consult for {info.id}",
         )
         # The consult awaits, so fresh activity, a final tool result, or the next

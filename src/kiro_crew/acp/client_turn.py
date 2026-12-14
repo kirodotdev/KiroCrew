@@ -131,7 +131,6 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.metrics.chat_runtime_share import record_turn_started
 from kiro_crew.platform.context import redact_log_via_context
@@ -812,17 +811,11 @@ async def _consult_liveness_model_wait(self: AcpClient) -> tuple[str, str]:
     the cost of one abandoned worker per turn, versus one per silent read
     before this guard existed).
     """
-    executor_factory = subprocess_executor
-    if runtime_fabric_on():
-        # Runtime Fabric: the consults' own pool (``executors.liveness_executor``).
-        from kiro_crew.executors import liveness_executor  # noqa: PLC0415
-
-        executor_factory = liveness_executor
     return await consult_offloaded(
         self,
         self._liveness_oracle.check_model_wait,
         (getattr(self, "_pid", None),),
-        executor_factory=executor_factory,
+        executor_factory=subprocess_executor,
         log_label="liveness consult",
     )
 

@@ -530,17 +530,11 @@ async def _consult_oracle_offloaded(self: AcpSessionHandle, *, model_wait: bool)
         call = self._oracle.check_tool
         args = (pid, tool)
 
-    executor_factory = subprocess_executor
-    if runtime_fabric_on():
-        # Runtime Fabric: the consults' own pool (``executors.liveness_executor``).
-        from kiro_crew.executors import liveness_executor  # noqa: PLC0415
-
-        executor_factory = liveness_executor
     return await consult_offloaded(
         self,
         call,
         args,
-        executor_factory=executor_factory,
+        executor_factory=subprocess_executor,
         log_label="oracle consultation",
     )
 
