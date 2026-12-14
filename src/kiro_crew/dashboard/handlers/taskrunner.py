@@ -1029,7 +1029,8 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     if run.branch_name:
         lines.append(f"**Branch**: `{run.branch_name}`\n")
     lines.append("## Original Spec\n")
-    lines.append(run.spec_content[:3000] if run.spec_content else "(no spec)")
+    spec_text = run.spec_content or run.original_input
+    lines.append(spec_text[:3000] if spec_text else "(no spec)")
     lines.append("\n## Step Results\n")
     for s in run.tasks:
         if s.status == TaskStatus.PASSED:
