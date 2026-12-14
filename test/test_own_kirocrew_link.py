@@ -697,6 +697,14 @@ class TestTheWindowsExeEntry:
 
         assert own_mod.windows_exe_stub() is None
 
+    def test_a_pipx_shared_file_that_is_not_utf8_gives_no_stub_rather_than_an_error(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        site_packages = self._venv(tmp_path, monkeypatch, "pipx_shared.pth", "")
+        (site_packages / "pipx_shared.pth").write_bytes(b"\xff\xfe\n")
+
+        assert own_mod.windows_exe_stub() is None
+
 
 @pytest.mark.usefixtures("real_exe_stub")
 @pytest.mark.skipif(os.name != "nt", reason="needs pip's Windows launcher stub")
