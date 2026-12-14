@@ -344,6 +344,7 @@ class TestRateLimit:
 
     @pytest.mark.usefixtures("_runtime_fabric_off")
     def test_the_tracked_set_is_bounded(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         monkeypatch.setattr(lw, "_MAX_TRACKED_ITEMS", 2)
         for index, item in enumerate(("a", "b", "c")):
             lw.note_wake(CONDUCTOR, item, now=1000.0 + index)

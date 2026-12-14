@@ -252,6 +252,8 @@ def fabric_either_way(request: pytest.FixtureRequest) -> bool:
     """Off and on: the on tuple holds the on-only grants the off tuple never ships."""
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return bool(request.param)
 
 
@@ -1151,6 +1153,8 @@ class TestTheHistoryClaimsOnlyWhatAReleaseShipped:
         removes them from a spec that carries them."""
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         history = conductor_agents._SHIPPED_GRANT_HISTORY[name]
         on_only = (
             set()

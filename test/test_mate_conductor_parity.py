@@ -140,7 +140,8 @@ def test_every_root_charter_section_is_shared_or_allowlisted() -> None:
     )
 
 
-def test_every_shared_rule_reaches_the_crewmate_conductor() -> None:
+def test_every_shared_rule_reaches_the_crewmate_conductor(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     text = _mate_ledger_text()
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in text
@@ -684,6 +685,7 @@ def test_a_team_lead_carries_every_shared_rule_in_its_prompt(
     restating them, so every agent that conducts from it carries them in its prompt:
     the root charter and a Bot's ``conductor.patrol`` (above), and a team lead set as
     ``agent.crew_mode_agent``, through ``_SHARED_CONDUCTOR_RULES_BLOCK``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     prompt = _team_lead_prompt(tmp_path, monkeypatch)
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in prompt
@@ -823,6 +825,7 @@ def test_a_conducting_worker_carries_every_shared_rule(
     """The piece renders every shared rule the team lead carries, so the three agents
     that conduct from ``goal-conductor`` (the root conductor, a Bot's thread and a
     Bot's conducting worker) are held to one copy of each rule."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     text = _worker_conducts_text()
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in text

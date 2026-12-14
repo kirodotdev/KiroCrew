@@ -186,7 +186,8 @@ class TestOnTheWorkerGetsTheKit:
         assert spec["prompt"].endswith(ledger_rules_block(CONDUCTS_PIECE))
         assert "You may conduct." in spec["prompt"]
 
-    def test_every_shared_conductor_rule_is_in_the_prompt(self):
+    def test_every_shared_conductor_rule_is_in_the_prompt(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         prompt = _spec()["prompt"]
         missing = sorted(
             name

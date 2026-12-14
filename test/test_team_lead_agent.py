@@ -124,6 +124,7 @@ class TestTheInstallerWritesADefaultAgent:
         another name, because the file at this path is rewritten every boot, exactly as
         ``kirocrew-research`` and ``kirocrew-knowledge`` are. Nothing in the old file is
         consulted, and no sibling file is written beside it."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: tmp_path)
         target = tmp_path / TEAM_LEAD_AGENT_FILENAME
         target.write_text(json.dumps({"name": "my-own-lead", "prompt": "stale"}), encoding="utf-8")
