@@ -198,7 +198,7 @@ export function CopyableBlockquote({ node, children }: { node?: HastElement; chi
           <Btn
             type="button"
             data-testid="blockquote-jump"
-            className={`absolute top-0 right-6 [@media(hover:none)]:right-11 p-1 border-none rounded not-italic text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover/quote:opacity-100 focus-visible:opacity-100 transition-opacity ${HOVER_NONE_ACTION_BTN_CLS}`}
+            className={`absolute top-0 end-6 [@media(hover:none)]:end-11 p-1 border-none rounded not-italic text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover/quote:opacity-100 focus-visible:opacity-100 transition-opacity ${HOVER_NONE_ACTION_BTN_CLS}`}
             onClick={jump}
             onDoubleClick={e => e.stopPropagation()}
             title={i18nT('pages.chat.quoteCard.jump_to_quoted_message')}

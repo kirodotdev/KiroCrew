@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { render } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
+import { QuoteJumpCtx } from '../components/markdown/contexts'
 
 /**
  * Text direction follows each block's own content, so Arabic, Hebrew, Persian
@@ -116,5 +117,27 @@ describe('chat text direction', () => {
     }
     expect(container.querySelector('p')!.textContent).toBe('Hello world.')
     expect(container.querySelectorAll('li')).toHaveLength(2)
+  })
+
+  it('keeps the jump button of a quote on its end side, in the gutter the quote reserves there', () => {
+    const { getByTestId } = render(
+      <QuoteJumpCtx.Provider value={() => () => {}}>
+        <MarkdownRenderer content={`> ${ARABIC}`} />
+      </QuoteJumpCtx.Provider>,
+    )
+    const classes = (id: string) => getByTestId(id).className.split(' ')
+    // The gutter (`pe-12`) and the copy button (`end-0`) follow the quote's direction; so does the jump.
+    expect(getByTestId('blockquote-jump').closest('blockquote')!.className.split(' ')).toContain('pe-12')
+    expect(classes('blockquote-copy')).toContain('end-0')
+    expect(classes('blockquote-jump')).toEqual(expect.arrayContaining(['end-6', '[@media(hover:none)]:end-11']))
+    expect(classes('blockquote-jump').filter(c => c.includes('right-') || c.includes('left-'))).toEqual([])
+  })
+
+  it('keeps the gap of a task checkbox between the box and its text in either direction', () => {
+    const { container } = render(<MarkdownRenderer content={`- [ ] ${ARABIC}`} />)
+    const item = container.querySelector('li')!
+    expect(item.getAttribute('dir')).toBe('auto')
+    expect(item.className.split(' ')).toContain('[&_input[type=checkbox]]:me-1.5')
+    expect(item.className).not.toContain(':mr-')
   })
 })

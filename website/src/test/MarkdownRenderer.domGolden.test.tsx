@@ -190,8 +190,8 @@ describe('MarkdownRenderer golden DOM', () => {
       <div style="display: contents;"><hr class="border-border my-4"></div>
       <div style="display: contents;"><ul class="list-none [&amp;>li]:ms-4 mt-[0.375em] mb-0 [&amp;>li+li]:mt-[0.375em]">
       <li dir="auto" class="text-sm leading-normal">a</li>
-      <li dir="auto" class="text-sm leading-normal break-words ps-5 -indent-5 [&amp;_input[type=checkbox]]:mr-1.5 [&amp;_input[type=checkbox]]:align-middle [&amp;>ul]:indent-0 [&amp;>ol]:indent-0 [&amp;>p:not(:first-child)]:indent-0"><input type="checkbox" disabled=""> task</li>
-      <li dir="auto" class="text-sm leading-normal break-words ps-5 -indent-5 [&amp;_input[type=checkbox]]:mr-1.5 [&amp;_input[type=checkbox]]:align-middle [&amp;>ul]:indent-0 [&amp;>ol]:indent-0 [&amp;>p:not(:first-child)]:indent-0"><input type="checkbox" disabled="" checked=""> done</li>
+      <li dir="auto" class="text-sm leading-normal break-words ps-5 -indent-5 [&amp;_input[type=checkbox]]:me-1.5 [&amp;_input[type=checkbox]]:align-middle [&amp;>ul]:indent-0 [&amp;>ol]:indent-0 [&amp;>p:not(:first-child)]:indent-0"><input type="checkbox" disabled=""> task</li>
+      <li dir="auto" class="text-sm leading-normal break-words ps-5 -indent-5 [&amp;_input[type=checkbox]]:me-1.5 [&amp;_input[type=checkbox]]:align-middle [&amp;>ul]:indent-0 [&amp;>ol]:indent-0 [&amp;>p:not(:first-child)]:indent-0"><input type="checkbox" disabled="" checked=""> done</li>
       </ul></div>
       <div style="display: contents;"><ol start="3" class="list-decimal [&amp;>li]:ms-8 mt-[0.375em] mb-0 [&amp;>li+li]:mt-[0.375em] marker:text-muted">
       <li dir="auto" class="text-sm leading-normal">three</li>

@@ -96,6 +96,6 @@ describe('MarkdownRenderer GFM task lists', () => {
     // The reset that keeps trailing paragraphs out of the checkbox gutter.
     expect(first.className).toContain('[&>p:not(:first-child)]:indent-0')
     // Checkbox styling reaches the nested (non-direct-child) checkbox.
-    expect(first.className).toContain('[&_input[type=checkbox]]:mr-1.5')
+    expect(first.className).toContain('[&_input[type=checkbox]]:me-1.5')
   })
 })

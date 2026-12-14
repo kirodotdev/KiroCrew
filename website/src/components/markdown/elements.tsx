@@ -200,7 +200,7 @@ function MdListItem({ node, task, children }: { node?: HastElement; task: boolea
       <li
         dir={dir}
         {...spa('li', node)}
-        className={`text-sm leading-normal break-words ps-5 -indent-5 [&_input[type=checkbox]]:mr-1.5 [&_input[type=checkbox]]:align-middle [&>ul]:indent-0 [&>ol]:indent-0 [&>p:not(:first-child)]:indent-0${bidiCls}`}
+        className={`text-sm leading-normal break-words ps-5 -indent-5 [&_input[type=checkbox]]:me-1.5 [&_input[type=checkbox]]:align-middle [&>ul]:indent-0 [&>ol]:indent-0 [&>p:not(:first-child)]:indent-0${bidiCls}`}
       >
         {children}
       </li>
