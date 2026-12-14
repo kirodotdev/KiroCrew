@@ -54,6 +54,7 @@ for (const theme of ['light', 'dark']) {
       if (Math.abs(s[k] - s.innerHeight) > 1) fails.push(`${theme} ${pct}%: ${k} ${s[k]} != innerHeight ${s.innerHeight}`)
     }
     if (s.scrollHeight > s.innerHeight + 1) fails.push(`${theme} ${pct}%: document ${s.scrollHeight}px taller than ${s.innerHeight}px`)
+    if (s.scrollWidth > s.innerWidth + 1) fails.push(`${theme} ${pct}%: document ${s.scrollWidth}px wider than ${s.innerWidth}px`)
     if (Math.abs(s.innerHeight * f - 844) > 2) fails.push(`${theme} ${pct}%: layout viewport ${s.innerHeight}px is not 844/${f}`)
     await page.screenshot({ path: `${OUT}/${theme}-${pct}.png` })
     if (pct === 150) {
@@ -72,6 +73,14 @@ for (const theme of ['light', 'dark']) {
   console.log('control/css-zoom 150%', JSON.stringify(s))
   await page.screenshot({ path: `${OUT}/control-css-zoom-150.png` })
   if (s.composerBottom <= s.innerHeight + 1) fails.push('control: CSS zoom did not push the composer off screen, so this harness proves nothing')
+  await ctx.close()
+}
+{
+  const { ctx, page } = await open('?mode=keep-width')
+  const s = await page.evaluate(() => window.__scale(150))
+  console.log('control/keep-width 150%', JSON.stringify(s))
+  await page.screenshot({ path: `${OUT}/control-keep-width-150.png` })
+  if (s.composerBottom <= s.visualHeight + 1) fails.push('control: keeping width=device-width did not push the composer below the visible screen')
   await ctx.close()
 }
 

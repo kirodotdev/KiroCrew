@@ -10,9 +10,11 @@
  * The viewport meta is read out of the shipped `index.html` at build time, as in
  * `no-page-zoom.tsx`, so a run scales the app's own string.
  *
- * `?mode=css-zoom` scales with CSS `zoom` on #root instead: the CONTROL that shows
- * why the page scale goes through the viewport meta. Under CSS zoom a `100dvh`
- * shell and an `innerHeight` panel grow past the screen.
+ * Two CONTROLS show why the page scale takes this shape. `?mode=css-zoom` scales
+ * with CSS `zoom` on #root: a `100dvh` shell and an `innerHeight` panel grow past
+ * the screen. `?mode=keep-width` sets the same scales but keeps
+ * `width=device-width`: the layout stays the device size and the shell ends below
+ * the visible screen.
  *
  * window.__scale(pct) applies a scale and returns the measurements.
  */
@@ -28,6 +30,7 @@ import { i18nT } from '../src/i18n/t'
 
 const params = new URLSearchParams(location.search)
 const cssZoom = params.get('mode') === 'css-zoom'
+const keepWidth = params.get('mode') === 'keep-width'
 const withSettings = params.get('settings') === '1'
 await initI18n()
 document.documentElement.setAttribute('data-theme', params.get('theme') === 'dark' ? 'kiro-dark' : 'kiro-light')
@@ -52,6 +55,8 @@ interface ScaleState {
   composerBottom: number
   panelBottom: number
   scrollHeight: number
+  scrollWidth: number
+  visualHeight: number
   bodyFontPx: number
 }
 
@@ -68,6 +73,12 @@ window.__scale = async (pct: number) => {
   if (cssZoom) {
     if (pct === 100) root.style.removeProperty('zoom')
     else root.style.setProperty('zoom', String(pct / 100))
+  } else if (keepWidth) {
+    // The second control: the same scales, but width=device-width kept.
+    const f = String(pct / 100)
+    meta.content = shippedViewport()
+      .replace(/initial-scale=[^,]*/, 'initial-scale=' + f)
+      .replace(/maximum-scale=[^,]*/, 'maximum-scale=' + f) + ', minimum-scale=' + f
   } else {
     applyViewportScale(pct)
   }
@@ -85,6 +96,8 @@ window.__scale = async (pct: number) => {
     composerBottom: Math.round(rect('composer').bottom),
     panelBottom: Math.round(rect('panel').bottom),
     scrollHeight: document.documentElement.scrollHeight,
+    scrollWidth: document.documentElement.scrollWidth,
+    visualHeight: Math.round(window.visualViewport?.height ?? window.innerHeight),
     bodyFontPx: parseFloat(getComputedStyle(document.getElementById('body-text')!).fontSize),
   }
 }

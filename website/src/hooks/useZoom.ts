@@ -77,6 +77,9 @@ export function useZoom() {
   // through the viewport meta instead (utils/viewportScale.ts). Only when the
   // native bridge is absent, so it never stacks with the desktop app's zoom. A
   // desktop browser keeps its own Cmd/Ctrl +/- and ignores the viewport meta.
+  // shortcut: read once per load, like utils/pageZoom.ts; a device that changes
+  // its pointer class (an iPad gaining a trackpad) needs a reload to follow.
+  // The saved scale is applied after mount, so a load relays out once.
   const [pageZoom] = useState(() => !zoomAPI() && isTouchFirst())
   // Percent view of the native zoom factor (100 = 1.0), or of the page scale on
   // a touch browser. Elsewhere in a browser it stays 100 and zoomSupported is

@@ -6,15 +6,17 @@
  *  keys: `initial-scale`, `minimum-scale` and `maximum-scale` all set to the
  *  factor, and `width=device-width` dropped. The browser then lays the page out
  *  on a viewport `1 / factor` as wide and as tall and draws it `factor` times
- *  larger: the same thing its own zoom does. `innerHeight`, `dvh` and every
- *  full-height panel read the smaller viewport, so the shell still fits the
- *  screen with no compensation.
+ *  larger: the same thing its own zoom does. `innerHeight` and `dvh` read the
+ *  smaller viewport, so the shell frame fits the screen with no compensation.
  *
  *  `width=device-width` must go: with it the layout viewport stays the device
- *  width and the scaled page runs off the right and the bottom of the screen.
- *  CSS `zoom` on `#root` is not used for the same reason: it scales `100dvh` and
- *  `innerHeight`-sized panels past the screen (measured in Chromium 1.58 at
- *  390x844: a 100dvh shell was 1266px tall at zoom 1.5).
+ *  size and the scaled shell ends below the visible screen. CSS `zoom` on `#root`
+ *  is not used either: it scales `100dvh` and `innerHeight`-sized panels past the
+ *  screen. Both are measured as controls in `scripts/capture-viewport-scale.mjs`
+ *  (Playwright 1.58 Chromium, mobile, 390x844).
+ *
+ *  `visualViewport.scale` reads the factor while nobody pinches, so code that
+ *  steps aside for a pinch compares against `pageScale()`, not against 1.
  *
  *  The pinch stays off: `minimum-scale` equals `maximum-scale`, `user-scalable=no`
  *  is kept, and `utils/pageZoom.ts` still cancels the WebKit gesture.
@@ -39,6 +41,23 @@ const SCALE_KEYS = new Set(['width', 'initial-scale', 'minimum-scale', 'maximum-
 
 /** The meta content `index.html` shipped, read once before the first rewrite. */
 let baseContent: string | null = null
+/** The factor the meta was last set to (1 when it was never rewritten). */
+let appliedFactor = 1
+
+/** The page scale this module set, as a factor (1 = none). `visualViewport.scale`
+ *  reads this factor when nobody pinched, so code that asks "did the person pinch
+ *  the page?" divides by it first (`userPinchScale`). */
+export function pageScale(): number {
+  return appliedFactor
+}
+
+/** `visualViewport.scale` with the page scale taken out: 1 means no pinch. Code
+ *  that steps aside for a pinch (the keyboard lift, the drawer swipes) reads this,
+ *  not the raw scale, or it would treat every Zoom Level above 100% as a pinch. */
+export function userPinchScale(): number {
+  const scale = typeof window !== 'undefined' ? window.visualViewport?.scale : undefined
+  return typeof scale === 'number' ? scale / appliedFactor : 1
+}
 
 function viewportMeta(): HTMLMetaElement | null {
   if (typeof document === 'undefined') return null
@@ -73,12 +92,15 @@ export function applyViewportScale(pct: number): void {
   const meta = viewportMeta()
   if (!meta) return
   if (baseContent === null) baseContent = meta.getAttribute('content') ?? ''
-  const next = viewportContentFor(baseContent, clampViewportScale(pct))
+  const clamped = clampViewportScale(pct)
+  const next = viewportContentFor(baseContent, clamped)
   if (meta.getAttribute('content') !== next) meta.setAttribute('content', next)
+  appliedFactor = clamped / 100
 }
 
 /** Test seam: forget the shipped content read from the page. */
 export function __resetViewportScaleForTests(): void {
   baseContent = null
+  appliedFactor = 1
 }
 registerModuleStateReset(__resetViewportScaleForTests)

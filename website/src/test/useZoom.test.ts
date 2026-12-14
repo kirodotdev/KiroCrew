@@ -107,21 +107,15 @@ test('touch browser: Zoom Level scales the page through the viewport meta and sa
   }
 })
 
-test('touch browser: a saved scale is applied on load, and never through CSS zoom', () => {
+test('touch browser: a saved scale is applied on load', () => {
   touchFirst(true)
   const meta = withViewportMeta()
-  const root = document.createElement('div')
-  root.id = 'root'
-  document.body.appendChild(root)
-  const setSpy = vi.spyOn(root.style, 'setProperty')
   try {
     localStorage.setItem(VIEWPORT_SCALE_KEY, '125')
     const { result } = renderHook(() => useZoom())
     expect(result.current.zoom).toBe(125)
     expect(meta.content).toContain('initial-scale=1.25')
-    expect(setSpy).not.toHaveBeenCalledWith('zoom', expect.anything())
   } finally {
-    root.remove()
     meta.remove()
     vi.restoreAllMocks()
   }

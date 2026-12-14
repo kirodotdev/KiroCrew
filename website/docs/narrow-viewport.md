@@ -267,14 +267,25 @@ whole shell bigger. On a touch-first device with no desktop zoom bridge
 200%) rewrites the viewport meta (`utils/viewportScale.ts`): `initial-scale`,
 `minimum-scale` and `maximum-scale` all set to the factor, `width=device-width`
 dropped, every other key kept. The browser then lays the page out on a viewport
-`1 / factor` as large and draws it `factor` times bigger, so `100dvh`, `innerHeight`
-and every full-height panel stay inside the screen with no compensation. The pinch
-stays off (`minimum-scale` equals `maximum-scale`, `user-scalable=no` kept), and so does
-focus zoom on small fields. Two shapes that look simpler fail, both measured in
-`scripts/capture-viewport-scale.mjs`: keeping `width=device-width` leaves the layout at
-the device width, so the scaled shell runs off the screen; and CSS `zoom` on `#root`
-scales `100dvh` and `innerHeight` panels with it (a 100dvh shell measured 1266px on an
-844px screen at 150%), which is why the page-side `mc-zoom` path was removed in #225.
+`1 / factor` as large and draws it `factor` times bigger, so `100dvh` and
+`innerHeight` read the smaller viewport with no compensation. The pinch stays off
+(`minimum-scale` equals `maximum-scale`, `user-scalable=no` kept).
+`scripts/capture-viewport-scale.mjs` measures it in mobile-emulated Chromium at
+390x844: at 150% and 200% a `100dvh` shell frame, the message box and an
+`innerHeight`-sized panel end at the screen bottom, nothing overflows sideways, and a
+two-finger spread leaves the scale where it was. The same run has two controls that
+must fail: keeping `width=device-width` leaves the layout at the device size, so the
+shell ends 844px down on a 563px visible screen; and CSS `zoom` on `#root` scales
+`100dvh` and `innerHeight` panels with it (a 1266px shell on an 844px screen). CSS
+`zoom` was the page-side `mc-zoom` path that #225 removed. Not measured: WebKit (the
+iOS engine) and focus zoom on small fields, both left to a check by hand on an iPhone.
+
+**Code that asks "did the person pinch?" divides the page scale out.**
+`visualViewport.scale` reads the Zoom Level factor when nobody pinched, so
+`pinchZoomed()` (`hooks/useVisualViewport.ts`), the keyboard lift
+(`hooks/useKeyboardLift.ts`) and the chat keyboard viewport
+(`hooks/useKeyboardChatViewport.ts`) compare against `pageScale()` from
+`utils/viewportScale.ts`, never against 1. A new reader of the scale does the same.
 The desktop app keeps native zoom and never takes this path, so the two never stack.
 
 **A trackpad is a third input class, not a touchscreen.** A trackpad pinch emits no
