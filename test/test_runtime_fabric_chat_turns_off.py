@@ -9,13 +9,16 @@ error.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
+import hashlib
 import importlib
 import logging
 import sys
 import tempfile
 import types
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -456,3 +459,154 @@ async def test_off_a_marked_fresh_slot_still_lists_the_store(crew_store, monkeyp
             setattr(slot, attr, value)
     await chat_runner._slot_predecessor_store(_Sessions(""), slot, SLOT)
     assert calls == [SLOT]
+
+
+def test_off_pool_call_hands_back_the_function_it_was_given(monkeypatch, tripwire):
+    """A new name (main has none): off, timing on, it returns its argument untouched."""
+    from kiro_crew import turn_timing
+
+    monkeypatch.setattr(turn_timing, "ENABLED", True)
+    trips = tripwire("kiro_crew.turn_timing_fabric", "kiro_crew.turn_timing_probe")
+
+    def work() -> str:
+        return "done"
+
+    assert turn_timing.pool_call(work) is work
+    assert trips == []
+
+
+# ── the seams no harness reaches here: their off code is main's ───────────────
+
+
+class _FoldOff(ast.NodeTransformer):
+    """``runtime_fabric_on()`` read as False, and the boolean shapes around it."""
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.func, ast.Name) and node.func.id == "runtime_fabric_on":
+            return ast.Constant(False)
+        return node
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.op, ast.And) and any(
+            isinstance(v, ast.Constant) and v.value is False for v in node.values
+        ):
+            return ast.Constant(False)
+        return node
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.op, ast.Not) and isinstance(node.operand, ast.Constant):
+            return ast.Constant(not node.operand.value)
+        return node
+
+
+def _off_projection(source: str, name: str, drop: Callable[[ast.stmt], bool]) -> str:
+    """The function *name* with the switch off: the read folded to False, dead branches,
+    docstrings and the switch import dropped, then the statements *drop* names."""
+
+    def prune(body: list[ast.stmt]) -> list[ast.stmt]:
+        out: list[ast.stmt] = []
+        for stmt in body:
+            if isinstance(stmt, ast.ImportFrom) and stmt.module == "kiro_crew.edition_locks":
+                continue
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+                continue
+            if isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Constant):
+                out += prune(stmt.body if stmt.test.value else stmt.orelse)
+                continue
+            if drop(stmt):
+                continue
+            for field in ("body", "orelse", "finalbody"):
+                if isinstance(getattr(stmt, field, None), list):
+                    setattr(stmt, field, prune(getattr(stmt, field)))
+            for handler in getattr(stmt, "handlers", ()):
+                handler.body = prune(handler.body)
+            out.append(stmt)
+        return out
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            node = _FoldOff().visit(node)
+            node.body = prune(node.body)
+            return ast.unparse(node)
+    raise AssertionError(f"{name} not found")
+
+
+def _keep(_stmt: ast.stmt) -> bool:
+    return False
+
+
+def _timing_point(stmt: ast.stmt) -> bool:
+    """``turn_timing.lap``/``lap_start`` (no-ops off, pinned above) and the fabric's
+    ``pre_claim_*`` marks (main's line ignores them, ``test_turn_timing.py``)."""
+    call = stmt.value if isinstance(stmt, ast.Expr) else None
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+        return False
+    owner = call.func.value
+    if not (isinstance(owner, ast.Name) and owner.id == "turn_timing"):
+        return False
+    if call.func.attr in ("lap", "lap_start"):
+        return True
+    first = call.args[0] if call.args else None
+    return (
+        call.func.attr == "mark"
+        and isinstance(first, ast.Constant)
+        and str(first.value).startswith("pre_claim_")
+    )
+
+
+def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
+    """Two lines of other lanes in ``start_dashboard``, each main's value off: the listen
+    backlog stub (``site_backlog_kwargs()`` is ``{}`` off) and the tab-index warm (returns
+    at its first line off)."""
+    text = ast.unparse(stmt)
+    if text == "_kick_tab_index_warm(state)":
+        return True
+    if "listen_backlog.site_backlog_kwargs()" in text:
+        for call in ast.walk(stmt):
+            if isinstance(call, ast.Call):
+                call.keywords = [
+                    k for k in call.keywords if "site_backlog_kwargs" not in ast.unparse(k)
+                ]
+    return False
+
+
+#: sha256 of main's (41b3bb88f3c) function through ``_off_projection`` with the same drop.
+_MAIN_OFF_DIGESTS = {
+    ("dashboard/chat_turn/turn_admission.py", "_turn_admit"): (
+        "be8a6459d6841aa1190b303ce11ad01adeb7b1c867dfc7b6eb435a3d45d7d772",
+        _timing_point,
+    ),
+    ("dashboard/chat_turn/turn_failures.py", "_on_acp_error_card"): (
+        "919458db8a6445fa83b7a06918ab3b8f8bc2af228993e6d18f2ede4a727aba79",
+        _keep,
+    ),
+    ("dashboard/chat_turn/turn_failures.py", "_on_error"): (
+        "46ad241ac5ab35f3a156b31245976ebd24967afc6acd53a9d9d66d865dd6b2c2",
+        _keep,
+    ),
+    ("dashboard/server.py", "start_dashboard"): (
+        "371345444286bc29b935daf31e911d29a7029d95a44cff6bcfb26a2bfd9f15a5",
+        _other_lanes_boot_lines,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "path, name", sorted(_MAIN_OFF_DIGESTS), ids=[n for _, n in sorted(_MAIN_OFF_DIGESTS)]
+)
+def test_off_the_code_of_a_seam_without_a_harness_is_mains(path, name):
+    """Queueing (``_turn_admit``) and the two failure arms carry main's lines off."""
+    import kiro_crew
+
+    digest, drop = _MAIN_OFF_DIGESTS[(path, name)]
+    source = (Path(kiro_crew.__file__).parent / path).read_text(encoding="utf-8")
+    got = hashlib.sha256(_off_projection(source, name, drop).encode()).hexdigest()
+    assert got == digest, (
+        f"{path}:{name} with the switch off is no longer main 41b3bb88f3c's function. "
+        "If this branch changed it, put main's lines back on the off path. If main "
+        "changed it, recompute main's digest: run _off_projection on main's file with "
+        "the same drop and paste the sha256 into _MAIN_OFF_DIGESTS."
+    )
