@@ -190,7 +190,8 @@ def test_the_default_executor_has_no_thread_gate_off(monkeypatch, fabric) -> Non
         return gate
 
     gate = asyncio.run(run())
-    assert gate is (cpu_lane.THREAD_GATE if fabric else None)
+    # B=41b3bb88f3c value: getattr(default executor, "_gate", "missing") == "missing"
+    assert gate == (cpu_lane.THREAD_GATE if fabric else "missing")
 
 
 # -- the embed pools and their admission -----------------------------------------
@@ -253,12 +254,15 @@ def test_the_admission_deadline_raises_at_the_first_timeout_off(monkeypatch, fab
         try:
             with pytest.raises(executors.EmbedAdmissionTimeout):
                 # asyncio.wait is replaced above, so no clock runs.
-                await executors.acquire_embed_admission(timeout=30.0)  # flake-ok: wait faked
+                # Off, main's wait_for ends at 0.05 s; on, asyncio.wait is faked.
+                deadline = 30.0 if fabric else 0.05
+                await executors.acquire_embed_admission(timeout=deadline)  # flake-ok: wait faked
         finally:
             monkeypatch.setattr(asyncio, "wait", real_wait)
 
     asyncio.run(run())
-    assert len(windows) == (2 if fabric else 1)
+    # B=41b3bb88f3c value: main's wait_for calls asyncio.wait 0 times
+    assert len(windows) == (2 if fabric else 0)
 
 
 # -- the listen backlog at each bind site ------------------------------------------

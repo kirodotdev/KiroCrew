@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 
-from kiro_crew import agent_budget, turn_class
+from kiro_crew import agent_budget, claims_fabric, turn_class
 from kiro_crew.agent_budget import (
     PRIORITY_CHILD,
     PRIORITY_CONDUCTOR,
@@ -29,7 +29,6 @@ from kiro_crew.agent_budget import (
     AgentBudget,
 )
 from kiro_crew.messaging.link import canonical_key
-from kiro_crew.session_parts import claims
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.subagent_manager.admission.types import PreparedSpawn
@@ -52,7 +51,7 @@ def budget(monkeypatch):
     ledger read a non-person claim makes answers "no conductor" unless a test says so."""
     fresh = AgentBudget(read_free=lambda: 64, floor=0)
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", fresh)
-    monkeypatch.setattr(claims, "AGENT_BUDGET", fresh)
+    monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", fresh)
     fresh.classes = {}  # type: ignore[attr-defined]
     fresh.conductors = set()  # type: ignore[attr-defined]
     acquire = fresh.acquire
@@ -97,7 +96,7 @@ async def _turn(budget, permits: _Permits, key: str, start: StartPriority, permi
     (``claims._budget_claim``), then, once *permit* is set (at once when None), the
     permit; at its end the permit and its claim go."""
     task = asyncio.current_task()
-    async with claims._budget_claim(key, start, cold_start=lambda: False):
+    async with claims_fabric._budget_claim(key, start, cold_start=lambda: False):
         if permit is not None:
             await await_until(asyncio.ensure_future(permit.wait()), what="permit")
         permits.holder[canonical_key(key)] = task
@@ -327,11 +326,11 @@ async def test_a_real_claim_marks_the_key_the_permit_holder_is_read_under(budget
     try:
         await sessions.get_or_create(claimed, start_priority=_PERSON)
         assert sessions.turn_holder(named) is asyncio.current_task()
-        assert claims.person_turn_holds(sessions, named) is True
+        assert claims_fabric.person_turn_holds(sessions, named) is True
         sessions.release(claimed)
-        assert claims.person_turn_holds(sessions, named) is False  # no turn holds it
+        assert claims_fabric.person_turn_holds(sessions, named) is False  # no turn holds it
         await sessions.get_or_create(claimed, start_priority=_WAKE)
-        assert claims.person_turn_holds(sessions, named) is False  # a wake's turn
+        assert claims_fabric.person_turn_holds(sessions, named) is False  # a wake's turn
         sessions.release(claimed)
     finally:
         await sessions.close_all()

@@ -170,9 +170,6 @@ _MAX_RELAY_VIEWER_WORKERS = 4
 # executor used by DNS. Prompt construction shares this pool but never embeds.
 # run_in_embed_pool admits work before submission, so a burst waits as cancellable
 # coroutines instead of growing ThreadPoolExecutor's unbounded work-item queue.
-# The embed and recall pools' width, and both admissions', as before the Runtime
-# Fabric: with it off every reader gets this (``_embed_workers``,
-# ``_embed_admission_width``).
 _MAX_EMBED_WORKERS = 8
 # With the fabric on: eight at least, and half the CPUs up to 32: every workflow
 # step builds its prompt here, and at eight a run's steps queued for a build (a test
@@ -465,21 +462,16 @@ def configure_default_executor() -> None:
 
     It does NOT keep the default executor free for the loop's own I/O: most
     blocking call sites still route onto it.
-
-    With the Runtime Fabric on, background submissions also pass the CPU lane's
-    thread gate (``cpu_lane.THREAD_GATE``); off, the pool has no gate, as on main.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    gate = None
     if runtime_fabric_on():
-        from kiro_crew import cpu_lane
+        from kiro_crew.executors_fabric import configure_default_executor_on  # noqa: PLC0415
 
-        gate = cpu_lane.THREAD_GATE
+        configure_default_executor_on()
+        return
     loop = asyncio.get_running_loop()
-    pool = EnqueueOnlyThreadPoolExecutor(
-        max_workers=None, thread_name_prefix="mc-default", gate=gate
-    )
+    pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
     loop.set_default_executor(pool)
 
 
@@ -1433,14 +1425,17 @@ def _loop_admission(
     """
     admission = getattr(loop, admission_key, None)
     if admission is None:
-        # Imported here, not at the top: an MCP server imports this module before
-        # it lists its tools and never builds an admission.
-        from kiro_crew.cpu_lane import PriorityCountingSemaphore
+        from kiro_crew.edition_locks import runtime_fabric_on
 
-        # Counts its releases, so a waiter can tell a busy pool that is still
-        # serving from one that is stuck (acquire_embed_admission), and serves a
-        # person's turn build before background ones (cpu_lane.PRIORITY).
-        admission = PriorityCountingSemaphore(workers)
+        if runtime_fabric_on():
+            # Counts its releases, so a waiter can tell a busy pool that is still
+            # serving from one that is stuck (acquire_embed_admission), and serves a
+            # person's turn build before background ones (cpu_lane.PRIORITY).
+            from kiro_crew.cpu_lane import PriorityCountingSemaphore  # noqa: PLC0415 -- on only
+
+            admission = PriorityCountingSemaphore(workers)
+        else:
+            admission = asyncio.Semaphore(workers)
         setattr(loop, admission_key, admission)
     return admission
 
@@ -1475,28 +1470,14 @@ class _AdmissionSlot:
     :meth:`release` is still idempotent as a backstop.
     """
 
-    def __init__(self, sem: asyncio.Semaphore, leave: Callable[[], None] = lambda: None) -> None:
+    def __init__(self, sem: asyncio.Semaphore) -> None:
         self._sem = sem
-        #: The background place taken before the slot (cpu_lane), given back with it.
-        self._leave = leave
-        #: While the reserving task holds the slot, neither person gate holds its
-        #: calls (``cpu_lane.hold_unheld``): a person's build may be waiting for it.
-        from kiro_crew import cpu_lane
-
-        self._unheld: Any = cpu_lane.hold_unheld()
         self._released = False
         self._handed_off = False
-
-    def _end_unheld(self) -> None:
-        from kiro_crew import cpu_lane
-
-        token, self._unheld = self._unheld, None
-        cpu_lane.end_unheld(token)
 
     def hand_off(self) -> None:
         """A submitted future now owns the release; the owner must not do it."""
         self._handed_off = True
-        self._end_unheld()
 
     @property
     def handed_off(self) -> bool:
@@ -1507,9 +1488,6 @@ class _AdmissionSlot:
         if not self._released:
             self._released = True
             self._sem.release()
-            self._leave()
-        if not self._handed_off:
-            self._end_unheld()
 
 
 async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
@@ -1531,35 +1509,23 @@ async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
+    if runtime_fabric_on():
+        from kiro_crew.executors_fabric import acquire_embed_admission_on  # noqa: PLC0415
+
+        return await acquire_embed_admission_on(timeout)
     sem = _memory_admission(asyncio.get_running_loop())
-    # The background place first, then the slot (see _run_admitted): a background
-    # build waiting for a person to finish holds nothing that person's build needs.
-    leave = await _background_place_task()
-    # The deadline is for a pool that serves no one, not for a long queue: each
-    # window in which some slot was released starts the next one. A burst of 512
-    # chats queued long enough behind each other's builds that 54 turns failed with
-    # nothing sent while the pool was working the whole time. The one acquire stays
-    # queued across windows, so a waiter keeps its place.
-    acquiring = asyncio.ensure_future(sem.acquire())
-    seen = getattr(sem, "releases", None)
     try:
-        while True:
-            done, _pending = await asyncio.wait({acquiring}, timeout=timeout)
-            if done:
-                acquiring.result()
-                return _AdmissionSlot(sem, leave)
-            now = getattr(sem, "releases", None)
-            # Waiting another window after a release is Runtime Fabric behaviour; off,
-            # the first timeout raises, as a plain ``wait_for`` on the acquire did.
-            if seen is None or now == seen or not runtime_fabric_on():
-                raise EmbedAdmissionTimeout(_ADMISSION_BUSY)
-            seen = now
-    except BaseException:
-        if not acquiring.cancel() and acquiring.done() and not acquiring.cancelled():
-            if acquiring.exception() is None:
-                sem.release()
-        leave()
-        raise
+        await asyncio.wait_for(sem.acquire(), timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+    return _AdmissionSlot(sem)
+
+
+def _timed_pool_call(call: Callable[[], _T]) -> Callable[[], _T]:
+    """With the runtime fabric on only: *call* timed in its pool thread."""
+    from kiro_crew import turn_timing
+
+    return turn_timing.pool_call(call)
 
 
 async def run_in_embed_pool(
@@ -1586,7 +1552,7 @@ async def run_in_embed_pool(
     """
     from contextvars import copy_context
 
-    from kiro_crew import turn_timing
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.embeddings import embedding_work
 
     recall = embedding_work.get() is not None
@@ -1605,8 +1571,12 @@ async def run_in_embed_pool(
         "_kirocrew_recall_admission" if recall else "_kirocrew_memory_admission",
         _embed_admission_width(),
         copy_context(),
-        # A timed turn's call is timed in its thread (queued, running); else unchanged.
-        turn_timing.pool_call(functools.partial(func, *args, **kwargs)),
+        # On, a timed turn's call is timed in its thread (queued, running); else unchanged.
+        (
+            _timed_pool_call(functools.partial(func, *args, **kwargs))
+            if runtime_fabric_on()
+            else functools.partial(func, *args, **kwargs)
+        ),
         held=_admission_held,
         timeout=_admission_timeout,
     )
@@ -1630,17 +1600,6 @@ async def run_in_memory_background_pool(
         copy_context(),
         functools.partial(func, *args, **kwargs),
     )
-
-
-def _no_place() -> None:
-    """The release of a background place nobody took."""
-
-
-def _background_place_task() -> "asyncio.Task[Callable[[], None]]":
-    """:func:`cpu_lane.background_place` as a task created in the current context."""
-    from kiro_crew import cpu_lane
-
-    return asyncio.ensure_future(cpu_lane.background_place())
 
 
 async def _run_admitted(
@@ -1669,51 +1628,38 @@ async def _run_admitted(
     happens (an error before submit) an unreserved call releases the slot it took;
     a *held* slot is NOT handed off and stays with its owner's cleanup path.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.executors_fabric import run_admitted_on  # noqa: PLC0415 -- on only
+
+        return await run_admitted_on(
+            executor_of, admission_key, workers, context, call, held=held, timeout=timeout
+        )
     loop = asyncio.get_running_loop()
     if held is None:
-        # The background place first, then the slot: a person's build takes the same
-        # slots, so a background build must never hold one while it waits for a
-        # person to finish (cpu_lane). Read from *context*, the caller's own: that is
-        # the priority it runs at.
-        leave_background = await context.run(_background_place_task)
         admission = _loop_admission(loop, admission_key, workers)
-        try:
-            if timeout is None:
-                from kiro_crew.embed_admission_wait import (  # lazy: MCP listing budget
-                    acquire_unbounded,
-                )
+        if timeout is None:
+            from kiro_crew.embed_admission_wait import acquire_unbounded  # lazy: MCP listing budget
 
-                await acquire_unbounded(admission, workers)
-            else:
-                try:
-                    await asyncio.wait_for(admission.acquire(), timeout=timeout)
-                except asyncio.TimeoutError as exc:
-                    raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
-        except BaseException:
-            leave_background()
-            raise
+            await acquire_unbounded(admission, workers)
+        else:
+            try:
+                await asyncio.wait_for(admission.acquire(), timeout=timeout)
+            except asyncio.TimeoutError as exc:
+                raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
         # An unreserved call releases the per-loop semaphore it just acquired.
         release = admission.release
     else:
-        # A pre-reserved slot already holds the semaphore and the place it took
-        # before it (acquire_embed_admission); both are released once through the
-        # slot's guard, handed to the build future below.
+        # A pre-reserved slot holds the semaphore; its guarded release goes to the build future.
         release = held.release
-        leave_background = _no_place
-    admission_release = release
-
-    def release_all() -> None:
-        leave_background()
-        admission_release()
-
     try:
         future = executor_of().submit(context.run, call)
     except BaseException:
         # Nothing was submitted. An unreserved call frees the slot it acquired;
         # a pre-reserved slot stays with its owner's cleanup path to release.
-        leave_background()
         if held is None:
-            admission_release()
+            release()
         raise
 
     if held is not None:
@@ -1722,7 +1668,7 @@ async def _run_admitted(
 
     def finished(_future: object) -> None:
         try:
-            loop.call_soon_threadsafe(release_all)
+            loop.call_soon_threadsafe(release)
         except RuntimeError:
             # The owning loop has closed; no new task can await its admission.
             pass

@@ -654,7 +654,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _read_cgroup_counters,
         _reapply_slice_limits_for_new_session,
         _reconcile_slice_memory_high_off_thread,
-        _restore_own_slice_pair,
         _scope_oom_policy_props,
         _slice_limits_dir,
         _slice_limits_from_config,

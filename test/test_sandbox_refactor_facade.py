@@ -358,7 +358,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _USER_MANAGER_CGROUP_BASE _agents_slice_cgroup_dir _read_cgroup_counters
         read_cgroup_int _SLICE_THROTTLE_PROBE_SEEN _SLICE_THROTTLE_EDGE_AT
         _SLICE_THROTTLE_EDGE_HOLD_SECS agents_slice_throttling _SLICE_OOM_SEEN
-        _SLICE_MEMHIGH_RESTORED _restore_own_slice_pair
+        _SLICE_MEMHIGH_RESTORED
         check_agents_slice_pressure
         _SLICE_MEMHIGH_EPOCH _slice_memory_high_is_stale _forget_stale_slice_memory_high
         _SLICE_LIMITS_EPOCH _reapply_slice_limits_for_new_session

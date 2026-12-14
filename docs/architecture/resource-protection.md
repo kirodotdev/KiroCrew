@@ -269,9 +269,9 @@ and soft enforcement boundary. Each scope has:
   `resource_limits.max_cpu_percent` (`200` = 2 cores) and is off by default because hard
   quotas slow legitimate builds.
 - **Background `CPUWeight`**, default **1** from `_CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT`
-  (`resource_limits.background_cpu_weight`, `0` = off, never above `cpu_weight`): the scope of
+  (`resource_limits.background_cpu_weight`, at least 1, never above `cpu_weight`; runtime fabric on only): the scope of
   an agent engine no person waits on (a dispatched worker's, a workflow step's, memory
-  cleanup's; `acp/launch._no_person_waits`, the same class its placement used,
+  cleanup's; `acp/launch_fabric.no_person_waits`, the same class its placement used,
   `runtime_ownership._person_start`) and every MCP server and tool it starts. Rewritten into
   the scope's argv by `sandbox.background_scope_argv`; no other property changes. Under CPU
   contention a person's engine, a conductor's and their MCP servers get the CPU first; an
@@ -333,7 +333,8 @@ every agent scope is parented under. `sandbox._ensure_agent_slice_memory_high()`
 (`_SLICE_MEMORY_HIGH_FRACTION`, with a `_SLICE_FALLBACK_MEMORY_HIGH_MB` = 12288 MB fallback
 when RAM cannot be read); under 15,360 MiB, where the slice's `MemoryMax` keeps a fixed room
 outside it, 0.75 / 0.80 of that lower `MemoryMax` instead, so it stays below the kill line
-on every host size (4,412 MiB of 4,707 on a 7,779 MiB host); but only with `KIROCREW_MEMORY_GUARDS=1`. By default
+on every host size (4,412 MiB of 4,707 on a 7,779 MiB host). With the runtime fabric off
+that is the line, as on main. With it on, where chats share processes
 (`limits_off.HOST_MEMORY` lifted) it applies `MemoryHigh=infinity` and each scope gets
 no `MemoryHigh` (`sandbox_slice._desired_slice_memory_high`,
 `sandbox_cgroup._scope_memory_high_mb`): 50 chats on a 32 GB host passed 23.1 GB, the
@@ -470,7 +471,7 @@ gone, so the sampler's self-heal re-applies a gateway's ceiling once per new enf
 (a new login session), whatever the slice then reads. With the runtime fabric on, a process
 with it off (a terminal `kirocrew` command, an app backend's child) still writes main's
 values on this one per-user slice, once per process per login session, so the same self-heal
-also puts this gateway's own values back (`sandbox_slice._restore_own_slice_pair`), each half
+also puts this gateway's own values back (`sandbox_slice_fabric.restore_own_slice_pair`), each half
 only one way, so a restore never raises `MemoryMax`; a restore does not write `TasksMax`. It
 writes its own `MemoryMax` (with `MemorySwapMax=0`, which only tightens) only when the slice's `memory.max` reads above its own line, on
 any host size: an off process writes a higher line only under 15 GiB, but a line raised by hand,

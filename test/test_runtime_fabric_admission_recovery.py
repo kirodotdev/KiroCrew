@@ -782,13 +782,15 @@ def test_every_still_due_a_turn_driver_gets_comes_from_turn_still_due():
 
 
 def test_off_a_claim_probes_pauses_and_counts_nothing():
-    from kiro_crew.session_parts import claims
+    from kiro_crew import claims_fabric
 
     def probe() -> bool:
         raise AssertionError("a claim probed its session with the runtime fabric off")
 
     async def run() -> Any:
-        async with claims._budget_claim("chat-1", StartPriority.BACKGROUND, cold_start=probe) as p:
-            return p, cpu_lane.PRIORITY.get(), claims._TAKEN.get(asyncio.current_task())
+        async with claims_fabric._budget_claim(
+            "chat-1", StartPriority.BACKGROUND, cold_start=probe
+        ) as p:
+            return p, cpu_lane.PRIORITY.get(), claims_fabric._TAKEN.get(asyncio.current_task())
 
     assert asyncio.run(run()) == (StartPriority.BACKGROUND, StartPriority.BACKGROUND, None)

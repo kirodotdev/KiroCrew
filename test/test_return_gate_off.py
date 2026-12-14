@@ -116,8 +116,8 @@ async def test_a_persons_sub_agent_is_plain_with_the_fabric_off():
     import sqlite3
     from unittest.mock import AsyncMock, patch
 
+    from kiro_crew import claims_fabric
     from kiro_crew.messaging.link import canonical_key
-    from kiro_crew.session_parts import claims
 
     chat = "dashboard:chat"
     assert not runtime_fabric_on() and not AGENT_BUDGET.enabled
@@ -125,7 +125,7 @@ async def test_a_persons_sub_agent_is_plain_with_the_fabric_off():
     task = asyncio.current_task()
     holder = {canonical_key(chat): task}
     mgr._sessions.turn_holder = lambda key: holder.get(canonical_key(key))
-    claims._PERSON_CLAIMS.setdefault(task, set()).add(canonical_key(chat))
+    claims_fabric._PERSON_CLAIMS.setdefault(task, set()).add(canonical_key(chat))
     try:
         with patch.object(SubagentManager, "_run", new=AsyncMock()):
             mgr.spawn("occupy", parent_session_key=chat)
@@ -138,5 +138,5 @@ async def test_a_persons_sub_agent_is_plain_with_the_fabric_off():
         assert "_person_child" not in json.loads(stored[0])
         assert row.person_child is False
     finally:
-        claims._PERSON_CLAIMS.pop(task, None)
+        claims_fabric._PERSON_CLAIMS.pop(task, None)
         await mgr.cancel_all()

@@ -567,5 +567,7 @@ def test_only_a_sharing_backend_lifts_the_cold_start_width(
     ``auto`` cold-start width stays main's (here 8 at a start width of 8). Only a
     backend whose chats share processes, by positive identity, lifts it."""
     _pin_auto_width(monkeypatch, 8)
+    if shares:  # chats share processes only with the runtime fabric on
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     monkeypatch.setattr(limits_off, "_shares", lambda: shares)
     assert _widths(_agent(session_start_concurrency="auto")) == (cold, 4)

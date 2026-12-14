@@ -14,7 +14,7 @@ session waits, a resume of a saved chat and a session whose process died include
 A person's start waiting here goes first when the pause ends (``cpu_lane``'s
 order). No start waits more than :data:`MAX_WAIT_SECS`: past that it goes ahead,
 so a host that keeps paging still serves, as slowly as it can.
-``KIROCREW_NO_LIMITS=start_pause`` (or ``all``) turns the pause off.
+With the runtime fabric off the pause is lifted (``limits_off.START_PAUSE``), as on main.
 
 The watchdog's thread writes the deadline and the event loop reads it: one float,
 replaced whole.

@@ -446,15 +446,17 @@ def _with_return_gate(self: AcpRuntime, base: dict[str, Any]) -> dict[str, Any]:
     coming back is held (``AgentBudget.takes_return``). Every list is answered
     empty and ``executeHook`` stays refused (``kas_wire.hooks_announced`` reads
     the constant, not this). Anything else gets *base* unchanged."""
-    from kiro_crew.acp.launch import _no_person_waits
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HOOKS_LIST
     from kiro_crew.edition_locks import runtime_fabric_on
-    from kiro_crew.learned_throttle_cap import enabled_now
+
+    if not runtime_fabric_on():  # off: main's handshake, which announces no hooks
+        return base
+    from kiro_crew.acp.launch_fabric import no_person_waits  # noqa: PLC0415 -- on only
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HOOKS_LIST
+    from kiro_crew.learned_throttle_cap import enabled_now  # noqa: PLC0415 -- on only
 
     if (
-        not runtime_fabric_on()  # off: main's handshake, which announces no hooks
-        or self.acp_backend not in ACP_BACKENDS_HOOKS_LIST
-        or not _no_person_waits(self)
+        self.acp_backend not in ACP_BACKENDS_HOOKS_LIST
+        or not no_person_waits(self)
         or not enabled_now()
     ):
         return base

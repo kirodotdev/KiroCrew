@@ -124,6 +124,10 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
     session weighs one slot, a Bot pinned to KAS included, unless its share principal
     is its own key (a cron run, or a chat with no confirmed person while people are
     isolated), which still holds an engine of its own. Memory only, on the loop."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return False
     from kiro_crew import crewmate_harness, limits_off
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
     from kiro_crew.agent_sdk import chat_runtime_sharing as crs

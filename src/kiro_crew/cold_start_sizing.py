@@ -36,7 +36,7 @@ import logging
 import weakref
 from typing import Any, Callable
 
-from kiro_crew import limits_off
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.session_start_sizing import (
     cached_session_start_concurrency,
     effective_session_start_concurrency,
@@ -92,10 +92,14 @@ def _resolve(
     config's stray attribute -- falls back to *default*: ``int(MagicMock())`` is
     1, which would silently serialise every start.
     """
-    if limits_off.lifted(limits_off.START_GATES):
-        return limits_off.UNLIMITED, False
     configured = getattr(agent, name, "auto")
-    if is_auto(configured) and pick == 0 and limits_off.shares_processes():
+    if runtime_fabric_on() and is_auto(configured) and pick == 0:
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+        shares = limits_off.shares_processes()
+    else:
+        shares = False
+    if shares:
         # On a backend whose chats share processes, ``_start_sem`` is held by
         # every start, a join to a running shared process included, from before
         # the spawn until the session's MCP servers report; its ``auto`` width
@@ -132,7 +136,11 @@ _UNSHARED: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
     """A second permit, at main's width, for a cold start on *backend* where *sem*'s own
     width is lifted because chats share; none for a start on the sharing backend (KAS,
-    ``SHARING_ON_BY_DEFAULT``) or where nothing is lifted."""
+    ``SHARING_ON_BY_DEFAULT``) or where nothing is lifted, and none with the runtime
+    fabric off, where nothing is."""
+    if not runtime_fabric_on():
+        return contextlib.nullcontext()
+    from kiro_crew import limits_off  # noqa: PLC0415 -- on only
     from kiro_crew.agent_sdk.chat_runtime_sharing import SHARING_ON_BY_DEFAULT
     from kiro_crew.config import live
     from kiro_crew.session_allocation import new_cold_start_semaphore
@@ -145,7 +153,11 @@ def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
 
 
 def unshared_width(agent: object) -> int:
-    """``_start_sem``'s background width where chats share nothing (main's)."""
+    """``_start_sem``'s background width where chats share nothing (main's). On only."""
+    if not runtime_fabric_on():
+        return cached_cold_start_concurrency(agent)
+    from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
     with limits_off.arriving(None):
         return cached_cold_start_concurrency(agent)
 

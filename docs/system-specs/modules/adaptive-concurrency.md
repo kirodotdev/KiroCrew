@@ -380,7 +380,7 @@ which is how a fan-out takes it from 4 past 8 toward the derived ceiling.
 | `adaptive_initial` | `4` | **inert** (not flagged deprecated, see above): the exec cap starts at its ceiling. Kept on load and save |
 | `adaptive_slow_start` | `true` | before the first corroborated pressure, double a cap below its ceiling per clear 5 s window instead of `+1` per 30 s; `false` = `+1` per clear 30 s window from the start, with the exec success bar still scaled to the live cap (`min(DEFAULT_INCREASE_SUCCESSES, cap)`) |
 | `controller_sample_secs` | `5` | sampling interval (1..300) |
-| `learned_throttle_cap` | `true` | learn a cap on concurrent agent turns from per-account rate throttles ("Learned throttle cap") |
+| `learned_throttle_cap` | `true` | not read (the field leaves at INT): the learned cap follows the runtime fabric switch ("Learned throttle cap") |
 
 `adaptive_concurrency = false` costs the launch nothing, not even an import.
 `slack.gateway` names `AdaptiveController` under `TYPE_CHECKING` only and imports
@@ -625,7 +625,7 @@ of the same line, never a refusal: nothing is dropped or failed by it.
 | Account | keyed to the sign-in the throttled turn's process loaded (its spawn stamp); a throttle under another sign-in starts over. One gateway learns one cap; two gateways on one account each learn their own share from their own throttles |
 | Other throttles | a throttle with a retry-after holds new agent turns for that long (at most `RETRY_AFTER_HOLD_MAX_SECS`); any other throttle, or every throttle with the setting off, holds them for `THROTTLE_HOLD_SECS` as before. A quota or credit exhaustion is terminal and reaches neither |
 | Harnesses | `ACP_BACKENDS_LEARNED_THROTTLE_CAP` (Kiro CLI, KAS; defined in `agent_sdk/backends_turns.py`, exempt from X-capture as a standard `session/prompt` JSON-RPC error): the harnesses whose frames carry the per-account reason. Any other harness never moves the cap |
-| Switch | `agent.learned_throttle_cap` (default `true`, live), read only while the runtime fabric is on (`edition_locks.runtime_fabric_on`); off there is no cap and no budget, and a chat turn's throttle reaches the adaptive controller only, as on main |
+| Switch | none of its own: on exactly while the runtime fabric is on (`edition_locks.runtime_fabric_on`) and the gateway runs a harness in `ACP_BACKENDS_LEARNED_THROTTLE_CAP` (`learned_throttle_cap.enabled_now`); `agent.learned_throttle_cap` is no longer read. Off there is no cap and no budget, and a chat turn's throttle reaches the adaptive controller only, as on main |
 | Visible | one `learned throttle cap: A -> B agent turns (why)` log line per change; the budget's `queued (...)` line ends `held by <holder>` (`learned cap N with M in flight`, `a throttle hold` or `the width`, `AgentBudget._holder`), and while waiters remain its 30 s re-check writes at most one `agent budget: N waiting, held by <holder>` line per `WAIT_LOG_SECS` (60 s); `AgentBudget.state()["learned_cap"]`; `learned_cap_state()` carries `agent_in_flight` (what the cap counts), `parked` and `park_unknown_keys` beside it; with the Runtime Fabric preview on, `resource_status.adaptive_state()` carries `learned_throttle_cap` (off, the block is the controller's alone), so `/api/spawn/adaptive` and the `resource_status` tool's adaptive block print "Learned throttle cap" |
 
 Known limits: the cap lives in memory, so a restart forgets it and the next throttle
@@ -655,7 +655,7 @@ request until it has the answer. The gate exists only with the runtime fabric on
 (`edition_locks.runtime_fabric_on()`); with it off, no hooks are announced and a
 list gets main's answer from the hook store (agent-host-contract.md). While this cap
 is on, the handshake of a local KAS
-engine no person waits on (`launch._no_person_waits`, the class its CPU weight uses)
+engine no person waits on (`launch_fabric.no_person_waits`, the class its CPU weight uses)
 announces `hooks: {enabled: true}` (`runtime_spawn_launch._with_return_gate`). Every
 list is answered empty, and `executeHook` stays refused. For an agent turn whose
 last report took it out of a park, the `postToolUse` answer waits in the

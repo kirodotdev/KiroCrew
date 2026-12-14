@@ -16,7 +16,7 @@ import pytest
 
 import kiro_crew.sandbox as sb
 from kiro_crew import cpu_lane
-from kiro_crew.acp import launch
+from kiro_crew.acp import launch_fabric
 from kiro_crew.start_priority import StartPriority
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's own behaviour
@@ -71,13 +71,13 @@ def test_a_background_scope_takes_the_background_weight_and_nothing_else_changes
 @pytest.mark.parametrize(
     "raw, want",
     [
-        ({"background_cpu_weight": 0}, 50),  # the off switch
+        ({"background_cpu_weight": 0}, 50),  # a stored 0 keeps the agent weight
         ({"background_cpu_weight": 10}, 10),
         ({"background_cpu_weight": 500}, 50),  # never above the agent weight
         ({"cpu_weight": 200, "background_cpu_weight": 0}, 200),
     ],
 )
-def test_the_setting_picks_the_weight_and_zero_turns_it_off(raw, want):
+def test_the_setting_picks_the_weight_and_a_stored_zero_keeps_the_agent_weight(raw, want):
     assert _weight(_scope(raw)) == want
 
 
@@ -92,7 +92,7 @@ def test_the_engine_class_is_its_placements():
 
     def decide(priority: StartPriority, background_qos: bool) -> bool:
         cpu_lane.set_priority(priority)
-        return launch._no_person_waits(SimpleNamespace(_background_qos=background_qos))
+        return launch_fabric.no_person_waits(SimpleNamespace(_background_qos=background_qos))
 
     run = lambda *a: contextvars.copy_context().run(decide, *a)  # noqa: E731
     assert run(StartPriority.FOREGROUND, False) is False

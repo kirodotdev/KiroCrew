@@ -1,0 +1,208 @@
+"""The Runtime Fabric's half of ``kiro_crew.executors``: the wider embed and recall
+pools, the CPU lane's thread gate on the loop's default executor, and the embed
+admission that takes a background place first and keeps a waiter queued across
+windows while the pool still serves.
+
+Fabric-only: imported only from the switch-on branches of ``executors``. With the
+runtime fabric off main's pools and admissions run (``asyncio.Semaphore``, one
+``wait_for`` per acquire).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, TypeVar
+
+from kiro_crew import cpu_lane
+from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import (
+    _ADMISSION_BUSY,
+    EmbedAdmissionTimeout,
+    _AdmissionSlot,
+    _loop_admission,
+    _memory_admission,
+)
+
+_T = TypeVar("_T")
+
+
+def configure_default_executor_on() -> None:
+    """``executors.configure_default_executor`` with the switch on: background
+    submissions also pass the CPU lane's thread gate (``cpu_lane.THREAD_GATE``)."""
+    loop = asyncio.get_running_loop()
+    pool = GatedEnqueueOnlyThreadPoolExecutor(
+        max_workers=None, thread_name_prefix="mc-default", gate=cpu_lane.THREAD_GATE
+    )
+    loop.set_default_executor(pool)
+
+
+class AdmissionSlot(_AdmissionSlot):
+    """Main's slot, plus the background place taken before it (``cpu_lane``), given
+    back with it, and the person gates' hold lifted while the reserving task holds it
+    (``cpu_lane.hold_unheld``): a person's build may be waiting for it."""
+
+    def __init__(self, sem: asyncio.Semaphore, leave: Callable[[], None] = lambda: None) -> None:
+        super().__init__(sem)
+        self._leave = leave
+        self._unheld: Any = cpu_lane.hold_unheld()
+
+    def _end_unheld(self) -> None:
+        token, self._unheld = self._unheld, None
+        cpu_lane.end_unheld(token)
+
+    def hand_off(self) -> None:
+        super().hand_off()
+        self._end_unheld()
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            self._sem.release()
+            self._leave()
+        if not self._handed_off:
+            self._end_unheld()
+
+
+async def acquire_embed_admission_on(timeout: float) -> _AdmissionSlot:
+    """Reserve one memory embed-pool slot within *timeout* seconds, else raise.
+
+    The bound a caller that cannot afford the pool's unbounded wait uses. It
+    acquires the same per-loop semaphore :func:`run_in_embed_pool` waits on and
+    returns an :class:`_AdmissionSlot` the caller passes as
+    ``run_in_embed_pool(..., _admission_held=slot)`` so the build takes no SECOND
+    slot. The slot is released ONCE -- by the build future's done-callback when
+    the build was submitted (its worker thread can outlive a cancelled caller, so
+    the slot must track the thread), otherwise by the caller on a cleanup path
+    where no build was submitted, gated on ``not slot.handed_off`` so it never
+    frees a slot a running build thread still holds. A saturated pool that never
+    frees a slot raises :class:`EmbedAdmissionTimeout` rather than hanging -- and
+    because this returns before the caller consumes any one-shot input, a timeout
+    leaves nothing to restore. ``release`` is synchronous, so a caller can settle
+    the slot from a suspension-free cleanup path.
+    """
+
+    sem = _memory_admission(asyncio.get_running_loop())
+    # The background place first, then the slot (see _run_admitted): a background
+    # build waiting for a person to finish holds nothing that person's build needs.
+    leave = await _background_place_task()
+    # The deadline is for a pool that serves no one, not for a long queue: each
+    # window in which some slot was released starts the next one. A burst of 512
+    # chats queued long enough behind each other's builds that 54 turns failed with
+    # nothing sent while the pool was working the whole time. The one acquire stays
+    # queued across windows, so a waiter keeps its place.
+    acquiring = asyncio.ensure_future(sem.acquire())
+    seen = getattr(sem, "releases", None)
+    try:
+        while True:
+            done, _pending = await asyncio.wait({acquiring}, timeout=timeout)
+            if done:
+                acquiring.result()
+                return AdmissionSlot(sem, leave)
+            now = getattr(sem, "releases", None)
+            if seen is None or now == seen:
+                raise EmbedAdmissionTimeout(_ADMISSION_BUSY)
+            seen = now
+    except BaseException:
+        if not acquiring.cancel() and acquiring.done() and not acquiring.cancelled():
+            if acquiring.exception() is None:
+                sem.release()
+        leave()
+        raise
+
+
+def _no_place() -> None:
+    """The release of a background place nobody took."""
+
+
+def _background_place_task() -> "asyncio.Task[Callable[[], None]]":
+    """:func:`cpu_lane.background_place` as a task created in the current context."""
+    return asyncio.ensure_future(cpu_lane.background_place())
+
+
+async def run_admitted_on(
+    executor_of: Callable[[], ThreadPoolExecutor],
+    admission_key: str,
+    workers: int,
+    context: Any,
+    call: Callable[[], _T],
+    *,
+    held: _AdmissionSlot | None = None,
+    timeout: float | None = None,
+) -> _T:
+    """Submit *call* once this loop's per-pool admission has a free slot.
+
+    The single admission path. An unreserved call (*held* is ``None``) acquires
+    the per-loop semaphore keyed on *admission_key* and the build future's
+    done-callback releases it. When *held* is an :class:`_AdmissionSlot` the
+    caller already reserved a slot on this same per-loop semaphore (through
+    :func:`acquire_embed_admission`), so this acquires NO new one: a pre-reserved
+    slot just skips the acquire. On submit the slot's release is handed off to
+    the build future's done-callback, which frees it when the thread finishes or
+    the queued future is cancelled -- a submitted future cannot be cancelled once
+    its thread starts, so the slot must track the THREAD. The reservation's owner
+    then skips its own release (gated on ``not slot.handed_off``), so a cancelled
+    caller never frees a slot a running build still holds. If submission never
+    happens (an error before submit) an unreserved call releases the slot it took;
+    a *held* slot is NOT handed off and stays with its owner's cleanup path.
+    """
+    loop = asyncio.get_running_loop()
+    if held is None:
+        # The background place first, then the slot: a person's build takes the same
+        # slots, so a background build must never hold one while it waits for a
+        # person to finish (cpu_lane). Read from *context*, the caller's own: that is
+        # the priority it runs at.
+        leave_background = await context.run(_background_place_task)
+        admission = _loop_admission(loop, admission_key, workers)
+        try:
+            if timeout is None:
+                from kiro_crew.embed_admission_wait import (  # lazy: MCP listing budget
+                    acquire_unbounded,
+                )
+
+                await acquire_unbounded(admission, workers)
+            else:
+                try:
+                    await asyncio.wait_for(admission.acquire(), timeout=timeout)
+                except asyncio.TimeoutError as exc:
+                    raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+        except BaseException:
+            leave_background()
+            raise
+        # An unreserved call releases the per-loop semaphore it just acquired.
+        release = admission.release
+    else:
+        # A pre-reserved slot already holds the semaphore and the place it took
+        # before it (acquire_embed_admission); both are released once through the
+        # slot's guard, handed to the build future below.
+        release = held.release
+        leave_background = _no_place
+    admission_release = release
+
+    def release_all() -> None:
+        leave_background()
+        admission_release()
+
+    try:
+        future = executor_of().submit(context.run, call)
+    except BaseException:
+        # Nothing was submitted. An unreserved call frees the slot it acquired;
+        # a pre-reserved slot stays with its owner's cleanup path to release.
+        leave_background()
+        if held is None:
+            admission_release()
+        raise
+
+    if held is not None:
+        # The future now owns the held slot's release.
+        held.hand_off()
+
+    def finished(_future: object) -> None:
+        try:
+            loop.call_soon_threadsafe(release_all)
+        except RuntimeError:
+            # The owning loop has closed; no new task can await its admission.
+            pass
+
+    future.add_done_callback(finished)
+    return await asyncio.wrap_future(future, loop=loop)

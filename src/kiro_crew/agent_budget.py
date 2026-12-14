@@ -1579,15 +1579,17 @@ def person_child(parent_key: str, sessions: Any) -> bool:
     """Whether a sub-agent spawned now under *parent_key* is a person's own, read once
     at spawn and kept on its record: the parent is no sub-agent, the budget is on, and
     the turn holding the parent's permit, the one asking for the sub-agent, claimed it
-    as a person's turn (``session_parts.claims.person_turn_holds``). A cron, reminder,
+    as a person's turn (``claims_fabric.person_turn_holds``). A cron, reminder,
     monitor or report wake of the same chat, a conductor's or a Bot's own turn, reads
     its own class even while a person's claim on the key is still held."""
-    from kiro_crew.session_parts.claims import person_turn_holds
-
     if not parent_key:  # None or empty: no chat asked, so plain, and nothing raises
         return False
     on = AGENT_BUDGET.enabled and not parent_key.startswith("subagent:")
-    return on and person_turn_holds(sessions, parent_key)
+    if not on:
+        return False
+    from kiro_crew.claims_fabric import person_turn_holds
+
+    return person_turn_holds(sessions, parent_key)
 
 
 def priority_of(start_priority: Any) -> int:

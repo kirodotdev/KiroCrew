@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew import cpu_lane
-from kiro_crew.acp import launch
+from kiro_crew.acp import launch_fabric
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 from kiro_crew.session import SessionManager
@@ -50,7 +50,9 @@ def _manager() -> tuple[SessionManager, list[tuple[StartPriority, bool, bool]]]:
             provider._runtime_lease = placed.lease
             RUNTIME_OWNERSHIP.mark_started(placed.lease)  # the session is up, as a real start says
             entry = RUNTIME_OWNERSHIP._by_lease[placed.lease]
-            seen.append((cpu_lane.PRIORITY.get(), launch._no_person_waits(object()), entry.person))
+            seen.append(
+                (cpu_lane.PRIORITY.get(), launch_fabric.no_person_waits(object()), entry.person)
+            )
 
         async def release() -> None:
             lease, provider._runtime_lease = provider._runtime_lease, None
@@ -91,6 +93,7 @@ async def test_the_owners_return_to_a_saved_chat_takes_a_persons_engine():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the background class is the fabric's
 async def test_an_automation_start_still_takes_a_background_engine():
     mgr, seen = _manager()
     await mgr.get_or_create(_KEY)

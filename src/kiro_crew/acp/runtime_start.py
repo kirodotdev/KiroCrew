@@ -18,7 +18,6 @@ import weakref
 from collections import deque
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-from kiro_crew import limits_off
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.config import live
 from kiro_crew.session_start_sizing import (
@@ -390,8 +389,9 @@ def runtime_session_start_gate(runtime: object) -> SessionStartGate:
     """*runtime*'s own ``session/new`` gate, made the first time it is asked for.
 
     ``auto`` (the default) gives each runtime :data:`PER_RUNTIME_SESSION_STARTS`;
-    an explicit ``agent.session_start_concurrency`` is that many per runtime;
-    ``KIROCREW_NO_LIMITS=start_gates`` lifts it. Read from the armed live snapshot
+    an explicit ``agent.session_start_concurrency`` is that many per runtime. Used
+    only with the runtime fabric on (``runtime_session_create``); off, the loop's
+    one gate (:func:`session_start_gate`) keeps main's per-process meaning. Read from the armed live snapshot
     only (no I/O): before one exists the ``auto`` width applies. Keyed weakly by
     the runtime object, so a gate lives exactly as long as its process's runtime.
     """
@@ -404,8 +404,6 @@ def runtime_session_start_gate(runtime: object) -> SessionStartGate:
 
 
 def _per_runtime_width() -> int:
-    if limits_off.lifted(limits_off.START_GATES) or limits_off.lifted(limits_off.START_BURST):
-        return limits_off.UNLIMITED
     snap = live.snapshot()
     try:
         raw = snap.agent.session_start_concurrency if snap is not None else AUTO
@@ -486,11 +484,7 @@ async def bg_runtime_session_start_gate() -> SessionStartGate:
     with _session_start_gates_lock:
         gate = _bg_runtime_session_start_gates.get(loop)
         if gate is None:
-            gate = SessionStartGate(
-                limits_off.UNLIMITED
-                if limits_off.lifted(limits_off.START_GATES)
-                else _BG_RUNTIME_SESSION_START_CONCURRENCY
-            )
+            gate = SessionStartGate(_BG_RUNTIME_SESSION_START_CONCURRENCY)
             _bg_runtime_session_start_gates[loop] = gate
     return gate
 

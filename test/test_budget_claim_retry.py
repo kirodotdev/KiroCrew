@@ -13,6 +13,7 @@ import asyncio
 
 import pytest
 
+from kiro_crew import claims_fabric
 from kiro_crew.agent_budget import AGENT_BUDGET
 from kiro_crew.session_parts import claims
 from kiro_crew.start_priority import StartPriority
@@ -32,7 +33,7 @@ def _claims() -> int:
 
 async def _end_own_claim() -> None:
     """What ``retire_turn_permit`` does for the turn holding the permit."""
-    claims.end_turn_claim(asyncio.current_task(), KEY)
+    claims_fabric.end_turn_claim(asyncio.current_task(), KEY)
 
 
 class _Other:
@@ -44,7 +45,7 @@ class _Other:
         self.task: asyncio.Task[None] | None = None
 
     async def _run(self) -> None:
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             self.inside.set()
             await self.leave.wait()
         AGENT_BUDGET.release(BUDGET_KEY)  # its turn ends
@@ -69,9 +70,9 @@ def _clean_budget():
 
 @pytest.mark.asyncio
 async def test_a_retry_after_the_claim_was_released_takes_a_claim_again():
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
         await _end_own_claim()
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             assert AGENT_BUDGET.holds(BUDGET_KEY)
     AGENT_BUDGET.release(BUDGET_KEY)
     assert not AGENT_BUDGET.holds(BUDGET_KEY)
@@ -79,8 +80,8 @@ async def test_a_retry_after_the_claim_was_released_takes_a_claim_again():
 
 @pytest.mark.asyncio
 async def test_a_retry_while_the_claim_is_held_counts_nothing():
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             pass
         assert _claims() == 1
     AGENT_BUDGET.release(BUDGET_KEY)
@@ -90,11 +91,11 @@ async def test_a_retry_while_the_claim_is_held_counts_nothing():
 @pytest.mark.asyncio
 async def test_a_retry_beside_another_turn_on_the_chat_holds_its_own_count():
     async with _Other():
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             assert _claims() == 2
             await _end_own_claim()
             assert _claims() == 1
-            async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+            async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
                 assert _claims() == 2  # two live turns, two counts
         AGENT_BUDGET.release(BUDGET_KEY)  # this turn ends
         assert _claims() == 1  # the other turn is still counted
@@ -105,9 +106,9 @@ async def test_a_retry_beside_another_turn_on_the_chat_holds_its_own_count():
 async def test_a_failing_retry_ends_no_other_turns_claim():
     async with _Other():
         with pytest.raises(RuntimeError):
-            async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+            async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
                 await _end_own_claim()
-                async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+                async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
                     raise RuntimeError("the successor's start failed")
         assert _claims() == 1  # the other turn's claim stands
     assert _claims() == 0
@@ -136,10 +137,12 @@ async def test_a_claimless_holders_reset_leaves_the_parked_claimant_its_count():
     """A compaction or recycle task holds the permit with no count of its own."""
     recycle = asyncio.ensure_future(asyncio.Event().wait())
     try:
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):  # the parked claimant
+        async with claims_fabric._budget_claim(
+            KEY, StartPriority.FOREGROUND
+        ):  # the parked claimant
             _retire(recycle)
             assert _claims() == 1  # the holder took none, so none ends
-            async with claims._budget_claim(KEY, StartPriority.FOREGROUND):  # its retry
+            async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):  # its retry
                 assert _claims() == 1
         AGENT_BUDGET.release(BUDGET_KEY)
     finally:
@@ -150,16 +153,16 @@ async def test_a_claimless_holders_reset_leaves_the_parked_claimant_its_count():
 @pytest.mark.asyncio
 async def test_a_reset_of_another_turns_permit_ends_that_turns_count_only():
     async def other_turn() -> None:
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             pass  # its get_or_create returned; its count stands until its release
 
     other = asyncio.ensure_future(other_turn())
     await await_until(other, what="the other turn's claim")
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):  # the parked claimant
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):  # the parked claimant
         assert _claims() == 2
         _retire(other)
         assert _claims() == 1
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):  # its retry
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):  # its retry
             assert _claims() == 1  # its own count, still standing
     AGENT_BUDGET.release(BUDGET_KEY)
     assert _claims() == 0
@@ -188,7 +191,7 @@ async def test_a_reset_of_a_try_acquire_holders_permit_ends_its_count():
 
     holder = asyncio.ensure_future(channel_compact())
     await await_until(holder, what="the try_acquire holder")
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):  # a parked claimant
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):  # a parked claimant
         assert _claims() == 2
         _retire(holder)
         assert _claims() == 1
@@ -198,10 +201,10 @@ async def test_a_reset_of_a_try_acquire_holders_permit_ends_its_count():
 
 @pytest.mark.asyncio
 async def test_a_reset_of_the_claiming_tasks_own_permit_lets_its_retry_count():
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
         _retire(asyncio.current_task())
         assert _claims() == 0
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             assert _claims() == 1
     AGENT_BUDGET.release(BUDGET_KEY)
     assert _claims() == 0
@@ -209,7 +212,7 @@ async def test_a_reset_of_the_claiming_tasks_own_permit_lets_its_retry_count():
 
 @pytest.mark.asyncio
 async def test_a_permit_handed_to_a_claimant_not_yet_run_ends_no_count():
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
         _retire(None)  # release cleared the holder; the waiter has not named itself
         assert _claims() == 1
     AGENT_BUDGET.release(BUDGET_KEY)
@@ -219,10 +222,10 @@ async def test_a_permit_handed_to_a_claimant_not_yet_run_ends_no_count():
 @pytest.mark.asyncio
 async def test_a_reset_through_retire_turn_permit_beside_another_turn_keeps_both_counted():
     async with _Other():
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             _retire(asyncio.current_task())
             assert _claims() == 1
-            async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+            async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
                 assert _claims() == 2
         AGENT_BUDGET.release(BUDGET_KEY)
         assert _claims() == 1
@@ -231,13 +234,13 @@ async def test_a_reset_through_retire_turn_permit_beside_another_turn_keeps_both
 
 @pytest.mark.asyncio
 async def test_two_resets_inside_one_claim_leave_each_retry_counted():
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
         for _ in range(2):
             _retire(asyncio.current_task())
             assert _claims() == 0
-            async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+            async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
                 assert _claims() == 1
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             assert _claims() == 1  # a retry while its count stands takes none
     AGENT_BUDGET.release(BUDGET_KEY)
     assert _claims() == 0
@@ -263,13 +266,13 @@ def _manager(holder: "asyncio.Task[object] | None") -> object:
 async def test_a_task_whose_turn_was_released_counts_its_next_retry():
     """A channel drain runs many turns on one key: a released turn leaves no record."""
     me = asyncio.current_task()
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
         pass
     claims.release(_manager(me), KEY)  # the first turn ends
     assert _claims() == 0
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):  # the next turn
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):  # the next turn
         _retire(me)
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):  # its retry
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):  # its retry
             assert _claims() == 1
     AGENT_BUDGET.release(BUDGET_KEY)
     assert _claims() == 0
@@ -278,12 +281,12 @@ async def test_a_task_whose_turn_was_released_counts_its_next_retry():
 @pytest.mark.asyncio
 async def test_a_release_by_another_task_ends_the_permit_holders_record():
     async def turn() -> None:
-        async with claims._budget_claim(KEY, StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
             pass  # holds the permit and its count past get_or_create
 
     holder = asyncio.ensure_future(turn())
     await await_until(holder, what="the holder's claim")
-    async with claims._budget_claim(KEY, StartPriority.FOREGROUND):  # this task's own turn
+    async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):  # this task's own turn
         assert _claims() == 2
         claims.release(_manager(holder), KEY)  # this task releases the holder's lease
         assert _claims() == 1
