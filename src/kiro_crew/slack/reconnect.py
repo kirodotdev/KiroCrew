@@ -132,11 +132,9 @@ async def _team_of(client: Any) -> str:
 
 async def probe_workspace(bot_token: str) -> str:
     """The ``team_id`` *bot_token* authenticates to. Raises on any failure."""
-    from slack_sdk.web.async_client import AsyncWebClient
+    from kiro_crew.slack.web_api import async_web_client
 
-    return await _team_of(
-        AsyncWebClient(token=bot_token, timeout=int(_WORKSPACE_PROBE_TIMEOUT_SECS))
-    )
+    return await _team_of(async_web_client(bot_token, timeout=int(_WORKSPACE_PROBE_TIMEOUT_SECS)))
 
 
 #: Slack errors that say a bot token never authenticated to any workspace. A

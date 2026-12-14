@@ -26,11 +26,11 @@ CODE_CHANNEL_DEFAULT_MAX = 256
 CODE_CHANNEL_APPROVAL_ASK = "ask"
 CODE_CHANNEL_APPROVAL_MODES = (CODE_CHANNEL_APPROVAL_ASK, "trust_reads", "trust")
 
-#: How Slack reaches the Crew. ``socket`` is the Crew's own app over Socket Mode;
-#: ``relay`` is the Kiro relay's shared app, over the host connection. No setting
-#: selects ``relay`` yet: it needs the relay-mode answers as well.
+#: ``slack.transport`` values. ``socket`` is the Crew's own app over Socket Mode;
+#: ``relay`` is the Kiro relay's shared app, reached over the host connection.
 SLACK_TRANSPORT_SOCKET = "socket"
 SLACK_TRANSPORT_RELAY = "relay"
+SLACK_TRANSPORTS = (SLACK_TRANSPORT_SOCKET, SLACK_TRANSPORT_RELAY)
 
 
 @dataclass
@@ -312,6 +312,22 @@ class SlackConfig:
             "Show Timing Footer",
             'Post the "Finished in … · ctx …%" line after each reply. Turn it off for a '
             "cleaner chat; choice buttons and the Link to Dashboard button still post.",
+            tags=["slack"],
+        ),
+    )
+    transport: str = field(
+        default=SLACK_TRANSPORT_SOCKET,
+        metadata=_meta(
+            "Slack Transport",
+            "How Slack reaches this Crew. socket (default): the Crew's own Slack app, "
+            "over Socket Mode, with its own app and bot tokens. relay: a Shared Crew on "
+            "the Kiro relay gets channel messages, mentions and button clicks from the "
+            "relay's shared Slack app and answers through it, with no Slack token; the "
+            "owner and slack.shared_access users still decide who may drive it. Files, "
+            "modals, the Home tab, direct messages and slash commands are off in relay "
+            "mode.",
+            enum=list(SLACK_TRANSPORTS),
+            restart=True,
             tags=["slack"],
         ),
     )
