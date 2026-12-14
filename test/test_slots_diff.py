@@ -481,9 +481,14 @@ def test_delta_full_frame_reasons() -> None:
         [],
         [("d", added[3])],
     )
-    assert slots_diff_fabric._delta_with_adds(base, ["a", "a"], texts[:2], env) == "rows_added_or_moved"
     assert (
-        slots_diff_fabric._delta_with_adds(base, ["a", "b", "c"], texts, {**env, "slotsHeldKeys": "[]"})
+        slots_diff_fabric._delta_with_adds(base, ["a", "a"], texts[:2], env)
+        == "rows_added_or_moved"
+    )
+    assert (
+        slots_diff_fabric._delta_with_adds(
+            base, ["a", "b", "c"], texts, {**env, "slotsHeldKeys": "[]"}
+        )
         == "envelope_keys"
     )
     rows, removed, moved, added = slots_diff_fabric._delta_with_adds(  # type: ignore[misc]
