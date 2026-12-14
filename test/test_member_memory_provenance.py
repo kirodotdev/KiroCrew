@@ -598,6 +598,7 @@ def test_a_suspended_script_cron_child_joins_the_agent_job_before_it_runs(monkey
     monkeypatch.setattr(
         pc, "resume_process_main_thread", lambda pid: calls.append(("resume", pid)) or True
     )
+    monkeypatch.setattr(pc, "pid_exists", lambda pid: True)  # a live child
     child = SimpleNamespace(pid=_AGENT, kill=lambda: calls.append(("kill", _AGENT)))
     cron_script._finish_spawn(None, child)
     expected = "resume" if joins else "kill"
@@ -610,6 +611,33 @@ def test_a_windows_script_cron_is_spawned_suspended():
 
     source = Path(cron_script.__file__).read_text(encoding="utf-8")
     assert source.count("platform_compat.CREATE_SUSPENDED") == 2
+
+
+def test_a_cron_child_already_gone_is_left_to_report_its_own_exit(monkeypatch):
+    from kiro_crew import cron_script, windows_agent_job
+
+    calls = []
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    monkeypatch.setattr(windows_agent_job, "join", lambda pid: False)
+    monkeypatch.setattr(pc, "pid_exists", lambda pid: False)
+    cron_script._finish_spawn(None, SimpleNamespace(pid=_AGENT, kill=lambda: calls.append("kill")))
+    assert calls == []
+
+
+def test_an_unconfirmed_agent_pid_that_names_no_process_is_left_to_the_handshake(monkeypatch):
+    """A mocked or already-exited spawn: nothing runs outside the job, so no error."""
+    from kiro_crew.acp import client as acp_client
+
+    calls = []
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    monkeypatch.setattr(pc, "get_ppid", lambda pid: -1)
+    monkeypatch.setattr(pc, "pid_exists", lambda pid: False)
+    monkeypatch.setattr(pc, "resume_process_main_thread", lambda pid: True)
+    monkeypatch.setattr(acp_client, "apply_windows_resource_ceiling", lambda pid, **_kw: None)
+    acp_client.finish_suspended_spawn(
+        SimpleNamespace(kill=lambda: calls.append("kill")), _AGENT, label="agent"
+    )
+    assert calls == []
 
 
 def test_the_agent_root_roster_is_windows_only(monkeypatch):

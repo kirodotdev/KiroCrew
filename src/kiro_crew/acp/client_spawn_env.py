@@ -837,7 +837,9 @@ def finish_suspended_spawn(
     reach this child and needs no ownership check.
     """
     owned = not platform_compat.IS_WINDOWS or platform_compat.get_ppid(pid) == os.getpid()
-    contained = owned
+    # An unconfirmed pid that names no live process has nothing to contain: the
+    # handshake reports why the child is gone, as before.
+    contained = owned or not platform_compat.pid_exists(pid)
     try:
         if owned and platform_compat.IS_WINDOWS:
             # Before the ceiling job, so that job nests inside the agent job.

@@ -86,6 +86,10 @@ def _contain_suspended_child(proc: subprocess.Popen) -> None:
 
     if windows_agent_job.join(proc.pid) and platform_compat.resume_process_main_thread(proc.pid):
         return
+    if not platform_compat.pid_exists(proc.pid):
+        # Already gone: nothing can run outside the job, and the run reports
+        # the child's exit as it would without this step.
+        return
     logger.warning("cron child pid %d could not join the agent job or resume; killing it", proc.pid)
     try:
         proc.kill()
