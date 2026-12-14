@@ -5,14 +5,9 @@ import { render } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { QuoteJumpCtx } from '../components/markdown/contexts'
 
-/**
- * Text direction follows each block's own content, so Arabic, Hebrew, Persian
- * and Urdu read right to left and a mixed message keeps one direction per
- * paragraph. English keeps today's direction and alignment: `dir="auto"`
- * resolves to left to right for text that starts with a left-to-right letter,
- * and the layout classes that used to name a physical side now name the start
- * side, which is the left in that case.
- */
+/** Text direction follows each block's own content: Arabic, Hebrew, Persian and Urdu
+ *  read right to left, and a mixed message keeps one direction per paragraph. English
+ *  keeps its layout: `dir="auto"` reads it left to right, where the start side is the left. */
 const TRANSCRIPT_CSS = readFileSync(resolve(__dirname, '../styles/chat-transcript.css'), 'utf8')
 const ARABIC = 'مرحبا بالعالم، هذه رسالة قصيرة'
 const HEBREW = 'שלום עולם'
@@ -60,9 +55,8 @@ describe('chat text direction', () => {
     }
   })
 
-  // jsdom lays nothing out, so these pin which element carries `dir` (the
-  // container whose search must reach the text) and which carries
-  // `unicode-bidi: plaintext` (a block that still picks its own direction).
+  // jsdom lays nothing out, so these pin which element carries `dir` (its search must reach
+  // the text) and which carries `unicode-bidi: plaintext` (it still picks its own direction).
   const PLAINTEXT = '[unicode-bidi:plaintext]'
   const ownsDir = (el: Element | null) => expect(el).toHaveAttribute('dir', 'auto')
   const followsOwnText = (el: Element) => {
@@ -80,20 +74,23 @@ describe('chat text direction', () => {
     }
   })
 
-  it('lets a quote that opens with a list or heading read that text', () => {
+  it('lets a quote read the list item, heading or quote it opens with, and no later one', () => {
     const list = render(<MarkdownRenderer content={`> - ${ARABIC}\n>   - nested English\n> - ${HEBREW}`} />).container
     ownsDir(list.querySelector('blockquote'))
     const [first, nested, second] = [...list.querySelectorAll('li')]
     followsOwnText(first)
-    followsOwnText(second)
+    ownsDir(second)
     ownsDir(nested)
+    const later = render(<MarkdownRenderer content={`> Note:\n>\n> - ${ARABIC}\n> - ${HEBREW}\n>\n> > ${ARABIC}`} />).container
+    for (const el of later.querySelectorAll('li, blockquote')) ownsDir(el)
     const heading = render(<MarkdownRenderer content={`> # ${ARABIC}\n>\n> ${HEBREW}`} />).container
     ownsDir(heading.querySelector('blockquote'))
     followsOwnText(heading.querySelector('blockquote h1')!)
-    const nestedQuote = render(<MarkdownRenderer content={`> > ${ARABIC}`} />).container
+    const nestedQuote = render(<MarkdownRenderer content={`> > 1. ${ARABIC}`} />).container
     const [outer, inner] = [...nestedQuote.querySelectorAll('blockquote')]
     ownsDir(outer)
     expect(inner.hasAttribute('dir')).toBe(false)
+    followsOwnText(nestedQuote.querySelector('li')!)
   })
 
   it('keeps an English paragraph in a right-to-left quote on its own direction', () => {

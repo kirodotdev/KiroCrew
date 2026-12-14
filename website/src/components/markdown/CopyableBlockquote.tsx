@@ -147,8 +147,11 @@ function quoteInnerMarkdown(
 export function CopyableBlockquote({ node, children }: { node?: HastElement; children?: React.ReactNode }) {
   const nested = useContext(InsideBlockquote)
   const source = useContext(MdSourceCtx)
-  // A quote directly inside a quote leaves `dir` off, so the outer one reads its text.
-  const inQuote = useContext(DirOwnerCtx) === 'quote'
+  // The quote another quote opens with leaves `dir` off, so the outer one reads its text.
+  const opensQuote = useContext(DirOwnerCtx) === node
+  const firstElement = (el?: HastElement) => el?.children.find((c): c is HastElement => c.type === 'element')
+  const first = firstElement(node)
+  const opener = first?.tagName === 'ul' || first?.tagName === 'ol' ? firstElement(first) : first
   const [copied, setCopied] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   // A raw-HTML `<blockquote>` has no `>` markdown source to copy, so it gets no button.
@@ -179,8 +182,8 @@ export function CopyableBlockquote({ node, children }: { node?: HastElement; chi
   const label = copied ? i18nT('components.blockquote.copied') : i18nT('components.blockquote.copy')
   return (
     <InsideBlockquote.Provider value={nested || copyable}>
-      <DirOwnerCtx.Provider value="quote">
-      <blockquote dir={inQuote ? undefined : 'auto'} data-sourcepos={typeof sourcepos === 'string' ? sourcepos : undefined} className={`border-s-[3px] border-accent ps-3 my-2 text-muted italic${copyable ? ` group/quote relative ${jump ? 'pe-12 [@media(hover:none)]:pe-[5.5rem]' : 'pe-7'}` : ''}`}>
+      <DirOwnerCtx.Provider value={opener ?? 'quote'}>
+      <blockquote dir={opensQuote ? undefined : 'auto'} data-sourcepos={typeof sourcepos === 'string' ? sourcepos : undefined} className={`border-s-[3px] border-accent ps-3 my-2 text-muted italic${copyable ? ` group/quote relative ${jump ? 'pe-12 [@media(hover:none)]:pe-[5.5rem]' : 'pe-7'}` : ''}`}>
         {children}
         {copyable && copyFailed && (
           <>

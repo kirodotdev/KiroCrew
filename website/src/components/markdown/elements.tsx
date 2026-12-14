@@ -170,12 +170,12 @@ function MdHeading({ level, node, children }: { level: 1 | 2 | 3 | 4 | 5 | 6; no
 }
 
 /** A list item picks its own direction, so its marker and indent sit on the
- *  side its text starts from; directly under a quote it leaves `dir` off (the
+ *  side its text starts from; the one a quote opens with leaves `dir` off (the
  *  quote reads its text) and lays its own lines out with plaintext. */
 function MdListItem({ node, task, children }: { node?: HastElement; task: boolean; children?: React.ReactNode }) {
-  const inQuote = useContext(DirOwnerCtx) === 'quote'
-  const dir = inQuote ? undefined : 'auto'
-  const bidiCls = inQuote ? ' [unicode-bidi:plaintext]' : ''
+  const opensQuote = useContext(DirOwnerCtx) === node
+  const dir = opensQuote ? undefined : 'auto'
+  const bidiCls = opensQuote ? ' [unicode-bidi:plaintext]' : ''
   if (!task) return <DirOwnerCtx.Provider value="item"><li dir={dir} {...spa('li', node)} className={MD_LIST_ITEM_CLS + bidiCls}>{children}</li></DirOwnerCtx.Provider>
     // Task items use block flow, NOT flex. The previous `flex items-start` row
     // broke two ways: (1) an item containing a NESTED list (tasks.md shape)

@@ -1,4 +1,5 @@
 import type React from 'react'
+import type { Element as HastElement } from 'hast'
 import { createContext, useContext } from 'react'
 import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
 
@@ -20,9 +21,9 @@ import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
  *  first strong letter: a quote, or a list item or table cell. That search skips
  *  any child carrying its own `dir`, so a paragraph or heading under one leaves
  *  `dir` off and sets `unicode-bidi: plaintext`, which still lays out and aligns
- *  each of its lines by its own first strong letter. A list item or quote directly
- *  under a quote leaves `dir` off too, so a quote that opens with one reads it. */
-export const DirOwnerCtx = createContext<'quote' | 'item' | null>(null)
+ *  each of its lines by its own first strong letter. A quote's value is the element it opens
+ *  with (the first item, when that is a list): that list item or quote leaves `dir` off too. */
+export const DirOwnerCtx = createContext<HastElement | 'quote' | 'item' | null>(null)
 
 /** A paragraph's or heading's direction: its own `dir="auto"`, or under a
  *  {@link DirOwnerCtx} container no `dir` and the plaintext class. */
