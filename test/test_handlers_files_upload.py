@@ -639,8 +639,10 @@ async def test_upload_msg_is_accepted_in_either_form(
         (".cs", b'class P { static void Main() { System.Console.WriteLine("hi"); } }\n'),
         (".vue", b"<template><div>{{ msg }}</div></template>\n<script>export default {}</script>\n"),
         (".toml", b'[package]\nname = "demo"\nversion = "0.1.0"\n'),
+        (".patch", b"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"),
+        (".diff", b"diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"),
     ],
-    ids=[".php", ".sql", ".kt", ".swift", ".cs", ".vue", ".toml"],
+    ids=[".php", ".sql", ".kt", ".swift", ".cs", ".vue", ".toml", ".patch", ".diff"],
 )
 async def test_upload_source_and_config_text_is_accepted_as_text(
     upload_dir: Path,

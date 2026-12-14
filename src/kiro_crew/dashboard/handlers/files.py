@@ -805,6 +805,10 @@ _ALLOWED_TEXT_EXT = {
     ".cs",
     ".vue",
     ".toml",
+    # Unified diffs (git diff, git format-patch, diff -u): plain text, stored
+    # as uploaded bytes and shown as code like the source files above.
+    ".patch",
+    ".diff",
 }
 _ALLOWED_DOC_EXT = {
     ".pdf",
