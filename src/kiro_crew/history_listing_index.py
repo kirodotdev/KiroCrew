@@ -275,6 +275,7 @@ class SessionListingIndex:
         self._bytes = 0
         #: The last pass went over MAX_ROWS or MAX_RETAINED_BYTES; never set while built.
         self._over = False
+        self._warned = False
         #: The journal dropped a record this index had not replayed.
         self._rebuild_due = False
         #: The directory write epoch the last bump replay read up to.
@@ -601,9 +602,9 @@ class SessionListingIndex:
             return
         self._replayed(epoch)
         if self._over and runtime_fabric_on():  # off: main logs no "on again" line
-            logger.info(
-                "Session listing index on again for %s: %d transcripts", self._base, len(order)
-            )
+            from kiro_crew.history_listing_index_fabric import log_on_again
+
+            log_on_again(self, len(order))
         self._built = True
         self._over = False
         self._rebuild_due = False
@@ -630,7 +631,7 @@ class SessionListingIndex:
         Under the index lock.
         """
         # Off, main's one warning for the index; on, one each time it goes off.
-        if not self._over and (runtime_fabric_on() or not getattr(self, "_warned", False)):
+        if (not self._over) if runtime_fabric_on() else (not self._warned):
             self._warned = True
             logger.warning(
                 "Session listing index off for %s: %s; each listing scans the directory",
@@ -827,17 +828,18 @@ class SessionListingIndex:
         self._bytes = sum(e.size for e in entries.values())
         self._order = order
         self._retry = {k for k, e in entries.items() if e.volatile or e.status == "unreadable"}
-        # Only the names that came or went edit the two key maps; finding them takes
-        # one set of every name and two differences. A stem list's order is not read.
-        safe_of, by_safe, named = self._safe_of, self._by_safe, set(order)
-        for stem in safe_of.keys() - named:
-            safe = safe_of.pop(stem)
-            by_safe[safe].remove(stem)
-            if not by_safe[safe]:
-                del by_safe[safe]
-        for stem in named - safe_of.keys():
-            safe_of[stem] = _safe_key(stem)
-            by_safe.setdefault(safe_of[stem], []).append(stem)
+        if runtime_fabric_on():
+            from kiro_crew.history_listing_index_fabric import move_key_maps
+
+            move_key_maps(self, order)
+            return
+        known = self._safe_of
+        safe_of = {stem: known.get(stem) or _safe_key(stem) for stem in order}
+        by_safe: dict[str, list[str]] = {}
+        for stem, safe in safe_of.items():
+            by_safe.setdefault(safe, []).append(stem)
+        self._safe_of = safe_of
+        self._by_safe = by_safe
 
     def _build_snapshot(self) -> list[dict]:
         """The scan's dedup and sort, over the indexed rows in directory order."""
