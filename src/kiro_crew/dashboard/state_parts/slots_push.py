@@ -479,14 +479,15 @@ def _has_legacy_slots_audience(self: DashboardState) -> bool:
     )
 
 
-def _do_slots_broadcast(
-    self: DashboardState, bare: list[dict] | None = None, bare_secs: float = 0.0
-) -> None:
-    """Serialize and broadcast the slot list. Bypasses coalescing.
+def _do_slots_broadcast(self: DashboardState) -> None:
+    """Serialize and broadcast the slot list. Bypasses coalescing."""
+    broadcast(self, None, 0.0)
 
-    *bare* is ``serialize_slots()``'s rows already built (by a sliced pass, which
-    spent *bare_secs* building them); every frame is still built here, in one step.
-    """
+
+def broadcast(self: DashboardState, bare: list[dict] | None, bare_secs: float) -> None:
+    """:meth:`_do_slots_broadcast`'s pass. *bare* is ``serialize_slots()``'s rows
+    already built (by a sliced pass, which spent *bare_secs* building them; runtime
+    fabric only); every frame is still built here, in one step."""
     from kiro_crew.dashboard.handlers.source_providers import (
         gitlab_hosts_generation,
     )

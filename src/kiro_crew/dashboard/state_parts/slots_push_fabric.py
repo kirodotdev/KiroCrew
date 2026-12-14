@@ -5,7 +5,7 @@ runs inline in ``slots_push._do_slots_broadcast``, exactly as on main.
 
 A pass over a long list builds its bare rows on a task, :data:`SLOT_PASS_SLICE_S`
 at a time, letting a waiting person's turn take the loop between slices; then every
-frame is still sent in one step by ``_do_slots_broadcast(bare=...)``. The frames a
+frame is still sent in one step by ``slots_push.broadcast(state, rows, ...)``. The frames a
 slot-patch or a sub-agent patch re-states while a pass runs are noted here, so the
 pass builds those rows again (:func:`note_restated`, :func:`note_subagent_rows`).
 The window after a pass is stretched by the pass's own time
@@ -101,7 +101,7 @@ async def _sliced_slots_pass(self: DashboardState) -> None:
                     if self._slots_pass_superseded:  # an inline pass sent newer rows: build again
                         self._slots_pass_owed = True
                     else:
-                        self._do_slots_broadcast(bare=rows, bare_secs=busy)
+                        _slots_push.broadcast(self, rows, busy)
             except Exception:  # its push has returned: logged, as a trailing flush's is
                 logger.error("Sliced slots broadcast failed", exc_info=True)
             if not self._slots_pass_owed:

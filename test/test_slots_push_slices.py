@@ -821,14 +821,14 @@ async def test_a_legacy_owed_pass_with_everyone_owed_too_reaches_everyone(
     sent = _sent(monkeypatch, state)
     state.register_ws(_Ws("patcher", _slot_patch=True), owner=True)
     _sliced(state)
-    real = state._do_slots_broadcast
+    real = slots_push.broadcast
     passes: list[bool] = []
 
-    def broadcast(bare=None, bare_secs=0.0):
+    def broadcast(self, bare, bare_secs):
         passes.append(bare is not None)
-        return real(bare=bare, bare_secs=bare_secs)
+        return real(self, bare, bare_secs)
 
-    monkeypatch.setattr(state, "_do_slots_broadcast", broadcast)
+    monkeypatch.setattr(slots_push, "broadcast", broadcast)
     state._slots_push_legacy_owed = state._slots_push_all_owed = True
     slots_push_fabric.run_slots_pass(state)
     await _settle(state)
