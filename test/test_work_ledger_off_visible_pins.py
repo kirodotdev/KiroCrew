@@ -202,8 +202,9 @@ _MARKED_HEADER = {
 }
 
 
-def test_off_the_welcome_digest_of_a_marked_header_is_mains():
+def test_off_the_welcome_digest_of_a_marked_header_is_mains(monkeypatch):
     """The warm brief hashes the header as a reader gets it; off, the mark is not in it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.warm_task_brief_inputs import ledger_digest
 
     record = wl.ConductorRecord.from_dict(_MARKED_HEADER)
