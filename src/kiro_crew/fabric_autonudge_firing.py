@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING
-
-from kiro_crew.autonudge_service import firing
 
 if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
@@ -22,7 +21,11 @@ LEDGER_BACKOFF_MAX_SECS = 3600
 
 
 async def ledger_backoff(
-    svc: AutoNudgeService, loop: NudgeLoop, past: int, manual: bool = False
+    svc: AutoNudgeService,
+    loop: NudgeLoop,
+    past: int,
+    manual: bool,
+    has_open_items: Callable[[str], bool],
 ) -> bool | None:
     """Keep a work-ledger patrol whose board has open items, *past* failed cycles over its bound.
 
@@ -38,7 +41,7 @@ async def ledger_backoff(
     if past < 0 or svc._ledger_backoff_paid.get(loop.id) == past:
         return None if past < 0 else False
     watched = loop.active and svc._observes_work_ledger(loop)
-    if not (watched and await asyncio.to_thread(firing._ledger_has_open_items, loop.slot_key)):
+    if not (watched and await asyncio.to_thread(has_open_items, loop.slot_key)):
         return None
     svc._ledger_backoff_paid[loop.id] = past
     if past == 0:
