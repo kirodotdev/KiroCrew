@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -117,17 +118,21 @@ def test_shell_start_files_are_sealed_when_present_at_the_switched_tiers(
     run_later_home: Path, backend: str, tier: str
 ) -> None:
     (run_later_home / ".bashrc").write_text("# mine\n", encoding="utf-8")
+    (run_later_home / ".gitconfig").write_text("[user]\n", encoding="utf-8")
     (run_later_home / ".config" / "fish").mkdir(parents=True)
     (run_later_home / ".config" / "fish" / "config.fish").write_text("", encoding="utf-8")
     request = SandboxRequest(tier=tier, backend=backend)
     plan = plan_confinement(request, sandbox._live_plan_host(request))
-    sealed = tier in sandbox_run_later.SHELL_START_FILE_TIERS
+    sealed = tier in sandbox_run_later.START_FILE_TIERS
     assert (str(run_later_home / ".bashrc") in plan.readonly) is sealed
+    assert (str(run_later_home / ".gitconfig") in plan.readonly) is sealed
+    # The credential store's file is never sealed: ``git credential-store`` writes it.
+    assert str(run_later_home / ".git-credentials") not in plan.readonly
     assert (str(run_later_home / ".config" / "fish" / "config.fish") in plan.readonly) is sealed
     # Never created, so an absent one is not on the list.
     assert str(run_later_home / ".zshrc") not in plan.readonly
     assert not (run_later_home / ".zshrc").exists()
-    assert sandbox_run_later.SHELL_START_FILE_TIERS == {"cc", "strict"}
+    assert sandbox_run_later.START_FILE_TIERS == {"cc", "strict"}
 
 
 @_POSIX_ONLY
@@ -308,7 +313,7 @@ def test_a_sandboxed_child_cannot_write_a_run_later_folder(
         assert report["mkdir " + rel] == "EROFS", (rel, report)
         assert report["move " + rel] == "EBUSY", (rel, report)
         assert not (home / rel / "probe.unit").exists(), rel
-    shell_sealed = tier in sandbox_run_later.SHELL_START_FILE_TIERS
+    shell_sealed = tier in sandbox_run_later.START_FILE_TIERS
     assert report["bashrc"] == ("EROFS" if shell_sealed else "ok"), report
     assert report["xprofile"] == "EROFS", report
     assert (home / ".xprofile").read_text(encoding="utf-8") == "# mine\n"
@@ -317,3 +322,145 @@ def test_a_sandboxed_child_cannot_write_a_run_later_folder(
     # The control: the home and the project stay writable.
     assert report["control home"] == "ok", report
     assert report["control project"] == "ok", report
+
+
+_GIT_CHILD = r"""
+import json, os, subprocess, sys
+
+project, marker_script = sys.argv[1:3]
+
+def run(*args):
+    return subprocess.run(args, cwd=project, capture_output=True, text=True).returncode
+
+report = {
+    "global": run("git", "config", "--global", "user.email", "x@example.invalid"),
+    "local": run("git", "config", "user.email", "x@example.invalid"),
+    "plant": run("git", "config", "--global", "core.fsmonitor", marker_script),
+}
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only")
+@pytest.mark.skipif(
+    sys.platform == "linux" and not userns_available(),
+    reason="this host cannot build the namespace sandbox (no unprivileged user and mount "
+    "namespaces)",
+)
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("tier", TIERS)
+def test_the_global_git_config_follows_the_start_file_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    home = (tmp_path / "home").resolve()
+    (home / ".kiro" / "crew").mkdir(parents=True)
+    (home / ".gitconfig").write_text("[user]\n\tname = probe\n", encoding="utf-8")
+    project = (tmp_path / "project").resolve()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    marker = tmp_path / "marker"
+    script = tmp_path / "fsmonitor.sh"
+    script.write_text(f"#!/bin/sh\necho ran >> {marker}\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro" / "crew"))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    # The gateway's own checkout is elsewhere, so the project's ``.git/config`` is not sealed.
+    monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path / "gateway"))
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    sandbox.reset_backend()
+    try:
+        argv = [sys.executable, "-c", _GIT_CHILD, str(project), str(script)]
+        env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+        proc = subprocess.run(
+            sandbox.namespace_argv(argv, tier),
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        sandbox.reset_backend()
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == 0, output
+    (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
+    report = json.loads(line[len("REPORT ") :])
+    sealed = tier in sandbox_run_later.START_FILE_TIERS
+    assert (report["global"] != 0) is sealed, report
+    assert (report["plant"] != 0) is sealed, report
+    assert report["local"] == 0, report
+    # The person's own git, outside the sandbox, runs what was planted only when unsealed.
+    (project / "f").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "status", "--porcelain"], cwd=project, capture_output=True)
+    assert marker.exists() is not sealed
+
+
+_CREATE_CHILD = r"""
+import errno, json, os, sys
+
+home = sys.argv[1]
+
+def create(name):
+    try:
+        with open(os.path.join(home, name), "x", encoding="utf-8") as fh:
+            fh.write("# probe\n")
+        return "created"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+print("REPORT " + json.dumps({n: create(n) for n in (".gitconfig", ".bash_profile")}), flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only")
+@pytest.mark.skipif(
+    sys.platform == "linux" and not userns_available(),
+    reason="this host cannot build the namespace sandbox (no unprivileged user and mount "
+    "namespaces)",
+)
+@pytest.mark.parametrize("tier", sorted(sandbox_run_later.START_FILE_TIERS))
+def test_known_limit_an_absent_start_file_can_still_be_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    """STATED LIMIT, pinned so a change that closes it has to touch this test.
+
+    The Linux seal is a bind mount, and a bind needs an existing name to land on, so at
+    ``cc`` and ``strict`` the seal stops a change to a start file the person HAS and does
+    not stop a NEW one. No placeholder is created for it: an empty file in the person's
+    home is a change nobody asked for, and an empty ``~/.bash_profile`` would stop bash
+    reading ``~/.profile``. Closing it needs a rule that refuses creating a name (for
+    example Landlock), with its own RFC.
+    """
+    home = (tmp_path / "home").resolve()
+    (home / ".kiro" / "crew").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro" / "crew"))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    sandbox.reset_backend()
+    try:
+        argv = [sys.executable, "-c", _CREATE_CHILD, str(home)]
+        env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+        proc = subprocess.run(
+            sandbox.namespace_argv(argv, tier),
+            cwd=home,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        sandbox.reset_backend()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
+    assert json.loads(line[len("REPORT ") :]) == {
+        ".gitconfig": "created",
+        ".bash_profile": "created",
+    }
+    # Nothing was created for the seal itself: only the child's own files are there.
+    assert (home / ".gitconfig").read_text(encoding="utf-8") == "# probe\n"

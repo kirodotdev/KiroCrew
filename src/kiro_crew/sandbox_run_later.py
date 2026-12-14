@@ -23,9 +23,10 @@ create (an empty ``~/.bash_profile`` stops bash reading ``~/.profile``, an empty
 ``~/.xinitrc`` ends the X session at once).
 
 * The X session and PAM files (:data:`X_SESSION_FILES`, Linux): at every tier.
-* The shell start files (:data:`SHELL_START_FILES`): only at the tiers in
-  :data:`SHELL_START_FILE_TIERS`. People ask an agent to add a line to them in ordinary
-  work, so at ``standard`` they stay writable, a stated limit.
+* The shell start files (:data:`SHELL_START_FILES`) and the global git files
+  (:data:`GIT_GLOBAL_FILES`, which the person's next ``git`` runs programs from):
+  only at the tiers in :data:`START_FILE_TIERS`. People ask an agent to add a line to
+  them in ordinary work, so at ``standard`` they stay writable, a stated limit.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ MACOS_RUN_LATER_DIRS = ("Library/LaunchAgents",)
 X_SESSION_FILES = (".pam_environment", ".xprofile", ".xsessionrc", ".xinitrc", ".xsession")
 
 #: ``$HOME``-relative shell start files (and fish's start folder), both backends; sealed
-#: when present, at :data:`SHELL_START_FILE_TIERS` only.
+#: when present, at :data:`START_FILE_TIERS` only.
 SHELL_START_FILES = (
     ".bashrc",
     ".bash_profile",
@@ -77,11 +78,17 @@ SHELL_START_FILES = (
     ".config/fish/conf.d",
 )
 
+#: ``$HOME``-relative global git files: ``core.fsmonitor``, a filter or an alias there
+#: runs in the person's next ``git`` in any repository. Same switch as the shell files.
+#: ``~/.git-credentials`` is not one: the credential store writes it.
+GIT_GLOBAL_FILES = (".gitconfig", ".config/git/config", ".config/git/attributes")
+
 #: zsh reads these from ``$ZDOTDIR`` instead of ``$HOME`` when it is set.
 _ZSH_FILES = (".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout")
 
-#: The one switch for the shell start files: the tiers that seal them.
-SHELL_START_FILE_TIERS = frozenset({"cc", "strict"})
+#: The one switch for the shell start files and the global git files: the tiers that
+#: seal them.
+START_FILE_TIERS = frozenset({"cc", "strict"})
 
 #: Which XDG variable replaces which ``$HOME``-relative prefix.
 _XDG_PREFIXES = ((".config/", "XDG_CONFIG_HOME"), (".local/share/", "XDG_DATA_HOME"))
@@ -101,8 +108,11 @@ def _xdg_spellings(env: Mapping[str, str]) -> list[str]:
 def _present_files(home: str, tier: str, *, namespace: bool, env: Mapping[str, str]) -> list[str]:
     """The run-later files that exist now and that *tier* seals on this backend."""
     files = [os.path.join(home, rel) for rel in X_SESSION_FILES] if namespace else []
-    if tier in SHELL_START_FILE_TIERS:
-        files += [os.path.join(home, rel) for rel in SHELL_START_FILES]
+    if tier in START_FILE_TIERS:
+        files += [os.path.join(home, rel) for rel in (*SHELL_START_FILES, *GIT_GLOBAL_FILES)]
+        xdg_config = env.get("XDG_CONFIG_HOME", "")
+        if os.path.isabs(xdg_config):
+            files += [os.path.join(xdg_config, "git", name) for name in ("config", "attributes")]
         zdotdir = env.get("ZDOTDIR", "")
         if os.path.isabs(zdotdir):
             files += [os.path.join(zdotdir, name) for name in _ZSH_FILES]

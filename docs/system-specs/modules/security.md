@@ -372,14 +372,14 @@ created (0o700, its missing parents too) before the spawn, like the hooks direct
 an empty one reads as none. The X session and PAM files (`~/.pam_environment`,
 `~/.xprofile`, `~/.xsessionrc`, `~/.xinitrc`, `~/.xsession`) are sealed at every tier
 when present and never created: an empty `~/.xinitrc` ends an X session at once. The
-shell start files (`SHELL_START_FILES`: bash, zsh including `$ZDOTDIR`, fish) are sealed
-when present at the tiers in `SHELL_START_FILE_TIERS` (`cc`, `strict`) and never
-created; at `standard` they stay writable, because people ask an agent to add a line to
-them in ordinary work. On macOS, `~/Library/LaunchAgents` is denied as a path rule at
+shell start files (`SHELL_START_FILES`: bash, zsh including `$ZDOTDIR`, fish) and the
+global git files (`GIT_GLOBAL_FILES`: `~/.gitconfig`, `~/.config/git/config` and
+`attributes`, plus `$XDG_CONFIG_HOME/git/`) are sealed when present at the tiers in
+`START_FILE_TIERS` (`cc`, `strict`) and never created; at `standard` they stay
+writable, because people ask an agent to add a line to them in ordinary work. `~/.git-credentials` stays writable at every tier. On macOS, `~/Library/LaunchAgents` is denied as a path rule at
 every tier, which also refuses creating it. A write gets `Read-only file system` (Linux)
 or `Operation not permitted` (macOS); the person runs that command in their own
-terminal. Not covered by this rule: shell start files at `standard`; `~/.gitconfig` and
-`~/.config/git/`; `~/.ssh` at `standard` and `cc`; editor start files; `~/.local/bin`
+terminal. Not covered by this rule: shell start files and global git files at `standard`; `~/.ssh` at `standard` and `cc`; editor start files; `~/.local/bin`
 and Python's user `site-packages`; the person's other repositories; other desktops'
 autostart folders; `$XDG_DATA_DIRS` entries under the home. Further limits are tracked
 privately.
