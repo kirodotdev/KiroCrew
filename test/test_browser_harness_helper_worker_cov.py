@@ -197,6 +197,31 @@ def test_a_long_error_is_capped() -> None:
     assert reply["ok"] is False and len(reply["error"]) == helper_worker._ERROR_CAP
 
 
+def test_close_tab_closes_the_target_it_names_through_cdp() -> None:
+    helpers = _RecordingHelpers()
+    reply = helper_worker._handle(
+        helpers, {"id": 13, "helper": "close_tab", "kwargs": {"target": "T1"}}
+    )
+    assert reply == {"id": 13, "ok": True, "result": None}
+    assert helpers.calls == [("Target.closeTarget", {"targetId": "T1"})]
+
+
+def test_a_helper_that_prints_writes_nothing_on_the_reply_pipe(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def new_tab(url: str) -> str:
+        print(f"new_tab: T2 {url}")
+        return "T2"
+
+    helpers = types.SimpleNamespace(new_tab=new_tab)
+    reply = helper_worker._handle(
+        helpers, {"id": 14, "helper": "new_tab", "kwargs": {"url": "about:blank"}}
+    )
+    assert reply == {"id": 14, "ok": True, "result": "T2"}
+    out, err = capsys.readouterr()
+    assert out == "" and "new_tab: T2 about:blank" in err
+
+
 def test_a_result_json_cannot_carry_is_sent_as_its_text() -> None:
     marker = object()
     helpers = types.SimpleNamespace(current_tab=lambda: marker)

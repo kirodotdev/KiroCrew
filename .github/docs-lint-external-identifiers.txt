@@ -332,3 +332,32 @@ MessageProcessor
 
 # Rust toolchain crate (build/desktop-app.md)
 compiler_builtins
+
+# Linux kernel functions, structs and sysctls behind the /proc and ptrace
+# access checks (computer-use.md)
+cap_capable
+cap_ptrace_access_check
+map_id_range_down
+new_idmap_permitted
+proc_fd_access_allowed
+proc_id_map_open
+proc_ns_get_link
+proc_pid_permission
+protected_hardlinks
+ptrace_may_access
+task_dump_owner
+uid_m_show
+user_namespace
+would_dump
+
+# KDE Plasma's KWin program and its kernel-cut 15-character comm name
+# (computer-use.md)
+kwin_wayland_wrapper
+kwin_wayland_wr
+
+# X11 FocusOut event and its NotifyGrab mode (computer-use.md)
+FocusOut
+NotifyGrab
+
+# Win32 memory API (memory-skills-hooks.md)
+PrefetchVirtualMemory

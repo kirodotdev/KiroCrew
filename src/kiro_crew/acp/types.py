@@ -1192,8 +1192,8 @@ class AcpEvent:
     #: ``agentSubtaskId`` frame recorded (``_is_native_child_call``), one the
     #: engine itself names a sub-agent on, or one naming no tool call at all.
     #: Unlike a foreign-session child it has no
-    #: ``sub_session_id``, so this is what keeps the parent's in-session deny
-    #: overrides (``dashboard.deny_override``) away from it.
+    #: ``sub_session_id``, so this is what keeps the chat's "Trust all tools" from
+    #: answering its deny override card (``dashboard.grant_answers``).
     native_child_call: bool = False
     #: requesting_subagent: the sub-agent a KAS request names as its asker
     #: (``_meta.kiro.requester.subagent.agentName``), for the card to show. Display only.
@@ -1202,8 +1202,8 @@ class AcpEvent:
     #: whose sub-agent calls it is proven to tell apart
     #: (``security.deny_waiver.child_calls_marked``), so ``native_child_call`` and
     #: ``sub_session_id`` can be trusted to be set on a child's call. False by
-    #: default and for every other backend (codex included): the dashboard then
-    #: offers no deny override and applies no session waiver.
+    #: default and for every other backend (codex included): "Trust all tools"
+    #: then answers no deny override card on it, a person or YOLO does.
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""

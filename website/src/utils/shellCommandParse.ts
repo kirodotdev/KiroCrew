@@ -15,7 +15,11 @@
  * One deliberate extension past Codex's strict grammar, display-only: the
  * stderr-silencing redirects `2>/dev/null` / `2>&1` are stripped before
  * parsing. Any other redirect, expansion, glob or subshell still rejects the
- * script. Two deliberate departures the other way, both safety: a `VAR=value`
+ * script. A list or search title also reads a bundle of short options that
+ * ends in a value option (`du -hd 1`, `grep -rnA 3`) as the options written
+ * apart, and a pattern option written as one word (`-eTODO`, `--regexp=TODO`)
+ * as two words, so a value is never taken for the folder or the pattern. Two
+ * deliberate departures the other way, both safety: a `VAR=value`
  * env prefix (which Codex strips) keeps the whole command raw, because the
  * prefix can change what the command does; and a segment that writes, uploads,
  * deletes or rewrites history through a flag the template would not show
@@ -208,8 +212,59 @@ function positionalOperands(args: string[], flagsWithVals: string[]): string[] {
   return out
 }
 
+/** The value option a bundle of short options ends in, else undefined. `-hd` is
+ *  `-h -d` in one word, so with `-d` among `flagsWithVals` its value is the next
+ *  word, as it is after `-d` alone. Only the last letter can take the next word:
+ *  a listed letter earlier in the word owns the rest of it as an attached value
+ *  (`-d1`, `-tpy`), and such a word takes nothing. */
+function bundleValueFlag(arg: string, flagsWithVals: string[]): string | undefined {
+  const before = arg.slice(1, -1)
+  const last = '-' + arg.slice(-1)
+  if (!arg.startsWith('-') || !/^[A-Za-z0-9]+$/.test(before)) return undefined
+  if ([...before].some(letter => flagsWithVals.includes('-' + letter))) return undefined
+  return flagsWithVals.includes(last) ? last : undefined
+}
+
+/** The words a pattern option written as one word stands for, else undefined:
+ *  `-eTODO` is `-e TODO` and `--regexp=TODO` is `--regexp TODO`. Only a reader
+ *  whose table lists `-e` takes them, and only a word that starts with the
+ *  option: what the letters in front of an `e` are is for the tool to say
+ *  (`rg -fqueries.txt` names a file), so any other word is left alone. So is the
+ *  option with nothing after it. */
+function attachedPatternWords(arg: string, flagsWithVals: string[]): string[] | undefined {
+  if (!flagsWithVals.includes('-e')) return undefined
+  if (arg.startsWith('--regexp=')) {
+    return arg.length > '--regexp='.length ? ['--regexp', arg.slice('--regexp='.length)] : undefined
+  }
+  if (arg.startsWith('-e') && arg.length > '-e'.length) return ['-e', arg.slice('-e'.length)]
+  return undefined
+}
+
+/** `args` with each bundle that ends in a value option written apart: `-hd 1`
+ *  becomes `-h -d 1`, so a reader that matches a value option as a word of its
+ *  own skips the value instead of taking it for an operand. A pattern option
+ *  written as one word (`-eTODO`, `--regexp=TODO`) is written apart too. The word
+ *  after a value option is that option's value and passes through whole, even
+ *  when it looks like a bundle (`-e -rnA`); so do the words after `--`. */
+function splitValueBundles(args: string[], flagsWithVals: string[]): string[] {
+  const out: string[] = []
+  let isValue = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (isValue) { out.push(a); isValue = false; continue }
+    if (a === '--') { out.push(...args.slice(i)); break }
+    const attached = attachedPatternWords(a, flagsWithVals)
+    if (attached !== undefined) { out.push(...attached); continue }
+    const flag = bundleValueFlag(a, flagsWithVals)
+    if (flag === undefined) out.push(a)
+    else out.push(a.slice(0, -1), flag)
+    isValue = flag !== undefined || flagsWithVals.includes(a)
+  }
+  return out
+}
+
 function firstNonFlagOperand(args: string[], flagsWithVals: string[]): string | undefined {
-  return positionalOperands(args, flagsWithVals)[0]
+  return positionalOperands(splitValueBundles(args, flagsWithVals), flagsWithVals)[0]
 }
 
 function singleNonFlagOperand(args: string[], flagsWithVals: string[]): string | undefined {
@@ -346,7 +401,8 @@ const GREP_VALUE_FLAGS = [
   '--max-depth', '--threads',
 ]
 
-function parseGrepLike(args: string[]): ToolAction {
+function parseGrepLike(words: string[]): ToolAction {
+  const args = splitValueBundles(words, ['-e', '--regexp', '-f', '--file', ...GREP_VALUE_FLAGS])
   const operands: string[] = []
   let pattern: string | undefined
   let afterDD = false
@@ -833,12 +889,16 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
     case 'ripgrep-all': {
       // `--pre <cmd>` runs a command over every file; the search title would hide it.
       if (rgHasPreprocessor(tail)) return unknown(tokens)
+      // Read before the words are written apart: a pattern spelled `-e--files` is
+      // one word here, so it is not taken for the option that lists files.
       const hasFiles = tail.includes('--files')
-      const nonFlags = skipFlagValues(tail, RG_VALUE_FLAGS).filter(a => !a.startsWith('-'))
+      // `-nC 3` reads as `-n -C 3`, and `-ne PATTERN` as `-n -e PATTERN`.
+      const words = splitValueBundles(tail, RG_VALUE_FLAGS)
+      const nonFlags = skipFlagValues(words, RG_VALUE_FLAGS).filter(a => !a.startsWith('-'))
       if (hasFiles) return listAction(nonFlags[0] ? shortDisplayPath(nonFlags[0]) : undefined)
       // `-e PATTERN` is the pattern; otherwise the first operand is.
-      const eIdx = tail.findIndex(a => a === '-e' || a === '--regexp')
-      const query = eIdx >= 0 ? tail[eIdx + 1] : nonFlags[0]
+      const eIdx = words.findIndex(a => a === '-e' || a === '--regexp')
+      const query = eIdx >= 0 ? words[eIdx + 1] : nonFlags[0]
       const path = eIdx >= 0 ? nonFlags[0] : nonFlags[1]
       return searchAction(query, path ? shortDisplayPath(path) : undefined, tokens)
     }

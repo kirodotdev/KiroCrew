@@ -39,7 +39,11 @@ is the shared derivation used by the fallback callers:
 - The automatic-routing sentinel is the field default; its configured value
   produces a chain containing that sentinel.
 - A concrete model value produces a chain that tries the configured value before
-  the automatic-routing sentinel.
+  the automatic-routing sentinel. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written whatever Claude Code's
+  cached model list holds, and its kiro id follows it in the chain: the walk tries
+  the alias only on a chat whose model list holds it, and judges the kiro id
+  after it as it judges any other entry.
 - An empty value produces an empty chain, so the fallback branch remains inert
   and the existing terminal error path handles the failure.
 
@@ -94,8 +98,8 @@ folds to the advertised spelling, and without a backend the generic fold applies
 persisted entry carrying a stale `<namespace>::<bare-id>` qualifier still matches a
 backend that advertises the bare id); an entry absent under both spellings stays
 skipped. An unavailable advertised set does not reject a
-candidate; this is load-bearing because entitlement cannot be determined
-without that set.
+candidate, except a Claude Code family alias, which is sent only to a harness that
+lists it; this is load-bearing because entitlement cannot be determined without that set.
 
 The helper calls the substitute `set_model` path and verifies that the serving
 model changed before it records the candidate, publishes `TURN_FALLBACK_ATTR`,
@@ -260,8 +264,12 @@ families — a different model routinely accepts what another's filter declined
   disables the feature (junk input collapses to disabled, never to enabled);
   the automatic sentinel defers to the `recommended_model` the provider's
   refusal envelope names, resolving to disabled when it names none; a concrete
-  id is used directly. The dashboard PATCH schema applies the same grammar and
-  validator as `agent.fallback_model`.
+  id is used directly. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written, and
+  `_resolve_refusal_fallback_target` sends it as written only to a chat whose model
+  list holds it; any other chat (KAS lists no models) is sent its kiro id. The
+  dashboard PATCH schema applies the same grammar and validator as
+  `agent.fallback_model`.
 - `chat_turn.model_fallback._refusal_fallback_retry` (called with the turn) gates the
   retry: interactive prompts only (no nested depth, and only a turn whose
   ledger actor is `user` — a cron, autonudge, or sub-agent wake keeps the

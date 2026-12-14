@@ -917,7 +917,8 @@ _SESSION_RELOAD_NOTICE = (
 #: ``MENTION_TYPED_WORDS_META_KEY`` is the gateway's record, on a retry's queue
 #: entry, of where the person's words start in an @mention's expansion.
 #: ``CARRIED_USER_SEGMENT_META_KEY`` is the gateway's record, on a retry's queue
-#: entry, of an API request's last user message, which its skill expansion reads.
+#: entry or an API request's row, of that request's last user message, which its
+#: skill expansion reads.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript

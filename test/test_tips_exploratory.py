@@ -187,6 +187,7 @@ async def test_exploratory_feedback_leaves_the_card_tip_alone(tmp_path: Path, ac
         "action": action,
         "source": "exploratory",
         "feature": tip_id,
+        "pick": "other",
     }
 
 

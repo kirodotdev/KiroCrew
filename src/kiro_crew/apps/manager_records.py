@@ -45,7 +45,7 @@ from kiro_crew.apps.point_grants import (
 )
 from kiro_crew.apps.worker_auto_approve import WORKER_AUTO_APPROVE_GRANT_FAMILIES
 from kiro_crew.apps.worker_auto_approve import revoke_app as revoke_worker_auto_approve
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import config_dir
 from kiro_crew.jsonl_util import open_regular_nofollow
 from kiro_crew.owner_only_files import ensure_directory
@@ -547,6 +547,16 @@ def hold_app_record_lock(name: str) -> None:
     if not stacks:
         raise RuntimeError("hold_app_record_lock needs an @holds_app_record_locks caller")
     stacks[-1].enter_context(app_record_lock(name))
+    # A writer is changing the App until it lets the lock go: an unattended Crew API
+    # call withdraws its approval while it does, or after it did
+    # (``crew_api_grant.record_writer_active``, ``record_writes``).
+    from kiro_crew.apps.crew_api_grant import (  # noqa: PLC0415
+        record_writer_began,
+        record_writer_ended,
+    )
+
+    record_writer_began(name)
+    stacks[-1].callback(record_writer_ended, name)
 
 
 def _now_iso() -> str:
@@ -715,6 +725,14 @@ def _enabled_on_disk(meta_path: Path) -> bool:
 #: Largest ``installed.json`` the token checks read; a real record is a few KB.
 _RECORD_READ_CAP = 256 * 1024
 
+#: How far past an app's token cutoff a mint stamps ``iat`` and a disable moves the cutoff.
+_TOKEN_CUTOFF_STEP = 0.001
+
+#: The furthest ahead of the clock a mint stamps ``iat``. Past it the cutoff is not a
+#: clock that ran ahead (an app can write any value into its own record), and a floor
+#: kept for good near a float's precision limit could not be stepped past.
+_TOKEN_FLOOR_MAX_LEAD = 30 * 24 * 3600.0
+
 
 def _read_record_bytes(path: Path) -> bytes:
     """*path*'s bytes through :func:`open_regular_nofollow`, capped at :data:`_RECORD_READ_CAP`.
@@ -731,7 +749,9 @@ def _next_token_cutoff(name: str, meta: InstalledApp) -> float:
 
     Never earlier than what is on disk, so a writer holding a record read before a
     disable cannot reopen tokens the disable closed. A write that leaves the app
-    disabled, or that creates the record, moves it to now.
+    disabled, or that creates the record, moves it to now, past the old cutoff and past
+    the name's token floor (``protected_app_state.token_floor``): a disabling write skips
+    a floor it cannot read, and a creating write raises on it.
     """
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     try:
@@ -742,8 +762,19 @@ def _next_token_cutoff(name: str, meta: InstalledApp) -> float:
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         on_disk, exists = 0.0, True
     cutoff = max(meta.appTokensNotBefore, on_disk)
+    if not exists:
+        cutoff = max(cutoff, protected_app_state.token_floor(name))
+    elif not meta.enabled:
+        # The app can lower the cutoff in its own record, not the floor. An unreadable
+        # floor is skipped, so no start-time rewrite of an off app stops on it.
+        try:
+            cutoff = max(cutoff, protected_app_state.token_floor(name))
+        except (OSError, ValueError):
+            logger.warning("%s: could not read its app token floor", name, exc_info=True)
     if not meta.enabled or not exists:
-        cutoff = max(cutoff, time.time())
+        # Past the old cutoff too: a token minted while it was ahead of the clock
+        # carries an ``iat`` just past it (:func:`app_token_iat_floor`).
+        cutoff = max(cutoff + _TOKEN_CUTOFF_STEP, time.time())
     return cutoff
 
 
@@ -769,6 +800,35 @@ def app_token_cutoff(name: str) -> float | None:
     return _read_not_before(data)
 
 
+def app_token_iat_floor(name: str) -> float:
+    """The least ``iat`` an app token minted for *name* now carries: just past its cutoff,
+    or 0 when :func:`app_token_cutoff` has none.
+
+    A disable written while the clock ran ahead leaves the cutoff in the future, and the
+    enable keeps it, so a token stamped with the clock would be refused until the clock
+    caught up. A later disable moves the cutoff past this floor, so such a token still
+    dies with it. A floor ahead of the clock is first recorded as the name's token floor,
+    which a record created later for the name starts past, so the token dies at an
+    uninstall too. When that cannot be recorded, or the floor is more than
+    :data:`_TOKEN_FLOOR_MAX_LEAD` ahead (an infinite cutoff included), this is 0 and the
+    token is refused as before.
+    """
+    cutoff = app_token_cutoff(name)
+    if cutoff is None:
+        return 0.0
+    floor = cutoff + _TOKEN_CUTOFF_STEP
+    now = time.time()
+    if floor > now:
+        if floor - now > _TOKEN_FLOOR_MAX_LEAD:
+            return 0.0
+        try:
+            protected_app_state.raise_token_floor(name, floor)
+        except (OSError, ValueError):
+            logger.warning("%s: could not record its app token floor", name, exc_info=True)
+            return 0.0
+    return floor
+
+
 def _write_installed(
     name: str, meta: InstalledApp, *, session_approval_consent: bool = False
 ) -> None:
@@ -791,7 +851,8 @@ def _write_installed(
     ``approvedGrantsStored`` is kept set while the app's stored set exists, so a
     writer holding a record read before the set was stored cannot clear it. A
     write that turns an enabled record off first records the owner's disable in
-    the protected store.
+    the protected store. That write, the record and the folder's entry are synced to
+    disk before this returns, so a power loss cannot turn the app back on.
 
     The import is deferred because ``apps.registry`` imports this module.
     """
@@ -816,12 +877,13 @@ def _write_installed(
         if rule == "unrecorded":
             body.pop(SESSION_APPROVAL_PENDING_KEY, None)
         meta_path = app_dir(name) / INSTALLED_META_FILENAME
-        if not credential_free_meta.enabled and _enabled_on_disk(meta_path):
+        turning_off = not credential_free_meta.enabled and _enabled_on_disk(meta_path)
+        if turning_off:
             # Recorded before the record says disabled, so no read in between
             # sees the app off on disk yet on in the protected store.
             protected_app_state.set_owner_disabled(name, True)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(meta_path, json.dumps(body, indent=2) + "\n")
+        atomic_write(meta_path, json.dumps(body, indent=2) + "\n", fsync=turning_off)
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
         # here go stale but keep their names (see _recorded_app_names).
@@ -870,6 +932,8 @@ def _write_installed(
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh
 
         request_hiding_refresh()
+        if turning_off:
+            fsync_dir(meta_path.parent)
 
 
 # Grant families held back on a widening update. ``sessionApproval`` is a flag
@@ -1057,11 +1121,19 @@ def _read_approved_grants(name: str) -> dict[str, list[str]] | None:
     (:func:`_freeze_declared`), so a later write to the agent-writable manifest
     widens nothing.
     """
+    return _approved_grants(name, strict=False)
+
+
+def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
+    """:func:`_read_approved_grants`; when *strict*, a set that cannot be read or
+    parsed raises instead of approving nothing."""
     nothing: dict[str, list[str]] = {family: [] for family in STAGED_GRANT_FAMILIES}
     try:
         _import_app_tree_grants()
         text = protected_app_state.read_grants_text(name)
     except (OSError, UnicodeDecodeError, ValueError):
+        if strict:
+            raise
         # A constant message: the name and the error text derive from stored data.
         logger.warning("Failed to read an app's approved set; it approves nothing")
         return nothing
@@ -1072,6 +1144,8 @@ def _read_approved_grants(name: str) -> dict[str, list[str]] | None:
     try:
         raw = json.loads(text)
     except json.JSONDecodeError:
+        if strict:
+            raise
         return nothing
     if isinstance(raw, dict) and raw.get(_AWAITING_MANIFEST_KEY) is True:
         return nothing
@@ -1493,12 +1567,39 @@ def staged_app_grants(
     a tree an update has moved aside and not yet replaced, is not evidence of
     approval and grants nothing.
     """
+    granted = _staged_app_grants(name, family, read_declared, _effective_approved_grants)
+    return [] if granted is None else granted
+
+
+def _known_app_grants(
+    name: str, family: str, read_declared: Callable[[], Sequence[str] | None]
+) -> list[str] | None:
+    """:func:`staged_app_grants`, but ``None`` where it grants nothing because the
+    approval cannot be read: an update has the tree moved aside or swaps it during the
+    read, the app's files are there without a readable record, or the stored set
+    cannot be read or parsed. Any other answer is the owner's approval."""
+    try:
+        return _staged_app_grants(
+            name, family, read_declared, lambda app, _meta: _approved_grants(app, strict=True)
+        )
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def _staged_app_grants(
+    name: str,
+    family: str,
+    read_declared: Callable[[], Sequence[str] | None],
+    read_set: Callable[[str, InstalledApp], dict[str, list[str]] | None],
+) -> list[str] | None:
+    """:func:`staged_app_grants` with *read_set* as the approved-set read, and ``None``
+    where it grants nothing for a reason other than what the owner approved."""
     swap_before = _tree_swap_state(name)
     if swap_before[0]:
-        return []
+        return None
     declared = read_declared()
     if declared is None:
-        return []
+        return None
 
     # The store alone decides what is approved, so the record's consent check gets a
     # reader that makes only the stat get_app_manifest() would make where it parses.
@@ -1511,19 +1612,19 @@ def staged_app_grants(
         # The moved-aside tree first, then the live one: an update that ends
         # between the two checks has put the live tree back by the second.
         if _update_in_progress(name):
-            return []
+            return None
         root = app_dir(name)
         if (root / INSTALLED_META_FILENAME).exists() or (root / APP_MANIFEST_FILENAME).exists():
-            return []
+            return None
         granted = list(declared)
     else:
-        grants = _effective_approved_grants(name, meta)
+        grants = read_set(name, meta)
         if grants is None:
             # No set file beside a record that never stored one. The record
             # must still be the one read, with still no file, or an update
             # (in this process or another) moved the tree in between.
             if _read_installed(name, manifest=stat_only) != meta:
-                return []
+                return None
             granted = list(declared)
         else:
             if family not in grants:
@@ -1533,7 +1634,7 @@ def staged_app_grants(
                 approved = set(grants[family])
                 granted = [entry for entry in declared if entry in approved]
     if _tree_swap_spanned(swap_before, _tree_swap_state(name)):
-        return []
+        return None
     return granted
 
 

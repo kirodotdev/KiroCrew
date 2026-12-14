@@ -41,7 +41,8 @@ import type { ChatSlot } from '../../types'
 import { crewApprovalDecidableHere } from '../../lib/crewMode'
 import { offeredReplyOptions } from '../chat/command-center/model'
 import { parseOptions } from '../../app-sdk/protocol'
-import { approvalKey, collectAsks, lastAssistantText, pickRecap, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
+import { approvalKey, collectAsks, lastAssistantText, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
+import { pickRecap } from '../../types/sessionSummary'
 
 /** The pointer must rest this long on a row before the card opens. */
 export const OPEN_DELAY_MS = 350

@@ -6,7 +6,7 @@ created: 2026-12-12
 last-audited: 2026-12-12
 audited-at: c66e09b0e5
 doc-pr: null
-implementation-prs: [51556]
+implementation-prs: [51556, 51573]
 tracking-issues: [39154]
 supersedes: [rfc-slack-unified-app-relay.md]
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Slack channels reach a team Crew through the Kiro relay
 
-Status: draft. K1, the events half ([Migration plan](#migration-plan)), is on main but switched off: `SlackConfig` has no `transport` field, so `slack.transport` reads as `socket` (`slack/gateway_runtime/orchestrator_init.py`), and `RelaySettings.services` is empty, so no Crew offers `svc.slack` (`relay_client/provider.py`). The frame sorting (`relay_client/services.py`), the Slack door (`slack/relay_inbound.py`), `events.dispatch_envelope` and `events.prepare_slack` are in. K2, answers through the Relay, is not built. It fixes the contract the Kiro relay ("the Relay") and Kiro Crew build against, so both sides can be built and reviewed against one text. It replaces the grant design of [rfc-slack-unified-app-relay.md](rfc-slack-unified-app-relay.md) (see [What this replaces](#what-this-replaces)) and answers [#39154](https://github.com/kirodotdev/KiroCrew/issues/39154). Every Kiro Crew reference below was read at `c66e09b0e5`. The Relay is operated outside this repository; its behaviour below was read from its source on 2026-12-12 and is described, not linked.
+Status: draft. K1, the events half, and K2, answers through the Relay ([Migration plan](#migration-plan)), are on main. `slack.transport` is a setting, `socket` by default or `relay`, read at start-up (`config/sections_slack.py`). In relay mode the relay client offers `svc.slack` (`relay_client/provider.py`), the Slack door (`slack/relay_inbound.py`) takes the events, and every Slack Web API client calls the Relay's answer door on the host token (`slack/web_api.py`). The frame sorting (`relay_client/services.py`), `events.dispatch_envelope` and `events.prepare_slack` are in. It fixes the contract the Kiro relay ("the Relay") and Kiro Crew build against, so both sides can be built and reviewed against one text. It replaces the grant design of [rfc-slack-unified-app-relay.md](rfc-slack-unified-app-relay.md) (see [What this replaces](#what-this-replaces)) and answers [#39154](https://github.com/kirodotdev/KiroCrew/issues/39154). Every Kiro Crew reference below was read at `c66e09b0e5`. The Relay is operated outside this repository; its behaviour below was read from its source on 2026-12-12 and is described, not linked.
 
 ## Summary
 

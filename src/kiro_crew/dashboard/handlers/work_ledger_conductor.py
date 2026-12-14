@@ -808,8 +808,8 @@ async def _dispatch_guidance(
 
     Adds the server's ``{name, path, hash}`` record to *cleaned* under ``guidance``
     when the item runs with guidance, after keeping the body by its hash. A refusal
-    (``guidance_preview_off``, ``guidance_wrong_agent``, ``guidance_not_allowed``,
-    ``guidance_unresolved``) creates nothing. With the preview off and no
+    (``guidance_preview_off``, ``guidance_wrong_agent``, ``guidance_unresolved``)
+    creates nothing. With the preview off and no
     ``guidance`` in the call, nothing is read.
     """
     from kiro_crew import worker_guidance
@@ -831,7 +831,6 @@ async def _dispatch_guidance(
     try:
         chosen = await asyncio.to_thread(
             worker_guidance.resolve_for_dispatch,
-            key,
             workspace,
             requested=requested or None,
             agent=str(extra.get("worker_agent") or ""),

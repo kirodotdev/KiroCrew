@@ -489,6 +489,43 @@ What to know before you rely on it:
   it to the default; leave out `/T` for a single file.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
+- A program that reads the Windows certificate store, such as a credential
+  helper written in Rust with rustls and native roots, cannot open your
+  user's store at Low integrity. It finds no roots and fails TLS with
+  `invalid peer certificate: UnknownIssuer`, though the same program works
+  when you run it yourself. Give it a CA bundle instead: export the trusted
+  roots to a PEM file in a folder the harness can read but not write, and
+  point `SSL_CERT_FILE` at the file through `agent.env`. A normal folder under
+  `%LOCALAPPDATA%` works. Do not use the harness's own state folder (such as
+  `%USERPROFILE%\.codex`): the mask makes it writable, and a writable bundle
+  would let the harness add its own CA. This runs as yourself, in PowerShell:
+
+  ```powershell
+  $dir = Join-Path $env:LOCALAPPDATA 'kirocrew-ca'
+  $pem = Join-Path $dir 'ca-bundle.pem'
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $now = Get-Date
+  $certs = foreach ($store in 'Cert:\CurrentUser\Root', 'Cert:\LocalMachine\Root',
+                    'Cert:\CurrentUser\CA', 'Cert:\LocalMachine\CA') {
+      Get-ChildItem $store | Where-Object { $_.NotAfter -gt $now }
+  }
+  $lines = foreach ($c in ($certs | Sort-Object Thumbprint -Unique)) {
+      '-----BEGIN CERTIFICATE-----'
+      [Convert]::ToBase64String($c.RawData, 'InsertLineBreaks')
+      '-----END CERTIFICATE-----'
+  }
+  Set-Content -Path $pem -Value $lines -Encoding ascii
+
+  # Windows PowerShell drops the quotes of a JSON argument, so pass it as base64.
+  $json = @{ SSL_CERT_FILE = $pem } | ConvertTo-Json -Compress
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+  kirocrew config set agent.env "--value-base64=$b64"
+  ```
+
+  The last line sets `agent.env` to `{"SSL_CERT_FILE": "<that file>"}`. It
+  replaces the whole map, so add any `agent.env` entries you already have to
+  `$json` first. A session started afterwards gets the variable. Run the
+  export again when a root certificate changes.
 
 Every other enforced harness (goose, pi, MiMo Code and the rest) is still refused
 on native Windows.

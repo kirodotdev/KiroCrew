@@ -339,6 +339,7 @@ in-app-browser hand-off below applies.
 | `version` | int | Latest snapshot version; bumps when a content change is snapshotted |
 | `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`). A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
 | `created_by_app` | string | The installed app whose own app token created the artifact: written only by a genuine create on `POST /api/artifacts`, from the app claim token auth verified (`creating_app`), never from a body field, and kept across every later write. Absent for every other creator (the owner, the dashboard, an agent, the internal-secret transport) and for a `source_path` dedup, which updates an existing artifact. A non-string value loads as no app's. It is what lets that app delete the artifact (`DELETE /api/apps/{name}/artifacts/{slug}`); an artifact saved before the field existed carries none, so no app may delete it that way |
+| `source_mirror_pending` | string | Set when a save of a live `source_path` pointer could not be written to the file because another program held it open (the pinned writer answered `busy`, which happens on Windows): the file's `mtime_ns:size` stamp at that save. The link stays: reads serve `current.html` while it is set, and the next save or `get` retries the mirror, clearing it on success. A retry never writes over a file whose stamp moved (the holder saved its own edit), and replaces only the bytes it hashed at that stamp (compare-and-swap, so a save during the write wins): the artifact demotes to `source_copy_only` instead, as on a refusal, so both edits survive. A refused mirror demotes at once. Absent when empty; `relocate` clears it |
 | `created_at` / `updated_at` | string | ISO 8601 UTC microseconds |
 
 ## Public API
@@ -2017,6 +2018,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   (half a grid cell) in that direction; a section carries the shapes it holds, as
   in a drag. A nudge is ignored while a pointer drag is active or a modifier key
   (Ctrl/Cmd, Alt, Shift) is held.
+- **Alignment and spacing guides** (`canvasGuides.ts`): while shapes are moved,
+  drawn or resized, the edges and centre of their box are compared with the
+  shapes in view, and the box snaps to a match within 6 screen pixels
+  (`GUIDE_REACH`, divided by the zoom); the editor draws the matching lines and
+  equal-gap markers. Guides win over the grid snap, and Ctrl turns both off. A
+  section or shape that wholly holds the moved one is not a neighbour.
+- The selection toolbar's tooltips and the right-click menu's text-style rows
+  show each text style's keyboard shortcut (`canvasShortcuts.ts`: ⌘ symbols on a
+  Mac, a translated "Ctrl+…" elsewhere); those rows are disabled on a section
+  title and absent on a picture.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a

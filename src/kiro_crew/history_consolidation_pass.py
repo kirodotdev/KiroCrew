@@ -1609,6 +1609,18 @@ async def _consolidate(
                 )
             except Exception:
                 self._logger.debug("Periodic skill lifecycle pass failed", exc_info=True)
+            # The pending queue's TTL needs the same autonomous step, or an expired
+            # candidate leaves only when someone opens the review list. The TTL is
+            # read from config at call time, on the worker thread with the prune.
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            loader = self._skills_loader
+            try:
+                await asyncio.to_thread(
+                    lambda: loader.prune_pending(KiroCrewConfig.load().skills.pending_ttl_days)
+                )
+            except Exception:
+                self._logger.debug("Periodic pending-skill prune failed", exc_info=True)
 
         # Only advance the consolidated offset for history consolidation.
         # Prefs-only consolidation uses a separate offset (``prefs_consolidated``).

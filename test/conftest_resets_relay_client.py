@@ -57,3 +57,16 @@ def _no_seen_slack_clicks(_floor_monkeypatch):
     module = sys.modules.get("kiro_crew.slack.repeat_clicks")
     if module is not None:
         _floor_monkeypatch.setattr(module, "_SEEN_CLICKS", module.SeenCache())
+
+
+@per_test_guard
+def _no_relay_host_credential_or_slack_route(_floor_monkeypatch):
+    """Socket mode and no relay host credential: ``relay_client.services`` keeps the
+    serving connection's credential and ``slack.web_api`` the relay route for the life
+    of the gateway, so a later test would build its Slack clients on the relay."""
+    services = sys.modules.get("kiro_crew.relay_client.services")
+    if services is not None:
+        _floor_monkeypatch.setattr(services, "_host_credential", None)
+    web_api = sys.modules.get("kiro_crew.slack.web_api")
+    if web_api is not None:
+        _floor_monkeypatch.setattr(web_api, "_route", None)

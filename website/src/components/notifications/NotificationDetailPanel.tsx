@@ -351,7 +351,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
 
         {/* Kind-specific actions. A crew member's approval is decided on its
             conductor's approval card only: "Go to chat" above opens it. */}
-        {n.kind === 'approval' && !n.crew_member && (
+        {n.kind === 'approval' && !n.crew_member && !n.deny_override && (
           <>
             {!buttonsWithdrawn && (
               <div className="flex gap-3 mt-4">

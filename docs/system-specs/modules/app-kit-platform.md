@@ -3350,11 +3350,30 @@ tokens on the next request. The async auth middleware runs the check for a signe
 app token in a worker thread (`validate_token_with_app_off_loop`), so the event
 loop never reads the file; any other token is checked in place and reads nothing.
 A name that does not match `APP_NAME_RE` refuses without a read. `_write_installed` moves that
-cutoff to now on every write that leaves the app disabled and on the write that
-creates the record, and never moves it back, so a token minted before a disable
+cutoff to now, or 1 ms past where it stood when that is later, on every write that
+leaves the app disabled and on the write that creates the record, and never moves it
+back, so a token minted before a disable
 or an uninstall stays dead after the app is enabled or installed again: the app
 re-exchanges its secret at `POST /api/apps/<name>/token`, as it does when a token
-expires. An owner disable of a record already marked off (an app can write
+expires. Both mints, the exchange and `issue_in_process_app_token`, stamp `iat` no
+earlier than 1 ms past the cutoff (`app_token_iat_floor`) and count both expiries
+from now. A disable written while the clock ran ahead (the start-time rewrite of a
+built-in that ships off, on a host whose clock came up ahead) leaves the cutoff in
+the future once time sync steps the clock back, and the enable keeps it; a token
+stamped with the clock alone would be refused until the clock caught up. A token
+with such a raised `iat` still dies at the next disable, which moves the cutoff past
+it, and at an uninstall: before the mint stamps an `iat` past the clock, it records
+it as the name's token floor in `member-records/app-token-floors/<name>`, which only
+the gateway writes and nothing removes, and both the write that creates the record
+and every write that leaves it disabled start the cutoff past that floor, so an app
+that lowers the cutoff in its own record does not keep such a token alive. A creating
+write refuses on a floor it cannot read; a disabling write skips it, so the start-time
+rewrite of an off built-in never stops on it. When the floor cannot be recorded, or it
+would be more than 30 days ahead of the clock (`_TOKEN_FLOOR_MAX_LEAD`; an infinite
+cutoff included), the mint stamps the clock and the token is refused as before, so a
+cutoff an app wrote far ahead into its own record never becomes a floor a reinstall
+keeps, and no kept floor sits where a float cannot step 1 ms past it. An owner disable
+of a record already marked off (an app can write
 `enabled: false` itself) still writes the record, after revoking the host-exec
 grant, so the cutoff moves then too. An app session cookie exchanged from an app
 token carries that token's issue time (`app_iat`), and the cutoff judges the cookie
@@ -6563,9 +6582,9 @@ click-driven point on the shared frame contract (§18b); the RFC is
   `composerActionGrant { actions, staged }`, and the dashboard renders only
   `actions`.
 - **Hosts.** Only the main chat composer passes `composerActions`
-  (`ComposerDockView`). On a touch host whose "+" is a bare file picker (`directFilePicker`)
-  the rows are items of the touch overflow menu instead (`composer-more-trigger`,
-  `ComposerActionMenuItems`). A failed or stopped action is shown through
+  (`ComposerDockView`). The rows are in its "+" menu on every device; a host with no
+  "+" (no `onUploadFiles`) would show them as items of the ⋯ overflow menu instead
+  (`composer-more-trigger`, `ComposerActionMenuItems`). A failed or stopped action is shown through
   `ErrorNotice` with no agent hand-off, because the draft below it is unsaved; the
   popover's window Escape listener closes it when the local Crew is hidden.
 
@@ -16198,7 +16217,7 @@ install summary, approved by an install and held when an update adds or changes 
 `commands()` lists commands only. `GithubCliSDK.run` calls `ownership_refusal` after the
 host check, with the approved prefix (`approved_branch_prefix`) and a reader that runs the
 gateway's own fixed read through `run_gh`, recorded as `<command id> ownership read
-host=<host>`. No approved prefix refuses (`branch_prefix_missing`). An open's stdin is read
+host=<host>`. No approved prefix refuses the three (`branch_prefix_missing`). An open's stdin is read
 as JSON: an object whose keys are only `title`, `body`, `head`, `base`, `draft` and
 `maintainer_can_modify` (no `head_repo`, no `issue`), whose `head` is a branch under the
 prefix (no `owner:` form) and whose `base` is a branch that is not, both short names
@@ -16214,7 +16233,9 @@ under the prefix (`branch_not_owned`); a read that fails or does not parse is
 something after it and is a plain short name of `[A-Za-z0-9._/-]`, not `refs/`-led, with no
 `..`, no empty or `.`-led segment, no `.lock` segment end and no trailing `/` or `.`. A pull request's head
 ref and head repository do not change after it opens, so the read and the write agree.
-`PATCH repos/{owner}/{repo}/pulls/{number}` is not held this way yet (#50492). A later
+`PATCH repos/{owner}/{repo}/pulls/{number}` (`EDIT_PULL`) is held the same way, with the
+re-request review's REST read and refusals, when the app has an approved prefix; an app
+with none owns no pull request, so its edit is not held. A later
 Crew API endpoint that writes pull requests for an app calls the same `ownership_refusal`.
 
 **Not here.** No backend SDK spelling ships: both apps that run `gh` serve their routes
@@ -18051,6 +18072,48 @@ that adds a scope holds it for the owner on the App's page, and a set stored bef
 level approves none. The trust prompt, the catalog disclosure and the CLI install summary
 list the scopes.
 
+**Unattended turns (`turns.unattended`).** A `permissions.crewApi` entry
+`turns.unattended:<tool>` names one tool a turn of the App's grant runs without asking (the
+Crew API RFC, "Installed Apps", 10.3 item 2). The tool is spelled exactly as the App Kit
+allowlist spells it (`agent_turn_limits.parse_allowlist`): one of the built-ins the owner
+is told about in plain words (`crew_api_grant.UNATTENDED_BUILTINS`) or one `@server/tool`.
+A whole server, a wildcard, a spelling the allowlist would rewrite and any other built-in
+name (`run_command` and `execute_pwsh` are other names of the shell) declare nothing
+(`crew_api_grant.unattended_entries`, at most 64). Each entry is staged like
+a scope, so the trust prompt shows each tool and an update that adds one waits for the
+owner. `local_authorization_installed` gives the grant the entitlement `turns.unattended`
+while the owner approved at least one such entry; local authorization never offers it, so
+a grant of any other kind is refused it at consent. At each permission request of a grant's
+turn, once the hook gate (with `POLICY ∩ PROFILE`) has passed the call and its PreToolUse
+hooks have run, `dashboard/crew_api_unattended.py` approves the call only when: the grant is
+`installed`, active and its App on (`local_authorization._app_off`, which reads the preview
+too); the grant holds the entitlement; the call's host-read identity
+(`agent_turn_limits.call_names`) is one tool of the owner's approval read again now
+(`crew_api_grant.settled_scopes`); the approval-mode policy permits auto-approval
+(`yolo_policy_permits`); and no rule needs a person (a held Bot limit, an `ask` rule, a
+cloud command that cannot be undone, an operator confirm pattern) and the call is not a
+sub-agent's whose arguments the host did not see. A critical SEL row (`source`
+`crew_api`, `metadata.reason` `turns_unattended`, the App and the grant) is written before
+the approval; one that cannot be written leaves the call to the owner's card. After that
+row the rung reads the grant, the approval and the policy again, and the transport reads,
+under its write lock and from memory only (`withdraw_if`): a pause or revoke this process
+wrote to the grant record (`LocalAuthorization.stopped_in_memory`, set as the record is
+encoded), a write of the App's record since the last read (`crew_api_grant.record_writes`,
+counted when a writer takes the App's record lock and again after its write, and
+`record_writer_active` while a writer still holds that lock),
+the preview and the approval-mode policy. An approval withdrawn at either point is audited
+and left to the owner's card, so no call is approved after the gateway writes a stop. A stop
+another process writes (the CLI's own path when no gateway answers it) stops the next call,
+which reads the files again. With the preview on,
+the hook gate judges a turn of a grant that holds `turns.unattended` as unattended
+(`gate_fails_closed`), so a governance check that cannot be evaluated refuses the call
+instead of letting a listed call through unread; the rung approves only a call the gate
+judged that way. A turn of any other app grant meets the gate as before. Listing
+`use_subagent` lets a turn start a helper agent; each call that helper makes runs
+unasked only when its own tool is listed too. Every other
+call reaches the owner's approval card, which no app credential can answer. A pause or an
+App turned off stops a running turn's next call.
+
 **When the grant exists.** Only the owner's enable makes it (`enable_app`, both the
 first enable and the "already enabled" one): `crew_api_grant.after_enable` gives the App
 a grant of kind `installed` in the local authorization record
@@ -18079,8 +18142,12 @@ a failed `onEnable` that turns the App off, a registry install, the background u
 a change of `dashboard.feature_previews`), the gateway runs one sweep
 (`crew_api_response_cancel.stop_ended_grant_turns`) that stops every running turn whose
 installed grant cannot run a turn now: not active, or its App off or reinstalled, or the
-preview off. A rollback, or a narrowing that keeps a scope, stops none; a local grant is
-judged as before (`works_now`). The sweep stops the turns live when it starts, before it
+preview off, or the owner's approval, read and settled, keeps none of its scopes
+(`crew_api_grant.settled_scopes`), as when the write that narrows it failed. An approval
+or record that cannot be read, an update in flight in any process (its marker or its
+open tree swap) and a re-registration that can still roll back stop none. A rollback,
+or a narrowing that keeps a scope, stops
+none; a local grant is judged as before (`works_now`). The sweep stops the turns live when it starts, before it
 reads the grants, so a turn an App turned on again starts during an earlier cancel's wait
 is not stopped; a turn that registers later under a grant that ended is refused by its own
 admission (`runs_listed_bot`), which runs after it registers. A committed change whose
@@ -18097,9 +18164,11 @@ read of the record, so an App installed and enabled after that read keeps its ne
 a grant whose App folder is gone or holds another install; an App whose folder is still
 there but whose record or install cannot be read keeps its grant. While its install
 cannot be read `verify` refuses that grant's token, and while its record cannot be read
-the grant has no effective scope. An unreadable or unparsable protected approval record
-leaves the stored grant unchanged on enable and record writes but gives requests no scopes;
-a missing record still confirms that nothing is approved.
+the grant has no effective scope. An unreadable or unparsable protected approval record,
+a record that cannot be read beside the App's files, or an update's tree swap
+during the read leaves the stored grant unchanged on enable and record writes (an enable
+then leaves a paused grant paused) but gives requests no scopes; a missing record still
+confirms that nothing is approved.
 An owner's revoke on the Owner routes takes the
 credential only: the App stays on, and its next enable makes a new grant.
 
@@ -18119,11 +18188,13 @@ set is empty. It is empty too for a grant made for an earlier install of the nam
 view shows neither the replacement's approval nor its ticked Bots; its token verifies
 as paused, whose scopes are the grant's own and reach only its own view. Scope-gated requests and Bot turns are refused until approval can be
 read again; this does not write or revoke the stored grant, so an update rollback
-restores access. Local grants keep their existing behavior. Known limit: when a change
-leaves no approved scope and the write that narrows the grant fails, a turn already
-running is not stopped, because the approval reader cannot yet tell a settled empty set
-from one it could not read; new requests are refused
-([#50750](https://github.com/kirodotdev/KiroCrew/issues/50750)).
+restores access. Local grants keep their existing behavior. When a change leaves no
+approved scope and the write that narrows the grant fails, new requests are refused and
+the sweep above stops a turn already running: the approval reader
+(`manager._known_app_grants`, through `crew_api_grant._approved_now`) answers that it
+cannot tell, rather than an empty set, while the approval, the record or the manifest
+cannot be read or an update swaps the App's files, and the sweep reads no set while an
+update of the App runs in any process, so only a settled set it read stops a turn.
 
 **The token.** A 5-minute access token signed like a local grant's; no refresh token is
 issued, and the refresh grant refuses an installed grant. The backend sends

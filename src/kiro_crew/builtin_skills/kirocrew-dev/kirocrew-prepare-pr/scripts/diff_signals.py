@@ -322,9 +322,9 @@ _LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
 def shown(name):
     """*name* for a line of output: ``scripts/git_names.shown``, copied because the
     skill's scripts load alone (a test keeps the two equal). C-quoted as git quotes
-    it when it holds a control character or a code point that ends a line, else as
-    it is."""
-    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+    it when it holds a control character or a code point that ends a line, or starts
+    with a double quote, else as it is."""
+    if not name.startswith('"') and not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
         return name
     letters = {code: letter for letter, code in _tool_argv().C_LETTER_ESCAPES.items()}
     out = []

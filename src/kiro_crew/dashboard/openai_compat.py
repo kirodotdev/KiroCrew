@@ -32,6 +32,7 @@ from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
 from kiro_crew.dashboard.chat_utils import (
+    CARRIED_USER_SEGMENT_META_KEY,
     TEXT_INJECTED_META_KEY,
     TRANSIENT_RETRY_KIND,
     _sync_dashboard_slots,
@@ -64,7 +65,12 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
-from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
+from kiro_crew.prompt_segments import (
+    SOURCE_INJECTED,
+    SOURCE_USER,
+    SegmentedPrompt,
+    sole_user_segment,
+)
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.tracing import inbound as trace_inbound
@@ -846,11 +852,15 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     # A row that holds the request's history is marked, so a regenerate of its
     # answer sends that text as context, not as the person's own words. When a
     # person sent the request, that regenerate keeps the authority over session
-    # directives its first run has; a sandboxed agent's request never had it.
+    # directives its first run has; a sandboxed agent's request never had it. The
+    # row keeps the request's last user message too, which that regenerate reads
+    # for skills, as the first run does.
     persons_request = is_dashboard_caller and not sandboxed
     row_meta: dict[str, bool | str] | None = None
     if isinstance(prompt, SegmentedPrompt):
         row_meta = {TEXT_INJECTED_META_KEY: True}
+        if (last_user := sole_user_segment(prompt)) is not None:
+            row_meta[CARRIED_USER_SEGMENT_META_KEY] = last_user
         if persons_request:
             row_meta[PERSON_REQUEST_META_KEY] = True
     if sandboxed:

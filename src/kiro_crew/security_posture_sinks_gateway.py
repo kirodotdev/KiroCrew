@@ -325,6 +325,18 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`clean_url` first. No field's value is read.",
     ),
     (
+        "Browser site notes",
+        "browser_harness/judge.py",
+        "The notes `browser.task_judge` keeps per site and hands back on a `reflex` "
+        "result (`judge.notes`) and a `navigate` result (`site_notes`). Each is built "
+        "by code from the loop's own move labels and fixed words, never from model "
+        "text or the goal; it passes `change_report.clean` (control characters, the "
+        "credential and exfiltration-URL redactor, split tokens) whole, then loses "
+        "field values, e-mail addresses, links, long digit runs, token-like strings "
+        "and element refs, and is cut to 120 characters before it is stored or "
+        "leaves the op route.",
+    ),
+    (
         "Subagent wait broadcasts",
         "subagent_manager/admission/waits.py",
         "The wait REASON on the `subagent_waiting` frame, which reaches every dashboard "
@@ -644,6 +656,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "served to the Agent Capabilities panel or returned through the workflow MCP tools. "
         "These values can contain model-authored text or tool results, so every nested key and "
         "value passes through the credential chain (inside URLs too) before egress.",
+    ),
+    (
+        "Kiro Workflows API responses",
+        "dashboard/handlers/kas_workflows.py",
+        "Run rows, recipe details, step transcripts and error text the Kiro Workflows "
+        "routes serve to the dashboard. Each JSON body and error passes through the "
+        "credential + exfiltration-URL chain (_redact_obj) on its way out.",
+    ),
+    (
+        "Kiro Workflows rewind refusal",
+        "kas_workflows/chat.py",
+        "The run names a refused rewind, edit-resend or regenerate answers in its 409 "
+        "body. They are read from the router's rows, which Kiro Agent and the recipe "
+        "author supply, and pass through redact_via_context where the refusal is built.",
     ),
     (
         "Kiro Workflows run messages",

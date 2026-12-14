@@ -1215,9 +1215,9 @@ class TaskStore:
                 raise TaskStoreUnavailable(f"task transition failed: {exc}") from exc
         self._note_state(task_id, new_state)
         if new_state in TERMINAL:
-            # The completion-rate series: the one funnel every terminal write
-            # crosses (finish/cancel route here). ``outcome`` is a state name
-            # -- a closed set.
+            # The completion-rate series: every terminal write but ``cancel``
+            # crosses this funnel (``cancel`` emits its own after its write).
+            # ``outcome`` is a state name -- a closed set.
             emit_counter(TASKQ_COMPLETIONS, {"outcome": new_state})
         return True
 

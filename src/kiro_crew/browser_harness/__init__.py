@@ -26,9 +26,9 @@ Design: ``docs/request-for-change/rfc-browser-live-harness.md``.
 
 from __future__ import annotations
 
-#: The one Harness release this package drives. A bump re-reads ``telemetry.py``
-#: and ``auth.py`` in the new release before it lands, and regenerates
+#: The one Harness release this package drives. A bump re-reads ``telemetry.py``,
+#: ``report.py`` and ``auth.py`` in the new release before it lands, and regenerates
 #: ``requirements.lock`` (see :mod:`.install`).
-HARNESS_VERSION = "0.1.13"
+HARNESS_VERSION = "0.1.16"
 
 __all__ = ["HARNESS_VERSION"]

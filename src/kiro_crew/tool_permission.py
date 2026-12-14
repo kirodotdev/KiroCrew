@@ -248,6 +248,21 @@ class Ask:
         #: The agent the session runs, when the caller knows it: a session key
         #: with no execution record (a task-runner step) names its Bot this way.
         self.agent = agent
+        #: The deny-rule keys a deny pass waived for this call (:attr:`Policy.deny_pass`):
+        #: the gate's second judgement and the wire's approval carry them.
+        self.deny_waivers: frozenset[str] = frozenset()
+        #: The keys this call's own pass waived, without the session overrides the
+        #: first judgement carried: the audit row names only what this answer waived.
+        self.deny_pass_keys: frozenset[str] = frozenset()
+        #: Whether a person allowed that pass on an override card, set by the
+        #: pass; False for a live YOLO's, which no person answered.
+        self.deny_waived_by_person = False
+        #: The scope that person chose (``"once"`` / ``"session"``), for the audit row.
+        self.deny_waiver_scope = "once"
+        #: Set by a pass whose grant must still hold once the second judgement
+        #: allowed the call: run then, with no await before the allow, it re-checks
+        #: what the grant rests on and keeps a session scope; False refuses the call.
+        self.deny_commit: Callable[[], bool] | None = None
 
     @property
     def request_id(self) -> Any:
@@ -431,6 +446,14 @@ class Policy:
     #: attended responder (``security.soft_confirm``): set by a surface a person
     #: drives, such as a sub-agent of a dashboard chat. Never under YOLO.
     soft_confirm: bool = False
+    #: The keys of the unlocked deny rule a gate refusal names that a live YOLO
+    #: reaching this surface's chat waives, or none (:func:`_deny_rule_pass`).
+    #: None for a surface whose deny refusals never follow a chat's mode.
+    deny_pass: Callable[[Ask, Refusal], Awaitable[frozenset[str]]] | None = None
+    #: The deny-rule keys the chat this surface follows allows for this session,
+    #: waived from the gate's first judgement on, as that chat's own calls are;
+    #: None for a surface with no such chat.
+    session_waivers: Callable[[Ask], Awaitable[frozenset[str]]] | None = None
 
     def __post_init__(self) -> None:
         if sum(grant is GATE_GRANT for grant in self.grants) != 1:
@@ -463,12 +486,14 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
         refusal = await floor.refuse(ask)
         if refusal is not None:
             return await _refuse(ask, policy, refusal)
+    if policy.session_waivers is not None and not ask.low_fidelity:
+        ask.deny_waivers = await policy.session_waivers(ask)
     # The gate's path tier waits on the mc-pathres resolver on the calling
     # thread; run it on the tool-gate pool so a slow resolution parks a gate
     # worker, not the event loop. A call no worker ran is refused unjudged.
     verdict = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if isinstance(verdict, Refusal):
-        return await _refuse(ask, policy, verdict)
+        return await _deny_rule_pass(ask, policy, verdict) or await _refuse(ask, policy, verdict)
     low = _low_fidelity(ask, policy)
     held: Hit | None = None
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
@@ -525,6 +550,50 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
         assert policy.child.unattended is not None  # Policy.__post_init__
         return await _refuse(ask, policy, policy.child.unattended)
     return await _refuse(ask, policy, policy.otherwise)
+
+
+async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled | None:
+    """Allow *ask* once past the unlocked deny rule *refusal* names: under a live
+    YOLO, or on a person's override card (``Ask.deny_waived_by_person``).
+
+    ``None`` when the pass does not apply: no :attr:`Policy.deny_pass`, a refusal
+    that is not the gate's, no key it waives, or a call only a person may approve
+    (a held Bot limit, an organisation's web ``ask``). Otherwise the gate judges
+    the call again with only those keys waived, so any other rule still refuses
+    and each waiver writes its ``deny_exception`` audit event, and the wire's
+    approval carries the same keys to the transport floor.
+    """
+    if policy.deny_pass is None or refusal.rung != "hook_deny" or ask.low_fidelity:
+        return None
+    from kiro_crew import mate_held_rules, person_ask
+
+    if mate_held_rules.current_held() or await asyncio.to_thread(
+        mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
+    ):
+        return None
+    if await person_ask.held_phrases(ask.event, soft_confirm=False):
+        return None
+    keys = await policy.deny_pass(ask, refusal)
+    if not keys:
+        return None
+    # Added to the session overrides the first judgement already carried.
+    ask.deny_pass_keys = keys
+    ask.deny_waivers = ask.deny_waivers | keys
+    again = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
+    if isinstance(again, Refusal):
+        return await _refuse(ask, policy, again)
+    if ask.deny_commit is not None and not ask.deny_commit():
+        return await _refuse(ask, policy, refusal)
+    if ask.deny_waived_by_person:
+        return await _allow(ask, policy, "deny_override", "approved", "person")
+    from kiro_crew.security import soft_confirm
+
+    # Under YOLO no soft-confirm row holds the call, so it leaves its audit row,
+    # as the rest of the ladder writes for one (``settle``).
+    await soft_confirm.audit_unattended(
+        ask.event, session_key=ask.session_key, agent=ask.agent, surface="unattended"
+    )
+    return await _allow(ask, policy, "deny_override", "auto_approved", "rule")
 
 
 async def bail(ask: Ask, policy: Policy, why: BailReason) -> Settled:
@@ -665,7 +734,10 @@ class AcpWire:
         withdrawal: dict[str, Callable[[], bool]] = {}
         if stopping is not None and getattr(type(self.client), "approval_withdrawable", False):
             withdrawal["withdraw_if"] = stopping
-        sent = await self.client.approve_tool(ask.request_id, **withdrawal)
+        waivers: dict[str, frozenset[str]] = (
+            {"deny_waivers": ask.deny_waivers} if ask.deny_waivers else {}
+        )
+        sent = await self.client.approve_tool(ask.request_id, **withdrawal, **waivers)
         return sent is not False
 
     def batch_refusal(self, ask: Ask) -> str | None:
@@ -703,7 +775,10 @@ class HookGate:
         self._consult = consult
 
     def judge(self, ask: Ask) -> Refusal | Hit | None:
-        result = self._consult(ask.event)
+        # The keys a YOLO pass waived, passed only when there are any, so every
+        # other surface's consult is called exactly as before.
+        waivers = {"deny_waivers": ask.deny_waivers} if ask.deny_waivers else {}
+        result = self._consult(ask.event, **waivers)
         if result.action == TOOL_DENY:
             meta = {"rule_id": result.tier} if result.tier else EMPTY
             return Refusal.host("hook_deny", result.reason or "", DENY_CAUSE_POLICY, meta)
@@ -970,6 +1045,8 @@ _SUBAGENT_APPROVALS: Mapping[str, str] = MappingProxyType(
     {
         "parent_policy_auto": "parent_policy_auto",
         "hook_auto_approve": "hook_auto_approve",
+        # A live YOLO's pass of an unlocked deny rule (``_deny_rule_pass``).
+        "deny_override": "deny_override",
         "child": "child_interactive_approved",
         "factory": "",
         "callback": "",
@@ -1014,12 +1091,20 @@ class SubagentRows:
         metadata: dict[str, object] = {"subagent_id": self.subagent_id}
         if reason:
             metadata["reason"] = reason
+        if settled.rung == "deny_override":
+            # The fields the chat's own card records: ``answered_by`` only for a
+            # live YOLO's pass (``grant_override``), none for the owner's click.
+            metadata.update(scope=ask.deny_waiver_scope, rule=" ".join(sorted(ask.deny_pass_keys)))
+            if settled.by != "person":
+                metadata["answered_by"] = "yolo"
         if child_grant:
             event = ask.event
             metadata["child_mcp_identity"] = f"{event.mcp_server_name}/{event.tool_name}"
             metadata["child_args_unverified"] = True
         if settled.outcome == "floor_refused":
             outcome = OUTCOME_REJECTED_TRANSPORT_FLOOR
+        elif settled.rung == "deny_override" and settled.by == "person":
+            outcome = "approved"
         else:
             outcome = "auto_approved" if reason else "approved"
         return {

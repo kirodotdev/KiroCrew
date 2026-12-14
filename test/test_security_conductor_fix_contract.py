@@ -34,6 +34,8 @@ from pathlib import Path
 import pytest
 from skill_script_helpers import load_skill_script
 
+from kiro_crew.testing.wait import default_timeout
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = REPO_ROOT / "src" / "kiro_crew" / "builtin_skills" / "security-conductor"
 SCRIPT = SKILL_DIR / "scripts" / "check_fix_contract.py"
@@ -203,7 +205,7 @@ def run(worktree: Path, *extra: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=default_timeout(),
         cwd=str(worktree.parent),
     )
 
@@ -682,3 +684,33 @@ class TestAnUnstagedEditIsStillTheFix:
         assert body["violations"]["outside_allowed"] == [".gitignore"]
         assert "scratch/probe.py" not in body["changed"]
         assert "scratch/probe.py" not in body["ignored"]
+
+
+class TestGitIsTheOneOnPath:
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows program lookup only")
+    def test_a_git_exe_in_the_worktree_does_not_answer_the_check(self, repo) -> None:
+        """``verify_fix.py`` runs this script with the worktree as its working folder.
+
+        Its child environment does not carry Windows' setting that keeps a bare
+        program name out of the working folder, so a ``git.exe`` planted there
+        would answer every git call. Only the real git lists that file as changed.
+        """
+        worktree = repo("planted-git", committed=("test/test_x.py",), contract=CONTRACT)
+        whoami = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe"
+        shutil.copyfile(whoami, worktree / "git.exe")
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"
+        }
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--worktree", str(worktree)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+            cwd=str(worktree),
+            env=env,
+        )
+        assert result.returncode == EXIT_VIOLATED, result.stdout + result.stderr
+        assert payload(result)["violations"]["outside_allowed"] == ["git.exe"]

@@ -1242,6 +1242,7 @@ def _reset_live_execution_records():
             ("kiro_crew.execution_context", "_LIVE_EXECUTIONS"),
             ("kiro_crew.execution_context", "_VOUCHED_EXECUTIONS"),
             ("kiro_crew.subagent_persistence", "_LIVE_RUN_STATES"),
+            ("kiro_crew.subagent_persistence_layout", "_LIVE_CLEANUP_IDENTITIES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
         ):
@@ -1309,7 +1310,7 @@ def _reset_builtin_discovery_scan():
 
 @per_test_guard
 def _reset_subagent_not_due_memo():
-    """Start each test with no remembered not-yet-due runs from the tombstone sweep,
+    """Start each test with no remembered not-yet-due runs or run sessions from the sweep,
     and no run whose kept-folder warning was already given.
 
     The memo is keyed by agent id and a tombstone's inode, size and mtime. Tests
@@ -1324,6 +1325,7 @@ def _reset_subagent_not_due_memo():
             held = getattr(module, "_BACKFILL_HELD", None)
             if held is not None:
                 held.clear()
+            getattr(module, "_RUN_SESSIONS", {}).clear()
 
     clear()
     try:

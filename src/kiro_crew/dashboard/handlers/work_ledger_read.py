@@ -275,21 +275,19 @@ async def api_work_ledger_accept_eval(request: web.Request) -> web.Response:
         if dirty is not None:
             return dirty
         items = await asyncio.to_thread(work_ledger.list_work_items, key)
-    from kiro_crew import mcp_work
+    from kiro_crew import mcp_work, work_verify
 
     batch = work_ledger.accept_batch(items)
-    # The gateway's working directory is not the channel's worktree, so a done
-    # item whose bar leans on one (a PR with no repo, a relative file path) is
-    # skipped with that reason rather than judged against the wrong directory.
-    placed = [entry for entry in batch["items"] if _bar_is_placed(entry.get("accept"))]
-    unplaced = [
-        entry["id"]
-        for entry in batch["items"]
-        if entry not in placed and entry.get("status") == "done"
-    ]
+    rows = [item.to_dict() for item in items]
+    # The gateway's working directory is not the channel's worktree, so an item the
+    # selection hands the evaluator whose bar leans on one (a PR with no repo, a
+    # relative file path) is skipped with that reason rather than judged against the
+    # wrong directory.
+    chosen, _ = work_verify.select_done({"items": rows, "accept_batch": batch}, item_id)
+    unplaced = [entry["id"] for entry in chosen if not _bar_is_placed(entry.get("accept"))]
     board = {
-        "items": [item.to_dict() for item in items if item.item_id not in unplaced],
-        "accept_batch": {"items": placed},
+        "items": [row for row in rows if row.get("item_id") not in unplaced],
+        "accept_batch": {"items": [e for e in batch["items"] if e["id"] not in unplaced]},
     }
     args = {} if item_id is None else {"item_id": item_id}
     if item_id is not None and item_id in unplaced:

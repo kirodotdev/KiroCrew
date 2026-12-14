@@ -50,9 +50,9 @@ logger = logging.getLogger(__name__)
 TERM = "soft_confirm"
 #: The held limit as a prompt or a refusal words it.
 HELD_PHRASE = "this cloud command cannot be undone, so a person confirms it once"
-CARD_NOTICE = (
-    "High risk: this cloud command cannot be undone. Allow once applies to this one call only."
-)
+#: The high-risk line every card for a held call shows.
+HIGH_RISK_LINE = "High risk: this cloud command cannot be undone."
+CARD_NOTICE = f"{HIGH_RISK_LINE} Allow once applies to this one call only."
 #: The keystone ``denied_commands.json`` key holding the rows the owner turned off.
 OFF_IDS_KEY = "soft_confirm_off_ids"
 #: The one flag "Turn all off" sets: every row is off unless :data:`ON_IDS_KEY` names it.

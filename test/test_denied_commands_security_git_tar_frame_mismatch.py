@@ -246,6 +246,61 @@ def test_case_replay_has_one_work_budget(monkeypatch, exports):
     assert reads <= floor._GIT_TAR_REPLAY_WORK_CAP // (2 * (exports + 1))
 
 
+@pytest.mark.parametrize("length", [12, 13, 29, 100])
+@pytest.mark.parametrize("name", ["D", "d"])
+@pytest.mark.parametrize("tail", ["cp * ${name}", "cp $R/*-after.txt ${name}/"])
+def test_xargs_copy_tail_does_not_make_a_transport(length, name, tail):
+    from kiro_crew.security.argv_floor_git_tar import _is_git_tar_to_self
+
+    command = f"ls | xargs wc; {name}={'a' * length}; " + tail.format(name=name)
+    assert _is_git_tar_to_self(command.lower(), raw_text=command) is False
+
+
+def test_local_check_sequence_with_a_long_output_path_is_allowed():
+    from kiro_crew.security.argv_floor_git_tar import _is_git_tar_to_self
+
+    command = (
+        "for i in $(seq 1 24); do curl -s -o /dev/null http://127.0.0.1:8000/ && break; "
+        "sleep 5; done; cat data/run/keepalive.txt; echo; cat data/run/server.pid; "
+        "cat data/run/server.log | tail -5; "
+        "echo \"/ $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/)\"; "
+        "curl -s http://127.0.0.1:8000/api/settings | head -c 300; echo; R=$SCRATCH/check; "
+        "(cd out/published && find . -type f | sort | xargs sha256sum) > $R/editions-after.txt; "
+        'for f in alpha beta gamma; do echo "$f $(curl -s '
+        'http://127.0.0.1:8000/api/features/$f/publish)"; done > $R/readiness-after.txt; '
+        "D=/output/checks/" + "a" * 100 + "; "
+        "diff $D/editions-before.txt $R/editions-after.txt && echo editions-same; "
+        "diff $D/readiness-before.txt $R/readiness-after.txt && echo readiness-same; "
+        "cp $R/*-after.txt $D/"
+    )
+    assert _is_git_tar_to_self(command.lower(), raw_text=command) is False
+
+
+@pytest.mark.parametrize(
+    "transport",
+    [
+        "git clone localhost:repo",
+        "git fetch ssh://127.0.0.1/repo",
+        "tar -cf localhost:out.tar dir",
+        "GIT_SSH_COMMAND='ssh localhost id' git fetch origin",
+        "git -c core.sshCommand='ssh 127.0.0.1' fetch origin",
+        "git clone ext::ssh localhost id",
+        "tar --rsh-command='ssh localhost' -cf remote.example:out.tar dir",
+    ],
+)
+@pytest.mark.parametrize("position", ["alone", "before", "after"])
+def test_xargs_copy_tail_preserves_self_transport_refusals(transport, position):
+    from kiro_crew.security.argv_floor_git_tar import _is_git_tar_to_self
+
+    local = "ls | xargs wc; D=aaaaaaaaaaaaa; cp * $D"
+    command = {
+        "alone": transport,
+        "before": transport + "; " + local,
+        "after": local + "; " + transport,
+    }[position]
+    assert _is_git_tar_to_self(command.lower(), raw_text=command) is True
+
+
 def test_case_replay_refuses_before_reading_past_its_budget(monkeypatch):
     from kiro_crew.security import argv_floor_git_tar as floor
 

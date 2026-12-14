@@ -130,19 +130,30 @@ class TranscriptReadProjection:
         channel turn also records its tool steps with the turn's provenance, and
         a step's title in one of these few slots would push the question it
         answered out of the next session's context.
+
+        Read newest first and only until *max_messages* are found: every turn's
+        context build calls this, and a long transcript is not parsed whole.
         """
-        messages = self._log._read_messages(key)
-        if exclude_last_n > 0:
-            messages = messages[:-exclude_last_n]
+        from itertools import islice
+
+        def _newest_cited(rows: Iterator[dict]) -> list[dict]:
+            found: list[dict] = []
+            if max_messages <= 0:
+                return found
+            for item in islice(rows, max(0, exclude_last_n), None):
+                if (
+                    item.get("source_thread")
+                    and item.get("role") in ("user", "assistant")
+                    and not is_warm_task_brief_message(item)
+                ):
+                    found.append(item)
+                    if len(found) >= max_messages:
+                        break
+            found.reverse()
+            return found
+
         result: list[dict] = []
-        cited = [
-            item
-            for item in messages
-            if item.get("source_thread")
-            and item.get("role") in ("user", "assistant")
-            and not is_warm_task_brief_message(item)
-        ]
-        for message in cited[-max_messages:]:
+        for message in self.read_newest_first(key, _newest_cited):
             content = message.get("content") or ""
             snippet = content[:150] + "…" if len(content) > 150 else content
             result.append(

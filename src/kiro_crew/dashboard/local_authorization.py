@@ -207,6 +207,12 @@ _USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ23456789"
 # shortcut: one lock, so one gateway process owns the record. Take a file lock when a
 # second process serves these routes.
 _LOCK = threading.Lock()
+#: Per record path, the grants the last record this process encoded holds stopped:
+#: paused, revoked or dropped. Set in memory, under :data:`_LOCK`, as the write is made,
+#: so a check that must not read the file (``crew_api_unattended``, under a transport's
+#: write lock) still sees a stop this process wrote at once; one another process wrote
+#: is seen at the next file read.
+_STOPPED: dict[str, frozenset[str]] = {}
 
 
 class AuthError(Exception):
@@ -679,6 +685,9 @@ class LocalAuthorization:
         kept = {gid: g for gid, g in state["grants"].items() if g["expires_at"] > now}
         self._pruned = [gid for gid in state["grants"] if gid not in kept]
         state["grants"] = kept
+        _STOPPED[str(self._path)] = frozenset(self._pruned) | {
+            gid for gid, grant in kept.items() if grant.get("status") != ACTIVE
+        }
         state["requests"] = {
             rid: rec for rid, rec in state["requests"].items() if _kept(rec, state["grants"], now)
         }
@@ -939,6 +948,10 @@ class LocalAuthorization:
         with _LOCK:
             grant = self._load()["grants"].get(grant_id)
         return grant if _works_now(grant, now) else None
+
+    def stopped_in_memory(self, grant_id: str) -> bool:
+        """Whether the last record this process wrote holds grant *grant_id* stopped. No file."""
+        return grant_id in _STOPPED.get(str(self._path), frozenset())
 
     def works_now(self, grant_id: str) -> bool:
         """Whether grant *grant_id* is active and has not run out (:func:`_works_now`)."""

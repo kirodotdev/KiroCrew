@@ -125,7 +125,7 @@
     "workers_search_clear": "検索をクリア",
     "workers_search_empty": "「{{query}}」に一致するクルーはいません。",
     "workers_sort_label": "メンバーの並べ替え",
-    "workers_sort_default": "デフォルト",
+    "workers_sort_default": "未完了を先頭",
     "workers_sort_newest": "新しい順",
     "workers_sort_oldest": "古い順",
     "worker_started_at": "{{time}} 開始",
@@ -204,7 +204,9 @@
       "sign_in_url_not_verified_here": "この {{productName}} はそのサインイン URL を検証できませんでした。このアドレスは、転送されたポートを経由するなどして、意図したものとは別の {{productName}} につながっている可能性があります。または、URL が完全にコピーされていない可能性があります。このアドレスが意図した {{productName}} につながっていることを確認し、そこで kirocrew token を実行して、新しいサインイン URL を下に貼り付けてください。",
       "sign_in_page_gateway_id": "このページは ID {{id}} の {{productName}} から提供されています。kirocrew token が URL と一緒に別の ID を表示していた場合、その URL は別の {{productName}} 用です。",
       "token_exchange_unreachable": "ゲートウェイに接続できなかったため、サインイン URL は検証されていません。起動していることを確認して、もう一度 Enter を押してください。",
-      "unexpected_server_response": "予期しないサーバーレスポンス"
+      "unexpected_server_response": "予期しないサーバーレスポンス",
+      "relay_rate_limited_http_429": "少し待ってください。Kiro リレーがこの Crew へのリクエストを制限しています (HTTP 429)。リレーが許可するとダッシュボードが再試行します。",
+      "rate_limited_http_429": "少し待ってください。Crew の手前にあるサーバーがリクエストを制限しています (HTTP 429)。ダッシュボードはまもなく再試行します。"
     }
   },
   "app": {
@@ -2522,6 +2524,20 @@
         "crew_api_scope_artifacts_read": "自分のアーティファクトとその版、付いたコメントを読む",
         "crew_api_scope_artifacts_write": "自分のアーティファクトを作成・変更・削除し、コメントする",
         "crew_api_scope_github_run": "あなたが承認した gh コマンドを、あなたの GitHub ログインでこのコンピューターに実行させます。App が GitHub トークンを受け取ることはありません",
+        "crew_api_unattended_line": "アプリが開始したチャットで、あなたに確認せずに{{action}}",
+        "crew_api_unattended_fs_read": "このコンピューターのファイルを読む",
+        "crew_api_unattended_fs_write": "このコンピューターのファイルを作成・変更する",
+        "crew_api_unattended_execute_bash": "このコンピューターで任意のコマンドを実行する",
+        "crew_api_unattended_grep": "このコンピューターのファイルの中を検索する",
+        "crew_api_unattended_glob": "このコンピューターのファイルを名前で探す",
+        "crew_api_unattended_web_fetch": "Web ページを開く",
+        "crew_api_unattended_web_search": "Web を検索する",
+        "crew_api_unattended_use_aws": "あなたの AWS サインインで AWS コマンドを実行する",
+        "crew_api_unattended_mcp": "アドオン「{{server}}」の「{{tool}}」を使う",
+        "crew_api_unattended_other": "組み込みツール「{{tool}}」を使う",
+        "crew_api_unattended_code": "このコンピューターのコードで定義や参照を調べる",
+        "crew_api_unattended_use_subagent": "作業の一部を補助エージェントに任せる",
+        "crew_api_unattended_knowledge": "ナレッジベースを検索し、内容を追加する",
         "aws_cli_heading": "このアプリは AWS プロファイルで AWS コマンドも実行できます",
         "aws_cli_desc": "{{productName}} がこのアプリの代わりに、決められた S3、Cost Explorer、STS、タグ付けのコマンドだけを実行し、渡すのはプロファイル名だけです。これらのコマンドが AWS キーを表示することはありません。S3 のストレージや Cost Explorer など料金がかかるコマンドは、その AWS アカウントでそのサービスを確認した後にだけ実行されます。",
         "workflows_heading": "このアプリがアプリ自身として実行するワークフロー",
@@ -3049,6 +3065,7 @@
       "turn_interrupted_restored_card": "前のターンが中断されました。「再開」はそのターンだけを再実行します。キュー内のメッセージは自動では送信されません。「今すぐ送信」(⚡) で送信してください。",
       "turn_interrupted_restored_queue_other": "前のターンが中断されました。「再開」はそのターンだけを再実行します。キュー内の {{count}} 件のメッセージは自動では送信されません。キュー（{{count}} 件がキュー内 ^）を開き、「今すぐ送信」(⚡) で 1 件ずつ送信してください。",
       "upload_file": "ファイルをアップロード",
+      "upload_photo_or_file": "写真またはファイル",
       "upload_file_title": "ファイルをアップロード · Ctrl+Shift+U",
       "upload_file_title_mac": "ファイルをアップロード · ⌘⇧U",
       "use_a_skill": "スキルを使用",
@@ -3478,7 +3495,8 @@
     "errorNotice": {
       "dismiss": "閉じる",
       "review_pending_change": "変更を確認",
-      "open_config_note": "通知 でこのお知らせを開く"
+      "open_config_note": "通知 でこのお知らせを開く",
+      "waiting_for_crew": "Crew の応答を待っています。"
     },
     "excalidrawBlock": {
       "render_failed": "図を描画できませんでした — ソースを表示しています"
@@ -8257,14 +8275,11 @@
       "load_failed": "このチャットのピン留めメモリを読み込めませんでした。"
     },
     "workerGuidance": {
-      "missing": "この名前のファイルは現在ありません。",
       "chip": "ワーカーガイダンス · {{n}}",
-      "title": "このチャットだけのワーカーガイダンス",
+      "title": "ワーカーガイダンスのファイル",
       "intro_access": "ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。",
       "load_failed": "ガイダンスファイルを読み込めませんでした。",
-      "save_failed": "選択を保存できませんでした。もう一度お試しください。",
       "no_files": "ガイダンスファイルはまだありません。{{global}} またはワークスペースの {{project}} に追加してください。",
-      "layer_project": "プロジェクト",
       "layer_global": "グローバル",
       "ignored": "無視された設定: {{keys}}",
       "error_unreadable": "ファイルが存在し、リンクではない実際のファイルで、32 KB 未満、UTF-8 で保存されていることを確認してください。",
@@ -8272,16 +8287,32 @@
       "error_name_mismatch": "`name:` をファイル名（{{stem}}）に設定してください。",
       "error_bad_name": "ファイル名と `name:` を、ハイフンでつないだ小文字の単語に変更してください。",
       "error_no_description": "ファイルのフロントマターに `description:` 行を追加してください。",
-      "default_when_none": "指定のないタスクの既定",
-      "default_none": "なし",
       "rules_label": "conductor のルール",
-      "rules_none": "まだありません。{{global}} またはワークスペースの {{project}} に conductor.md を追加してください。",
+      "rules_global": "グローバル",
+      "rules_project": "このワークスペース",
+      "rules_global_scope": "組み込みの conductor を使うすべてのチャットに届きます。",
+      "rules_project_scope": "このワークスペースで組み込みの conductor を使うチャットに届きます。",
+      "rules_found": "あり",
+      "rules_missing": "ファイルはまだありません",
+      "rules_unusable": "読み込まれません。ファイルが空でないこと、リンクではない通常のファイルであること、32 KB 未満であること、UTF-8 で保存されていること、読み取れることを確認してください。",
+      "rules_no_workspace": "このチャットにはワークスペースがありません",
       "steering_label": "ワークスペースのステアリング",
       "steering_note": "ステアリングファイルもこのチャットに適用されます。",
       "steering_open": "このチャットのステアリングを見る",
-      "edit_by_hand": "ガイダンスファイルと conductor.md は手で編集します。変更は conductor が次に渡すタスクから使われます。",
+      "edit_by_hand": "これらのファイルは上のパスで手で編集します。ガイダンスの変更は次に渡すタスクから使われます。conductor.md の変更は、そのあとに始めた conductor チャットから使われます。",
       "item_chip_hint": "{{path}} のワーカーガイダンス",
-      "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
+      "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。",
+      "how_picks": "conductor は毎ターン、下の名前と説明を読みます。タスクごとに、説明が作業に合うファイルを 1 つ選びます。合うものがなければ選びません。",
+      "board_label": "ボードの各タスクには、使ったガイダンスのラベルが付きます。",
+      "layer_workspace": "ワークスペース",
+      "hides_global": "同じ名前のグローバルファイルを隠します。"
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "削除した組み込みスキル",
+      "load_failed": "削除した組み込みスキルを読み込めませんでした。",
+      "restore": "復元",
+      "restoring": "復元中…",
+      "restore_failed": "このスキルを復元できませんでした。もう一度お試しください。"
     },
     "softConfirm": {
       "high_risk": "高リスク：このクラウドコマンドは元に戻せません。「1 回だけ許可」はこの呼び出しのみ実行します。",
@@ -8292,6 +8323,18 @@
       "always_root": "今すぐ実行し、このコマンドを引数を問わず常に許可",
       "always_rule": "今すぐ実行し、これらすべてのコマンドを常に許可",
       "always_hint": "許可はあとで設定から削除できます。"
+    },
+    "connectionBanner": {
+      "title": "現在 Crew に接続できません",
+      "cause_relay_rate_limited": "Kiro リレーがこの Crew へのリクエストを制限しています。",
+      "cause_edge_rate_limited": "トンネルエッジがこの Crew へのリクエストを制限しています。",
+      "cause_rate_limited": "Crew の手前にあるサーバーがリクエストを制限しています (HTTP 429)。",
+      "cause_relay_offline": "Crew のコンピューターが Kiro リレーに接続されていません。",
+      "cause_proxy_unavailable": "Crew の手前にあるサーバーが HTTP {{status}} を返しました。",
+      "cause_network": "Crew へのネットワーク接続が切れました。",
+      "retry_in": "{{wait}}後に再試行します。",
+      "retrying_now": "再試行しています。",
+      "retry": "今すぐ再試行"
     }
   },
   "hooks": {
@@ -10461,6 +10504,7 @@
         "member_rebind_kept_agent": "{{bot}} は現在 {{agent}} に設定されていますが、このチャットは開始時のエージェントである {{recorded}} で動作し続けます。{{agent}} を使うには、{{bot}} との新しいチャットを開始してください。",
         "member_harness_elsewhere": "{{bot}} は自分のチャットでは {{bot_harness}} で動きますが、このチャットは {{chat_harness}} のままです。{{bot_harness}} を使うには、{{bot}} 自身のチャットを開いてください。",
         "agent_no_tools": "{{agent}} にはツールが指定されていないため、このチャットではコマンドの実行、ファイルの操作、MCP サーバーの利用ができません。",
+        "workflow_no_reply": "このチャットでは、Kiro Agent がワークフローに応答しませんでした。",
         "agent_no_tools_open": "ツールを選ぶ",
         "mcp_client_credentials_secret_needed_single": "{{names}}は接続されていません。この OAuth クライアントにはクライアントシークレットが必要ですが、{{productName}} には送信できるシークレットがありません。MCP サーバーページのこのサーバーの行で追加してから、新しいチャットを開始してください。",
         "mcp_client_secret_needed_single": "{{names}}は接続されていません。認可サーバーがこの OAuth クライアントを拒否しました。機密クライアントの場合は、MCP サーバーページのこのサーバーの行でクライアントシークレットを追加してから、新しいチャットを開始してください。そうでない場合は、このクライアントがこのサインインフローを許可されているか確認してください。",
@@ -10662,6 +10706,8 @@
         "updated": "更新",
         "updated_behind": "{{when}}に更新 — 会話に追いついていません",
         "where_it_stands": "現在の状況",
+        "where_you_left_off": "前回の進捗：{{recap}}",
+        "where_you_left_off_failed": "前回の進捗を読み込めませんでした。",
         "you_asked_for": "依頼した内容"
       },
       "fileBrowserRail": {
@@ -11051,7 +11097,8 @@
       "messageContextMenu": {
         "copy_link_text": "リンクのテキストをコピー",
         "copy_link_address": "リンクのアドレスをコピー",
-        "open_link_new_tab": "リンクを新しいタブで開く"
+        "open_link_new_tab": "リンクを新しいタブで開く",
+        "search_with_google": "Google で検索"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}}（プレビュー）",
@@ -12038,6 +12085,8 @@
       "kind_section_normal": "通常",
       "kind_section_mate": "Bot から",
       "filter_crew_description": "Conductor mode のチャットだけを表示",
+      "filter_cron": "スケジュールされたジョブ",
+      "filter_cron_description": "スケジュールされたジョブのチャットだけを表示",
       "skip_running_sessions_other": "実行中のセッション {{n}} 件をスキップ",
       "cleanup_move_count_other": "{{n}} 件のセッションが以前のセッションに移動されます。",
       "show_sessions_count_other": "{{n}} 件のセッションを表示",
@@ -12949,7 +12998,8 @@
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
         "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。",
         "conductor_worker_guidance": "conductor チャットのワーカーガイダンス",
-        "conductor_worker_guidance_desc": "conductor チャットが {{global}} またはワークスペースの {{project}} のファイルにあるメモを、ある種類のワーカーに渡せるようにし、conductor.md のルールを conductor に追加します。ファイルはチャットごとに選びます。ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。"
+        "conductor_worker_guidance_desc": "conductor チャットは {{rulesGlobal}} またはワークスペースの {{rulesProject}} にある conductor.md に従い、{{global}} またはワークスペースの {{project}} のメモをワーカーに渡せます。conductor が説明を見てタスクごとに 1 つ選びます。ファイルはメモを足すだけで、ツールやアクセスは与えません。",
+        "conductor_worker_guidance_doc": "conductor.md と workers/ フォルダーのしくみ"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -14697,6 +14747,7 @@
         "saving": "保存中…",
         "delete_failed_error": "「{{name}}」を削除できませんでした: {{error}}",
         "readonly_skill_error": "このスキルはディスク上で管理されているため、このページからは変更できません。",
+        "uninstall_not_recorded_error": "スキルフォルダーに書き込めるようになったら、もう一度削除してください。削除は保存されておらず、次回の再起動で元に戻ります。",
         "disk_conflict_title": "保存されていません: このスキルのファイルは、開いた後に編集されました",
         "disk_conflict_message": "エージェントまたは別のアプリがこのファイルを変更しました。編集内容は下のフォームに残っています。残すバージョンを選んでください。選ぶと「保存」が再び使えるようになります。",
         "disk_conflict_list_message": "エージェントまたは別のアプリが「{{name}}」のファイルを変更しました。スキルを開いて、残すバージョンを選んでください。",
@@ -16033,7 +16084,7 @@
         "armed_why_host": "この更新を承認できるのは、ゲートウェイのホストにいる人だけです。承認されると、ここに進行状況が表示されます。",
         "overnight_update": "夜間に更新",
         "overnight_update_description": "更新の準備ができると、{{productName}} はあなたのタイムゾーンで深夜0時を少し過ぎた頃に再起動して新しいバージョンに切り替えます。実行中だったチャットは止まったところから再開し、各チャットは設定を保ちます。オフにすると、更新はあなたが自分で再起動するまで待ちます。",
-        "overnight_update_did_not_come_in": "バージョン {{version}} は夜間にインストールされなかったため、夜間には再試行されません。次に {{productName}} を終了したときにインストールされます。"
+        "overnight_update_did_not_come_in": "バージョン {{version}} は夜間にインストールされませんでした。次の夜にもう一度試すか、次に {{productName}} を終了したときにインストールされます。"
       },
       "botChannelPanel": {
         "allowed_user_ids": "許可されたユーザー ID",
@@ -20093,6 +20144,7 @@
       "profile_worker_cap": "同時に開けるワーカー",
       "profile_worker_cap_hint": "{{name}} が同時に開いておけるセッションの上限です。対象はそのワーカーと、その下で開かれるすべてのセッションです。セッションは作業が終わっても閉じるまで数えられ、上限に達すると、どれかが閉じるまで新しいセッションは拒否されます。あなた自身の {{name}} とのチャットと、サブエージェントの実行は数えません。変更できるのはあなただけで、{{name}} は変更できません。",
       "profile_worker_cap_none": "上限なし",
+      "profile_worker_cap_conducting": "{{limit}}（「ワーカーによる指揮」がオン）",
       "schedule_up_next": "次回",
       "schedule_in": "{{time}}後に実行",
       "schedule_none": "この Bot を自動で起動するものはまだありません。",
@@ -20517,6 +20569,66 @@
     "layoutEditorHarness": {
       "title": "レイアウトエディタのハーネス",
       "reset": "レイアウトをリセット"
+    },
+    "wrapped": {
+      "wordmark": "{{productName}} 年間まとめ",
+      "banner_title": "{{productName}} と過ごした {{year}} 年のまとめができました",
+      "banner_body": "稼働時間、自律作業、よく使ったモデル、いちばん忙しかった日。",
+      "banner_open": "年間まとめを見る",
+      "banner_dismiss": "あとで",
+      "intro_body": "今年はクルーと一緒にたくさんのことをやり遂げました。振り返ってみましょう。",
+      "hours_kicker": "クルーの稼働時間",
+      "hours_unit_other": "時間",
+      "hours_body_other": "丸 {{days}} 日分。使った Kiro クレジットは {{credits}}。",
+      "hours_body_plain_other": "丸 {{days}} 日分です。",
+      "hours_body_credits_only": "使った Kiro クレジットは {{credits}}。",
+      "weeks_caption": "1 マスが 1 週間",
+      "solo_kicker": "エージェントが自分で動いた回数",
+      "solo_unit_other": "回",
+      "solo_body": "頼まれる前に動きました。全作業の {{percent}} です。",
+      "model_kicker": "いちばん使ったモデル",
+      "model_body": "ターンの {{percent}} を担当しました。",
+      "model_row": "{{model}} · {{percent}}",
+      "model_other": "その他",
+      "model_none": "自動",
+      "busy_kicker": "いちばん忙しかった日",
+      "busy_unit_other": "セッション",
+      "busy_body": "{{date}}。普段は {{usual}} です。",
+      "busy_value_other": "{{value}} セッション",
+      "summary_title": "クルーと私、今年はすごい一年でした。",
+      "summary_cta": "自分のクルーをつくろう",
+      "stat_hours": "稼働時間",
+      "stat_solo": "自律作業",
+      "stat_model": "トップモデル",
+      "stat_busy": "最も忙しかった日",
+      "share_card": "このカードを共有",
+      "share_year": "{{year}} 年を共有",
+      "previous": "前のカード",
+      "next": "次のカード",
+      "close": "閉じる",
+      "sheet_title": "{{year}} 年を共有",
+      "mode_single": "1 枚の画像",
+      "mode_all_other": "全 {{count}} 枚のカード",
+      "pick_summary": "まとめ",
+      "pick_card": "このカード（{{n}} / {{total}}）",
+      "note_summary": "非公開にしたい項目はチェックを外してください。",
+      "note_card": "カードは表示どおりに保存されます。",
+      "download": "PNG をダウンロード",
+      "copy": "画像をコピー",
+      "share": "共有",
+      "save_all_other": "{{count}} 枚すべて保存",
+      "share_text_other": "{{productName}} と過ごした私の {{year}} 年：エージェントの稼働 {{hours}} 時間。あなたもクルーをつくろう：{{url}}",
+      "toast_saved": "「{{name}}」を保存しました",
+      "toast_saved_all_other": "{{count}} 枚の画像を順番に保存しました。",
+      "toast_copied": "画像をコピーしました。どこにでも貼り付けられます。",
+      "toast_copy_unsupported": "このブラウザーは画像をコピーできないため、代わりに保存しました。",
+      "toast_shared": "共有しました。",
+      "toast_site_paste": "{{site}} を開きました。投稿に画像を貼り付けてください。",
+      "toast_site_saved_other": "保存しました。{{site}} を開いたので、投稿に画像を追加してください。",
+      "toast_failed": "画像を作成できませんでした：{{reason}}",
+      "usage_title": "{{year}} 年の年間まとめ",
+      "share_text_plain": "{{productName}} と過ごした私の {{year}} 年。あなたもクルーをつくろう：{{url}}",
+      "usage_open": "開く"
     }
   },
   "privacyDisclosure": {
