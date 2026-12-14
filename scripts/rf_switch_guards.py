@@ -663,7 +663,7 @@ def failed_ids(junit: Path, root: Path = REPO) -> set[str]:
 
 #: The Guard 3 class of an id that is red only as main's renamed copy and green with
 #: main's bytes under the real name (a name-keyed conftest list, a file census).
-RUN_ARTIFACT = "RUN-ARTIFACT"
+RUN_ARTIFACT = "COPY-NAME"
 
 
 def judge_main_tests(
