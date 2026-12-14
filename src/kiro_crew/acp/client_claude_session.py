@@ -11,7 +11,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_settings``, ``_claude_project_mcp_unreadable``,
-``_claude_project_memory_loaded``, ``_claude_local_settings_excluded``, ``_claude_side_read_denies``,
+``_claude_project_memory_loaded``, ``_claude_local_memory_held``, ``_claude_local_settings_excluded``,
+``_claude_side_read_denies``,
 ``_claude_start_response``, ``_claude_tools_withheld_reason``,
 ``_claude_worker_builtin_tools``, ``_last_substitution_model``, ``_model``,
 ``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
@@ -968,6 +969,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     """
     # Cleared first: an envelope that raises below is never sent.
     self._claude_project_memory_loaded = False
+    self._claude_local_memory_held = None
     options: dict[str, Any] = {}
     excluded = getattr(self, "_claude_local_settings_excluded", False) or getattr(
         self, "_session_mcp_excludes_local", False
@@ -1195,6 +1197,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_shipped_restrictions = frozenset(shipped)
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
     self._claude_project_memory_loaded = "project" in options.get("settingSources", ("project",))
+    # Taken from this session's own hold, so a Turn on saved later does not reach it.
+    self._claude_local_memory_held = "local" in _claude_held_setting_tiers(self)
     claude_code: dict[str, Any] = {"options": options}
     raw_filter = session_meta_filter(self.backend)
     if raw_filter is not None:

@@ -359,6 +359,7 @@ def steering_resources_part(
     project: str | None = None,
     steering_off: Collection[str] = frozenset(),
     loads_project_memory: bool = False,
+    local_memory_held: bool | None = None,
 ) -> str:
     """The agent config's ``file://`` steering text for this session, or ``""``.
 
@@ -385,7 +386,9 @@ def steering_resources_part(
     it. *steering_off* holds the resolved paths this chat switched off; only a harness
     whose capability record says it honours the switch
     (``SessionCapabilities.honors_chat_steering_off``, Claude Code today) leaves
-    them out, and a chat with none takes exactly the old call.
+    them out, and a chat with none takes exactly the old call. *local_memory_held* is
+    the live session's record that its envelope left the ``local`` source out
+    (:func:`~kiro_crew.context_assembly.agent_spec.crew_loads_claude_local_memory`).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
@@ -397,7 +400,9 @@ def steering_resources_part(
         "claude_memory": _agent_spec.crew_loads_claude_memory(
             provider_type, project, loads_project_memory=loads_project_memory
         ),
-        "claude_local_memory": _agent_spec.crew_loads_claude_local_memory(provider_type, project),
+        "claude_local_memory": _agent_spec.crew_loads_claude_local_memory(
+            provider_type, project, local_memory_held=local_memory_held
+        ),
     }
     if (
         (essentials or (agent and not is_kirocrew_default_agent(agent)))

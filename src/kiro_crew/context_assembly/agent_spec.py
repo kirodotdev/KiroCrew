@@ -210,18 +210,26 @@ def crew_loads_claude_memory(
     return bool(project) and not loads_project_memory and ctx.is_claude_code(provider_type)
 
 
-def crew_loads_claude_local_memory(provider_type: str | None, project: str | None) -> bool:
+def crew_loads_claude_local_memory(
+    provider_type: str | None, project: str | None, *, local_memory_held: bool | None = None
+) -> bool:
     """Whether the steering load carries the project's ``CLAUDE.local.md``.
 
     True on a Claude Code session whose folder's ``settings.local.json`` is held, so
     the ``local`` setting source is left out and Claude Code does not read it.
-    shortcut: read from the folder (``folder_hold``), not the session's own envelope;
-    a session that excludes every tier for the owner's own local file does not get it.
+    *local_memory_held* is the live session's own record of that, taken as its envelope
+    was built (``LLMProvider.local_memory_held``): a Turn on saved since does not reach
+    the running session, so it keeps carrying the file until a new session starts.
+    ``None`` (no live session, or no envelope sent yet) reads the folder instead.
+    shortcut: a session that excludes every tier for the owner's own local file does
+    not get it.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
     if not project or not ctx.is_claude_code(provider_type):
         return False
+    if local_memory_held is not None:
+        return local_memory_held
     try:
         from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
 

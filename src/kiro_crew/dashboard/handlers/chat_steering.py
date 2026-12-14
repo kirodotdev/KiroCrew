@@ -86,11 +86,13 @@ def _plan_blocking(
     native_launch_sources: tuple[str, ...] = (),
     binding_project: Any = _SAME_PROJECT,
     loads_project_memory: bool = False,
+    local_memory_held: bool | None = None,
 ) -> list[dict[str, str]]:
     """The rows for one chat. *binding_project* is the project turn admission
     resolves the agent with when it differs from the one context is built for.
     *loads_project_memory* is the live provider's record that its harness loads the
-    project's memory files (False with no live provider), read as the turn reads it."""
+    project's memory files (False with no live provider), read as the turn reads it,
+    and *local_memory_held* its record that the ``local`` source was left out."""
     from pathlib import Path
 
     from kiro_crew import context as ctx
@@ -172,7 +174,9 @@ def _plan_blocking(
                 claude_memory=crew_loads_claude_memory(
                     provider_type, project, loads_project_memory=loads_project_memory
                 ),
-                claude_local_memory=crew_loads_claude_local_memory(provider_type, project),
+                claude_local_memory=crew_loads_claude_local_memory(
+                    provider_type, project, local_memory_held=local_memory_held
+                ),
             )
             if ctx.acp_driver.crew_loads_spec_steering(provider_type)
             else ()
@@ -394,9 +398,11 @@ def _plan_for_provider(
     launched: tuple[str, ...] = ()
     context_project = project
     loads_project_memory = False
+    local_memory_held: bool | None = None
     if context_provider is not None:
         launched = tuple(context_provider.native_context_documents)
         loads_project_memory = bool(context_provider.loads_project_memory)
+        local_memory_held = getattr(context_provider, "local_memory_held", None)
         if project is None and not session_key.startswith("subagent:"):
             context_project = context_provider.cwd or None
     return _plan_blocking(
@@ -409,4 +415,5 @@ def _plan_for_provider(
         launched,
         binding_project=project,
         loads_project_memory=loads_project_memory,
+        local_memory_held=local_memory_held,
     )

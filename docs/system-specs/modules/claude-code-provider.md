@@ -1510,8 +1510,12 @@ grant, so Crew's steering load carries `CLAUDE.md` and `.claude/CLAUDE.md` inste
 (`context_assembly.agent_spec.crew_loads_claude_memory`, `_CLAUDE_MEMORY_RESOURCES`),
 through the same admission gate as `AGENTS.md`, on every Claude session whose envelope
 left the `project` source out. `CLAUDE.local.md` loads with the `local` source, so it
-is carried only while that source is left out, read from the folder's hold
-(`crew_loads_claude_local_memory`; not on the exclusion path). A member or named-agent session, whose own steering arrives
+is carried only while that source is left out (`crew_loads_claude_local_memory`; not
+on the exclusion path). A live session answers from its own record, taken as its
+envelope was built (`LLMProvider.local_memory_held`, the claude client's
+`_claude_local_memory_held`, forwarded on the shared runtime as `local_memory_state`),
+so a Turn on saved during a chat does not drop the file from that chat's compaction or
+its steering panel; with no record yet the folder's hold decides. A member or named-agent session, whose own steering arrives
 another way, gets those files alone (`steering_resource_documents(claude_memory_only=True)`).
 The same files in each folder above the work dir up to its
 repository root ride too (`_parent_claude_memory`; none outside a repository, none above the root,

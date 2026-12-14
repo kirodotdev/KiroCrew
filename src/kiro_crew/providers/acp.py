@@ -1168,6 +1168,14 @@ class AcpProvider(LLMProvider):
             return bool(client._harness_state_text("project_memory_source"))
         return isinstance(client, AcpClient) and client.loads_project_memory
 
+    @property
+    def local_memory_held(self) -> bool | None:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            state = client._harness_state_text("local_memory_state")
+            return {"held": True, "loaded": False}.get(state)
+        return client.local_memory_held if isinstance(client, AcpClient) else None
+
     def project_settings_excluded(self) -> bool:
         client = self._client
         if isinstance(client, AcpSessionProvider):

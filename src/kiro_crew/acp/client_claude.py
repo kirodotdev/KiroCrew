@@ -112,6 +112,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # Whether the last session envelope sent left the project tier in, so
         # Claude Code loads the project's own memory files (_claude_session_meta).
         self._claude_project_memory_loaded = False
+        # Whether that envelope left the held local source out, so Crew carries
+        # CLAUDE.local.md; None until an envelope is built (_claude_session_meta).
+        self._claude_local_memory_held: bool | None = None
         # The chat notice when the exclusion runs a requested ``auto`` in
         # ``default`` (_exclude_foreign_local_settings); "" otherwise.
         self.claude_mode_pinned_notice = ""
@@ -325,6 +328,19 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         ``settingSources``, so the adapter's default user, project and local sources
         apply and Claude Code loads the project's ``CLAUDE.md`` files itself."""
         return getattr(self, "_claude_project_memory_loaded", False)
+
+    def local_memory_state(self) -> str:
+        """``"held"`` / ``"loaded"`` per :attr:`local_memory_held`, else ``""``. A str,
+        so the shared runtime's harness-state read forwards it (``AcpProvider``)."""
+        held = self.local_memory_held
+        return "" if held is None else ("held" if held else "loaded")
+
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether the last envelope sent left the folder's held ``local`` source out,
+        as the hold read for this session said; ``None`` before one is built."""
+        held = getattr(self, "_claude_local_memory_held", None)
+        return held if isinstance(held, bool) else None
 
     @property
     def _permission_surface_governed(self) -> bool:
