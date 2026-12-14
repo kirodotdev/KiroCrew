@@ -36,7 +36,7 @@ const NEW_PID = 5151;
 // an event after which a new gateway of the app's own version holds the port.
 // `stallAfter` names an event after which the app's clock jumps `stallMs`
 // ahead, `stalls` times: the app was held up there while the gateway kept
-// running.
+// running. `remoteHost` configures a remote crew on the app's port.
 function olderHomeGateway({
   idle = {},
   respond = () => 0,
@@ -50,6 +50,7 @@ function olderHomeGateway({
   stallAfter = "",
   stallMs = 121_000,
   stalls = 1,
+  remoteHost = "",
 } = {}) {
   const answers = { plain: { state: "idle" }, commit: { state: "idle" }, release: { state: "released" }, ...idle };
   const events = [];
@@ -69,7 +70,7 @@ function olderHomeGateway({
   };
   const makeDecision = () => createHolderDecision({
     app: { isPackaged: true, getVersion: () => "0.14.0" },
-    store: { get: () => undefined },
+    store: { get: (key) => (key === "remoteHosts" && remoteHost ? { 5476: { host: remoteHost } } : undefined) },
     dialog: {
       async showMessageBox(options) {
         dialogs.push(options);
@@ -194,6 +195,16 @@ test("running work is the one thing the app asks about; Keep adopts the old gate
   assert.deepStrictEqual(state.idleAsks(), ["idle:plain"], "a busy gateway is not asked to commit");
   assert.deepStrictEqual(state.stops(), [], "Keep stops nothing");
   assert.deepStrictEqual(state.ownership, ["reused-local"]);
+});
+
+test("background work alone (a workflow or cron run, no chat) is asked about, never stopped without the click", async () => {
+  // The gateway counts running workflows and cron runs as background work.
+  const state = olderHomeGateway({ idle: { plain: { state: "busy", turns: 0, background: 1 } }, respond: () => 1 });
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
+  assertOneTwoButtonDialog(state.dialogs);
+  assert.match(state.dialogs[0].detail, /\b1\b/, "the background count");
+  assert.deepStrictEqual(state.idleAsks(), ["idle:plain"], "a busy gateway is not asked to commit");
+  assert.deepStrictEqual(state.stops(), []);
 });
 
 test("a count of zero is left out of the busy detail", async () => {
@@ -411,6 +422,19 @@ test("an older gateway with no proof the app may stop it is reused with no dialo
     assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", command);
     assert.strictEqual(state.dialogs.length, 0, command);
     assert.deepStrictEqual(state.events, [], command);
+  }
+});
+
+test("an older gateway that is not local is never asked or stopped", async () => {
+  // A remote crew configured on this port is a tunnel, and a foreign owner is
+  // a process the app cannot attribute; neither is this computer's gateway.
+  for (const options of [{ remoteHost: "devbox.example" }, { owner: "foreign" }]) {
+    const state = olderHomeGateway(options);
+    await state.decision.resolveGatewayConflict();
+    const label = JSON.stringify(options);
+    assert.strictEqual(state.dialogs.length, 0, label);
+    assert.deepStrictEqual(state.idleAsks(), [], label);
+    assert.deepStrictEqual(state.stops(), [], label);
   }
 });
 
