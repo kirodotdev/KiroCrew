@@ -1573,20 +1573,21 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # merged view: the overlay is user-owned prose we never rewrite,
         # and the stale materialization only ever landed in config.json.
         connections_marker = config_dir() / CONNECTIONS_UI_MIGRATION_MARKER
-        connections_migrating = False
-        if not connections_marker.exists():
-            if data.get("connections_ui") is False:
-                # ``data`` is the merged view. A false that config.local.json sets
-                # is served as it is, and config.json's own value is then the copy
-                # ``base_shadow`` keeps. Both come from the read that made ``doc``.
-                pinned = "connections_ui" in doc.overlay_keys
+        connections_migrating = not connections_marker.exists()
+        if connections_migrating and data.get("connections_ui") is False:
+            # ``data`` is the merged view. A false that config.local.json sets
+            # is served as it is, and config.json's own value is then the copy
+            # ``base_shadow`` keeps. Both come from the read that made ``doc``,
+            # and so does the base's writer stamp: a fresh home's own false is kept.
+            pinned = "connections_ui" in doc.overlay_keys
+            base = {k: v for k, v in data.items() if k not in doc.overlay_keys}
+            base.update(doc.base_shadow)
+            if _migration.connections_ui_strip_due(base, connections_marker=connections_marker):
                 if not pinned:
                     # In-memory half: this very load must already serve the
                     # launch default — the strip below is the on-disk echo.
                     cfg.connections_ui = True
-                if not pinned or doc.base_shadow.get("connections_ui") is False:
-                    pending.add(MIGRATE_CONNECTIONS_UI)
-            connections_migrating = True
+                pending.add(MIGRATE_CONNECTIONS_UI)
 
         # Adopt the auto-adopting superseded defaults. The in-memory half is
         # applied BELOW, after the write is confirmed -- never here. Applying it
