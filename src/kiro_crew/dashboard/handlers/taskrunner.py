@@ -588,6 +588,13 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         run_id = "" if run_principal is None else str(runner.mint_task_id(spec_path))
         if run_id and not await link_run(run_admission, run_id):
             raise _RunNotLinked
+        optional: dict[str, Any] = {}
+        if inline_content is not None:
+            optional["input_content"] = inline_content
+        if run_id:
+            optional["task_id"] = run_id
+        if fabric:  # the runtime fabric's step scope; off, main's call names no servers
+            optional["mcp_servers"] = None if mcp_servers is None else list(mcp_servers)
         with principal_scope(run_principal):
             task_id = await state.task_runner.start_background(
                 spec_path,
@@ -598,11 +605,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
                 auto_approve=auto_approve,
                 session_key=origin,
                 execution_context=execution,
-                mcp_servers=None if mcp_servers is None else list(mcp_servers),
                 include_memory=include_memory,
                 memory_default=memory_default,
-                **({"input_content": inline_content} if inline_content is not None else {}),
-                **({"task_id": run_id} if run_id else {}),
+                **optional,
             )
     except BaseException as exc:
         await run_admission.abandon()
