@@ -126,7 +126,7 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
     logs an ``Exception`` instead of raising it: the block's change is already
     made, so its caller is answered as when the trailing timer carries the
     failure, and the body's own exception is not replaced by the flush's. A
-    ``push_slots_update(inline=True)`` on a leading edge still raises. A deferred
+    push from ``slots_push_fabric.push_inline`` on a leading edge still raises. A deferred
     flush is honored only after a clean body exit; after an exception the flush
     runs at once.
     """
