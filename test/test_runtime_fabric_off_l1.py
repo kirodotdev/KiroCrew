@@ -1,0 +1,75 @@
+"""Main's answer with the runtime fabric off for the KAS projection, the permission
+floor's hooks read and the config document, and the fabric's answer on.
+
+Off, importing the KAS harness or the permission floor loads no fabric-only module
+(``cpu_lane``, ``worker_mcp_selection``, ``kas_app_loader``, ``config.floor_hooks``),
+as on main.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+_FABRIC_ONLY = (
+    "kiro_crew.cpu_lane",
+    "kiro_crew.worker_mcp_selection",
+    "kiro_crew.acp.kas_app_loader",
+    "kiro_crew.config.floor_hooks",
+)
+
+
+@pytest.mark.parametrize("module", ["kiro_crew.acp.harness.kas", "kiro_crew.permission_floor"])
+def test_off_the_import_loads_no_fabric_only_module(module, tmp_path):
+    probe = (
+        "import json, sys, importlib; importlib.import_module(%r); "
+        "print(json.dumps([m for m in %r if m in sys.modules]))" % (module, _FABRIC_ONLY)
+    )
+    env = {
+        **os.environ,
+        "KIROCREW_HOME": str(tmp_path),
+        "KIROCREW_RUNTIME_FABRIC": "0",
+        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", probe],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == []
+
+
+def test_off_a_stored_sharing_preview_logs_nothing_at_the_freeze(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from kiro_crew import edition_locks
+
+    previews = {"chat_runtime_sharing": True}
+    cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
+    monkeypatch.setenv(edition_locks.RUNTIME_FABRIC_ENV, "0")
+    with caplog.at_level("WARNING", logger="kiro_crew.edition_locks"):
+        assert edition_locks.freeze_runtime_fabric(cfg) is False
+    assert os.environ[edition_locks.RUNTIME_FABRIC_ENV] == "0"
+    assert [r.getMessage() for r in caplog.records] == []
+
+
+@pytest.mark.parametrize(
+    "fabric, expected",
+    [
+        # B=41b3bb88f3c value: [tenants_bucket(n) for n in (10, 11, 33, 65, 500)]
+        ("0", ["8-10", "11+", "11+", "11+", "11+"]),
+        ("1", ["8-10", "11-32", "33-64", "65+", "65+"]),
+    ],
+)
+def test_the_tenant_buckets_are_mains_off_and_the_fabrics_on(fabric, expected, monkeypatch):
+    from kiro_crew.metrics.chat_runtime_share import tenants_bucket
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    assert [tenants_bucket(n) for n in (10, 11, 33, 65, 500)] == expected

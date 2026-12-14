@@ -58,6 +58,7 @@ import logging
 import math
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import emit_counter
 from kiro_crew.metrics.harness import ATTR_HARNESS, harness_for_backend
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, outstanding_leases
@@ -135,7 +136,11 @@ REFUSAL_REASONS: tuple[str, ...] = (
 #: from a half-full one; ``11+`` is only reachable with a raised cap.
 TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11-32", "33-64", "65+")
 
+#: Main's buckets, which a gateway with the runtime fabric off reports.
+MAIN_TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11+")
+
 #: ``(upper edge INCLUSIVE, name)`` for every tenant bucket above ``3``.
+_MAIN_TENANT_RANGES: tuple[tuple[int, str], ...] = ((7, "4-7"), (10, "8-10"))
 _TENANT_RANGES: tuple[tuple[int, str], ...] = (
     (7, "4-7"),
     (10, "8-10"),
@@ -198,16 +203,18 @@ def _number(value: Any) -> float | None:
 
 
 def tenants_bucket(count: Any) -> str:
-    """A chat lease count as a member of :data:`TENANT_BUCKETS`, else ``other``."""
+    """A chat lease count as a member of :data:`TENANT_BUCKETS` (with the runtime fabric
+    off, :data:`MAIN_TENANT_BUCKETS`), else ``other``."""
     n = _number(count)
     if n is None or n < 0:
         return OTHER
     if n < 4:
         return str(int(n))
-    for edge, name in _TENANT_RANGES:
+    fabric = runtime_fabric_on()
+    for edge, name in _TENANT_RANGES if fabric else _MAIN_TENANT_RANGES:
         if n <= edge:
             return name
-    return "65+"
+    return "65+" if fabric else "11+"
 
 
 def delay_bucket(seconds: Any) -> str:
