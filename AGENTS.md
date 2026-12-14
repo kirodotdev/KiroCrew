@@ -219,10 +219,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   ([2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)).
   A held rule id, held under Trust only, in a category the decisions already hold (a whole-disk or home wipe,
   mkfs, dd onto a device, a refused protected-branch push, a reverse shell), or a scope
-  check that closes a leak to a caller the decision does not name, is allowed. A grant
-  reaching a non-owner, a card turn or a sub-agent, or skipping hooks, the transport
-  floor or the audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in
-  `AUTOSDE.yaml`.
+  check that closes a leak to a caller the decision does not name, is allowed. A live
+  YOLO also answers a sub-agent's call and the chat's own background turns
+  ([2026-12-13](docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md)).
+  A grant reaching a non-owner, a card turn, a turn that does not follow the chat's
+  mode or, under Trust, a sub-agent, or skipping hooks, the transport floor or the
+  audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
 - **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
   ship off; the owner turns each on (`enabled_ids`). Only the floors with no
   toggle, governance pins and the owner's own rules apply with nothing turned on.

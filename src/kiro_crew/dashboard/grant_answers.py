@@ -21,8 +21,9 @@ already answered by turning the grant on:
 
 Both are answered only in a chat a person created and drives from the dashboard
 (``deny_override.slot_is_owners``), on a turn the owner sent there
-(``turn_is_owners``), never on a card's own turn or under a held Bot limit or an
-organisation's web ``ask`` (``_no_auto_approve``), and only while the grant
+(``turn_is_owners``; for an override card under YOLO, any turn that follows the
+chat's mode, ``turn_follows_chat_mode``, and a sub-agent's call too), never on a
+card's own turn or under a held Bot limit or an organisation's web ``ask`` (``_no_auto_approve``), and only while the grant
 reaches the chat (``yolo_reaches`` for YOLO; ``slot._trust`` with ``slot._trust_owner_set``
 for the chat's own "Trust all tools" that the owner set from their own dashboard,
 never one an app, a cron, a teammate, inheritance or a restart restore set, and
@@ -51,7 +52,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
+from kiro_crew.dashboard.deny_override import (
+    call_is_agents_own,
+    slot_is_owners,
+    turn_follows_chat_mode,
+    turn_is_owners,
+)
 from kiro_crew.security import soft_confirm
 from kiro_crew.security.denied_rules import _rule_id_for_pattern
 
@@ -77,21 +83,26 @@ HELD_FOR_A_PERSON_RULE_IDS = frozenset(
 HELD_FOR_A_PERSON_PREFIXES = ("git-publish-", "reverse-shell-")
 
 
-def grant_answering(state: Any, slot: Any, turn: Any, *, per_request: bool = True) -> str:
+def grant_answering(
+    state: Any, slot: Any, turn: Any, *, per_request: bool = True, chat_mode: bool = False
+) -> str:
     """The grant that answers an ask on *slot*'s running *turn*, or ``""``.
 
     ``"yolo"`` when a live YOLO reaches the chat, else ``"trust"`` when the chat's
     own "Trust all tools" is on, else ``""``. Always ``""`` off a chat the owner
-    drives from the dashboard, off a turn the owner did not send there, and on a
-    turn no auto-approve answers (a card's turn, a held Bot limit, a web ``ask``).
-    *per_request* is ``False`` for an ask that is not the current permission
-    request, which then reads only the turn's card origin.
+    drives from the dashboard, off a turn the owner did not send there (with
+    *chat_mode*, off a turn that does not follow the chat's mode:
+    ``deny_override.turn_follows_chat_mode``), and on a turn no auto-approve
+    answers (a card's turn, a held Bot limit, a web ``ask``). *per_request* is
+    ``False`` for an ask that is not the current permission request, which then
+    reads only the turn's card origin.
     """
     if getattr(turn, "_card_origin", False):
         return ""
     if per_request and getattr(turn, "_no_auto_approve", False):
         return ""
-    if not (slot_is_owners(slot) and turn_is_owners(slot)):
+    turn_qualifies = turn_follows_chat_mode(slot) if chat_mode else turn_is_owners(slot)
+    if not (slot_is_owners(slot) and turn_qualifies):
         return ""
     channel_origin = getattr(turn, "_directive_channel_origin", False) is True
     if state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=channel_origin):
@@ -112,16 +123,21 @@ def held_for_a_person(key: str) -> bool:
     return rule_id in HELD_FOR_A_PERSON_RULE_IDS or rule_id.startswith(HELD_FOR_A_PERSON_PREFIXES)
 
 
-def override_answered_by(state: Any, slot: Any, turn: Any, key: str) -> str:
-    """The grant that allows the call refused on *key* once with no card, or ``""``.
+def override_answered_by(state: Any, slot: Any, turn: Any, key: str, event: Any) -> str:
+    """The grant that allows *event*, refused on *key*, once with no card, or ``""``.
 
-    A live YOLO answers every rule the card is offered for; "Trust all tools"
-    leaves a held rule (:func:`held_for_a_person`) to a person.
+    A live YOLO answers every rule the card is offered for, for every call whose
+    refusal follows the chat's mode: a sub-agent's call and a background turn's
+    too. "Trust all tools" answers only the agent's own call on the owner's own
+    turn, and leaves a held rule (:func:`held_for_a_person`) to a person; every
+    other call under Trust gets the card.
     """
     if not key:
         return ""
-    answered_by = grant_answering(state, slot, turn)
-    if answered_by == ANSWERED_BY_TRUST and held_for_a_person(key):
+    answered_by = grant_answering(state, slot, turn, chat_mode=True)
+    if answered_by == ANSWERED_BY_TRUST and (
+        held_for_a_person(key) or not (turn_is_owners(slot) and call_is_agents_own(event))
+    ):
         return ""
     return answered_by
 
