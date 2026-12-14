@@ -547,8 +547,9 @@ class KasHarness(MembershipHarness):
                 environ=ctx.environ,
             )
         ):
-            # The retired by-hand sharing preview's route: Crew's own pinned engine.
-            # ``chat_runtime_sharing_preview_on`` answers False, so no spawn takes it.
+            # The ``chat_runtime_sharing`` preview's route: Crew's own pinned engine.
+            # With the runtime fabric on, ``chat_runtime_sharing_preview_on`` answers
+            # False, so no spawn takes it; off, the stored preview takes it, as on main.
             # An engine that cannot be installed or started is not a reason to
             # refuse the chat: it takes the default route below instead, on its
             # own process (the sharing gate refuses it while no engine is installed).

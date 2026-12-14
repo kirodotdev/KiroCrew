@@ -61,7 +61,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import emit_counter
 from kiro_crew.metrics.harness import ATTR_HARNESS, harness_for_backend
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, outstanding_leases
+from kiro_crew.runtime_ownership import outstanding_leases, table
 
 if TYPE_CHECKING:
     from opentelemetry.metrics import CallbackOptions, Meter, Observation
@@ -273,7 +273,7 @@ def chat_leases_on(runtime: Any, session_key: Any = "") -> int:
         if not isinstance(session_key, str) or not session_key:
             return 0
         pid = getattr(runtime, "pid", None)
-        if not isinstance(pid, int) or session_key not in RUNTIME_OWNERSHIP.lease_keys_on_pid(pid):
+        if not isinstance(pid, int) or session_key not in table().lease_keys_on_pid(pid):
             return 0
         return int(outstanding_leases(runtime))
     except Exception:  # noqa: BLE001 -- a read for telemetry never breaks a turn
@@ -289,7 +289,7 @@ def on_shared_process(runtime: Any) -> bool:
     only its own session's registration lease names.
     """
     try:
-        return RUNTIME_OWNERSHIP.placed_by_sharing(runtime)
+        return table().placed_by_sharing(runtime)
     except Exception:  # noqa: BLE001 -- a read for telemetry never breaks a turn
         logger.debug("shared process read failed", exc_info=True)
         return False
@@ -434,7 +434,7 @@ def read_census(
     if not _in_use:
         return None
     if entries is None:
-        entries = RUNTIME_OWNERSHIP.keyed_lease_counts
+        entries = table().keyed_lease_counts
     counts = [int(n) for n in entries() if n > 0]
     return len(counts), sum(counts)
 
