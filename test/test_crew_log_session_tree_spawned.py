@@ -1116,7 +1116,7 @@ def test_with_the_fabric_off_release_and_adopt_read_the_tree_as_main(own, _floor
     got = []
     for child in kids:
         release = decide(*sct._slot_tree_parent(child)[:2])
-        adopt = "checked" if sct._slot_tree_parent(child, "X")[0] else "tree_not_ready"
+        adopt = "checked" if sct._slot_tree_parent(child)[0] else "tree_not_ready"
         got.append(f"{own} {child}: {release} {adopt}")
     want = [row for row in _MAIN_TREE_DECISIONS.strip().splitlines() if row.startswith(f"{own} ")]
     assert got == want
@@ -1240,7 +1240,7 @@ def test_with_the_fabric_off_the_total_spawn_cap_evicts_as_main(mode, own, _floo
             if not known
             else ("already_root" if not parent else ("allowed" if parent == "L" else "not_parent"))
         )
-        adopt = "checked" if sct._slot_tree_parent(child, "X")[0] else "tree_not_ready"
+        adopt = "checked" if sct._slot_tree_parent(child)[0] else "tree_not_ready"
         got.append(
             f"{mode} {own} {child}: creator={_creation_parent(child) or '-'} "
             f"release={release} adopt={adopt}"

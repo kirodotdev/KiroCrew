@@ -24,6 +24,7 @@ from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log.session_tree import EdgeRecord, OpenedRecord
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 from kiro_crew.dashboard.session_control_parts import session_tree as sct
 
 CREATOR, CREATOR_SID = "chat-c", "sid-c"
@@ -399,9 +400,9 @@ def test_forgetting_a_child_whose_spare_spawn_was_evicted_refuses_its_chain():
     proj.forget("sid-s")
     reading = proj.reading()
     assert reading.spawns_hidden and not reading.incomplete
-    assert sc._slot_tree_parent(CREATOR, "chat-x")[0] is False
+    assert fab.slot_tree_parent(CREATOR, "chat-x")[0] is False
     # A chain that never touches S still answers.
-    assert sc._slot_tree_parent(CREATOR, "chat-p0")[0] is True
+    assert fab.slot_tree_parent(CREATOR, "chat-p0")[0] is True
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")  # spare marks are the fabric's

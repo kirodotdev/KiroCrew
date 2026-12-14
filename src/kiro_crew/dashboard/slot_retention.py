@@ -595,17 +595,6 @@ def notify_left_in_history(
         logger.warning("Could not publish the History notice for %d tab(s)", count, exc_info=True)
 
 
-def _unheld_reach(names: list[str], mark: int) -> bool:
-    """Whether at least *mark* of *names* hold no open work. BLOCKING; stops at *mark*."""
-    unheld = 0
-    for name in names:
-        if unheld >= mark:
-            break
-        if not crew_bound_on_disk(name):
-            unheld += 1
-    return unheld >= mark
-
-
 async def sweep_idle_slots(
     state: "DashboardState", idle_days: int, *, now: float | None = None
 ) -> list[str]:
@@ -639,17 +628,12 @@ async def sweep_idle_slots(
     expiry = await state.read_folders(lambda folders: folder_expiry_cutoffs(state, folders, now))
     if not high_water and not expiry:
         return []
-    if high_water and runtime_fabric_on():
-        # A worker tab bound to open work is never archived, so it does not count toward
-        # the mark either: a fleet must not archive the person's own idle tabs. Only the
-        # high-water rule is dropped; a folder's own expiry still applies. Runtime
-        # Fabric behaviour: with it off the mark counts every tab.
-        names = list(state._slots)
-        mark = SWEEP_HIGH_WATER - (state.live_slot_count() - len(names))
-        if not await asyncio.to_thread(_unheld_reach, names, mark):
-            high_water = False
-            if not expiry:
-                return []
+    if high_water and runtime_fabric_on():  # tabs bound to open work are not counted
+        from kiro_crew.dashboard.slot_retention_fabric import high_water_held
+
+        high_water = await high_water_held(state)
+        if not high_water and not expiry:
+            return []
     # Each slot is judged by the folder it is filed in now; the re-check keeps one
     # filed elsewhere by the time it would close.
     filed_in = {name: _slot_folder_id(slot) for name, slot in state._slots.items()}
