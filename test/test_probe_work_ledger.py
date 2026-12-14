@@ -342,8 +342,16 @@ class TestRateLimit:
         assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is False
         assert sorted(p.name for p in path.parent.iterdir()) == before
 
+    @pytest.mark.usefixtures("_runtime_fabric_off")
     def test_the_tracked_set_is_bounded(self, monkeypatch):
         monkeypatch.setattr(lw, "_MAX_TRACKED_ITEMS", 2)
+        for index, item in enumerate(("a", "b", "c")):
+            lw.note_wake(CONDUCTOR, item, now=1000.0 + index)
+        assert len(lw._read_rate(CONDUCTOR)) == 2
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    def test_the_tracked_set_is_bounded_by_the_fabrics_bound_on(self, monkeypatch):
+        monkeypatch.setattr(ledger_wake_fabric, "MAX_TRACKED_ITEMS", 2)
         for index, item in enumerate(("a", "b", "c")):
             lw.note_wake(CONDUCTOR, item, now=1000.0 + index)
         assert len(lw._read_rate(CONDUCTOR)) == 2
