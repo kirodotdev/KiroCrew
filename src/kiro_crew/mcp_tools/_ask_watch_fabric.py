@@ -13,10 +13,14 @@ or every :data:`KEEPALIVE_SECS` for the keepalive ping its own step sends.
 from __future__ import annotations
 
 import functools
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_core
 from kiro_crew.validation import ASK_WAIT_SLICE_SECS
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_tools.browser import _CardWait
+    from kiro_crew.mcp_tools.control import _AskStep
 
 #: How long a watched call goes without its own step, whose keepalive ping keeps
 #: the ACP tool-stall watchdog (720 s) and the session's silence timer reset.
@@ -90,9 +94,9 @@ class WatchedAsk:
 
 
 @functools.cache
-def ask_step_class() -> type:
+def ask_step_class() -> type[_AskStep]:
     """``control._AskStep`` watched with every other parked card (one class per process)."""
-    from kiro_crew.mcp_tools.control import _AskStep
+    from kiro_crew.mcp_tools.control import _AskStep  # noqa: F811
 
     class WatchedAskStep(WatchedAsk, _AskStep):
         def watch_key(self) -> str:
@@ -102,9 +106,9 @@ def ask_step_class() -> type:
 
 
 @functools.cache
-def card_wait_class() -> type:
+def card_wait_class() -> type[_CardWait]:
     """``browser._CardWait`` watched with every other parked card (one class per process)."""
-    from kiro_crew.mcp_tools.browser import _CardWait
+    from kiro_crew.mcp_tools.browser import _CardWait  # noqa: F811
 
     class WatchedCardWait(WatchedAsk, _CardWait):
         def watch_key(self) -> str:

@@ -578,7 +578,7 @@ def _await_ask_outcome(sk: str, ask_id: str, *, confirmed: bool) -> DeferredTool
     if runtime_fabric_on():
         from kiro_crew.mcp_tools._ask_watch_fabric import ask_step_class  # noqa: PLC0415
 
-        return ask_step_class()(sk, ask_id, confirmed=confirmed)  # type: ignore[no-any-return]
+        return ask_step_class()(sk, ask_id, confirmed=confirmed)
     return _AskStep(sk, ask_id, confirmed=confirmed)
 
 
