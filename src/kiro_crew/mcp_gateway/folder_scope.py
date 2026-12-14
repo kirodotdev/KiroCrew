@@ -165,11 +165,9 @@ def tools_confinable(tools: Any) -> Optional[bool]:
 
 # ── session folders ──
 
-#: session key -> (folder, the claiming runtime's pid, that pid's start id).
-_FOLDERS: "OrderedDict[str, tuple[str, int, Optional[str]]]" = OrderedDict()
+_FOLDERS: "OrderedDict[str, str]" = OrderedDict()
 _LOCK = threading.Lock()
-#: How many session folders the table has dropped at its bound (oldest first; with
-#: the runtime fabric on, runtime gone).
+#: How many session folders the table has dropped at its bound (oldest first).
 _EVICTED = [0]
 
 
@@ -192,10 +190,8 @@ def record_session_folder(
     *if_unknown* keeps a folder already recorded: a replayed HTTP re-grant never
     replaces the one a newer claim set. *pid* and *pid_start_id* name the session's
     runtime. Past the bound the oldest entry is dropped; with the runtime fabric on,
-    only an entry whose runtime is gone is (``live_bound``), so a live session in a
-    long turn keeps its folder. With no *pid* (0) the entry counts as gone, so past
-    the bound the write that made it may drop it at once; the claim and the grant
-    always pass theirs.
+    only an entry whose runtime is gone is (``folder_scope_fabric``), so a live session
+    in a long turn keeps its folder. Off, both are ignored, as on main.
     """
     clean = _valid_folder(folder)
     if not isinstance(session_key, str) or not session_key or not clean:
@@ -203,17 +199,12 @@ def record_session_folder(
     if len(session_key) > _MAX_SESSION_KEY_LEN:
         return False
     with _LOCK:
-        if if_unknown and session_key in _FOLDERS:
-            return False
-        _FOLDERS.pop(session_key, None)
-        _FOLDERS[session_key] = (os.path.normpath(clean), pid, pid_start_id)
         if runtime_fabric_on():
-            from kiro_crew.mcp_gateway import live_bound  # noqa: PLC0415 -- on only
+            from kiro_crew.mcp_gateway import folder_scope_fabric  # noqa: PLC0415 -- on only
 
-            _EVICTED[0] += live_bound.drop_gone_over(
-                _FOLDERS, _MAX_SESSIONS, lambda v: (v[1], v[2]), "folder scope"
-            )
-            return True
+            return folder_scope_fabric.record(session_key, clean, if_unknown, pid, pid_start_id)
+        _FOLDERS.pop(session_key, None)
+        _FOLDERS[session_key] = os.path.normpath(clean)
         while len(_FOLDERS) > _MAX_SESSIONS:
             _FOLDERS.popitem(last=False)
             _EVICTED[0] += 1
@@ -228,8 +219,7 @@ def record_session_folder(
 def session_folder(session_key: str) -> str:
     """The folder recorded for *session_key*, or ``""`` when none is known."""
     with _LOCK:
-        entry = _FOLDERS.get(session_key)
-        return entry[0] if entry is not None else ""
+        return _FOLDERS.get(session_key, "")
 
 
 def forget_session_folders() -> None:

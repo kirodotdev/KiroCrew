@@ -24,6 +24,7 @@ from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import backend_caller_scope as caller_scope
 from kiro_crew.mcp_gateway import folder_scope
 from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway.daemon import control
 
 ME = os.getpid()
 START = platform_compat.get_process_start_id(ME)
@@ -215,3 +216,20 @@ def test_with_the_fabric_off_no_table_holds_more_than_its_bound(
     assert len(said) == (3 if fabric else 0), said
     assert not any("tok-" in m for m in said), "no bearer token is logged"
     gw._AGENT_BINDINGS.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_trusted_claim_keys_its_folder_to_the_claiming_runtime(tmp_path: Path):
+    from kiro_crew.mcp_gateway import folder_scope_fabric
+
+    frame = {
+        "type": "claim",
+        "pid": 4321,
+        "pid_start_id": "st",
+        "caller": {"session_key": "dashboard:chat-z"},
+        "work_dir": str(tmp_path),
+    }
+    await control._apply_claim(frame, folder_trusted=True)
+    assert folder_scope._FOLDERS["dashboard:chat-z"] == str(tmp_path)
+    assert folder_scope_fabric._RUNTIMES["dashboard:chat-z"] == (4321, "st")

@@ -55,6 +55,7 @@ _CONTAINERS = (
     ("kiro_crew.dashboard.session_control_parts.caller_access", "_LEDGER_EXEMPT_USED"),
     ("kiro_crew.mcp_gateway.backend_record", "_TARGET"),
     ("kiro_crew.mcp_gateway.folder_scope", "_FOLDERS"),
+    ("kiro_crew.mcp_gateway.folder_scope_fabric", "_RUNTIMES"),
     ("kiro_crew.mcp_gateway.http_front", "_GRANTS"),
     ("kiro_crew.mcp_gateway.http_front", "_REVOKED_STUBS"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_COPIES"),

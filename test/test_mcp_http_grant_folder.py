@@ -26,7 +26,13 @@ from mcp_http_front_helpers import hold, release, start_front
 from kiro_crew.acp import child_spawn_record, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.mcp_gateway import claim as claim_mod
-from kiro_crew.mcp_gateway import folder_scope, http_front, http_listener, http_session
+from kiro_crew.mcp_gateway import (
+    folder_scope,
+    folder_scope_fabric,
+    http_front,
+    http_listener,
+    http_session,
+)
 from kiro_crew.mcp_gateway import manager as manager_mod
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
@@ -123,7 +129,7 @@ async def test_a_grant_with_no_claim_scopes_a_third_party_call_to_the_chats_fold
     port, folder = front
     [element] = await http_session.serve_over_http(SOCK, ME, KEY, STUB, [GIT], work_dir=folder)
     assert await _call(port, element) == {"repo_path": folder}
-    assert folder_scope._FOLDERS[KEY][1] == ME, "keyed to the grant's runtime"
+    assert folder_scope_fabric._RUNTIMES[KEY][0] == ME, "keyed to the grant's runtime"
 
 
 @pytest.mark.asyncio
@@ -244,4 +250,5 @@ def test_a_grant_records_its_runtimes_start_id_with_the_folder(front):
     _port, folder = front
     frame = dict(_frame(folder), pid_start_id="start-1")
     assert http_front.apply_grant(frame, ME, ME)["type"] == "http-granted"
-    assert folder_scope._FOLDERS[KEY] == (folder, ME, "start-1")
+    assert folder_scope._FOLDERS[KEY] == folder
+    assert folder_scope_fabric._RUNTIMES[KEY] == (ME, "start-1")

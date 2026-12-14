@@ -305,9 +305,12 @@ async def _apply_claim(
     # (*folder_trusted*, ``_owner_sender_refusal``): any process at this uid
     # can send a claim.
     if folder_trusted:
-        folder_scope.record_session_folder(
-            updated_caller.session_key, frame.get("work_dir"), pid=pid, pid_start_id=claim_token
-        )
+        if runtime_fabric_on():  # the claiming runtime keys the folder's gone-only bound
+            folder_scope.record_session_folder(
+                updated_caller.session_key, frame.get("work_dir"), pid=pid, pid_start_id=claim_token
+            )
+        else:
+            folder_scope.record_session_folder(updated_caller.session_key, frame.get("work_dir"))
     # Does this runtime host more than one ACP session RIGHT NOW? The claiming
     # session is unioned in because its own stubs may not have registered yet --
     # a claim is pushed before they launch -- so the live index alone would miss
