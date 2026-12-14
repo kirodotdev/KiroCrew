@@ -89,7 +89,7 @@ async def test_on_a_taken_worker_whose_creator_has_no_session_id_records_no_edge
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
     # On, the create route asks for two more fields; the worker holds them too, so
     # the create below is "the same create" and takes it.
-    from kiro_crew.dashboard.session_control_parts import session_create_fabric
+    from kiro_crew import fabric_session_create as session_create_fabric
 
     ready.want = {**ready.want, **session_create_fabric.create_asks(PLAIN)}
 
@@ -107,7 +107,7 @@ async def test_off_a_take_calls_mains_record_spawn(
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from test_ready_worker import PLAIN, _create
 
-    from kiro_crew.dashboard.session_control_parts import session_create_fabric
+    from kiro_crew import fabric_session_create as session_create_fabric
 
     async def _fabric(*_a):
         raise AssertionError("off, the take calls main's sc._record_spawn")

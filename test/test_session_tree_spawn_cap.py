@@ -18,13 +18,13 @@ import pytest
 from chat_test_helpers import _make_state
 from crew_log_drain import assert_drained
 
+from kiro_crew import fabric_session_create as fab
 from kiro_crew.crew_log import emit
 from kiro_crew.crew_log import session_tree as session_tree_mod
 from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log.session_tree import EdgeRecord, OpenedRecord
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
-from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 from kiro_crew.dashboard.session_control_parts import session_tree as sct
 
 CREATOR, CREATOR_SID = "chat-c", "sid-c"

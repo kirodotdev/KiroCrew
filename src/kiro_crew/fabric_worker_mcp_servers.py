@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.session_control_parts.caller_access import SessionControlError
+from kiro_crew.dashboard.session_control import SessionControlError
 from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:

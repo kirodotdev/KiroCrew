@@ -17,8 +17,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import fabric_slots_diff as slots_diff_fabric
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_diff, slots_diff_fabric
+from kiro_crew.dashboard.state_parts import slots_diff
 from kiro_crew.dashboard.websocket_hub import (
     SLOT_DIFF_ADDS_WS_FLAG,
     SLOT_DIFF_WS_FLAG,
@@ -334,7 +335,7 @@ def test_a_delta_over_the_size_cap_is_sent_in_full(
 ) -> None:
     ws = _steady(state)
     state._slots["chat-a"].append("assistant", "one more", "msg")
-    monkeypatch.setattr(slots_diff, "_MAX_DIFF_SHARE", 0.0001)
+    monkeypatch.setattr("kiro_crew.dashboard.state._MAX_DIFF_SHARE", 0.0001)
     _flush(state, [ws])
     assert _only_slot_frame(ws)["type"] == "slots"
 

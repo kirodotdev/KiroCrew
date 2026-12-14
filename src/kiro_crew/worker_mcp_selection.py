@@ -459,7 +459,7 @@ def guard_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
 def starter_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     """``(selection, bare)`` a child *session_key* opens inherits: its record's
     selection without its grants, since a grant never reaches a child
-    (``worker_mcp_servers.mcp_selection_for_child``). ``(None, False)`` for none, or
+    (``fabric_worker_mcp_servers.mcp_selection_for_child``). ``(None, False)`` for none, or
     for a record that cannot be read (logged, as :func:`session_scope`), and with the
     Runtime Fabric off, where nothing is read. Blocking."""
     if not session_key or not runtime_fabric_on():

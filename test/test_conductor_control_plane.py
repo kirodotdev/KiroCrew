@@ -914,9 +914,10 @@ class _CountedLane(asyncio.Lock):
 async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeypatch):
     """Cap 1, one seat freed: both batches see it free, one takes it, and the other
     waits for the next seat instead of writing a failed start on its item."""
-    from kiro_crew import cpu_lane, shutdown_event
+    from kiro_crew import cpu_lane
+    from kiro_crew import fabric_session_create as session_create_fabric
+    from kiro_crew import shutdown_event
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import session_create_fabric
     from kiro_crew.testing.wait import async_wait_until, finished
 
     shutdown_event.clear()
@@ -994,9 +995,10 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
 ):
     """A raise is not a refusal: the create's own gate decides, as it does when the
     check outside the lane raises, and nothing is written as a failed start."""
-    from kiro_crew import cpu_lane, shutdown_event
+    from kiro_crew import cpu_lane
+    from kiro_crew import fabric_session_create as session_create_fabric
+    from kiro_crew import shutdown_event
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import session_create_fabric
     from kiro_crew.testing.wait import finished
 
     shutdown_event.clear()

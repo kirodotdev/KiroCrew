@@ -496,7 +496,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
 
     create_slot = state.get_or_create_slot
     if runtime_fabric_on():
-        from kiro_crew.dashboard.state_parts.slot_directory_fabric import (  # noqa: PLC0415 -- on only
+        from kiro_crew.fabric_slot_directory import (  # noqa: PLC0415 -- on only
             fresh_creator,
         )
 

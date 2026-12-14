@@ -442,7 +442,7 @@ async def api_chat_slot_fork(
     # slot from ``_slots`` while it is built, and those are allocated memory this
     # cap would otherwise ignore.
     if runtime_fabric_on():  # judged for the parent's pick, else a Bot's pin
-        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+        from kiro_crew import fabric_session_create as fab
 
         over = fab.fork_over_live_cap(state, name, slot.backend, MAX_LIVE_SLOTS)
     else:
@@ -1537,7 +1537,7 @@ async def fork_slot(
         # restart, or other sessions' renders): 1,624 scans and 2.7 s of a
         # 2.9 s fork for a 25 MB parent.
         if runtime_fabric_on():  # the creating edge, then the birth, as one unit
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+            from kiro_crew import fabric_session_create as fab
 
             source_key = slot_history_key(slot)
             birth = partial(save_slot_off_loop, state, new_slot, verdict_source=source_key)

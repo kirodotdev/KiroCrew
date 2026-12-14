@@ -834,7 +834,7 @@ segment exists. The rate window itself: with the runtime fabric off (`edition_lo
 it is main's, 20 creates per caller per 300 s (`dashboard.session_create_rate` is not
 read): a create past it, and a dry run that finds it full, is refused
 `create_rate_limited` at the rate guard, and a create for the caller's own ledger item
-counts like any other (`session_create_fabric.spend_create_rate` is not called then). With the
+counts like any other (`fabric_session_create.spend_create_rate` is not called then). With the
 fabric on, a create past the window waits for room instead and an own-ledger dispatch
 is not counted, once per item. The folder endpoint refuses an agent caller (the internal
 transport) a sibling whose trimmed, case-folded name is already taken under the
@@ -1108,7 +1108,7 @@ local-only field. What the list does at each turn is in
 
 `session_create` and `work_dispatch` also take an optional `mcp_servers`: the MCP
 server names the child may use (`kiro_crew.worker_mcp_selection`, checked by
-`worker_mcp_servers.mcp_selection_for_child` before the dry-run return, so a refusal
+`fabric_worker_mcp_servers.mcp_selection_for_child` before the dry-run return, so a refusal
 creates nothing; `work_dispatch` then closes the item it opened). The rules:
 
 - **Only narrows.** Each name must be one the child's spec gives
@@ -1902,14 +1902,14 @@ Two rules give a member caller its shape:
   the restore prefetch folds the tree first, `restore_inputs._seed_session_tree`).
   Otherwise the slot comes back as `unverified:creator`: fenced and matching no
   caller. So, with the Runtime Fabric on, the edge is committed BEFORE the birth record
-  (`session_create_fabric.birth_and_edge`: `checked_edge` ahead of the birth write in
+  (`fabric_session_create.birth_and_edge`: `checked_edge` ahead of the birth write in
   `session_create`, and `fork_slot`'s `before_birth` for `session_fork`), one unit a
   cancel waits out, and the birth's two refusals
   (`caller_memory_changed`, `UnknownMemoryStore`) are asked before the edge as well
   as at the write: a crash never leaves a child whose claim the crew log cannot
   confirm. The edge goes into the log of the creator's session: its live handle's
   while its turn runs, else the id the session map holds for the key its turns run
-  on (`session_create_fabric.creator_sid_at_mint`), so a create the gateway runs between the
+  on (`fabric_session_create.creator_sid_at_mint`), so a create the gateway runs between the
   creator's turns (a batch `work_dispatch`'s starts) records it too. A creator with
   neither has no log: no edge, and the create's SEL row says `lineage_recorded:
   "false"` (with the runtime fabric off, main's answer: `_record_spawn` reports
@@ -3840,7 +3840,7 @@ goes to its owner, and the owners import each other lowest layer first, in this 
   pin can follow the child onto its harness.
 - `src/kiro_crew/dashboard/session_control_parts/worker_skills.py`: the create route's
   check of a worker's trigger list (`skills`).
-- `src/kiro_crew/dashboard/session_control_parts/worker_mcp_servers.py`: the create
+- `src/kiro_crew/fabric_worker_mcp_servers.py`: the create
   route's check of a worker's MCP servers (`mcp_servers`).
 - `src/kiro_crew/dashboard/session_control_parts/session_tree.py`: `session_fork`,
   `session_adopt` and `session_release`, the tree-mutation lock and append fence, and

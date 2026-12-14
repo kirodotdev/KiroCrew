@@ -19,9 +19,9 @@ from session_control_helpers import (  # noqa: F401 -- autouse fixtures apply by
     _slot,
 )
 
+from kiro_crew import fabric_session_create as fab
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_managers
-from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 
 #: Spelled out rather than read from the production set, so a change to it fails here.
 WIDENED = (

@@ -47,7 +47,7 @@ def e2e_state(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.dashboard.state._slots_broadcast_interval_for", lambda *_a: 0.0)
     # With the fabric on the window also follows the pass's time (slots_push_fabric).
     monkeypatch.setattr(
-        "kiro_crew.dashboard.state_parts.slots_push_fabric.slots_broadcast_interval_for",
+        "kiro_crew.fabric_slots_push.slots_broadcast_interval_for",
         lambda *_a: 0.0,
     )
     stopped = asyncio.Event()

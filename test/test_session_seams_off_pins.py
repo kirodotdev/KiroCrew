@@ -30,7 +30,7 @@ from kiro_crew.crew_log import emit
 from kiro_crew.crew_log import session_tree as session_tree_mod
 from kiro_crew.dashboard import session_control as sc
 
-_CREATE_FABRIC = "kiro_crew.dashboard.session_control_parts.session_create_fabric"
+_CREATE_FABRIC = "kiro_crew.fabric_session_create"
 
 
 def _unload(monkeypatch, name: str) -> None:

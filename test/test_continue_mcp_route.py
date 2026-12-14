@@ -235,8 +235,8 @@ def test_a_stale_mirror_with_a_named_list_is_a_400_on_spawn(monkeypatch):
 
 
 def test_a_stale_mirror_with_a_named_list_is_a_400_on_create(monkeypatch):
+    from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
     from kiro_crew.agent_sdk import worker_session_spec
-    from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
     from kiro_crew.dashboard.session_control_parts.caller_access import SessionControlError
 
     monkeypatch.setattr(worker_session_spec, "worker_session_spec", _stale)

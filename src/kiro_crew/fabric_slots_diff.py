@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import json
 
-from kiro_crew.dashboard.state_parts import slots_diff
-from kiro_crew.dashboard.state_parts.slots_diff import (
+from kiro_crew.dashboard import state as slots_diff
+from kiro_crew.dashboard.state import (
     FULL_FRAME_REASONS,
     DiffBase,
     _diff_frame_text,

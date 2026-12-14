@@ -23,13 +23,13 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _slot,
 )
 
+from kiro_crew import fabric_session_create as session_create_fabric
 from kiro_crew import session_ledger
 from kiro_crew import work_ledger as wl
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard import create_rate_limit as rl
 from kiro_crew.dashboard import create_rate_limit_fabric as rlf
 from kiro_crew.dashboard import session_control as sc
-from kiro_crew.dashboard.session_control_parts import session_create_fabric
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")

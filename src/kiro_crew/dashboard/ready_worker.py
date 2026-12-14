@@ -305,8 +305,8 @@ async def take(
                 from kiro_crew.edition_locks import runtime_fabric_on
 
                 if runtime_fabric_on():
-                    from kiro_crew.dashboard.session_control_parts import (  # noqa: PLC0415 -- on only
-                        session_create_fabric,
+                    from kiro_crew import (  # noqa: PLC0415 -- on only
+                        fabric_session_create as session_create_fabric,
                     )
 
                     recorded = await session_create_fabric.record_spawn(caller_key, slot)

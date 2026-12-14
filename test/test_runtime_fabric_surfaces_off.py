@@ -122,9 +122,7 @@ def test_off_a_long_last_pass_still_broadcasts_inline(monkeypatch) -> None:
 
     from kiro_crew.dashboard.state_parts import slots_push
 
-    monkeypatch.delitem(
-        sys.modules, "kiro_crew.dashboard.state_parts.slots_push_fabric", raising=False
-    )
+    monkeypatch.delitem(sys.modules, "kiro_crew.fabric_slots_push", raising=False)
     loop = asyncio.new_event_loop()
     try:
         fake = SimpleNamespace(
@@ -142,7 +140,7 @@ def test_off_a_long_last_pass_still_broadcasts_inline(monkeypatch) -> None:
         loop.close()
     fake._do_slots_broadcast.assert_called_once_with()
     assert fake._slots_pass_task is None
-    assert "kiro_crew.dashboard.state_parts.slots_push_fabric" not in sys.modules
+    assert "kiro_crew.fabric_slots_push" not in sys.modules
 
 
 def test_off_a_leading_edge_push_after_a_long_pass_broadcasts_inline(monkeypatch) -> None:
@@ -154,9 +152,7 @@ def test_off_a_leading_edge_push_after_a_long_pass_broadcasts_inline(monkeypatch
     from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
-    monkeypatch.delitem(
-        sys.modules, "kiro_crew.dashboard.state_parts.slots_push_fabric", raising=False
-    )
+    monkeypatch.delitem(sys.modules, "kiro_crew.fabric_slots_push", raising=False)
     loop = asyncio.new_event_loop()
     try:
         fake = SimpleNamespace(
@@ -182,7 +178,7 @@ def test_off_a_leading_edge_push_after_a_long_pass_broadcasts_inline(monkeypatch
     fake._do_slots_broadcast.assert_called_once_with()
     assert fake._slots_broadcast_timer is None
     assert fake._slots_pass_task is None
-    assert "kiro_crew.dashboard.state_parts.slots_push_fabric" not in sys.modules
+    assert "kiro_crew.fabric_slots_push" not in sys.modules
 
 
 # -- resource_status -------------------------------------------------------------

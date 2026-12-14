@@ -32,7 +32,9 @@ from test_transient_resume import rung  # noqa: F401
 from test_transient_resume import _die, _died_slot, _rows, _start_settled  # noqa: F401
 from test_transient_resume import _state as _chat_state
 
-from kiro_crew import cpu_lane, session_ledger, start_pause
+from kiro_crew import cpu_lane
+from kiro_crew import fabric_session_create as session_create_fabric
+from kiro_crew import session_ledger, start_pause
 from kiro_crew import work_ledger as wl
 from kiro_crew.agent_budget import AGENT_BUDGET
 from kiro_crew.config.loader import _invalidate_config_cache
@@ -40,7 +42,6 @@ from kiro_crew.dashboard import create_rate_limit as rl
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import setup_failure_report, worker_recovery
 from kiro_crew.dashboard.chat_turn import recovery
-from kiro_crew.dashboard.session_control_parts import session_create_fabric
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import default_timeout
 from kiro_crew.validation_parts import input_bounds

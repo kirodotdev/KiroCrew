@@ -631,8 +631,8 @@ def test_eviction_past_the_cap_is_not_undone_by_the_replay_scan_cache(_floor_mon
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
+    from kiro_crew import fabric_session_create as fab
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 
     calls: list[tuple] = []
 

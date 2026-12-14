@@ -69,13 +69,13 @@ MAX_LIVE_SLOTS = 500
 
 def live_slot_cap(ceiling: int) -> int:
     """The live-slot ceiling in force: *ceiling* (a caller's ``MAX_LIVE_SLOTS``), as
-    on main; with the runtime fabric on, its own (``slot_directory_fabric``).
+    on main; with the runtime fabric on, its own (``fabric_slot_directory``).
 
     Takes the ceiling rather than reading the constant, so every caller keeps its own
     module binding as the seam a test patches.
     """
     if runtime_fabric_on():
-        from kiro_crew.dashboard.state_parts import slot_directory_fabric  # noqa: PLC0415
+        from kiro_crew import fabric_slot_directory as slot_directory_fabric  # noqa: PLC0415
 
         return slot_directory_fabric.lifted_live_slot_cap(ceiling)
     return ceiling
@@ -120,7 +120,7 @@ def max_slots_per_creator() -> int:
     an unreadable cap never refuses a create the default would have admitted.
     """
     if runtime_fabric_on():
-        from kiro_crew.dashboard.state_parts import slot_directory_fabric  # noqa: PLC0415
+        from kiro_crew import fabric_slot_directory as slot_directory_fabric  # noqa: PLC0415
 
         return slot_directory_fabric.fabric_max_slots_per_creator()
     try:
@@ -153,7 +153,7 @@ def creator_slot_cap_refusal(state: "DashboardState", creator_key: str) -> str |
     how many sessions the creator holds and where the owner changes the limit.
     """
     if runtime_fabric_on():
-        from kiro_crew.dashboard.state_parts import slot_directory_fabric  # noqa: PLC0415
+        from kiro_crew import fabric_slot_directory as slot_directory_fabric  # noqa: PLC0415
 
         if slot_directory_fabric.creator_cap_lifted():
             return None
@@ -906,9 +906,9 @@ def get_or_create_slot(
     if runtime_fabric_on():
         # A minted key only: the slot's first predecessor read answers from the
         # store's empty answer instead of listing it (``_crew_log_fresh``). Only the
-        # new-chat and session-create paths ask (``slot_directory_fabric.fresh_creator``);
+        # new-chat and session-create paths ask (``fabric_slot_directory.fresh_creator``);
         # a path that copies or reuses history (fork, import, restore) reads the store.
-        from kiro_crew.dashboard.state_parts.slot_directory_fabric import (  # noqa: PLC0415 -- on only
+        from kiro_crew.fabric_slot_directory import (  # noqa: PLC0415 -- on only
             fresh_requested,
         )
 

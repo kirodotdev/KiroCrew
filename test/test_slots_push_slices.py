@@ -24,8 +24,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import fabric_slots_push as slots_push_fabric
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_frame, slots_push, slots_push_fabric
+from kiro_crew.dashboard.state_parts import slots_frame, slots_push
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -63,7 +64,7 @@ class _Ws(dict):
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     fake = _Clock()
-    monkeypatch.setattr(slots_push, "_pass_clock", fake)
+    monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", fake)
     # A list this short runs inline in production; these tests slice it on purpose.
     monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", 0)
     return fake
@@ -828,7 +829,7 @@ async def test_a_legacy_owed_pass_with_everyone_owed_too_reaches_everyone(
         passes.append(bare is not None)
         return real(self, bare, bare_secs)
 
-    monkeypatch.setattr(slots_push, "broadcast", broadcast)
+    monkeypatch.setattr("kiro_crew.dashboard.state.broadcast", broadcast)
     state._slots_push_legacy_owed = state._slots_push_all_owed = True
     slots_push_fabric.run_slots_pass(state)
     await _settle(state)

@@ -13,11 +13,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import fabric_person_background_turns as pbt
 from kiro_crew import memory_stores
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.agent_sdk import person_background as person_background_mod
 from kiro_crew.dashboard.handlers import usage as usage_handlers
-from kiro_crew.llm_helpers_parts import person_background_turns as pbt
 from kiro_crew.session import BACKGROUND_AGENT
 from kiro_crew.start_priority import StartPriority
 

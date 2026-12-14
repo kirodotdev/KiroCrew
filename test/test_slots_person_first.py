@@ -20,10 +20,11 @@ import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
 
 from kiro_crew import cpu_lane
+from kiro_crew import fabric_slots_push as slots_push_fabric
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_frame, slots_push, slots_push_fabric
+from kiro_crew.dashboard.state_parts import slots_frame
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
@@ -73,7 +74,7 @@ class _Turn:
 @pytest.fixture
 def pass_clock(monkeypatch, tmp_path) -> _Clock:
     fake = _Clock()
-    monkeypatch.setattr(slots_push, "_pass_clock", fake)
+    monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", fake)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     return fake
 

@@ -13,12 +13,12 @@ import random
 
 import pytest
 
+from kiro_crew import fabric_session_create as fab
 from kiro_crew.crew_log import emit
 from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log.holders import is_ancestor
 from kiro_crew.crew_log.session_tree import EdgeRecord, OpenedRecord, fold_tree
 from kiro_crew.dashboard import session_control as sc
-from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 
 #: The projection's total cap, patched small at its own binding, so evictions happen in
 #: a few dozen steps while records stay under it (a record eviction is a real unknown).

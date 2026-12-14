@@ -526,7 +526,7 @@ async def _start_one(
         }
 
     from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
-    from kiro_crew.dashboard.session_control_parts.session_create_fabric import (
+    from kiro_crew.fabric_session_create import (
         release_ledger_exempt,
     )
 

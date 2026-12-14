@@ -2,7 +2,7 @@
 
 Moved out of ``session_create`` byte for byte; ``session_create`` and ``session_fork``
 call it after the child's birth record, and with the runtime fabric on, before it
-(``session_create_fabric.birth_and_edge``).
+(``fabric_session_create.birth_and_edge``).
 """
 
 from __future__ import annotations
