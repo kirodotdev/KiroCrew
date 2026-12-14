@@ -163,7 +163,7 @@ def test_a_call_cancelled_while_held_takes_no_place(gate):
         pool.shutdown(wait=True)
 
 
-def test_a_call_made_under_the_session_registry_lock_is_not_held(gate):
+def test_a_call_made_under_the_session_registry_lock_is_not_held(gate, runtime_fabric_on):
     """A background start registers its session under the registry lock and awaits
     thread calls inside it; a person's claim takes the same lock. Held at the gate,
     each call made the person's claim wait up to the hold bound (two claims of
