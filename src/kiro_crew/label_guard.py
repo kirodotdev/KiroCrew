@@ -275,8 +275,21 @@ def looks_like_prose(
 #: non-alphanumeric: "-" and "." separate only when spaced away from the next
 #: word, so identifier labels the prompt tells the model to keep verbatim
 #: ("KEEP-ALIVE header bug", "SKIP.md parser fix") survive, and "_" never
-#: separates ("SKIP_TESTS env var flag").
-_VERDICT_TRAILERS = ":,;!?("
+#: separates ("SKIP_TESTS env var flag"). The full-width forms of these marks
+#: and of ".", and the ideographic comma and full stop, separate with no space
+#: after them ("SKIP：仅为问候"): the title prompts ask for the UI language, and
+#: zh/ja text does not space after punctuation.
+_VERDICT_TRAILERS = ":,;!?(\uff1a\uff0c\uff1b\uff01\uff1f\uff08\uff0e\u3001\u3002"
+
+#: Dashes that separate like "-": when a space comes before or after the dash,
+#: or nothing follows it ("SKIP — too vague"), while "SKIP—ALIVE flag" stays a
+#: label. The en and em dash are what a model writes a reason after; the
+#: horizontal bar is the form Japanese text often gives the em dash.
+_VERDICT_DASHES = "-\u2013\u2014\u2015"
+
+#: The zh/ja dash is two em dashes or horizontal bars with no space on either
+#: side ("SKIP——仅为问候"), so a doubled one separates on its own.
+_WIDE_DASHES = "\u2014\u2015"
 
 
 def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
@@ -286,10 +299,11 @@ def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
     taught as literal ASCII, but a lowercased echo is still a verdict, with
     or without a reason attached ("skip", "Skip: greetings only", "keep - the
     title still fits"). What separates a verdict-plus-reason from a real
-    label OPENING with the word is the separator: punctuation (or a spaced
-    dash / spaced period) means verdict, while a plain following word or an
-    identifier joiner means label ("SKIP and KEEP handling", "Keep alive
-    timer bug", "SKIPPED frames in reveal", "KEEP-ALIVE header bug").
+    label OPENING with the word is the separator: punctuation (or a spaced or
+    doubled dash / spaced period) means verdict, while a plain following
+    word or an identifier joiner means label ("SKIP and KEEP handling",
+    "Keep alive timer bug", "SKIPPED frames in reveal", "KEEP-ALIVE header
+    bug").
     """
     upper = text.upper()
     if upper in control_words:
@@ -305,7 +319,9 @@ def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
         char = head[0]
         if char in _VERDICT_TRAILERS:
             return True
-        if char == "-" and (spaced or len(head) < 2 or head[1].isspace()):
+        if char in _VERDICT_DASHES and (spaced or len(head) < 2 or head[1].isspace()):
+            return True
+        if char in _WIDE_DASHES and len(head) > 1 and head[1] in _WIDE_DASHES:
             return True
         if char == "." and (len(head) < 2 or head[1].isspace()):
             return True
