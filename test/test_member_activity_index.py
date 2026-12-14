@@ -23,6 +23,9 @@ from kiro_crew.eventlog.service import MemberEventLogService, get_service, set_s
 from kiro_crew.eventlog.types import ACTIVITY_RECORD
 from kiro_crew.members import read_activity, record_activity
 
+# The index is Runtime Fabric behaviour; ``test_off_*`` pins main's whole-log scan.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 
 @pytest.fixture(autouse=True)
 def _fresh_service():
@@ -247,3 +250,18 @@ def test_a_log_unloaded_then_rewritten_is_answered_from_the_new_file():
 
     assert _scan("m", "s1", "M") is False
     assert svc.session_recorded("m", "s1", "M") is False
+
+
+def test_off_the_dedupe_is_main_s_whole_log_scan(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+    def no_index(*_args, **_kwargs):
+        raise AssertionError("the activity index is runtime fabric only")
+
+    monkeypatch.setattr(MemberEventLogService, "session_recorded", no_index)
+    assert record_activity("Off-Agent", "dashboard:chat-off-1", "persistent", dedupe_session=True)
+    assert not record_activity(
+        "Off-Agent", "dashboard:chat-off-1", "persistent", dedupe_session=True
+    )
+    assert record_activity("Off-Agent", "dashboard:chat-off-2", "persistent", dedupe_session=True)
+    assert get_service()._activity == {}

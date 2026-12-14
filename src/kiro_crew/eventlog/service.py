@@ -29,17 +29,19 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.crew_log.checkpoint import PrefixWitness, witness_mapping
 from kiro_crew.crew_log.schema import KIND_MEMBER
 from kiro_crew.eventlog import members_projections, types
-from kiro_crew.eventlog.activity_index import ActivityIndex, session_recorded
 from kiro_crew.eventlog.log import APPEND_CONTENTION_SECONDS, MemberLog
 from kiro_crew.eventlog.members_projections import all_units
 from kiro_crew.eventlog.types import Event
+
+if TYPE_CHECKING:
+    from kiro_crew.eventlog.activity_index import ActivityIndex
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.projection import EMPTY_WATERMARK, DirectoryCheckpointStore, ProjectionRegistry
 
@@ -1464,6 +1466,8 @@ class MemberEventLogService:
         was reloaded since it was built. Holds the slug's lock for the events read,
         which after the first call is the entries appended since the last one.
         """
+        from kiro_crew.eventlog.activity_index import ActivityIndex, session_recorded
+
         lock = self._slug_lock(slug)
         with lock:
             log = self._get_log(slug)
