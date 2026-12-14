@@ -11311,7 +11311,8 @@
       "messageContextMenu": {
         "copy_link_text": "लिंक टेक्स्ट कॉपी करो",
         "copy_link_address": "लिंक पता कॉपी करो",
-        "open_link_new_tab": "लिंक नए टैब में खोलो"
+        "open_link_new_tab": "लिंक नए टैब में खोलो",
+        "search_with_google": "Google पर खोजो"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}} (पूर्वावलोकन)",

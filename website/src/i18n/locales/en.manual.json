@@ -5682,7 +5682,8 @@
       "messageContextMenu": {
         "copy_link_text": "Copy link text",
         "copy_link_address": "Copy link address",
-        "open_link_new_tab": "Open link in new tab"
+        "open_link_new_tab": "Open link in new tab",
+        "search_with_google": "Search with Google"
       },
       "chatNavPanel": {
         "link": "Link"

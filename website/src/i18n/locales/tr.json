@@ -11444,7 +11444,8 @@
       "messageContextMenu": {
         "copy_link_address": "Bağlantı adresini kopyala",
         "copy_link_text": "Bağlantı metnini kopyala",
-        "open_link_new_tab": "Bağlantıyı yeni sekmede aç"
+        "open_link_new_tab": "Bağlantıyı yeni sekmede aç",
+        "search_with_google": "Google'da ara"
       },
       "noticeCard": {
         "blocked": "Engellendi",
