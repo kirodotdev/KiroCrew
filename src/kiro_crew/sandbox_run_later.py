@@ -131,8 +131,10 @@ def _present_files(home: str, tier: str, *, namespace: bool, env: Mapping[str, s
         zdotdir = env.get("ZDOTDIR", "")
         if os.path.isabs(zdotdir):
             files += [os.path.join(zdotdir, name) for name in _ZSH_FILES]
-    # ``exists`` follows a link: a dangling one has nothing to seal yet.
-    return [path for path in files if os.path.exists(path)]
+    # ``isfile`` / ``isdir`` follow a link: a dangling one has nothing to seal yet, and
+    # one that reaches a device (``~/.zshrc -> /dev/null``) must not seal the device,
+    # which every sandboxed command writes to.
+    return [path for path in files if os.path.isfile(path) or os.path.isdir(path)]
 
 
 def run_later_targets(

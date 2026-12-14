@@ -32,6 +32,10 @@ from kiro_crew.sandbox_plan import (
 )
 from kiro_crew.testing.wait import default_timeout
 
+# One xdist worker runs the whole module, so its real-kernel launches never cold-start
+# interpreters side by side (``tests-are-deterministic``).
+pytestmark = pytest.mark.xdist_group("run_later_seal_real_sandbox")
+
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths only")
 TIERS = ("standard", "cc", "strict")
 LINUX_DIRS = sandbox_run_later.LINUX_RUN_LATER_DIRS
@@ -135,6 +139,21 @@ def test_shell_start_files_are_sealed_when_present_at_the_switched_tiers(
     assert str(run_later_home / ".zshrc") not in plan.readonly
     assert not (run_later_home / ".zshrc").exists()
     assert sandbox_run_later.START_FILE_TIERS == {"cc", "strict"}
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("backend", [True, False])
+def test_a_start_file_linked_to_a_device_does_not_seal_the_device(
+    run_later_home: Path, backend: bool
+) -> None:
+    """``~/.zshrc -> /dev/null``: sealing the link's end would refuse every write to
+    ``/dev/null`` inside the sandbox."""
+    os.symlink(os.devnull, run_later_home / ".zshrc")
+    targets = sandbox_run_later.run_later_targets(
+        str(run_later_home), namespace=backend, env={}, tier="strict"
+    )
+    assert os.devnull not in targets
+    assert str(run_later_home / ".zshrc") not in targets
 
 
 @_POSIX_ONLY
