@@ -370,6 +370,12 @@ class OtlpDestination:
       label.  A pair here wins over a same-named attribute already on the point,
       because a receiving side that routes on the value must not be steerable from
       a call site.
+    - ``point_attributes_now`` -- a callable the core calls once per export; the
+      pairs it returns are added to that export's points like ``point_attributes``
+      (which wins on a shared key), for a label that follows state that can change
+      while the reader runs, such as the active sign-in.  Its keys are checked
+      against the same allowlist on every call; a refused key or a raise drops
+      that batch.  ``None`` adds nothing.
     - ``resource_allow`` -- when set, this destination's exported batches carry a
       Resource reduced to these keys.  The Resource is SHARED by the local sink
       and every destination, and it carries host- and install-scoped keys; a
@@ -432,6 +438,7 @@ class OtlpDestination:
     temporality: str = ""
     process_env_credentials: bool = True
     named_entity_namespaces: "frozenset[str]" = frozenset()
+    point_attributes_now: "Optional[Callable[[], Mapping[str, str]]]" = None
 
 
 class FeedbackTrackerProvider(Protocol):

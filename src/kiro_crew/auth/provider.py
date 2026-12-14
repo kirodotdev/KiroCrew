@@ -59,13 +59,18 @@ def kas_provider(token: KasToken) -> str:
     :func:`kas_profile_arn`, so the vault keeps ``Enterprise`` and nobody signs in
     again. Every other sign-in sends what it stored.
     """
-    if (
-        token.identity == "identity_center"
-        and token.provider == "Enterprise"
-        and recorded_start_url(token) == AMZN_START_URL
-    ):
+    return sign_in_class(token.identity, token.provider, recorded_start_url(token))
+
+
+def sign_in_class(identity: str, provider: str, start_url: str) -> str:
+    """:func:`kas_provider` for a slot, provider and start URL already read.
+
+    For a caller holding the vault's public claims rather than a token
+    (``metrics.kiro_export``), so both apply one rule for Amazon's own start URL.
+    """
+    if identity == "identity_center" and provider == "Enterprise" and start_url == AMZN_START_URL:
         return "Internal"
-    return token.provider
+    return provider
 
 
 class NotAuthenticated(Exception):
