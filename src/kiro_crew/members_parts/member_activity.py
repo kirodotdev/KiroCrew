@@ -12,7 +12,6 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.members_parts.member_space import MemberSlugError, member_slug, validate_slug
 
 # Logs under the facade's name, which operators and tests filter on.
@@ -120,6 +119,8 @@ def record_activity(
             # The scan is UNBOUNDED on purpose: the whole log is loaded either
             # way, so a limit saves no I/O and only misses a session resumed
             # after many later events, writing a duplicate record.
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
             if runtime_fabric_on():
                 # The service answers from its index of the log's entries
                 # (``eventlog.activity_index``), the same answer as the scan.

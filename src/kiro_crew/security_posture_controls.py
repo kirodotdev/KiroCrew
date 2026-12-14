@@ -21,7 +21,6 @@ from typing import Callable
 import kiro_crew.validation as _validation
 from kiro_crew import security
 from kiro_crew import sel as _sel_mod
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import governance_executor
 from kiro_crew.security_posture_sinks_delivery import _DELIVERY_SINKS
 from kiro_crew.security_posture_sinks_gateway import _GATEWAY_SINKS
@@ -248,6 +247,8 @@ def _tool_schema_items() -> list[PostureItem]:
         registry = getattr(_validation, registry_name, None) or {}
         for tool_name in registry:
             seen.setdefault(tool_name, registry_name)
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     if runtime_fabric_on():
         from kiro_crew.fabric_fields_on import FABRIC_SCHEMAS  # noqa: PLC0415 -- on only
 

@@ -335,7 +335,7 @@ def test_a_delta_over_the_size_cap_is_sent_in_full(
 ) -> None:
     ws = _steady(state)
     state._slots["chat-a"].append("assistant", "one more", "msg")
-    monkeypatch.setattr("kiro_crew.dashboard.state._MAX_DIFF_SHARE", 0.0001)
+    monkeypatch.setattr(slots_diff, "_MAX_DIFF_SHARE", 0.0001)
     _flush(state, [ws])
     assert _only_slot_frame(ws)["type"] == "slots"
 

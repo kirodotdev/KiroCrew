@@ -334,11 +334,9 @@ from kiro_crew.dashboard.state_parts.slot_turns import (  # noqa: E402,F401 -- r
     context_entry_expired,
 )
 from kiro_crew.dashboard.state_parts.slots_diff import (  # noqa: E402,F401 -- re-exported; see state_parts
-    _MAX_DIFF_SHARE,
     FULL_FRAME_REASONS,
     DiffBase,
     _diff_frame_text,
-    send_slot_diffs,
 )
 from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- re-exported; see state_parts
     _CHANNEL_LABELS,

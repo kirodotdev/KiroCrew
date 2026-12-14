@@ -251,7 +251,9 @@ def send_slot_diffs(
             pick_adds,
         )
 
-        diff_msg, reason, adds = delta_messages(base, seq, keys, texts, envelope_texts, full_len)
+        diff_msg, reason, adds = delta_messages(
+            base, seq, keys, texts, envelope_texts, full_len, _MAX_DIFF_SHARE
+        )
     elif base is not None:
         delta = _delta(base, keys, texts, envelope_texts)
         if isinstance(delta, str):

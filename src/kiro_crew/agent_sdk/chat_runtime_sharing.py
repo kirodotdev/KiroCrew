@@ -34,9 +34,9 @@ if TYPE_CHECKING:
         SHAREABLE_ORIGINS_POOLED as SHAREABLE_ORIGINS_POOLED,
     )
 
-#: Names read from :mod:`kiro_crew.acp.chat_runtime_sharing` on each import.
-_OWNED = frozenset(
-    {
+#: Each name read on each import, and the dotted name of the module it is read from.
+_OWNED = dict.fromkeys(
+    (
         "SHARING_ON_BY_DEFAULT",
         "chat_runtime_sharing_harness_enabled",
         "last_kas_ready",
@@ -44,7 +44,8 @@ _OWNED = frozenset(
         "KAS_PER_SESSION_FIELDS",
         "share_principal_of",
         "SHAREABLE_ORIGINS_POOLED",
-    }
+    ),
+    "kiro_crew.acp.chat_runtime_sharing",
 )
 
 
@@ -87,7 +88,7 @@ def __getattr__(name: str) -> Any:
     """Read *name* from the ACP module that owns it (the fabric's own, with it on)."""
     if name not in _OWNED:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    owner = importlib.import_module("kiro_crew.acp.chat_runtime_sharing")
+    owner = importlib.import_module(_OWNED[name])
     if runtime_fabric_on():
         from kiro_crew.acp import chat_runtime_sharing_fabric as fabric  # noqa: PLC0415
 
