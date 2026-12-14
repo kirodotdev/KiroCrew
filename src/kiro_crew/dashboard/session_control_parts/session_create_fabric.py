@@ -128,8 +128,11 @@ async def _ledger_dispatch_exempt(caller_key: str, item_id: str) -> bool:
     """
     if not item_id or not isinstance(item_id, str):
         return False
-    from kiro_crew import session_ledger, work_ledger
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard.handlers import work_ledger as routes
 
+    # The store, read through the facade: only the phase-2 seams import it.
+    work_ledger = routes.work_ledger
     pair = (caller_key, item_id)
     if pair in _LEDGER_EXEMPT_USED:
         return False

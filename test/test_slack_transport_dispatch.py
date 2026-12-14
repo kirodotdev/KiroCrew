@@ -1027,6 +1027,7 @@ class TestTransportNativeParity:
         # maybe_consolidate receives the canonical namespaced session key.
         assert cons.calls == [canonical_key(_MSG_TS)]
 
+    @pytest.mark.usefixtures("runtime_fabric_on")  # a person turn is the fabric's
     @pytest.mark.parametrize("priority, person", [("FOREGROUND", True), ("BACKGROUND", False)])
     def test_a_persons_message_is_a_person_turn_and_a_trusted_bots_is_not(
         self, monkeypatch, priority, person

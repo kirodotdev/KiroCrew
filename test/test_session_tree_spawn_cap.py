@@ -404,6 +404,7 @@ def test_forgetting_a_child_whose_spare_spawn_was_evicted_refuses_its_chain():
     assert sc._slot_tree_parent(CREATOR, "chat-p0")[0] is True
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # spare marks are the fabric's
 @pytest.mark.parametrize("checkpoint", [False, True])
 def test_a_spare_left_by_a_capped_seed_read_is_remembered(tmp_path, checkpoint):
     """The per-unit window at the seed drops spares too, cold or replayed from the
@@ -415,6 +416,7 @@ def test_a_spare_left_by_a_capped_seed_read_is_remembered(tmp_path, checkpoint):
     assert proj.reading().spawns_hidden and not proj.reading().incomplete
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # spare marks are the fabric's
 def test_a_capped_reconcile_marks_spares_and_cuts(tmp_path, monkeypatch):
     """A re-read of one creator unit (after a partial removal) past the total cap: a
     load-bearing eviction reads as spawns cut, and a spare one is remembered."""
@@ -498,6 +500,7 @@ def test_the_held_spawns_come_back_oldest_first():
     assert [entry.seq for entry in window.entries()] == sorted(e.seq for e in window.entries())
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # spare marks are the fabric's
 def test_a_record_forgotten_while_the_seed_scans_is_marked_like_a_forget(tmp_path, monkeypatch):
     """A retention removal during the cold scan drops the record at install, where
     ``forget`` had nothing to pop: the install marks it the way ``forget`` would."""
