@@ -1,11 +1,10 @@
-import { useState, useEffect, useRef, type ReactNode } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, Bot, FolderOpen, Brain, Settings, Lock, Flame, Plus } from 'lucide-react'
 import { api } from '../../api/client'
 import { saveFailureText } from '../../api/apiError'
 import { Card, CardTitle, Badge, Btn, EmptyState, Input } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
-import { withOriginLink } from '../../components/withOriginLink'
 import InfoTip from '../../components/InfoTip'
 import SimpleSelect from '../../components/SimpleSelect'
 // The crew editor's create dialog, shared the way the Crewmates dialog shares it.
@@ -499,7 +498,9 @@ export default function KiroCrewCfgTab() {
       {/* Quick Info */}
       <Card>
         <CardTitle><Settings className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.config_summary')}</CardTitle>
-        <ErrorNotice message={saveErr} variant="inline" className="mb-2" />
+        {/* Each row saves its own edit and is reset to the stored value when that
+            save fails, so the hand-off leaves no unsaved edit behind. */}
+        <ErrorNotice message={saveErr} variant="inline" className="mb-2" askAgent />
         <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.provider')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.provider}</span></div>
           <CfgSelect key={`approval-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.approval_mode')} path="agent.approval_mode" value={cfg.agent.approval_mode} options={['auto', 'interactive']} hint={i18nT('pages.overview.kiroCrewCfgTab.immediate_auto_approves_all_tools_interactive_as')} onSave={save} />
@@ -574,8 +575,8 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
   const [autoMax, setAutoMax] = useState(cfg.agent.subagent_auto_max ?? 16)
   const hardCap = autoMax
   const [saving, setSaving] = useState(false)
-  const [msg, setMsg] = useState<ReactNode>('')
-  const [msgOk, setMsgOk] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [saveErr, setSaveErr] = useState('')
 
   // Resync from the stored subagent values only. Keyed on the whole config, any
   // unrelated write on the same tab (a harness switch, a warm-pool edit) hands
@@ -596,11 +597,12 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
   useSidePanelLeaveGuard(() => !dirty || window.confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes')), dirty)
 
   const save = async () => {
-    setSaving(true); setMsg('')
+    setSaving(true); setSaved(false); setSaveErr('')
     try {
       const res = await api.saveKirocrewConfig({ subagent_max_turns: maxTurns, max_subagents: maxSubs, subagent_auto_max: autoMax })
-      if (res.error) { setMsg(res.error); setMsgOk(false) } else { setMsg(<><Check className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.saved')}</>); setMsgOk(true); onSaved() }
-    } catch (e) { setMsg(withOriginLink(saveFailureText(e, e instanceof Error ? e.message : String(e)))); setMsgOk(false) }
+      if (res.error) setSaveErr(res.error)
+      else { setSaved(true); onSaved() }
+    } catch (e) { setSaveErr(saveFailureText(e, e instanceof Error ? e.message : String(e))) }
     finally { setSaving(false) }
   }
 
@@ -634,7 +636,10 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
           className="px-3 py-1.5 rounded text-sm font-medium bg-accent text-accent-fg hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed">
           {saving ? i18nT('pages.overview.kiroCrewCfgTab.saving') : i18nT('pages.overview.kiroCrewCfgTab.save')}
         </button>
-        {msg && <span className={`text-[13px] ${msgOk ? 'text-ok' : 'text-danger'}`}>{msg}</span>}
+        {saved && <span className="text-[13px] text-ok"><Check className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.saved')}</span>}
+        {/* No hand-off: a failed Save leaves the limits above as unsaved drafts,
+            and the chat hand-off would unmount this card and drop them. */}
+        <ErrorNotice message={saveErr} variant="inline" />
       </div>
     </Card>
   )

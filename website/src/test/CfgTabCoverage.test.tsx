@@ -783,7 +783,7 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     expect(saveBtn()).toBeEnabled()
   })
 
-  it('names an unreadable config.json and links its note', async () => {
+  it('names an unreadable config.json in an alert and links its note', async () => {
     const m = vi.mocked(api)
     m.saveKirocrewConfig = vi.fn().mockRejectedValue(unreadableConfig())
 
@@ -791,7 +791,8 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     fireEvent.change(num('Max Turns per Subagent'), { target: { value: '50' } })
     fireEvent.click(saveBtn())
 
-    expect(await screen.findByText(UNREADABLE_TEXT)).toBeInTheDocument()
+    // An alert, so a screen reader announces the failed save.
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' }))
       .toHaveAttribute('href', '/notifications?note_key=config-syntax-error')
     expect(screen.queryByText('failed to read config file')).toBeNull()

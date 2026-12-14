@@ -499,8 +499,9 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
                 )
         except ConfigReadError:
             # config.json can't be read as one settings object (it does not parse,
-            # or can't be opened): nothing was written. Answered with the PATCH
-            # route's code, and the note rung, once the config lock is released.
+            # is not one object or not UTF-8, or can't be opened): nothing was
+            # written. Answered with the PATCH route's code, and the note rung,
+            # once the config lock is released.
             _sel().log_api_access(
                 caller=caller,
                 operation="config.update",
