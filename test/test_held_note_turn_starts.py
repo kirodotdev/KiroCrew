@@ -54,6 +54,10 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
         "a session made for this one request and removed when it returns: it is born "
         "with no hold and nothing restores one into it"
     ),
+    ("dashboard/crew_api_bot_wake.py", "_run_turn"): (
+        "a session made for this one wake and removed when its turn ends: it is born "
+        "with no hold and nothing restores one into it"
+    ),
     ("dashboard/chat_turn/queue_cycle.py", "_run_pending_synthesis"): (
         f"sub-agent result synthesis: {_AUTOMATIC}"
     ),
