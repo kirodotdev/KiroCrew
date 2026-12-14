@@ -33,8 +33,17 @@ KEY_WORDS: dict[str, str] = {
 
 
 def key_words(name: str) -> str:
-    """*name*'s plain words, or ``the setting <name>`` for a key with none."""
-    return KEY_WORDS.get(name, f"the setting {name}")
+    """*name*'s plain words, or ``the setting <name>`` for a key with none.
+
+    The repository chose *name*, and the owner reads it in the consent row, so it is
+    shown as the CLI's status shows it: a line break or a control or invisible
+    character is escaped, and the name cannot add a line of its own to the row.
+    """
+    if name in KEY_WORDS:
+        return KEY_WORDS[name]
+    from kiro_crew.project_settings_cli import _shown
+
+    return f"the setting {_shown(name)}"
 
 
 def joined(words: list[str]) -> str:

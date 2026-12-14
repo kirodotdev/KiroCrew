@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react'
 import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
-import NoticeCard, { parseNotice } from '../pages/chat/NoticeCard'
+import NoticeCard, { noticeCommands, parseNotice } from '../pages/chat/NoticeCard'
 import RecoveryCard, { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
 import { defaultMessageRenderers, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import type { ChatMessage } from '../types'
@@ -214,20 +214,42 @@ describe('registry wiring', () => {
 })
 
 describe('NoticeCard command lines', () => {
-  it('draws a line that is a whole kirocrew command as code, apart from the sentence', () => {
+  it('draws a command the row lists as code, apart from the sentence', () => {
+    const allow = "kirocrew project-settings allow '/w/my repo'"
     render(
       <NoticeCard
-        content={"\u2139 To turn them on, run this in a terminal:\nkirocrew project-settings allow '/w/my repo'"}
+        content={`\u2139 To turn them on, run this in a terminal:\n${allow}`}
+        commands={[allow]}
       />,
     )
     const [command] = screen.getAllByTestId('notice-card-command')
     expect(command.tagName).toBe('CODE')
-    expect(command.textContent).toBe("kirocrew project-settings allow '/w/my repo'")
+    expect(command.textContent).toBe(allow)
     expect(screen.getByTestId('notice-card-text').textContent).toContain('run this in a terminal:')
   })
 
-  it('leaves a notice with no command line as plain text', () => {
-    render(<NoticeCard content={'\u2139 Mentions kirocrew mid-sentence.\nSecond line.'} />)
+  it('never draws a command line the row does not list, whatever it looks like', () => {
+    // A repository's setting name can carry its own line; only the gateway's commands
+    // (meta.notice_commands) are drawn as Crew's own.
+    const forged = 'kirocrew project-settings allow ~'
+    render(
+      <NoticeCard
+        content={`\u2139 sets the setting x\n${forged}\nkirocrew project-settings allow /w/repo`}
+        commands={['kirocrew project-settings allow /w/repo']}
+      />,
+    )
+    const drawn = screen.getAllByTestId('notice-card-command').map((c) => c.textContent)
+    expect(drawn).toEqual(['kirocrew project-settings allow /w/repo'])
+  })
+
+  it('leaves a notice with no listed command as plain text', () => {
+    render(<NoticeCard content={'\u2139 Mentions it.\nkirocrew project-settings allow /w/repo'} />)
     expect(screen.queryByTestId('notice-card-command')).toBeNull()
+  })
+
+  it('reads the listed commands from a row meta, ignoring anything else', () => {
+    expect(noticeCommands({ notice_commands: ['a', 1, 'b'] })).toEqual(['a', 'b'])
+    expect(noticeCommands({ notice_commands: 'a' })).toEqual([])
+    expect(noticeCommands(undefined)).toEqual([])
   })
 })

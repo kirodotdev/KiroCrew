@@ -94,6 +94,22 @@ def too_many_rows_text(folder: str, count: int, limit: int) -> str:
     )
 
 
+def crew_command_lines(folder: str, content: str) -> list[str]:
+    """The ``kirocrew project-settings`` lines Crew wrote for *folder* that *content* holds."""
+    from kiro_crew.shell_quoting import shell_quoted
+
+    quoted = shell_quoted(folder)
+    lines = content.split("\n")
+    return [
+        line
+        for line in (
+            f"kirocrew project-settings status {quoted}",
+            f"kirocrew project-settings allow {quoted}",
+        )
+        if line in lines
+    ]
+
+
 def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
     """The row's English when a held file's content cannot be shown: no Turn on here.
 
@@ -274,8 +290,16 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
         if not _session_notice_is_new(slot, text, key, *sorted(prints.items())) and not again:
             continue
         if more:
+            content = _redact_display_text(text + more)
             append_and_surface(
-                state, slot, "notice", _redact_display_text(text + more), "msg msg-info"
+                state,
+                slot,
+                "notice",
+                content,
+                "msg msg-info",
+                # The commands Crew wrote into this row: the card draws only these lines
+                # as code, never a line the repository's own text added.
+                meta={"notice_commands": crew_command_lines(key, content)},
             )
             continue
         append_and_surface(

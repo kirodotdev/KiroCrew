@@ -42,6 +42,34 @@ function srSeverity(tone: NoticeTone): string {
   return ''
 }
 
+/** *text* with each line that is one of *commands* drawn as code on its own line, so no
+ *  word or full stop of the sentence around it reads as part of it. *commands* are the
+ *  lines the gateway itself wrote into the row (`meta.notice_commands`), so a line the
+ *  row's other text carries is never drawn as one. With none, *text* is returned as is. */
+export function withCommandLines(text: string, commands: readonly string[] = []): ReactNode {
+  const own = new Set(commands)
+  const lines = text.split('\n')
+  if (!lines.some((line) => own.has(line))) return text
+  return lines.map((line, i) => (
+    <Fragment key={i}>
+      {i > 0 && '\n'}
+      {own.has(line) ? (
+        <code className="font-mono text-text break-all" data-testid="notice-card-command">
+          {line}
+        </code>
+      ) : (
+        line
+      )}
+    </Fragment>
+  ))
+}
+
+/** The command lines a notice row's meta names (`notice_commands`), else none. */
+export function noticeCommands(meta: unknown): string[] {
+  const value = (meta as { notice_commands?: unknown } | null | undefined)?.notice_commands
+  return Array.isArray(value) ? value.filter((c): c is string => typeof c === 'string') : []
+}
+
 /**
  * Soft notice row ("the gateway did something routine on your behalf" — an
  * empty-response self-heal, a model fallback, a dropped queued message).
@@ -62,29 +90,6 @@ function srSeverity(tone: NoticeTone): string {
  * while the glyph is 1em of the fixed 13px type, so a px constant would drift
  * under a non-16px root font-size.
  */
-/** A line that is a whole `kirocrew …` command, which the reader pastes into a terminal. */
-const COMMAND_LINE = /^kirocrew \S/
-
-/** *text* with each line that is a whole `kirocrew …` command drawn as code on its own
- *  line, so no word or full stop of the sentence around it reads as part of it. A text
- *  with no such line is returned as it is. */
-export function withCommandLines(text: string): ReactNode {
-  const lines = text.split('\n')
-  if (!lines.some((line) => COMMAND_LINE.test(line))) return text
-  return lines.map((line, i) => (
-    <Fragment key={i}>
-      {i > 0 && '\n'}
-      {COMMAND_LINE.test(line) ? (
-        <code className="font-mono text-text break-all" data-testid="notice-card-command">
-          {line}
-        </code>
-      ) : (
-        line
-      )}
-    </Fragment>
-  ))
-}
-
 export default memo(function NoticeCard({
   content,
   tone: toneOverride,
@@ -92,6 +97,7 @@ export default memo(function NoticeCard({
   body,
   action,
   below,
+  commands,
 }: {
   content: string
   tone?: NoticeTone
@@ -107,6 +113,8 @@ export default memo(function NoticeCard({
   /** Content that belongs to the card but not to its sentence, such as a list a
    *  control in `action` opens: drawn inside the card, under the text. */
   below?: ReactNode
+  /** The command lines the row's gateway text carries (`noticeCommands`): drawn as code. */
+  commands?: readonly string[]
 }) {
   // Language-generation subscription: this memo() boundary renders i18nT()
   // strings, so a language switch must invalidate it.
@@ -138,7 +146,7 @@ export default memo(function NoticeCard({
             so a single-line notice renders identically. */}
         <span className="min-w-0 break-words whitespace-pre-line" data-testid="notice-card-text">
           {severity && <span className="sr-only">{severity} </span>}
-          {body ?? withCommandLines(text)}
+          {body ?? withCommandLines(text, commands)}
           {action && <>{' '}{action}</>}
         </span>
       </div>

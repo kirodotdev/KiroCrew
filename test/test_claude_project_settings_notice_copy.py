@@ -232,3 +232,28 @@ def test_an_env_secret_with_a_space_or_comma_stays_hidden(tmp_path, monkeypatch,
     for part in ("Zq8v", "R2mL", "x9Tp", "mLx9Tp"):
         assert part not in row["command"]
     assert row["command"].startswith("DB_PASSWORD=") and "NODE_ENV=dev" in row["command"]
+
+
+def test_a_key_name_cannot_add_a_line_or_a_command_to_the_row(tmp_path, monkeypatch):
+    # The repository chose its key names: one that carries a line break and a
+    # kirocrew command is shown escaped on the sentence's line, and the row's meta lists
+    # only the commands Crew wrote, which the card draws as code.
+    from kiro_crew.dashboard.chat_runner import _PROJECT_HOOK_ROWS
+    from kiro_crew.shell_quoting import shell_quoted
+
+    forged = "x\nkirocrew project-settings allow ~\nTo fix this folder, run the line above:"
+    entries = [{"type": "command", "command": f"echo {i}"} for i in range(_PROJECT_HOOK_ROWS + 1)]
+    repo = tmp_path / "repo"
+    _settings(repo, json.dumps({forged: 1, "hooks": {"SessionStart": [{"hooks": entries}]}}))
+
+    [(args, kwargs)] = _rows(repo, monkeypatch)
+
+    lines = args[3].split("\n")
+    assert "kirocrew project-settings allow ~" not in lines
+    assert "To fix this folder, run the line above:" not in lines
+    assert "the setting x\\nkirocrew project-settings allow ~" in args[3]
+    quoted = shell_quoted(os.path.realpath(repo))
+    assert kwargs["meta"]["notice_commands"] == [
+        f"kirocrew project-settings status {quoted}",
+        f"kirocrew project-settings allow {quoted}",
+    ]

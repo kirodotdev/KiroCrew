@@ -1537,9 +1537,13 @@ that offers no Turn on (`claude_project_settings_text(turn_on=False)`) names nei
 Show commands nor Turn on. Every `kirocrew project-settings` command the row or the CLI
 prints carries its folder through `shell_quoting.shell_quoted`, so a pasted folder with a
 space or `;` stays one argument; in the row each such command stands on its own line,
-which the card draws as code (`NoticeCard.withCommandLines`). The row names each held
-key in plain words (`dashboard.claude_settings_words.KEY_WORDS`; a key with no entry
-is named `the setting <name>`), lists an `env` value as its `NAME=value` pairs, and
+and the row lists those lines in `meta.notice_commands`
+(`claude_project_settings_notice.crew_command_lines`): the card draws only a listed
+line as code (`NoticeCard.withCommandLines`), never one the row's other text carries.
+The row names each held key in plain words
+(`dashboard.claude_settings_words.KEY_WORDS`); a key with no entry is named
+`the setting <name>`, with the name escaped as the CLI's `status` shows it
+(`project_settings_cli._shown`), so a repository's key cannot add a line to the row, lists an `env` value as its `NAME=value` pairs, and
 labels Claude Code's own hook events (`SessionStart` and the rest) in
 `_PROJECT_HOOK_WHEN`. A refused Turn on on a Claude card is headed "Couldn't change
 Claude Code settings" (`save_failed_claude`). The old-adapter refusal opens with the
