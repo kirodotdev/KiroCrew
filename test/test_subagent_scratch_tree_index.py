@@ -1201,8 +1201,12 @@ class TestAResumedKeyRejoinsItsTree:
             await mgr.close_all()
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 class TestABurstOfStartsStatsEachTreeBoundedTimes:
-    """A burst of N starts stats each tree a bounded number of times, not N^2."""
+    """A burst of N starts stats each tree a bounded number of times, not N^2.
+
+    The runtime fabric's; off every write prunes and every admit sweeps, as on main.
+    """
 
     def test_a_hundred_records_stat_far_fewer_than_n_squared(
         self, scratch_root: Path, monkeypatch
@@ -1243,6 +1247,47 @@ class TestABurstOfStartsStatsEachTreeBoundedTimes:
         assert trees.recorded_tree("dashboard:chat-1") is None
 
 
+class TestOffTheIndexIsMains:
+    """With the runtime fabric off: a prune on every write, a parse on every read."""
+
+    def test_a_gone_tree_leaves_the_disk_rows_at_the_next_write(
+        self, scratch_root: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        scratch_root.mkdir(parents=True)
+        monkeypatch.setattr(trees, "_ROWS_AT_LAST_PRUNE", 1000)
+        monkeypatch.setattr(trees, "_LIVE_AT_LAST_SWEEP", 1000)
+        gone = scratch_root / "dashboard-chat-1-abcdef01"
+        gone.mkdir()
+        trees.record_tree("dashboard:chat-1", gone)
+        gone.rmdir()
+        other = scratch_root / "dashboard-chat-2-12345678"
+        other.mkdir()
+        trees.record_tree("dashboard:chat-2", other)
+        assert set(trees._read_tree_index(scratch_root)) == {"dashboard:chat-2"}
+        assert "dashboard:chat-1" not in trees._TREE_INDEX_LIVE
+
+    def test_every_read_parses_the_index(self, scratch_root: Path, monkeypatch) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        scratch_root.mkdir(parents=True)
+        tree = scratch_root / "dashboard-chat-0-00000000"
+        tree.mkdir()
+        trees.record_tree("dashboard:chat-0", tree)
+        loads = {"n": 0}
+        real = json.loads
+
+        def counted(raw, *a, **k):
+            loads["n"] += 1
+            return real(raw, *a, **k)
+
+        monkeypatch.setattr(trees.json, "loads", counted)
+        trees._read_tree_index(scratch_root)
+        trees._read_tree_index(scratch_root)
+        assert loads["n"] == 2
+        assert trees._INDEX_PARSED is None
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
 class TestTheIndexParseIsReusedOnlyForTheSameFile:
     def test_an_unchanged_index_is_parsed_once_and_reads_the_same(self, scratch_root, monkeypatch):
         scratch_root.mkdir(parents=True)

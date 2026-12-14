@@ -22,6 +22,7 @@ from typing import Any, Mapping
 from kiro_crew import agent_scratch, platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read_fd
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -112,10 +113,12 @@ def _read_index_document(root: Path, *, strict: bool = False) -> dict[str, objec
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _TREE_INDEX_MAX_BYTES:
             return unusable("is not a regular file under the size cap")
-        identity = (str(index), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-        parsed = _INDEX_PARSED
-        if parsed is not None and parsed[0] == identity:
-            return dict(parsed[1])
+        identity: tuple[object, ...] | None = None
+        if runtime_fabric_on():
+            identity = (str(index), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            parsed = _INDEX_PARSED
+            if parsed is not None and parsed[0] == identity:
+                return dict(parsed[1])
         data = bounded_read_fd(fd, _TREE_INDEX_MAX_BYTES + 1)
     finally:
         os.close(fd)
@@ -125,6 +128,8 @@ def _read_index_document(root: Path, *, strict: bool = False) -> dict[str, objec
         return unusable("does not parse")
     if not isinstance(rows, dict):
         return unusable("is not a JSON object")
+    if identity is None:
+        return rows
     _INDEX_PARSED = (identity, rows)
     return dict(rows)
 
@@ -368,10 +373,15 @@ def _sweep_live_bindings() -> None:
 
 def _admit_tree_binding(key: str, tree: Path, ticket: int | None) -> bool:
     global _TREE_INDEX_RETIRED_TICKET
-    # Swept once the table doubled or is full, not on every admit: N starts each
-    # stating every binding were N^2 stats. A binding whose tree is gone until then
-    # is one ``recorded_tree`` already refuses to hand back.
-    if len(_TREE_INDEX_LIVE) >= max(_PRUNE_FLOOR, 2 * _LIVE_AT_LAST_SWEEP) or (
+    if not runtime_fabric_on():
+        for old_key, old_tree in list(_TREE_INDEX_LIVE.items()):
+            if not agent_scratch._is_plain_dir(old_tree):
+                _retire_tree_binding(old_key)
+    # With the runtime fabric on, swept once the table doubled or is full, not on
+    # every admit: N starts each stating every binding were N^2 stats. A binding
+    # whose tree is gone until then is one ``recorded_tree`` already refuses to hand
+    # back.
+    elif len(_TREE_INDEX_LIVE) >= max(_PRUNE_FLOOR, 2 * _LIVE_AT_LAST_SWEEP) or (
         key not in _TREE_INDEX_LIVE and len(_TREE_INDEX_LIVE) >= _TREE_INDEX_MAX_ENTRIES
     ):
         _sweep_live_bindings()
@@ -456,7 +466,9 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
                     return False
                 rows = _read_tree_index(root)
                 rows[key] = tree.name
-                if _prune_due(rows):
+                if not runtime_fabric_on():
+                    rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
+                elif _prune_due(rows):
                     global _ROWS_AT_LAST_PRUNE
                     rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
                     _ROWS_AT_LAST_PRUNE = len(rows)
