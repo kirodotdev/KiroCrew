@@ -28,6 +28,7 @@ from kiro_crew.agent_scratch import SharedScratchJoinError
 from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
     mark_identity_parked,
@@ -801,6 +802,8 @@ class BackgroundSessionRuntime:
         process. Measured from the first sweep that found it empty. KAS only
         (positive identity); every other host keeps the staleness ceilings alone.
         """
+        if not runtime_fabric_on():
+            return None  # main keeps it to the age or memory ceiling
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
         if getattr(runtime, "acp_backend", None) != ACP_BACKEND_KAS:  # harness-ok: KAS only
