@@ -611,7 +611,7 @@ def _reported(summary: str, *, recovery: bool) -> Any:
     [f"{worker_recovery.TRACE_PREFIX} 1/6: the agent process stopped", "SIGN_IN"],
     ids=["resume-trace", "sign-in-wait"],
 )
-def test_off_a_recovery_wake_at_holds_no_stale_flag_and_on_it_does(summary, monkeypatch):
+def test_a_recovery_wake_at_holds_the_stale_flag_off_as_on_main_and_on(summary, monkeypatch):
     from kiro_crew.work_ledger_records import WorkItem
     from kiro_crew.work_ledger_rules import is_stale
     from kiro_crew.work_vocab import RECOVERY_SIGN_IN_WAIT
@@ -619,8 +619,9 @@ def test_off_a_recovery_wake_at_holds_no_stale_flag_and_on_it_does(summary, monk
     item = _reported(RECOVERY_SIGN_IN_WAIT if summary == "SIGN_IN" else summary, recovery=True)
     assert item.wake_at is not None  # nothing written to clear it
     rebuilt = WorkItem.from_dict(item.to_dict())  # the record a rebuild writes back
-    assert is_stale(item, worker_running=False, now=_due())
-    assert is_stale(rebuilt, worker_running=False, now=_due())
+    # Off, main honours every wake_at, whoever filed it (B=41b3bb88f3c quiet_since).
+    assert not is_stale(item, worker_running=False, now=_due())
+    assert not is_stale(rebuilt, worker_running=False, now=_due())
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     assert not is_stale(item, worker_running=False, now=_due())
 
@@ -708,7 +709,7 @@ def test_on_the_batch_route_goes_on_to_its_caller(monkeypatch):
 
 
 def _tool(reply: Any) -> str:
-    from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
 
     def post(_route: str, _body: dict, **_k: Any) -> Any:
         if isinstance(reply, BaseException):

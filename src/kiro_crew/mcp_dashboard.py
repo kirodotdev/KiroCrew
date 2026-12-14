@@ -271,12 +271,6 @@ from kiro_crew.mcp_dashboard_caller_scope import (  # noqa: E402, F401
     _refuse_tree_shaping_if_unverifiable,
     _visible_chat_slots,
 )
-from kiro_crew.mcp_dashboard_dispatch_batch import (  # noqa: E402, F401
-    _BATCH_CREATE_TIMEOUT_SECS,
-    _WORK_DISPATCH_ROUTE,
-    _dispatch_outcome,
-    run_work_dispatch_batch,
-)
 from kiro_crew.mcp_dashboard_folder_runs import (  # noqa: E402, F401
     _run_chat_folder_create,
     _run_chat_folder_delete,
@@ -325,7 +319,6 @@ from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
     _walk_chat_folder_segments,
 )
 from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
-    _CREATE_TIMEOUT_SECS,
     _PROFILE_COPY_NOTE,
     _UNCONFIRMED_STEER_GLOSS,
     _WORK_RECORD_ROUTE,
@@ -337,7 +330,9 @@ from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
     _create_session,
     _Created,
     _dispatch_cleanup,
+    _dispatch_create_fields,
     _dispatch_failed,
+    _dispatch_outcome,
     _first_message_line,
     _mcp_receipt_line,
     _pending_approval_phrase,
@@ -376,7 +371,6 @@ from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
     _worker_capabilities_line,
 )
 from kiro_crew.mcp_dashboard_session_tools import (  # noqa: E402, F401
-    _MCP_SERVERS_PROPERTY,
     _TRIGGER_SKILLS_PROPERTY,
     _session_tools,
 )
@@ -425,7 +419,7 @@ def _session_control_gate(ctx: ToolContext) -> tuple[str, str]:
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Validate tool arguments against schema. Returns cleaned args."""
-    return TABLE.validate(name, args)
+    return _table().validate(name, args)
 
 
 #: Every tool this server has, one row each, in the order ``tools/list`` advertises
@@ -450,7 +444,19 @@ SESSION_CONTROL_TOOLS: tuple[str, ...] = TABLE.names("strict")
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """One tools/call frame: the table validates, audits, gates, then runs the row."""
-    return TABLE.call(name, raw_args, ToolContext.for_frame(SERVER_NAME))
+    return _table().call(name, raw_args, ToolContext.for_frame(SERVER_NAME))
+
+
+def _table() -> ToolTable:
+    """This call's table: main's :data:`TABLE`; with the runtime fabric on, the
+    fabric's, which adds ``work_grant_mcp`` (``dashboard_tools_fabric``)."""
+    from kiro_crew import edition_locks
+
+    if edition_locks.runtime_fabric_on():
+        from kiro_crew.dashboard_tools_fabric import table_on  # noqa: PLC0415 -- on only
+
+        return table_on()
+    return TABLE
 
 
 #: Whether this server advertises ``kirocrew.caller-identity`` — i.e. whether it
@@ -495,7 +501,6 @@ _OWNERS = (
     "kiro_crew.mcp_dashboard_folder_tree",
     "kiro_crew.mcp_dashboard_references",
     "kiro_crew.mcp_dashboard_caller_scope",
-    "kiro_crew.mcp_dashboard_dispatch_batch",
     "kiro_crew.mcp_dashboard_session_runs",
     "kiro_crew.mcp_dashboard_session_tools",
     "kiro_crew.mcp_dashboard_folder_runs",
@@ -511,7 +516,6 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # the project names this module imported that only its owners read
-    from kiro_crew import budget_report  # noqa: F401
     from kiro_crew.conductor_patrol import reply_line  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.config.sections import FOLDER_SORT_DEFAULT, FOLDER_SORT_MODES  # noqa: F401
@@ -520,6 +524,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         _folder_owner_app,
         _subtree_holds_foreign_folder,
     )
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.mcp_crew_list import crew_list_tool  # noqa: F401
     from kiro_crew.mcp_session_once import (  # noqa: F401
         CLOSE_MAY_STILL_LAND,
@@ -529,7 +534,6 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
     )
     from kiro_crew.mcp_session_read_fit import fit_read_reply  # noqa: F401
     from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError  # noqa: F401
-    from kiro_crew.mcp_work_grant_mcp import work_grant_mcp_tool  # noqa: F401
     from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool  # noqa: F401
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401

@@ -41,7 +41,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiro_crew import fabric_texts
 from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
@@ -104,67 +103,10 @@ PATROL_MESSAGE = (
     "autonudge_stop."
 )
 
-#: The texts only a Runtime Fabric (switch on) run arms a default patrol with.
-_ON_RUN_PATROL_MESSAGES: frozenset[str] = frozenset(
-    {
-        fabric_texts.ON_TEXTS["patrol_message"],  # what an on run armed
-        # what an on run armed before the item-close plan check
-        "Conductor patrol (armed by the gateway when you dispatched work and had no "
-        "active loop). Run work_ledger_read with compact=true, or with summary=true past "
-        "about 30 items or once a compact read comes back truncated, unless this wake "
-        "names an item whose status is done. For done items call the accept_eval tool "
-        "with no arguments: it reads each done item's bar from your ledger and returns "
-        "the worker's report beside each verdict. Settle a pass with one write, "
-        "work_ledger_record action=close state=accepted verdict=pass; record any other "
-        "answer with work_ledger_record action=verdict. With more than a few done items, "
-        "call accept_eval with settle=true instead, but not for a done that finished a "
-        "step while its own acceptance is a later step: settle records that as a fail, so"
-        " check it with item_id. A done whose report says it finished a step and whose "
-        "own acceptance is a later step is not a failed attempt: do not count it in fails"
-        " or reject it; send it the next step with session_send with steer: true. Answer "
-        "question and blocked items with session_send with steer: true. An item whose "
-        "reason is approval waits on a person, and so does one whose reason is "
-        "needs_human unless your own rules let you decide it. Do not answer such an item "
-        "yourself: load and call work_ask_record for it, then put the question to the "
-        "user in your reply, not with ask_question, which would block this turn. Ignore "
-        "progress. This loop has no cycle cap; its one bound is the runaway backstop: 7 "
-        "days with no ledger activity. When you close the last item, send the user one "
-        "final report (what landed, what is left, links) in that turn: once every item is"
-        " closed and your turn is over, the gateway ends this loop, so open the next item"
-        " in that same turn to keep it. If the user says stop while items are open, send "
-        "that report, then, in a later step, call autonudge_stop.",
-        # what an on run armed with the 7-day backstop wording
-        "Conductor patrol (armed by the gateway when you dispatched work and had no "
-        "active loop). Run work_ledger_read with compact=true, or with summary=true "
-        "past about 30 items or once a compact read comes back truncated, unless this "
-        "wake names an item whose status is done. For done items call the accept_eval "
-        "tool with no arguments: it reads each done item's bar from your ledger and "
-        "returns the worker's report beside each verdict. Settle a pass with one write, "
-        "work_ledger_record action=close state=accepted verdict=pass; record any other "
-        "answer with work_ledger_record action=verdict. With more than a few done "
-        "items, call accept_eval with settle=true instead, but not for a done that "
-        "finished a step while its own acceptance is a later step: settle records that "
-        "as a fail, so check it with item_id. A done whose report says it finished a "
-        "step and whose own acceptance is a later step is not a failed attempt: do not "
-        "count it in fails or reject it; send it the next step with session_send with "
-        "steer: true. Answer question and blocked items with session_send with steer: "
-        "true. An item whose reason is approval waits on a person, and so does one "
-        "whose reason is needs_human unless your own rules let you decide it. Do not "
-        "answer such an item yourself: load and call work_ask_record for it, then put "
-        "the question to the user in your reply, not with ask_question, which would "
-        "block this turn. Ignore progress. This loop has no cycle cap; its one bound is "
-        "the 7-day runaway backstop. When you close the last item, send the user one "
-        "final report (what landed, what is left, links) in that turn: once every item "
-        "is closed and your turn is over, the gateway ends this loop, so open the next "
-        "item in that same turn to keep it. If the user says stop while items are open, "
-        "send that report, then, in a later step, call autonudge_stop.",
-    }
-)
-
 #: Every text the gateway has armed a default patrol with. A persisted loop keeps
 #: the text it was armed with, so the fire-time check accepts each one; the old
 #: text names the evaluator script, which still runs (by shell) for its reader.
-SHIPPED_PATROL_MESSAGES: frozenset[str] = _ON_RUN_PATROL_MESSAGES | frozenset(
+SHIPPED_PATROL_MESSAGES: frozenset[str] = frozenset(
     {
         PATROL_MESSAGE,
         "Conductor patrol (armed by the gateway when you dispatched work and had no "
@@ -415,7 +357,7 @@ def is_fixed_patrol_payload(loop: Any) -> bool:
         # Gated, as armed: an ungated row would hand delivery to the structured
         # monitor controller, whose envelope carries text this grant never covered.
         and getattr(loop, "gate", False) is True
-        and getattr(loop, "message", None) in SHIPPED_PATROL_MESSAGES
+        and getattr(loop, "message", None) in _shipped_patrol_messages()
         and not getattr(loop, "banner", "")
         and not getattr(loop, "judge", None)
         and monitor is not None
@@ -424,21 +366,23 @@ def is_fixed_patrol_payload(loop: Any) -> bool:
     )
 
 
-def fire_text(loop: Any) -> str:
-    """The text to fire for *loop* now: every nudge fire path reads it at its snapshot.
+def _shipped_patrol_messages() -> frozenset[str]:
+    """:data:`SHIPPED_PATROL_MESSAGES`; with the runtime fabric on, also the texts an
+    on run arms a default patrol with (``conductor_patrol_fabric``)."""
+    if runtime_fabric_on():
+        from kiro_crew.conductor_patrol_fabric import on_run_messages  # noqa: PLC0415
 
-    A stored loop keeps the text it was armed with, and a gateway restart can flip the
-    Runtime Fabric switch under it. Switch on, a loop that is still the fixed default
-    patrol (:func:`is_fixed_patrol_payload`) speaks the switch this gateway runs under
-    now, whichever one armed it. Switch off, every loop fires its stored text, as main
-    does, except a fixed patrol armed by an on run (``_ON_RUN_PATROL_MESSAGES``), which
-    fires ``PATROL_MESSAGE``. Any other message is the conductor's own and is sent as
-    written. The stored row is never rewritten.
-    """
-    if not runtime_fabric_on() and loop.message not in _ON_RUN_PATROL_MESSAGES:
-        return loop.message
-    if is_fixed_patrol_payload(loop):
-        return fabric_texts.text("patrol_message", PATROL_MESSAGE)
+        return SHIPPED_PATROL_MESSAGES | on_run_messages()
+    return SHIPPED_PATROL_MESSAGES
+
+
+def fire_text(loop: Any) -> str:
+    """The text every nudge fire path sends for *loop*: its stored text, as on main;
+    with the runtime fabric on, ``conductor_patrol_fabric.fire_text_on``."""
+    if runtime_fabric_on():
+        from kiro_crew.conductor_patrol_fabric import fire_text_on  # noqa: PLC0415 -- on only
+
+        return fire_text_on(loop)
     return loop.message
 
 
@@ -632,7 +576,7 @@ async def ensure_patrol(
             svc=svc,
             state=state,
             slot_key=slot,
-            message=fabric_texts.text("patrol_message", PATROL_MESSAGE),
+            message=PATROL_MESSAGE,
             idle_secs=PATROL_INTERVAL_SECS,
             max_cycles=PATROL_MAX_CYCLES,
             max_runtime_secs=patrol_max_runtime_secs(),

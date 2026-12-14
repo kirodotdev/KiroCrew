@@ -771,13 +771,13 @@ async def test_the_conductor_may_call_it_unasked():
 
 
 async def test_the_tool_forwards_and_says_when():
-    from kiro_crew.mcp_dashboard import TABLE
+    from kiro_crew.mcp_dashboard import _table
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 
     reply = {"item_id": "it_0000abcd", "servers_added": ["slack"], "delivery": "at_turn_end"}
     dash = InMemoryDashboardClient({f"POST {grant.ROUTE}": lambda req: reply})
-    out = TABLE.call(
+    out = _table().call(
         "work_grant_mcp",
         {"item_id": "it_0000abcd", "servers": ["slack"]},
         ToolContext(dash, Caller.strict("dashboard:chat-1-100")),
@@ -797,12 +797,12 @@ async def test_the_tool_forwards_and_says_when():
     ],
 )
 async def test_the_tool_refuses_out_of_bounds_args_before_the_route(args):
-    from kiro_crew.mcp_dashboard import TABLE
+    from kiro_crew.mcp_dashboard import _table
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 
     dash = InMemoryDashboardClient({f"POST {grant.ROUTE}": lambda req: {}})
-    out = TABLE.call(
+    out = _table().call(
         "work_grant_mcp", args, ToolContext(dash, Caller.strict("dashboard:chat-1-100"))
     )
 

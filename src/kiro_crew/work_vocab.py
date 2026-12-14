@@ -136,16 +136,25 @@ WORK_EVENT_KINDS: tuple[str, ...] = (
     "ask",
     "release",
 )
-#: Item records the ``work`` fold may hold for one board at once. The fold holds the
-#: open items plus :data:`WORK_CLOSED_WINDOW` closed ones, and the conductor's wake
-#: and its board read every open item from it, so this must exceed any board the
-#: store admits. The store's open cap is lifted by default, so this is the count the
-#: gateway treats as unlimited (``limits_off.UNLIMITED``): it guards only a log
-#: something else wrote. Memory is bounded where the fold is kept, by the warm
-#: memo's byte budget (``crew_log.projection_budget``), which refuses a cell past it
-#: rather than holding it. Here because the fold and the store may not import each
-#: other.
-WORK_STORED_ITEM_LIMIT: int = 1_000_000
+#: Item records the ``work`` fold may hold for one board at once: a memory bound on
+#: the fold, not on the board's life. The fold holds the open items (at most 32) plus
+#: :data:`WORK_CLOSED_WINDOW` closed ones, so a board the store admits never reaches
+#: this; it guards a log something else wrote. Here because the fold and the store
+#: may not import each other. With the runtime fabric on, :func:`work_stored_item_limit`.
+WORK_STORED_ITEM_LIMIT: int = 256
+
+
+def work_stored_item_limit() -> int:
+    """The fold's item bound now: :data:`WORK_STORED_ITEM_LIMIT`; with the runtime
+    fabric on, the count the gateway treats as unlimited (``limits_off.UNLIMITED``),
+    since the store's open cap is lifted there and the wake and the board read every
+    open item from the fold. Memory is then bounded by the warm memo's byte budget
+    (``crew_log.projection_budget``)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return 1_000_000 if runtime_fabric_on() else WORK_STORED_ITEM_LIMIT
+
+
 #: Closed items the ``work`` fold keeps whole, newest-closed last, for the surfaces
 #: that draw recent history. Older closed items leave the fold; their full history
 #: stays in the crew log.

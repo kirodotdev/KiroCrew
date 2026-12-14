@@ -86,7 +86,7 @@ async def test_the_summary_counts_every_item_and_fits_where_the_compact_read_is_
     assert compact["truncated"] and len(compact["items"]) < BOARD
 
     page = await _read("?summary=true")
-    text = mcp_work.fit_summary(page)
+    text = work_board_summary.fit_summary(page)
     assert len(text) <= mcp_work._READ_BUDGET_CHARS
     counts = page["counts"]
     assert counts["items"] == BOARD == sum(counts["state"].values())
@@ -162,7 +162,7 @@ def test_a_summary_page_too_long_moves_its_cursor_back_instead_of_dropping_rows(
         for i in range(200)
     ]
     doc = work_board_summary.build(rows, {}, limit=200)
-    fitted = json.loads(mcp_work.fit_summary(doc, budget=20_000))
+    fitted = json.loads(work_board_summary.fit_summary(doc, budget=20_000))
     kept = fitted["needs_you"]
     assert 0 < len(kept) < 200
     assert fitted["next_after"] == work_board_summary.cursor_of(kept[-1])
@@ -420,7 +420,7 @@ async def test_a_batch_hands_its_skills_to_every_items_create(monkeypatch):
 def test_the_batch_tool_sends_skills_to_the_gateway():
     from unittest.mock import MagicMock
 
-    from kiro_crew import mcp_dashboard_dispatch_batch as tool
+    from kiro_crew import dispatch_batch_tool_fabric as tool
 
     ctx = MagicMock()
     ctx.client.post.return_value = {"created": 0, "not_created": []}
@@ -450,7 +450,7 @@ def test_the_rate_file_holds_a_4000_item_board_and_is_parsed_once_per_change(mon
     }
     assert ledger_wake._write_rate(key, current)
     assert ledger_wake._rate_path(key).stat().st_size > 256_000
-    assert len(current) <= ledger_wake._MAX_TRACKED_ITEMS
+    assert len(current) <= ledger_wake._max_tracked_items()
     assert ledger_wake.already_woke(key, "it_00000005", f"report:{5:032x}", watcher="job1")
     calls: list[int] = []
     real = json.loads
@@ -637,7 +637,7 @@ def test_a_report_after_the_fail_verdict_is_read_by_tail_position(monkeypatch, e
         for kind, status, ts in events
     ]
     monkeypatch.setattr(mcp_work, "_get", lambda path, **_: {"items": [{"events": tail}]})
-    call = mcp_work._ledger_eval({"settle": True}, {"items": []}, "chat-c")
+    call = mcp_work_eval.ledger_eval({"settle": True}, {"items": []}, "chat-c")
     assert call._reported_since_fail("it_00000000") is reported
 
 

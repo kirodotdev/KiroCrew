@@ -18,6 +18,7 @@ import os
 import pytest
 
 from kiro_crew import ledger_wake as lw
+from kiro_crew import ledger_wake_fabric
 from kiro_crew import session_ledger as sl
 from kiro_crew import work_ledger
 
@@ -441,8 +442,10 @@ class TestTwoWatchesShareOneRateFile:
         assert not lw._rate_path(CONDUCTOR).parent.exists()
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 class TestRateFileParsedOncePerWrite:
-    """A charge does not re-parse the file its own write just put there."""
+    """A charge does not re-parse the file its own write just put there: the runtime
+    fabric's parse memo (``ledger_wake_fabric``), on only."""
 
     @staticmethod
     def _counting_loads(monkeypatch):
@@ -499,7 +502,7 @@ class TestRateFileParsedOncePerWrite:
 
     def test_a_charge_never_changes_the_shared_map(self):
         lw.note_wake(CONDUCTOR, ITEM, token="first", watcher="w", now=1000.0)
-        shared = lw._read_rate(CONDUCTOR, shared=True)
+        shared = ledger_wake_fabric.read_rate_shared(CONDUCTOR)
         before = json.dumps(shared, sort_keys=True)
         lw.note_wake(CONDUCTOR, ITEM, token="second", watcher="w", now=1001.0)
         assert json.dumps(shared, sort_keys=True) == before

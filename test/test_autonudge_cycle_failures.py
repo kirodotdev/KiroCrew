@@ -1101,10 +1101,12 @@ class _FrozenTime:
 def frozen_clock(monkeypatch) -> _FrozenTime:
     import time as real_time
 
-    from kiro_crew.autonudge_service import firing
+    from kiro_crew.autonudge_service import firing, firing_fabric
 
     clock = _FrozenTime(real_time.time())
     monkeypatch.setattr(firing, "time", clock)
+    # The back-off's deadline is set by the fabric's part (``firing_fabric``).
+    monkeypatch.setattr(firing_fabric, "time", clock)
     return clock
 
 

@@ -247,3 +247,38 @@ def build(
         "needs_you": [entry[2] for entry in page],
         "next_after": cursor_of(page[-1][2]) if more and page else None,
     }
+
+
+def fit_summary(doc: dict[str, Any], budget: int | None = None) -> str:
+    """Render a ``summary=true`` read under *budget* chars (``mcp_work``'s read budget).
+
+    The counts are a fixed size; only the page can be too long (200 rows of 500-char
+    summaries). Rows go from the end of the page, and ``next_after`` moves back to the
+    last row kept, so the next page starts with the first row dropped: nothing listed
+    is skipped, it is only deferred to a later page.
+    """
+    from kiro_crew import mcp_work
+
+    limit = mcp_work._READ_BUDGET_CHARS if budget is None else budget
+    text = mcp_work._render(doc)
+    rows = doc.get("needs_you")
+    if len(text) <= limit or not isinstance(rows, list) or not rows:
+        return text
+    original = list(rows)
+
+    def _keep(count: int) -> str:
+        doc["needs_you"] = original[:count]
+        last = original[count - 1] if count else None
+        if last is not None:
+            doc["next_after"] = cursor_of(last)
+        doc["page_cut"] = len(original) - count
+        return mcp_work._render(doc)
+
+    kept, upper = 1, len(original)
+    while kept < upper:
+        middle = (kept + upper + 1) // 2
+        if len(_keep(middle)) <= limit:
+            kept = middle
+        else:
+            upper = middle - 1
+    return _keep(kept)
