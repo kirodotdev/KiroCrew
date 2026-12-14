@@ -8,6 +8,7 @@ only an internal destination shows only that one.
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import pytest
 
@@ -15,6 +16,7 @@ from kiro_crew.apps import routes as app_routes
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform.bootstrap import build_default_context
+from kiro_crew.platform.defaults import DefaultExternalAccessPolicy
 
 
 class _NoCloud:
@@ -73,6 +75,15 @@ async def test_aws_row_is_omitted_when_cloud_deployment_is_withheld(monkeypatch)
     """Otherwise the panel offers a destination whose every route refuses."""
     _with_policy(monkeypatch, _NoCloud())
     assert "deploy-web-aws" not in await _provider_ids(monkeypatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("os_name", "listed"), [("nt", False), ("posix", True)])
+async def test_public_default_lists_aws_row_only_off_native_windows(monkeypatch, os_name, listed):
+    """Every deploy route refuses on native Windows, so Publish must not offer AWS there."""
+    _with_policy(monkeypatch, DefaultExternalAccessPolicy())
+    monkeypatch.setattr(os, "name", os_name)
+    assert ("deploy-web-aws" in await _provider_ids(monkeypatch)) is listed
 
 
 @pytest.mark.asyncio

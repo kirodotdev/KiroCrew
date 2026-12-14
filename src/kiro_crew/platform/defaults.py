@@ -12,6 +12,7 @@ The Amazon companion subclasses or replaces these in its composition root.
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -507,13 +508,17 @@ class DefaultExternalAccessPolicy:
     cloud deployment, so the default must stay permissive or an ordinary install
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.
+
+    The one exception is cloud deployment on native Windows: every deploy route
+    refuses there (the deploy scripts need bash), so admitting it would advertise
+    a deploy page and a Publish destination that always fail.
     """
 
     def admits_registry(self, kind: str, name: str, api_base: str) -> bool:
         return True
 
     def admits_cloud_deployment(self, target: str) -> bool:
-        return True
+        return os.name != "nt"
 
 
 class DefaultAppRegistryPolicy:

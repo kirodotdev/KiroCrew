@@ -207,6 +207,11 @@ async def _handle_get_config(_request: web.Request) -> web.Response:
     enabled = await asyncio.to_thread(admits_cloud_deployment, "aws")
     if isinstance(cfg, dict):
         cfg = {**cfg, "cloudDeploymentEnabled": enabled}
+        if not enabled:
+            # Native Windows is withheld by the default policy because the deploy
+            # scripts need bash; naming it lets the page say "use WSL" instead of
+            # "contact your administrator".
+            cfg["cloudDeploymentDisabledReason"] = "native_windows" if os.name == "nt" else "policy"
         # The setup guide's optional auto-cleanup step needs a command the user
         # can actually paste, and the browser cannot resolve where the skill is
         # installed — the path differs between a ~/.kirocrew and a ~/.kiro/crew

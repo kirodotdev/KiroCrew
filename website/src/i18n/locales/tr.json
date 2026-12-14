@@ -9903,6 +9903,7 @@
       "bucketownerenforced": "BucketOwnerEnforced",
       "cloud_deployment_disabled": "Bulut dağıtımı devre dışı",
       "cloud_deployment_disabled_detail": "Bu kurulum, bir bulut hesabında altyapı sağlanmasına izin vermediği için yapıt dağıtımı kullanılamıyor. Bunun bir hata olduğunu düşünüyorsanız yöneticinize başvurun.",
+      "cloud_deployment_disabled_windows_detail": "Yapıtları dağıtmak için {{productName}} ağ geçidini WSL (Linux için Windows Alt Sistemi) altında çalıştırın. Dağıtım betikleri, yerel Windows'ta bulunmayan bir bash kabuğuna ihtiyaç duyar.",
       "col_account": "Hesap",
       "col_actions": "İşlemler",
       "col_cost": "Maliyet",

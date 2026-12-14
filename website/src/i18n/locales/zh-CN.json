@@ -9149,6 +9149,7 @@
       "random_domain_note": "内容通过随机的 *.cloudfront.net 域名提供——不要发布任何你不愿放到公开互联网上的内容。",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "请在 WSL (Windows Subsystem for Linux) 中运行 {{productName}} 网关以部署产物。部署脚本需要 bash shell，而原生 Windows 没有。",
       "recall_title": "撤回站点？",
       "recall_button": "撤回站点",
       "destroy_title": "销毁站点？",

@@ -4131,6 +4131,7 @@
       "your_credentials_never_touch_kirocrew": "Your credentials never touch {{productName}}.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "Run the {{productName}} gateway under WSL (Windows Subsystem for Linux) to deploy artifacts. The deploy scripts need a bash shell, which native Windows does not have.",
       "4_optional_install_auto_cleanup": "4. Optional: install auto-cleanup",
       "auto_cleanup_explainer": "Only needed for deploys you want to expire on their own.",
       "deploy_publishes_directly_from_this_page": "Deploy publishes from this page after you confirm.",
