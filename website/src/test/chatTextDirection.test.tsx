@@ -25,7 +25,7 @@ describe('chat text direction', () => {
     expect(block!.querySelector('[dir]')).toBeNull()
     // Code stays left to right under the renderer's own root, which every view that renders markdown has.
     expect(paragraphs[0].closest('[data-message-body]')).not.toBeNull()
-    expect(TRANSCRIPT_CSS).toContain('\n[data-message-body] code,[data-message-body] .code-block,[data-message-body] .diff-block{direction:ltr;unicode-bidi:isolate}')
+    expect(TRANSCRIPT_CSS).toContain('\n[data-message-body] code,[data-message-body] .code-block,[data-message-body] .diff-block,[data-message-body] .markdown-table>.overflow-x-auto{direction:ltr;unicode-bidi:isolate}')
   })
 
   it('gives headings, list items, quotes and table cells their own direction', () => {
