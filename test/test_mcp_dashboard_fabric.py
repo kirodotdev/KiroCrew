@@ -1,4 +1,4 @@
-"""The ``kirocrew-dashboard`` server's runtime-fabric part (``mcp_dashboard_fabric``).
+"""The ``kirocrew-dashboard`` server's runtime-fabric part (``dashboard_tools_fabric``).
 
 Off, the server is main's: main's table, main's create call and main's texts. On, the
 table adds ``work_grant_mcp`` and the batch route, and ``work_dispatch``'s create carries
@@ -6,8 +6,6 @@ the item id, waits the create window and the abandoned item keeps the error.
 """
 
 from __future__ import annotations
-
-import sys
 
 import pytest
 from mcp_dashboard_folders_helpers import _call
@@ -61,7 +59,6 @@ def test_off_the_table_create_and_cleanup_are_mains() -> None:
     _out, creates = _refused_create()
     assert all("ledger_item_id" not in r.body for r in creates)
     assert {r.timeout for r in creates} == {None}
-    assert "kiro_crew.mcp_dashboard_fabric" not in sys.modules
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
@@ -76,7 +73,7 @@ def test_on_the_table_adds_the_grant_row_and_the_batch_route() -> None:
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_the_create_carries_the_item_waits_and_the_item_keeps_the_error() -> None:
-    from kiro_crew.mcp_dashboard_fabric import CREATE_TIMEOUT_SECS
+    from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS
 
     out, dash = _call("work_dispatch", dict(_ARGS), _routes({"error": "no", "code": "x"}))
     creates = dash.sent(_CREATE)

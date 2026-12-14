@@ -708,7 +708,7 @@ def test_on_the_batch_route_goes_on_to_its_caller(monkeypatch):
 
 
 def _tool(reply: Any) -> str:
-    from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
 
     def post(_route: str, _body: dict, **_k: Any) -> Any:
         if isinstance(reply, BaseException):

@@ -213,7 +213,7 @@ async def test_spawn_sub_agents_asks_once_and_its_reply_carries_one_forecast(mon
 
 
 def test_a_batch_dispatch_always_asks_for_its_own_forecast():
-    from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
 
     sent: list[dict[str, Any]] = []
     forecast = {"asked": 4, "room": 2, "fit": 2, "wait": 2, "read_age_s": 3.0}

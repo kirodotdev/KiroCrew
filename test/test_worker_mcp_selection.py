@@ -1190,7 +1190,7 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
 
 
 def test_the_batch_tool_forwards_the_list():
-    from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 

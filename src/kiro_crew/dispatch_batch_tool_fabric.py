@@ -3,7 +3,8 @@
 Kept out of :mod:`kiro_crew.mcp_dashboard_session_runs` (the one-item dispatch's
 module) for size: the batch is one request, and the gateway does the rest
 (:mod:`kiro_crew.dashboard.work_dispatch_batch`). That module imports this one only
-with the runtime fabric on, and this one takes ``_dispatch_outcome`` from it.
+with the runtime fabric on, and this one reads ``_dispatch_outcome`` through the
+``mcp_dashboard`` facade.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew import budget_report
-from kiro_crew.mcp_dashboard_session_runs import _dispatch_outcome
+from kiro_crew.mcp_dashboard import _dispatch_outcome
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact

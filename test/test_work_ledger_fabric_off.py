@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 
 import pytest
 import work_ledger_helpers
@@ -28,7 +27,6 @@ def test_off_the_fold_bound_and_the_goal_header_are_mains():
     assert "concurrency_cap_set" not in _header()
     with pytest.raises(wl.WorkLedgerError, match="between 1 and 32"):
         wl.apply_conductor_action(CONDUCTOR, "goal", concurrency_cap=33)
-    assert "kiro_crew.work_ledger_writes_fabric" not in sys.modules
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

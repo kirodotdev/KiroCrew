@@ -1318,6 +1318,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
     from kiro_crew.atomic_write import read_bytes_with_retry  # noqa: F401
     from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS  # noqa: F401
     from kiro_crew.config.paths import data_home  # noqa: F401
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.platform_compat import (  # noqa: F401
         file_lock,
         open_lock_file,
@@ -1356,7 +1357,6 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         coerce_discussion,
         coerce_retired_bindings,
         discussion_problem,
-        is_recovery_trace,
         verdict_after_report,
         work_event_id,
         worker_statuses,

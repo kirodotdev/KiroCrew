@@ -342,7 +342,7 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
     if runtime_fabric_on():
-        from kiro_crew.mcp_dashboard_fabric import add_create_fields  # noqa: PLC0415 -- on only
+        from kiro_crew.dashboard_tools_fabric import add_create_fields  # noqa: PLC0415 -- on only
 
         add_create_fields(payload, args)
     for switch in ("include_memory", "include_lessons"):
@@ -395,7 +395,7 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             payload["folder_inherited"] = True
     try:
         if runtime_fabric_on():
-            from kiro_crew.mcp_dashboard_fabric import CREATE_TIMEOUT_SECS  # noqa: PLC0415
+            from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS  # noqa: PLC0415
 
             # A create past the window waits for it rather than failing.
             created = _post_once(
@@ -433,7 +433,7 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
     if args.get("requires") is not None and "crew" not in args and not args.get("work_item"):
         return "Error: requires is taken only with crew or work_item."
     if runtime_fabric_on():
-        from kiro_crew.mcp_dashboard_fabric import create_refusal  # noqa: PLC0415 -- on only
+        from kiro_crew.dashboard_tools_fabric import create_refusal  # noqa: PLC0415 -- on only
 
         refused_here = create_refusal(args)
         if refused_here:
@@ -1557,7 +1557,7 @@ _WORK_RECORD_ROUTE = "/api/work-ledger/record"
 def _dispatch_create_fields(args: dict[str, Any], item_id: str) -> dict[str, Any]:
     """The runtime fabric's fields of work_dispatch's create; off, none, as on main."""
     if runtime_fabric_on():
-        from kiro_crew.mcp_dashboard_fabric import dispatch_create_fields  # noqa: PLC0415
+        from kiro_crew.dashboard_tools_fabric import dispatch_create_fields  # noqa: PLC0415
 
         return dispatch_create_fields(args, item_id)
     return {}
@@ -1586,9 +1586,9 @@ def _dispatch_cleanup(
     if item_id:
         decision = f"work_dispatch failed at step {step}; nothing was sent."
         if runtime_fabric_on():
-            from kiro_crew.mcp_dashboard_fabric import cleanup_decision  # noqa: PLC0415
+            from kiro_crew.dashboard_tools_fabric import cleanup_decision  # noqa: PLC0415
 
-            decision = cleanup_decision(step, error)
+            decision = cleanup_decision(step, redact(str(error)) if error else "")
         body = {"action": "close", "item_id": item_id, "state": "abandoned", "decision": decision}
         actions.append((f"close item `{item_id}` as abandoned", _WORK_RECORD_ROUTE, body))
     for label, route, body in actions:
@@ -1634,7 +1634,7 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     if preview_off is not None:
         return preview_off
     if runtime_fabric_on() and (args.get("items") is not None or args.get("retry_unbound")):
-        from kiro_crew.mcp_dashboard_dispatch_batch import (  # noqa: PLC0415 -- on only
+        from kiro_crew.dispatch_batch_tool_fabric import (  # noqa: PLC0415 -- on only
             run_work_dispatch_batch,
         )
 

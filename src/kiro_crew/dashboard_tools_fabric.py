@@ -13,13 +13,12 @@ import dataclasses
 from typing import Any
 
 from kiro_crew.mcp_tools.table import Tool, ToolTable
-from kiro_crew.platform import redact_via_context as redact
 
 #: How long a ``session_create`` call waits for its reply: the create window plus
 #: room for the create itself, since a create past the window waits for it.
 CREATE_TIMEOUT_SECS = 360.0
 
-#: The route the batch form of ``work_dispatch`` reaches (``mcp_dashboard_dispatch_batch``).
+#: The route the batch form of ``work_dispatch`` reaches (``dispatch_batch_tool_fabric``).
 _BATCH_ROUTE = "POST /api/work-ledger/dispatch"
 
 _TABLE: list[ToolTable] = []
@@ -28,11 +27,11 @@ _TABLE: list[ToolTable] = []
 def _session_tools_on() -> tuple[Tool, ...]:
     """Main's session rows, with ``work_grant_mcp`` after ``worker_capabilities`` and the
     batch dispatch's route on ``work_dispatch``."""
-    from kiro_crew.mcp_dashboard_session_tools import _session_tools
+    from kiro_crew import mcp_dashboard as md
     from kiro_crew.mcp_work_grant_mcp import work_grant_mcp_tool
 
     rows: list[Tool] = []
-    for row in _session_tools():
+    for row in md._session_tools():
         if row.name == "work_dispatch":
             routes = list(row.routes)
             routes.insert(routes.index("POST /api/work-ledger/record") + 1, _BATCH_ROUTE)
@@ -85,7 +84,7 @@ def dispatch_create_fields(args: dict[str, Any], item_id: str) -> dict[str, Any]
     }
 
 
-def cleanup_decision(step: str, error: object) -> str:
-    """The abandoned item's decision, with the step's error."""
-    why = f": {redact(str(error))[:1500]}" if error else ""
+def cleanup_decision(step: str, error: str) -> str:
+    """The abandoned item's decision, with the step's error (redacted by the caller)."""
+    why = f": {error[:1500]}" if error else ""
     return f"work_dispatch failed at step {step}{why}; nothing was sent."

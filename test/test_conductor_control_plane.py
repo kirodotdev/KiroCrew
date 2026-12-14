@@ -419,7 +419,7 @@ async def test_a_batch_hands_its_skills_to_every_items_create(monkeypatch):
 def test_the_batch_tool_sends_skills_to_the_gateway():
     from unittest.mock import MagicMock
 
-    from kiro_crew import mcp_dashboard_dispatch_batch as tool
+    from kiro_crew import dispatch_batch_tool_fabric as tool
 
     ctx = MagicMock()
     ctx.client.post.return_value = {"created": 0, "not_created": []}

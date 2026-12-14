@@ -488,7 +488,7 @@ def _create_item(
         if checked_round is None:
             checked_round = live.round
         if runtime_fabric_on():
-            from kiro_crew.work_ledger_writes_fabric import new_item_id  # noqa: PLC0415
+            from kiro_crew.ledger_writes_fabric import new_item_id  # noqa: PLC0415
 
             item_id = new_item_id(slot_key)
         else:
@@ -537,7 +537,7 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     # A header from before the per-goal count: its goal counts from here.
     _settle_goal_base(live)
     if runtime_fabric_on():
-        from kiro_crew.work_ledger_writes_fabric import admit_create_on  # noqa: PLC0415
+        from kiro_crew.ledger_writes_fabric import admit_create_on  # noqa: PLC0415
 
         return admit_create_on(slot_key, live)
     # Only OPEN items count toward either fan-out cap; a torn record has no

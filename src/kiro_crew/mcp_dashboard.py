@@ -330,9 +330,11 @@ from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
     _create_session,
     _Created,
     _dispatch_cleanup,
+    _dispatch_create_fields,
     _dispatch_failed,
     _dispatch_outcome,
     _first_message_line,
+    _mcp_receipt_line,
     _pending_approval_phrase,
     _RefusalCodes,
     _render_session_queue,
@@ -447,11 +449,11 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
 
 def _table() -> ToolTable:
     """This call's table: main's :data:`TABLE`; with the runtime fabric on, the
-    fabric's, which adds ``work_grant_mcp`` (``mcp_dashboard_fabric``)."""
-    from kiro_crew.edition_locks import runtime_fabric_on
+    fabric's, which adds ``work_grant_mcp`` (``dashboard_tools_fabric``)."""
+    from kiro_crew import edition_locks
 
-    if runtime_fabric_on():
-        from kiro_crew.mcp_dashboard_fabric import table_on  # noqa: PLC0415 -- on only
+    if edition_locks.runtime_fabric_on():
+        from kiro_crew.dashboard_tools_fabric import table_on  # noqa: PLC0415 -- on only
 
         return table_on()
     return TABLE
@@ -522,6 +524,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         _folder_owner_app,
         _subtree_holds_foreign_folder,
     )
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.mcp_crew_list import crew_list_tool  # noqa: F401
     from kiro_crew.mcp_session_once import (  # noqa: F401
         CLOSE_MAY_STILL_LAND,
