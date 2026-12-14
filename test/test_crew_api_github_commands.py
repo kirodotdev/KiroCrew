@@ -88,6 +88,7 @@ def world(monkeypatch) -> SimpleNamespace:
 
     monkeypatch.setattr(manager, "get_app_manifest", _manifest)
     monkeypatch.setattr(manager, "staged_app_grants", _staged)
+    monkeypatch.setattr(manager, "_known_app_grants", _staged)
     monkeypatch.setattr(protected_app_state, "read_grants_text", _grants_text)
     monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: name in w.enabled)
     from kiro_crew.dashboard.source_providers import hosts
