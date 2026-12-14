@@ -151,7 +151,7 @@ def _refuse_override_answer(
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
     from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 
-    record = state._pending_approvals.get(approval_id)
+    record = (getattr(state, "_pending_approvals", None) or {}).get(approval_id)
     card = is_override_record(record)
     wants = action in DENY_OVERRIDE_ACTIONS
     if not (card or wants):
@@ -194,10 +194,10 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
     action = request.match_info["action"]
     if action not in ("approve", "reject", "reject_once", *DENY_OVERRIDE_ACTIONS):
         return web.json_response({"error": "invalid action"}, status=400)
+    request_app = str(request.get("app") or "")
     refused = _refuse_override_answer(request, state, approval_id, action)
     if refused is not None:
         return refused
-    request_app = str(request.get("app") or "")
     if request_app:
         return await _resolve_app_approval(request, state, request_app, approval_id, action)
     # Deciding runs (or refuses) an action on the owner's machine with the owner's

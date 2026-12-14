@@ -160,6 +160,7 @@ if TYPE_CHECKING:
         _model_think_window,
         _note_tool_heartbeat,
         _provider_steer_stamp,
+        _refuse_override_answer,
         _resolve_app_approval,
         _service_wait_ping,
         _subagent_activity_at,
@@ -260,7 +261,9 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         require_owner_for_dashboard_caller,
     )
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS  # noqa: F401
     from kiro_crew.dashboard.interaction_coordinator import _slot_decision  # noqa: F401
+    from kiro_crew.dashboard.interaction_coordinator import is_override_record  # noqa: F401
     from kiro_crew.dashboard.state import _displaying_slot  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.history import ConversationLog  # noqa: F401

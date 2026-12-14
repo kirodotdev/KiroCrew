@@ -24,6 +24,7 @@ calls do, until the chat ends or the gateway restarts.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import uuid
 from typing import Any
@@ -163,8 +164,11 @@ async def _ask_owner(
     state: Any, slot: Any, ask: Any, key: str, reason: str, watch: Any
 ) -> tuple[str, str]:
     """Show the override card in *slot*; ``(scope, answered by)``, or ``("", "")``."""
-    # Imported here: the chat turn package imports this module's siblings.
-    from kiro_crew.dashboard.chat_turn.tool_approval import _deny_override_card_meta
+    # Through the chat runner, the one importer of its owners (it serves their
+    # names at run time); imported here for the cycle.
+    _deny_override_card_meta = importlib.import_module(
+        "kiro_crew.dashboard.chat_runner"
+    )._deny_override_card_meta
 
     card: dict[str, str] = {}
     _deny_override_card_meta(

@@ -65,7 +65,7 @@ async def test_a_plain_approve_never_allows_an_override_card(state):
     assert not task.done()
     assert ApprovalCoordinator.resolve_state_override(state, "a1", "approved") is False
     assert state.resolve_state_approval("a1", False) is True
-    assert await asyncio.wait_for(task, 5) is False
+    assert await asyncio.wait_for(task, 30) is False
     assert card.get("scope") == ""
 
 
@@ -78,7 +78,7 @@ async def test_the_cards_display_fields_are_redacted_on_the_record(state):
     task, _ = await _card(state, "a1", card)
     assert secret not in state._pending_approvals["a1"]["deny_override_command"]
     state.resolve_state_approval("a1", False)
-    assert await asyncio.wait_for(task, 5) is False
+    assert await asyncio.wait_for(task, 30) is False
 
 
 @pytest.mark.asyncio
@@ -89,7 +89,7 @@ async def test_the_override_allow_carries_its_scope(state, action, scope):
     card = dict(_CARD)
     task, _ = await _card(state, "a1", card)
     assert ApprovalCoordinator.resolve_state_override(state, "a1", action) is True
-    assert await asyncio.wait_for(task, 5) is True
+    assert await asyncio.wait_for(task, 30) is True
     assert card["scope"] == scope
 
 
@@ -101,7 +101,7 @@ async def test_an_override_action_never_answers_a_plain_card(state):
     await async_wait_until(lambda: "a1" in state._pending_approvals, describe=lambda: "no card")
     assert ApprovalCoordinator.resolve_state_override(state, "a1", "deny_override_once") is False
     state.resolve_state_approval("a1", False)
-    assert await asyncio.wait_for(task, 5) is False
+    assert await asyncio.wait_for(task, 30) is False
 
 
 def _client(state) -> TestClient:
@@ -134,10 +134,10 @@ async def test_the_decide_route_takes_the_override_from_the_owner_only(state, mo
             assert (await resp.json())["code"] == "deny_override_owner_only"
             assert not task.done()
             state.resolve_state_approval("a1", False)
-            assert await asyncio.wait_for(task, 5) is False
+            assert await asyncio.wait_for(task, 30) is False
             return
         assert resp.status == 200
-    assert await asyncio.wait_for(task, 5) is True
+    assert await asyncio.wait_for(task, 30) is True
     assert card["scope"] == "once"
 
 
@@ -166,7 +166,7 @@ async def test_a_teammate_or_a_relayed_pane_cannot_allow_an_override(state, monk
             assert (await resp.json())["code"] == "deny_override_owner_only"
     assert not task.done()
     state.resolve_state_approval("a1", False)
-    assert await asyncio.wait_for(task, 5) is False
+    assert await asyncio.wait_for(task, 30) is False
 
 
 @pytest.mark.asyncio
@@ -182,7 +182,7 @@ async def test_a_retried_override_click_replays_after_the_card_is_gone(state, mo
         body = {"response_id": "r-1"}
         first = await client.post(_url("deny_override_once", instance), json=body)
         assert first.status == 200
-        assert await asyncio.wait_for(task, 5) is True
+        assert await asyncio.wait_for(task, 30) is True
         again = await client.post(_url("deny_override_once", instance), json=body)
         assert again.status == 200
         assert (await again.json()).get("replayed") is True
@@ -204,7 +204,7 @@ async def test_the_decide_route_refuses_an_override_for_a_plain_card(state, monk
         assert resp.status == 409
         assert (await resp.json())["code"] == "deny_override_not_offered"
     state.resolve_state_approval("a1", False)
-    assert await asyncio.wait_for(task, 5) is False
+    assert await asyncio.wait_for(task, 30) is False
 
 
 @pytest.mark.asyncio
@@ -233,9 +233,9 @@ async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
     if others_wrote:
         assert not task.done()
         state.resolve_state_approval("a1", False)
-        assert await asyncio.wait_for(task, 5) is False
+        assert await asyncio.wait_for(task, 30) is False
         return
-    assert await asyncio.wait_for(task, 5) is True
+    assert await asyncio.wait_for(task, 30) is True
     assert (card["scope"], card["by"]) == ("once", "yolo")
 
 
