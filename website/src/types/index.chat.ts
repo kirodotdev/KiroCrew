@@ -1036,8 +1036,8 @@ export interface CrewWorker {
   group: 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
   /** ISO time of the worker's last turn or message; "" when it has none yet. */
   last_activity: string
-  /** When the session was created, from the session tree; larger is newer and 0
-   *  means unknown (a remote worker, or a session the tree has no record of). */
+  /** When the session was created, in epoch milliseconds from the session tree;
+   *  larger is newer and 0 means unknown (a remote worker, or a session the tree has no record of). */
   created_at?: number
   /** The work-ledger item the worker is bound to, or "" when it is not bound. */
   ledger_item: string

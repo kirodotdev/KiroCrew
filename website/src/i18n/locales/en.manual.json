@@ -134,7 +134,7 @@
     "workers_search_clear": "Clear search",
     "workers_search_empty": "No crew member matches “{{query}}”.",
     "workers_sort_label": "Sort workers",
-    "workers_sort_default": "Default",
+    "workers_sort_default": "Unfinished first",
     "workers_sort_newest": "Newest",
     "workers_sort_oldest": "Oldest",
     "worker_started_at": "Started {{time}}",

@@ -134,7 +134,7 @@
     "workers_search_clear": "Suche löschen",
     "workers_search_empty": "Kein Crew-Mitglied passt zu „{{query}}“.",
     "workers_sort_label": "Mitglieder sortieren",
-    "workers_sort_default": "Standard",
+    "workers_sort_default": "Offene zuerst",
     "workers_sort_newest": "Neueste",
     "workers_sort_oldest": "Älteste",
     "worker_started_at": "Gestartet {{time}}",
