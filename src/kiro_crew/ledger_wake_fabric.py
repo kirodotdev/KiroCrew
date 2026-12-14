@@ -8,7 +8,6 @@ counts as a repeat.
 
 from __future__ import annotations
 
-import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -45,32 +44,27 @@ _RATE_MEMO_MAX = 256
 
 def read_rate_shared(conductor_key: str) -> dict[str, Any]:
     """The rate map as :func:`ledger_wake._read_rate` reads it, from the memo while the
-    file is unchanged. The answer is shared: callers must not change it."""
+    file is unchanged. The answer is shared: callers must not change it.
+
+    The stamp is taken before the parse, so a replace landing between the two leaves a
+    stamp no later file carries: the next read parses again.
+    """
     try:
         path = ledger_wake._rate_path(conductor_key)
-        if not path.is_file():
-            return {}
         st = path.stat()
-        if st.st_size > MAX_RATE_BYTES:
-            ledger_wake.logger.warning(
-                "wake gate: the rate file is past its own bound; ignoring it"
-            )
-            return {}
-        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
-        with _RATE_MEMO_LOCK:
-            kept = _RATE_MEMO.get(str(path))
-        if kept is not None and kept[:3] == stamp:
-            return kept[3]
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        ledger_wake.logger.debug("wake gate: reading the rate file failed", exc_info=True)
-        return {}
-    if not isinstance(value, dict):
-        return {}
+    except OSError:
+        return ledger_wake._read_rate(conductor_key)  # no file: main's answer
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
     with _RATE_MEMO_LOCK:
-        if len(_RATE_MEMO) >= _RATE_MEMO_MAX:
-            _RATE_MEMO.pop(next(iter(_RATE_MEMO)))
-        _RATE_MEMO[str(path)] = (*stamp, value)
+        kept = _RATE_MEMO.get(str(path))
+    if kept is not None and kept[:3] == stamp:
+        return kept[3]
+    value = ledger_wake._read_rate(conductor_key)
+    if value:
+        with _RATE_MEMO_LOCK:
+            if len(_RATE_MEMO) >= _RATE_MEMO_MAX:
+                _RATE_MEMO.pop(next(iter(_RATE_MEMO)))
+            _RATE_MEMO[str(path)] = (*stamp, value)
     return value
 
 
