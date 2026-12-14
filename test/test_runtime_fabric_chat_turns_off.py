@@ -93,17 +93,16 @@ async def test_off_a_unix_socket_caller_is_unknown(monkeypatch):
     app.router.add_get("/", handler)
     runner = web.AppRunner(app)
     await runner.setup()
-    folder = tempfile.mkdtemp(prefix="rfoff", dir="/tmp")
-    path = str(Path(folder) / "s.sock")
-    try:
-        await web.UnixSite(runner, path).start()
-        async with ClientSession(connector=UnixConnector(path=path)) as client:
-            async with client.get("http://localhost/") as resp:
-                assert resp.status == 200
-    finally:
-        await runner.cleanup()
-        Path(path).unlink(missing_ok=True)
-        Path(folder).rmdir()
+    # A short /tmp folder: an AF_UNIX path is capped near 104 bytes, which tmp_path can pass.
+    with tempfile.TemporaryDirectory(prefix="rfoff", dir="/tmp") as folder:
+        path = str(Path(folder) / "s.sock")
+        try:
+            await web.UnixSite(runner, path).start()
+            async with ClientSession(connector=UnixConnector(path=path)) as client:
+                async with client.get("http://localhost/") as resp:
+                    assert resp.status == 200
+        finally:
+            await runner.cleanup()
     assert seen == [("unknown", True)]
 
 
