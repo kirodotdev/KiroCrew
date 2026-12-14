@@ -57,11 +57,14 @@ def _one_clock(budget: float, collect: int = COLLECT) -> float:
     """Every phase one start clock RUNS through: two rounds (a retried start) of
     the spawn's own ``initialize`` handshake and ``session/new``, the late-start
     collector's wait and the margin. The clock pauses only in a start QUEUE, so
-    each of these counts."""
-    from kiro_crew.constants import INITIALIZE_TIMEOUT_SECS
+    each of these counts. On native Windows a round also holds the mask
+    launcher's labelling bound (``test_acp_mask_start``)."""
+    from kiro_crew import platform_compat
+    from kiro_crew.constants import INITIALIZE_TIMEOUT_SECS, WINDOWS_MASK_PREPARE_TIMEOUT_SECS
 
+    mask = WINDOWS_MASK_PREPARE_TIMEOUT_SECS if platform_compat.IS_WINDOWS else 0.0
     return (
-        2 * (budget + INITIALIZE_TIMEOUT_SECS)
+        2 * (budget + INITIALIZE_TIMEOUT_SECS + mask)
         + collect
         + _STARTUP_COLLECT_GRACE_SECS
         + _STARTUP_LAUNCH_MARGIN_SECS

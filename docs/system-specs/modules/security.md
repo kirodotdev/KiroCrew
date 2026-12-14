@@ -3880,7 +3880,15 @@ stdlib-only and does four things:
    and sets it to Low integrity: a standard user even under an elevated gateway,
    with no restricting SID (a token that carries one cannot use Schannel).
 3. It starts the harness with that token, suspended, puts it in a Job of its
-   own (`hold_harness_tree`) and only then lets it run. Every process the
+   own (`hold_harness_tree`) and only then lets it run. Then it writes one line
+   on stderr, `kirocrew-sandbox(windows): the harness started` (`STARTED_LINE`).
+   The gateway starts the harness's `initialize` budget at that line
+   (`acp.mask_start`, waited for by both drivers' `_admit_scope`): before it the
+   time is the labelling of step 1, which on a data home in daily use takes
+   minutes, and it has a bound of its own, `WINDOWS_MASK_PREPARE_TIMEOUT_SECS`
+   (600 s), past which the start ends with an error naming the mask. The line
+   moves that clock and nothing else: the launcher never reads the harness's
+   stdin, and the harness starts only once every path is labelled. Every process the
    harness starts joins that Job and none can leave it: the Job allows no
    breakaway. The Job ends, and every process in it, when its one handle
    closes, which is when the launcher returns and when it is killed. So no

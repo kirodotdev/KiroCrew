@@ -32,8 +32,8 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
 ``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``.
 
-Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
-``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
+Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mask_started``,
+``_mcp_gateway_socket``, ``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
 ``_sandbox_wrapped_by_crew``, ``_start_time``, ``_stub_session_token``, ``_work_dir``,
 ``last_prompt_stats``, ``memory_mode``.
 """
@@ -47,7 +47,7 @@ import os
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew import platform_compat, process_identity
-from kiro_crew.acp import raw_sdk_tasks, runtime_process_tree, transport_errors
+from kiro_crew.acp import mask_start, raw_sdk_tasks, runtime_process_tree, transport_errors
 from kiro_crew.acp._dispatch import BackgroundLaunchRecord
 from kiro_crew.acp.client_spawn_env import KIRO_CLI_BIN
 from kiro_crew.acp.client_timeouts import (
@@ -340,6 +340,11 @@ async def _drain_stderr(
             break
         text = line.decode(errors="replace").strip()
         if not text:
+            continue
+        if self._mask_started is not None and mask_start.is_started_line(text):
+            # The mask launcher's own line, not the harness's: it starts the
+            # ``initialize`` clock (``_admit_scope``) and is not kept.
+            self._mask_started.set()
             continue
         # Liveness must advance for EVERY line, including suppressed ones:
         # the adapter is provably alive while emitting them, and the idle

@@ -1219,8 +1219,9 @@ def test_the_startup_deadline_covers_every_phase_the_clock_runs_through():
     wait, pausing only in a queue -- so the window must include the ``initialize``
     budget, once per handshake round of a retried start, or the watchdog reaps a
     start whose own budgets have not expired."""
+    from kiro_crew import platform_compat
     from kiro_crew.config import live as _live
-    from kiro_crew.constants import INITIALIZE_TIMEOUT_SECS
+    from kiro_crew.constants import INITIALIZE_TIMEOUT_SECS, WINDOWS_MASK_PREPARE_TIMEOUT_SECS
     from kiro_crew.subagent import (
         _STARTUP_COLLECT_GRACE_SECS,
         _STARTUP_LAUNCH_MARGIN_SECS,
@@ -1231,10 +1232,12 @@ def test_the_startup_deadline_covers_every_phase_the_clock_runs_through():
     cfg.agent.session_start_timeout_secs = 900
     cfg.agent.start_collect_timeout_secs = 10
     mgr = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+    # On native Windows a round can first spend the mask launcher's labelling.
+    mask = WINDOWS_MASK_PREPARE_TIMEOUT_SECS if platform_compat.IS_WINDOWS else 0.0
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(_live, "snapshot", lambda: cfg)
         assert mgr._startup_deadline == int(
-            2 * (900 + INITIALIZE_TIMEOUT_SECS)
+            2 * (900 + INITIALIZE_TIMEOUT_SECS + mask)
             + 10
             + _STARTUP_COLLECT_GRACE_SECS
             + _STARTUP_LAUNCH_MARGIN_SECS

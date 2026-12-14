@@ -13,7 +13,7 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_can_load_session``, ``_child_pids``, ``_derived_spec_snapshot``, ``_engine_is_child``,
 ``_exit_watch_task``, ``_initialize_result``, ``_initialized``, ``_kas_engine_bundle``,
 ``_kas_host_auth``, ``_kas_machine_auth``, ``_last_activity``, ``_launch_copy_spec``,
-``_launch_cwd_roots``, ``_launch_process_cwd``, ``_max_age_secs``,
+``_launch_cwd_roots``, ``_launch_process_cwd``, ``_mask_started``, ``_max_age_secs``,
 ``_max_rss_depth``, ``_max_rss_mb``, ``_native_launch_resources``,
 ``_native_launch_sources``, ``_native_launch_view_alias``, ``_native_skill_projection``,
 ``_pid``, ``_private_state_dir``, ``_process``, ``_process_instance``,
@@ -54,6 +54,7 @@ from kiro_crew.acp import (
     kas_memory,
     kas_secret_storage,
     kas_shared_model_picker,
+    mask_start,
 )
 from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import (
@@ -163,6 +164,10 @@ _T = TypeVar("_T")
 # The budget therefore has to expire first, with room for the spawn that
 # precedes the handshake, so ``AcpRuntimeOverloaded`` is what the caller sees
 # rather than a reaper kill. ``test_agents_slice_admission`` pins the ordering.
+# A spawn through the Windows harness mask first waits for its launcher to start the
+# harness (``mask_start``, ``WINDOWS_MASK_PREPARE_TIMEOUT_SECS``), outside this
+# budget; on native Windows the watchdog adds that wait to each handshake round, so
+# the ordering holds there as well.
 _INITIALIZE_TIMEOUT = INITIALIZE_TIMEOUT_SECS
 
 # Scope admission's share of that window. A spawn wrapped in a systemd scope has
@@ -534,6 +539,11 @@ async def _initialize_handshake(
 async def _admit_scope(runtime: AcpRuntime) -> float:
     """Wait for systemd to admit the spawn's scope, and return the ``initialize`` budget.
 
+    A spawn through the Windows harness mask first waits for its launcher to start
+    the harness (``mask_start``), under its own bound and outside the window below:
+    no harness exists while the launcher labels. A bound that passes first raises
+    :class:`AcpRuntimeError`; an exit goes on to ``initialize``, whose death names it.
+
     A spawn with no scope keeps the whole :data:`_INITIALIZE_TIMEOUT`:
     ``_scope_unit`` is empty exactly when the cgroup wrap did not happen (see
     ``_name_scope``), and then nothing waits. Otherwise ``initialize`` gets what
@@ -542,6 +552,14 @@ async def _admit_scope(runtime: AcpRuntime) -> float:
     :class:`AcpScopeAdmissionTimeout`, and an exit seen during the wait raises
     :class:`AcpRuntimeDead`, both before anything is written to stdin.
     """
+    started, process = getattr(runtime, "_mask_started", None), runtime._process
+    if started is not None and process is not None:
+        outcome, waited = await mask_start.wait_for_harness(
+            started, exited=lambda: process.returncode is not None or runtime._dead
+        )
+        mask_start.log_stage(outcome, waited, pid=process.pid)
+        if outcome == mask_start.TIMEOUT:
+            raise AcpRuntimeError(mask_start.timeout_message(process.pid))
     unit, process = runtime._scope_unit, runtime._process
     if not unit or process is None:
         return _INITIALIZE_TIMEOUT
@@ -991,6 +1009,8 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     # Recorded from the launch's own account of the scope naming above, so the
     # init log names a scope only when one exists.
     self._scope_unit = launched.scope_unit
+    # Set by the stderr drain when the Windows mask's launcher has started the harness.
+    self._mask_started = asyncio.Event() if launched.masked else None
     # The subprocess is LIVE from here on but nothing has recorded it yet, so
     # this window needs the same guard AcpClient._spawn has. finish_suspended_spawn
     # documents its own resume failure as FATAL, and the identity read can fail;
@@ -1240,7 +1260,8 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         # Scope admission, then the protocol handshake ("initialize"), in ONE
         # cold-start window of _INITIALIZE_TIMEOUT: the agent does not exist until
         # systemd admits its scope, so that wait has its own bound and error, and
-        # initialize gets the rest. The capabilities were resolved above, before
+        # initialize gets the rest. A Windows mask's labelling comes before that
+        # window, under its own bound. The capabilities were resolved above, before
         # the process existed.
         # A failed attempt still counts: a retried start adds to the same names.
         with _timed_spawn_step(self, "scope_admission"):
