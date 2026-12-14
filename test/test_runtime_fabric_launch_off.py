@@ -64,7 +64,13 @@ def test_off_importing_a_launch_module_loads_no_fabric_module(module, tmp_path):
 
 
 @pytest.fixture
-def front_untouched(monkeypatch):
+def off(monkeypatch):
+    """The switch off, set here so a run that forces it on for every test keeps it off."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
+@pytest.fixture
+def front_untouched(monkeypatch, off):
     """Every front read raises: an off call that reaches one fails the test."""
 
     def boom(*_a, **_k):
@@ -120,7 +126,7 @@ def test_off_a_fetch_failure_is_no_reattempt(front_untouched):
     assert start_reattempt_reason("fetch failed", Handle(), "github") == ""
 
 
-def test_off_a_crewmate_spec_build_reads_no_selection(monkeypatch):
+def test_off_a_crewmate_spec_build_reads_no_selection(monkeypatch, off):
     from kiro_crew import worker_mcp_selection
     from kiro_crew.acp.session_mcp_crewmate import _crewmate_worker_spec
 
@@ -132,7 +138,7 @@ def test_off_a_crewmate_spec_build_reads_no_selection(monkeypatch):
     assert _crewmate_worker_spec("kirocrew", spec, "dashboard:chat") is spec
 
 
-def test_off_a_kas_worker_spec_reads_mains_checkout_first_order(monkeypatch, tmp_path):
+def test_off_a_kas_worker_spec_reads_mains_checkout_first_order(monkeypatch, tmp_path, off):
     from kiro_crew.acp import session_mcp
     from kiro_crew.agent_sdk import worker_session_spec as wss
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -148,7 +154,7 @@ def test_off_a_kas_worker_spec_reads_mains_checkout_first_order(monkeypatch, tmp
     assert isinstance(got, dict) and got.get("mcpServers") == main_spec["mcpServers"]
 
 
-def test_off_an_app_agent_gets_no_tool_search_loader(monkeypatch):
+def test_off_an_app_agent_gets_no_tool_search_loader(monkeypatch, off):
     from kiro_crew.acp import kas_app_loader
 
     monkeypatch.setattr(kas_app_loader, "_owning_app", lambda agent: "some-app")

@@ -76,6 +76,7 @@ def test_an_http_element_that_is_not_ours_is_left_alone(front):
 
 def test_off_a_front_shaped_element_keeps_mains_pin(monkeypatch):
     """Off, main's pass runs alone: an ``http`` element is left as it is."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     frame = {"token": FRONT_TOKEN, "servers": ["github"]}
     granted = {"stub-tok": http_session._Granted("/run/gw.sock", frame, 40000, 1)}
     monkeypatch.setattr(http_session, "_GRANTED", granted)
