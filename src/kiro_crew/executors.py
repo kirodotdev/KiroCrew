@@ -1521,6 +1521,13 @@ async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
     return _AdmissionSlot(sem)
 
 
+def _timed_pool_call(call: Callable[[], _T]) -> Callable[[], _T]:
+    """With the runtime fabric on only: *call* timed in its pool thread."""
+    from kiro_crew import turn_timing
+
+    return turn_timing.pool_call(call)
+
+
 async def run_in_embed_pool(
     func: Callable[..., _T],
     /,
@@ -1545,7 +1552,6 @@ async def run_in_embed_pool(
     """
     from contextvars import copy_context
 
-    from kiro_crew import turn_timing
     from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.embeddings import embedding_work
 
@@ -1567,7 +1573,7 @@ async def run_in_embed_pool(
         copy_context(),
         # On, a timed turn's call is timed in its thread (queued, running); else unchanged.
         (
-            turn_timing.pool_call(functools.partial(func, *args, **kwargs))
+            _timed_pool_call(functools.partial(func, *args, **kwargs))
             if runtime_fabric_on()
             else functools.partial(func, *args, **kwargs)
         ),
