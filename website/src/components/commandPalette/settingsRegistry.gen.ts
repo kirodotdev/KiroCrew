@@ -2152,7 +2152,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.sessions-per-creator",
     "label": "Sessions per creator",
     "labelKey": "pages.settings.chatPanel.sessions_per_creator",
-    "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500. Runtime Fabric lifts both limits where chats share engines.",
+    "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500.",
     "tab": "chat",
     "type": "input",
     "occurrence": 1,
@@ -2708,6 +2708,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "configKey": "agent.kas_persist_mcp_sign_in",
     "settingId": "connections.remember-mcp-sign-ins-across-sessions"
+  },
+  {
+    "id": "developer.acp-runtime-sharing",
+    "label": "ACP runtime sharing",
+    "labelKey": "pages.developer.featurePreviewsTab.chat_runtime_sharing",
+    "hint": "New chats on a harness that is on below share one background program to save memory. They reply at the same time and can't see each other's messages. If the program stops, all its chats restart.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
   },
   {
     "id": "developer.agent-harness-for-worker-chats",
