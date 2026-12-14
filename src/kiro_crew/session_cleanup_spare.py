@@ -35,7 +35,8 @@ def rss_limit_for(cleanup: SessionCleanup, pid: int, rss: int | None = None) -> 
     ceiling, and a new chat founds a process of its own.
 
     ``session.watchdog_rss_max_mb`` is a budget for ONE session's runtime. A shared
-    chat runtime (``runtime_fabric`` preview) serves several, and the figure
+    chat runtime (``chat_runtime_sharing`` preview, or the ``runtime_fabric`` one when
+    it is on) serves several, and the figure
     compared is the whole process tree, so an unscaled comparison would charge one
     session's budget for N sessions' memory and recycle a healthy session every tick
     once sharing begins. The count is the chat LEASES on the pid, so an unshared
