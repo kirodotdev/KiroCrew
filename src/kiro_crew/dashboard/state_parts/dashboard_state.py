@@ -44,6 +44,7 @@ from kiro_crew.dashboard.state_parts.dashboard_services import (
 )
 from kiro_crew.dashboard.state_parts.notification_log import _load_notifications
 from kiro_crew.dashboard.state_parts.session_events import _record_crew_log_class
+from kiro_crew.dashboard.state_parts.slot_directory import _share_tree_placement
 from kiro_crew.dashboard.state_parts.slots_frame import _SLOTS_BROADCAST_INTERVAL_S
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.keepalive_route import serve_keepalive_route
@@ -108,34 +109,6 @@ def set_build_info(info: tuple[str, str]) -> None:
     """
     global _build_info
     _build_info = info
-
-
-def _share_tree_placement(state: Any, session_key: str) -> tuple[str, bool]:
-    """The session key of *session_key*'s tree root, over this gateway's live slots.
-
-    The provider hands a session key (``dashboard:chat-...``) while the slots, the
-    creator edges and the persisted lineage are all keyed by slot name, so the key
-    is folded to its slot name before the walk and the root slot is mapped back to
-    the session key its turns run on (the member record is read by that key). The
-    flag is :func:`crew_mode.share_tree_placement`'s verdict on the walk. No I/O.
-    """
-    from kiro_crew import crew_mode
-    from kiro_crew.dashboard.chat_utils_slots import _history_key_for, effective_session_key
-    from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
-
-    slot_key = _slot_directory._normalize_slot_key(session_key)
-    root, verified = crew_mode.share_tree_placement(
-        state._slots,
-        slot_key,
-        _frame_parents(state),
-        settled=crew_mode.lineage_is_settled(),
-    )
-    if root == slot_key:
-        return session_key, verified
-    root_slot = state._slots.get(root)
-    if root_slot is not None:
-        return effective_session_key(root_slot), verified
-    return _history_key_for(root), verified
 
 
 # ── Constants ──
@@ -269,10 +242,7 @@ class DashboardState:
     # ``_slots_broadcast_interval_for``). Written and read under the lock.
     _slots_broadcast_interval: float = _SLOTS_BROADCAST_INTERVAL_S
 
-    # The sliced slot-list pass (``slots_push_fabric.run_slots_pass``), event-loop only: how
-    # long the last pass held the loop, the one running, whether it owes one more,
-    # whether an inline pass sent newer rows while it ran, and the rows a frame
-    # re-stated while it ran (None while none runs).
+    # The sliced slot-list pass, event-loop only (``slots_push_fabric``; fabric on).
     _slots_last_pass_secs: float = 0.0
     _slots_pass_task: "asyncio.Task[None] | None" = None
     _slots_pass_owed: bool = False
@@ -794,8 +764,7 @@ class DashboardState:
         # connection (``slot_retention.note_foreground``). The idle sweep never
         # archives a slot someone is looking at.
         self._foreground_slots: dict[int, str] = {}
-        # Slots a person's dashboard has focused, and slots known to be bound to a
-        # work item (``quiet_workers``): a bound slot nobody opened stays quiet.
+        # Focused slots, and slots bound to a work item (``quiet_workers``; fabric on).
         self._person_opened_slots: set[str] = set()
         self._work_bound_slots: set[str] = set()
         # The slot an owner dashboard last reported focused, and the other slots
@@ -1143,12 +1112,8 @@ class DashboardState:
         from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_tree_placement_reader
 
         if runtime_fabric_on():  # and only with the same person's sessions
-            from kiro_crew.agent_sdk.chat_runtime_sharing import (  # noqa: PLC0415 -- on only
-                set_share_principal_reader,
-            )
-            from kiro_crew.dashboard.chat_share_readers import (  # noqa: PLC0415 -- on only
-                _share_principal,
-            )
+            from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_principal_reader
+            from kiro_crew.dashboard.chat_share_readers import _share_principal
 
             set_share_principal_reader(_while_alive(self, _share_principal, lambda _key: None))
         set_share_tree_placement_reader(
@@ -1525,12 +1490,10 @@ class DashboardState:
     _broadcast_slots_note = _slots_push._broadcast_slots_note
     _do_slots_broadcast = _slots_push._do_slots_broadcast
     push_slot_title = _slots_push.push_slot_title
-    # state_parts/slots_patch.py
     push_slot_patch = _slots_patch.push_slot_patch
     push_lineage_patch = _slots_patch.push_lineage_patch
     push_subagent_patch = _slots_patch.push_subagent_patch
     push_slot_removed = _slots_patch.push_slot_removed
-    # state_parts/slots_push.py
     _has_slot_patch_clients = _slots_push._has_slot_patch_clients
     _send_slot_patch = _slots_push._send_slot_patch
     ensure_dynamic_card_store = _slots_push.ensure_dynamic_card_store

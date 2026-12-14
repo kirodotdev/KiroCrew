@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import json
 
+from kiro_crew.dashboard.state_parts import slots_diff
 from kiro_crew.dashboard.state_parts.slots_diff import (
-    _MAX_DIFF_SHARE,
     FULL_FRAME_REASONS,
     DiffBase,
     _diff_frame_text,
@@ -92,12 +92,12 @@ def delta_messages(
     changed, removed, moved, added = delta
     adds_msg: str | None = _adds_frame_text(base.seq, seq, changed, removed, moved, added)
     adds_reason = "no_base"
-    if len(adds_msg) > full_len * _MAX_DIFF_SHARE:
+    if len(adds_msg) > full_len * slots_diff._MAX_DIFF_SHARE:
         adds_msg, adds_reason = None, "over_share"
     if added:
         return None, "rows_added_or_moved", (adds_msg, adds_reason)
     diff_msg: str | None = _diff_frame_text(base.seq, seq, changed, removed, moved)
-    if len(diff_msg) > full_len * _MAX_DIFF_SHARE:
+    if len(diff_msg) > full_len * slots_diff._MAX_DIFF_SHARE:
         return None, "over_share", (adds_msg, adds_reason)
     return diff_msg, "no_base", (adds_msg, adds_reason)
 
