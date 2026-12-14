@@ -40,6 +40,7 @@ from aiohttp import web
 from kiro_crew import ledger_wake
 from kiro_crew.dashboard.handlers._shared import member_request_scope
 from kiro_crew.dashboard.session_memory import SessionMemorySampler
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.resource_status import temp_headroom
 from kiro_crew.session_allocation_parts.companions import subagent_runtime_row_key
@@ -220,11 +221,15 @@ def _measures_as_test_runner(cmdline: bytes) -> bool:
 
 def _session_child_map() -> dict[int, list[int]] | None:
     """The RSS ceiling's measuring map: a run the worker's shell left behind
-    (reparented to init, still in the runtime's session) is still its tree. Shared
-    with every other measuring caller (``proc_walk_shared``)."""
-    from kiro_crew.proc_walk_shared import measured_child_map
+    (reparented to init, still in the runtime's session) is still its tree. With the
+    runtime fabric on, shared with every other measuring caller (``proc_walk_shared``)."""
+    if runtime_fabric_on():
+        from kiro_crew.proc_walk_shared import measured_child_map  # noqa: PLC0415 -- on only
 
-    return measured_child_map(session_members=True)
+        return measured_child_map(session_members=True)
+    from kiro_crew import platform_compat
+
+    return platform_compat.proc_child_map(session_members=True)
 
 
 def _largest_test_tree_mb(

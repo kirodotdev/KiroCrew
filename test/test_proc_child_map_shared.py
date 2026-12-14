@@ -64,3 +64,58 @@ def test_the_footprint_probe_finds_the_stub_it_just_started(monkeypatch) -> None
     assert pt.measured_child_map() == {1: [7]}
     tree.update({500: [501], 501: [502]})
     assert footprint_probe._stub_pid(500) == 502
+
+
+def _three_measuring_callers():
+    from kiro_crew import session_pid_rss
+    from kiro_crew.dashboard import session_memory
+    from kiro_crew.dashboard.handlers import session_memory_scope
+
+    return (
+        lambda: session_pid_rss._build_child_map(session_members=True),
+        session_memory_scope._session_child_map,
+        session_memory._host_children,
+    )
+
+
+def test_off_every_measuring_caller_walks_fresh(monkeypatch) -> None:
+    """With the runtime fabric off each call walks ``/proc`` itself, as on main."""
+    from kiro_crew.dashboard import session_memory
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    monkeypatch.setattr(pt, "_clock", lambda: 5.0)
+    monkeypatch.setattr(pt, "_RECENT", {})
+    monkeypatch.setattr(session_memory.sys, "platform", "linux")
+    walks: list[dict[str, object]] = []
+
+    def walk(**kw: object) -> dict[int, list[int]]:
+        walks.append(kw)
+        return {1: [len(walks)]}
+
+    monkeypatch.setattr(platform_compat, "proc_child_map", walk)
+    monkeypatch.setattr(session_memory, "proc_child_map", walk)
+    for call in _three_measuring_callers():
+        before = len(walks)
+        assert call() == {1: [before + 1]}
+        assert call() == {1: [before + 2]}
+    assert pt._RECENT == {}
+
+
+def test_on_the_measuring_callers_share_a_recent_walk(monkeypatch) -> None:
+    from kiro_crew.dashboard import session_memory
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    monkeypatch.setattr(pt, "_clock", lambda: 5.0)
+    monkeypatch.setattr(pt, "_RECENT", {})
+    monkeypatch.setattr(session_memory.sys, "platform", "linux")
+    walks: list[int] = []
+
+    def walk(**_kw: object) -> dict[int, list[int]]:
+        walks.append(1)
+        return {1: [len(walks)]}
+
+    monkeypatch.setattr(platform_compat, "proc_child_map", walk)
+    monkeypatch.setattr(session_memory, "proc_child_map", walk)
+    for call in _three_measuring_callers():
+        first = call()
+        assert call() == first

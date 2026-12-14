@@ -43,6 +43,7 @@ from kiro_crew.acp.runtime import _get_rss_tree_mb, _iter_descendant_pids
 from kiro_crew.dashboard import creator_titles, memory_breakdown
 from kiro_crew.dashboard.handlers_system import _get_static_system_info
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.messaging.link import telemetry_channel_of
@@ -90,9 +91,11 @@ def _host_children() -> Optional[dict[int, list[int]]]:
     validated lineage route, and the figures that need a pid set read as unknown.
     """
     if sys.platform == "linux":
-        from kiro_crew.proc_walk_shared import measured_child_map
+        if runtime_fabric_on():
+            from kiro_crew.proc_walk_shared import measured_child_map  # noqa: PLC0415 -- on only
 
-        return measured_child_map(walk=proc_child_map)
+            return measured_child_map(walk=proc_child_map)
+        return proc_child_map()
     if sys.platform == "darwin":
         return _darwin_child_map()
     return None
