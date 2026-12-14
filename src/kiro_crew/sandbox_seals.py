@@ -236,48 +236,42 @@ def _linked_kiro_hook_files(
     walk: Callable[[str], list[str]],
     replaceable: Callable[[str], bool],
 ) -> tuple[list[str], list[str], list[str]]:
-    """The names outside the hooks *folders* that a hook file in them reaches by a link.
+    """The names outside the hooks *folders* that a name in them reaches by a link.
 
-    Returns ``(files, links, folders)``: the files to seal, the links outside the folder
-    on each hook's chain, and the folders outside it the chain steps through (one a
-    ``..`` climbs back out of included). The plan guards the links and folders against
-    rename, so none can be replaced and the chain cannot be redirected.
+    Returns ``(names, links, folders)``: the files and folders to seal, the links outside
+    the folder on each chain, and the folders outside it a chain steps through. The plan
+    seals the names with the project MCP files (``PlanHost.project_mcp_targets``), after
+    any operator write exception, and guards the links and folders against rename.
 
-    The folder's read-only seal covers its names, not what a link there points to, and
-    kiro-cli follows the link when it loads a ``*.json`` hook (a hook's command can run
-    a ``*.sh`` script beside it the same way). The plan seals what this returns with the
-    project MCP files (``PlanHost.project_mcp_targets``): names in the person's own
-    folders, applied after any operator write exception, so a linked file inside an
-    exception makes that one file read-only without refusing the exception. A link whose
-    chain stays inside the folder adds nothing.
+    The folder's seal covers its names, not what a link there points to, and a hook runs
+    whatever it reaches through one, a folder link included (``hooks/lib ->
+    ~/dotfiles/lib``). So every link under the folder is followed, in its subfolders and
+    in each folder a link reaches, each folder read once. A file a link reaches is listed
+    as written and as it resolves when ``project_mcp_files._sealable`` keeps it; a folder
+    is listed whole, so no script can be added to it either. A folder that holds a hooks
+    folder or the crew data home, or that the agent could not rename (*replaceable*: a
+    shared system folder such as ``/tmp``), is logged and not sealed. A device, fifo or
+    socket is never listed. A chain ending at a missing file, a loop or a non-file is
+    logged, and its links are still returned, so the agent cannot break it. A file with
+    a second hard link is logged: that name stays writable (see ``security.md``).
 
-    * The file a link reaches is listed as written and as it resolves when the project
-      MCP files' own test (``project_mcp_files._sealable``) keeps it: a regular file or
-      a missing one. The written spelling is dropped only when it resolves elsewhere,
-      as a ``..`` after a link does (the kernel resolves it after the links before it,
-      not lexically). The plan pins every link on the way of each listed name against
-      being re-pointed. Only a link *replaceable* says the agent could replace counts
-      (``sandbox_workspace._caller_can_rename``: a folder it can write or owns, and so
-      can make writable); a system link such as macOS's ``/tmp`` sits in a root-owned
-      folder.
-    * A device such as ``/dev/null``, a fifo, a socket or a folder is never listed:
-      sealing one would break every sandboxed process that writes to it, or make a
-      whole folder read-only.
-    * Each chain is walked with *walk* (``sandbox_workspace._resolution_entries``: every
-      entry a name's resolution steps on, passed in because it lives above this module).
-      A chain that ends at a missing file, a loop or a non-file through a link outside
-      the folder is logged. Every link outside the folder on the chain is returned in
-      *links* whatever the chain ends at, so the agent cannot break the chain with a
-      hook file of its own: Seatbelt denies writing each one, and the namespace launcher
-      pins each link itself without following it. That launcher seals only a file that
-      exists, so there a missing target can still be created (a known limit).
-    * A hook file, or the file a hook link reaches, with a second hard link is logged:
-      its other name cannot be found to seal, so it stays writable (a known limit).
+    shortcut: at most ``name_limit`` names are read per hooks folder and folders are
+    followed at most ``depth_limit`` deep, each logged once past it. Every folder read is
+    sealed, so only the person can reach them. Upgrade if real hooks folders outgrow them.
 
     Never raises: a name that cannot be read is left to the readers.
     """
     # Call-time import, so the facade's census of this module's names is unchanged.
     from kiro_crew.project_mcp_files import _sealable
+
+    name_limit, depth_limit = 2000, 8
+
+    def warn_hard_linked(path: str, info: os.stat_result) -> None:
+        if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+            logger.warning(
+                "hook file %s has another hard link; it stays writable through that name",
+                safe_terminal_line(path),
+            )
 
     targets: list[str] = []
     chain_links: list[str] = []
@@ -288,76 +282,124 @@ def _linked_kiro_hook_files(
             resolved_folders.append(os.path.realpath(spelling))
         except (OSError, ValueError, RecursionError):
             continue
+    # Folders a reached folder must not hold: sealing it would seal them too.
+    kept_open = list(resolved_folders)
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        kept_open.append(os.path.realpath(config_dir()))
     for folder in dict.fromkeys(resolved_folders):
-        try:
-            with os.scandir(folder) as listing:
-                names = sorted(e.name for e in listing if e.name.endswith((".json", ".sh")))
-        except OSError:
-            continue
 
         def inside(name: str, folder: str = folder) -> bool:
             return os.path.commonpath([folder, name]) == folder
 
-        for name in names:
-            path = os.path.join(folder, name)
+        pending: list[tuple[str, int]] = [(folder, 0)]
+        read = {folder}
+        budget = name_limit
+        too_deep = False
+        while pending:
+            directory, depth = pending.pop(0)
             try:
-                info = os.lstat(path)
-                if stat.S_ISLNK(info.st_mode):
-                    text = os.readlink(path)
-                    written = os.path.normpath(os.path.join(folder, text))
-                    resolved = os.path.realpath(path)
-                    exists = os.path.exists(resolved)
-                    # Every entry outside the folder the resolution steps on, a folder a
-                    # ``..`` climbs back out of included, that the agent could replace
-                    # (*replaceable*). The folder's own ancestors are sealed with it.
-                    outside_way = [
-                        e
-                        for e in walk(path)
-                        if e != path
-                        and not inside(e)
-                        and not folder.startswith(e.rstrip(os.sep) + os.sep)
-                        and replaceable(e)
-                    ]
-                    outside_links = [e for e in outside_way if os.path.islink(e)]
-                    if not (exists and inside(resolved) and not outside_way):
-                        # The hook name is checked by the kernel too: it gives up after
-                        # 40 links where ``os.path.realpath`` does not, and the Linux seal
-                        # refuses the spawn on a name it cannot open.
-                        sealable = _sealable(path) and _sealable(resolved)
-                        if not exists or (outside_way and not sealable):
-                            logger.warning(
-                                "hook file %s links to %s, which does not exist, loops or is "
-                                "not a file; the links on the way are guarded, the Linux "
-                                "seal binds only a file that exists",
-                                safe_terminal_line(path),
-                                safe_terminal_line(resolved),
+                with os.scandir(directory) as listing:
+                    names = sorted(e.name for e in listing)
+            except OSError:
+                continue
+            if len(names) > budget:
+                logger.warning(
+                    "hooks folder %s reaches more than %d names through its subfolders and "
+                    "folder links; the links past that are not followed",
+                    safe_terminal_line(folder),
+                    name_limit,
+                )
+                names = names[:budget]
+                pending.clear()
+            budget -= len(names)
+            for name in names:
+                path = os.path.join(directory, name)
+                try:
+                    info = os.lstat(path)
+                    if stat.S_ISDIR(info.st_mode):
+                        reached = path
+                    elif stat.S_ISLNK(info.st_mode):
+                        reached = None
+                        text = os.readlink(path)
+                        written = os.path.normpath(os.path.join(directory, text))
+                        resolved = os.path.realpath(path)
+                        exists = os.path.exists(resolved)
+                        # Each entry outside the folder the resolution steps on that the
+                        # agent could replace; the folder's own ancestors are sealed with it.
+                        outside_way = [
+                            e
+                            for e in walk(path)
+                            if not inside(e)
+                            and not folder.startswith(e.rstrip(os.sep) + os.sep)
+                            and replaceable(e)
+                        ]
+                        outside_links = [e for e in outside_way if os.path.islink(e)]
+                        if exists and os.path.isdir(resolved):
+                            chain_links.extend(outside_links)
+                            way_folders.extend(e for e in outside_way if e not in outside_links)
+                            if inside(resolved) or resolved in read:
+                                continue
+                            holds_kept = any(
+                                os.path.commonpath([resolved, k]) == resolved for k in kept_open
                             )
-                        if sealable:
-                            # The written spelling pins the links before the file, unless
-                            # a ``..`` in it climbs out of a link to somewhere else.
-                            same = os.path.realpath(written) == resolved
-                            targets.extend((*([written] if same else []), resolved))
-                        chain_links.extend(outside_links)
-                        way_folders.extend(e for e in outside_way if e not in outside_links)
-                    # The file the link reaches is checked for a second hard link too.
-                    path = resolved
-                    info = os.stat(resolved) if os.path.exists(resolved) else info
-                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                            if holds_kept or not replaceable(resolved):
+                                logger.warning(
+                                    "hooks folder link %s reaches %s, a folder that holds a "
+                                    "hooks folder or the crew data home, or a shared system "
+                                    "folder; nothing in it is sealed",
+                                    safe_terminal_line(path),
+                                    safe_terminal_line(resolved),
+                                )
+                                continue
+                            targets.append(resolved)
+                            reached = resolved
+                        else:
+                            if not (exists and inside(resolved) and not outside_way):
+                                # The kernel gives up after 40 links where realpath does not.
+                                sealable = _sealable(path) and _sealable(resolved)
+                                if not exists or (outside_way and not sealable):
+                                    logger.warning(
+                                        "hook file %s links to %s, which does not exist, "
+                                        "loops or is not a file; the links on the way are "
+                                        "guarded, the Linux seal binds only a file that "
+                                        "exists",
+                                        safe_terminal_line(path),
+                                        safe_terminal_line(resolved),
+                                    )
+                                if sealable:  # as written too, unless a ``..`` lands elsewhere
+                                    same = os.path.realpath(written) == resolved
+                                    targets.extend((*([written] if same else []), resolved))
+                                chain_links.extend(outside_links)
+                                way_folders.extend(e for e in outside_way if e not in outside_links)
+                            if os.path.exists(resolved):
+                                warn_hard_linked(resolved, os.stat(resolved))
+                    else:
+                        if directory == folder and name.endswith((".json", ".sh")):
+                            warn_hard_linked(path, info)
+                        continue
+                    if reached is not None and reached not in read:
+                        if depth + 1 > depth_limit:
+                            too_deep = True
+                            continue
+                        read.add(reached)
+                        pending.append((reached, depth + 1))
+                except (OSError, ValueError):
+                    continue
+                except RecursionError:
+                    # ``os.path.realpath`` recurses once per link: a long chain ends here.
                     logger.warning(
-                        "hook file %s has another hard link; it stays writable through that name",
+                        "hook file %s links through too many names to follow; nothing is "
+                        "sealed for it",
                         safe_terminal_line(path),
                     )
-            except (OSError, ValueError):
-                continue
-            except RecursionError:
-                # ``os.path.realpath`` recurses once per link and does not stop at the
-                # kernel's hop limit, so a chain of a thousand links ends here.
-                logger.warning(
-                    "hook file %s links through too many names to follow; nothing is sealed "
-                    "for it",
-                    safe_terminal_line(path),
-                )
-                continue
+                    continue
+        if too_deep:
+            logger.warning(
+                "hooks folder %s nests folders more than %d deep through its subfolders and "
+                "folder links; the links below that are not followed",
+                safe_terminal_line(folder),
+                depth_limit,
+            )
     return (
         list(dict.fromkeys(targets)),
         list(dict.fromkeys(chain_links)),

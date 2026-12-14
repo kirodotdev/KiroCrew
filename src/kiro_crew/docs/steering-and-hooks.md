@@ -757,8 +757,14 @@ The hooks directory is yours, not the agent's. An agent's file tools are refused
 there, and in the sandbox the directory is read-only, like `~/.kiro/agents`, so an
 agent cannot delete, edit or add a hook. That covers `~/.kiro/hooks` and the
 `KIRO_HOME/hooks` kiro-cli reads. In the sandbox, the file a hook links to outside
-the folder is read-only too (the file tools are not refused there, so with the sandbox
-off it stays writable). A hook file with a second hard link elsewhere stays writable through that other name,
+the folder is read-only too, and so is the whole folder a folder link there reaches,
+such as `~/.kiro/hooks/lib -> ~/dotfiles/lib`, with the links inside it followed the
+same way (the file tools are not refused there, so with the sandbox off it stays
+writable). Every existing file in that folder becomes read-only in the sandbox, and no
+file can be added to it, so link a folder that holds only hook scripts, not a whole
+repository or your project. A folder link to a folder that holds a hooks folder or Kiro
+Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
+and nothing in it is sealed; so are links past 2,000 names or 8 folders deep. A hook file with a second hard link elsewhere stays writable through that other name,
 and Kiro Crew logs a warning naming it; keep one name per hook file.
 Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,

@@ -117,7 +117,7 @@ def test_a_hook_linked_to_dev_null_seals_nothing(hooks: Path) -> None:
 
 
 @_POSIX_ONLY
-@pytest.mark.parametrize("kind", ["fifo", "socket", "folder"])
+@pytest.mark.parametrize("kind", ["fifo", "socket"])
 def test_a_hook_linked_to_a_non_regular_file_seals_nothing(
     hooks: Path, kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,12 +126,10 @@ def test_a_hook_linked_to_a_non_regular_file_seals_nothing(
     listener = None
     if kind == "fifo":
         os.mkfifo(target)
-    elif kind == "socket":
+    else:
         monkeypatch.chdir(target.parent)  # a short relative name fits the socket path limit
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(target.name)
-    else:
-        target.mkdir()
     try:
         (hooks / "gate.sh").symlink_to(target)
         plan, _, profile = _plans()
@@ -570,3 +568,166 @@ def test_a_linked_file_inside_an_operator_write_exception_keeps_the_exception(
     plan = sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
     assert plan.operator_writable == (os.path.realpath(mine),)
     assert str(target) in plan.readonly
+
+
+def _dotfiles_lib(hooks: Path) -> Path:
+    """A scripts folder outside the hooks folder, as a dotfiles repo keeps it."""
+    lib = hooks.parents[1] / "dotfiles" / "lib"
+    (lib / "sub").mkdir(parents=True)
+    (lib / "gate.sh").write_text("exit 0\n", encoding="utf-8")
+    (lib / "sub" / "deeper.py").write_text("pass\n", encoding="utf-8")
+    return lib
+
+
+@_POSIX_ONLY
+def test_a_folder_link_seals_every_file_a_hook_command_runs_through_it(hooks: Path) -> None:
+    """``hooks/lib -> ~/dotfiles/lib``: a hook command runs ``~/.kiro/hooks/lib/gate.sh``."""
+    lib = _dotfiles_lib(hooks)
+    (hooks / "lib").symlink_to(lib)
+    plan, host, profile = _plans()
+    # The whole folder is sealed, so the agent can neither change a script nor add one.
+    assert str(lib) in plan.readonly  # Linux seal
+    assert f'(deny file-write* (subpath "{lib}"))' in profile  # Seatbelt seal
+    # It cannot be moved aside to free the sealed name for a planted folder.
+    assert str(lib.parent) in host.project_ancestor_guards
+
+
+@_POSIX_ONLY
+def test_a_folder_link_under_a_subfolder_of_the_hooks_folder_is_followed(hooks: Path) -> None:
+    lib = _dotfiles_lib(hooks)
+    (hooks / "team").mkdir()
+    (hooks / "team" / "lib").symlink_to(lib)
+    (hooks / "team" / "gate.sh").symlink_to(lib / "gate.sh")
+    assert set(_linked(hooks)) == {str(lib), str(lib / "gate.sh")}
+
+
+@_POSIX_ONLY
+def test_a_link_inside_a_linked_folder_is_followed_and_pinned(hooks: Path) -> None:
+    home = hooks.parents[1]
+    lib = _dotfiles_lib(hooks)
+    shared = home / "shared"
+    shared.mkdir()
+    (shared / "common.sh").write_text("exit 0\n", encoding="utf-8")
+    (lib / "common").symlink_to(shared)
+    (hooks / "lib").symlink_to(lib)
+    files, links, _ = _scan(hooks)
+    assert set(files) == {str(lib), str(shared)}
+    assert str(lib / "common") in links  # the agent cannot re-point it
+
+
+@_POSIX_ONLY
+def test_a_folder_link_loop_ends_and_seals_what_it_reaches(hooks: Path) -> None:
+    lib = _dotfiles_lib(hooks)
+    (lib / "again").symlink_to(lib)
+    (lib / "sub" / "up").symlink_to(lib)
+    (hooks / "lib").symlink_to(lib)
+    files, links, _ = _scan(hooks)
+    assert files == [str(lib)]
+    assert {str(lib / "again"), str(lib / "sub" / "up")} <= set(links)
+
+
+@_POSIX_ONLY
+def test_a_folder_link_to_a_folder_the_hooks_folder_is_in_is_logged_not_sealed(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Sealing every file under the home would break the person's own sandboxed work."""
+    (hooks.parents[1] / "notes.txt").write_text("x", encoding="utf-8")
+    (hooks / "home").symlink_to(hooks.parents[1])
+    with caplog.at_level(logging.WARNING):
+        assert _linked(hooks) == []
+    assert any(
+        "holds a hooks folder" in r.getMessage() and "nothing in it" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@_POSIX_ONLY
+def test_a_dangling_folder_link_is_logged_and_its_missing_target_denied(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = hooks.parents[1] / "dotfiles" / "gone"
+    missing.parent.mkdir()
+    (hooks / "lib").symlink_to(missing)
+    with caplog.at_level(logging.WARNING):
+        _, _, profile = _plans()
+    assert f'(deny file-write* (literal "{missing}"))' in profile
+    assert any(
+        "does not exist" in r.getMessage() and str(missing) in r.getMessage()
+        for r in caplog.records
+    )
+    assert not missing.exists()
+
+
+@_POSIX_ONLY
+def test_a_plain_script_in_a_subfolder_of_the_hooks_folder_adds_nothing(hooks: Path) -> None:
+    """The folder's own seal covers it: nothing is listed, so nothing more is sealed."""
+    (hooks / "lib").mkdir()
+    (hooks / "lib" / "gate.sh").write_text("exit 0\n", encoding="utf-8")
+    (hooks / "gate.json").write_text("{}", encoding="utf-8")
+    assert _scan(hooks) == ([], [], [])
+
+
+@_POSIX_ONLY
+def test_a_hooks_tree_past_the_depth_limit_is_logged(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    deep = hooks
+    for level in range(10):
+        deep = deep / f"d{level}"
+    deep.mkdir(parents=True)
+    with caplog.at_level(logging.WARNING):
+        assert _linked(hooks) == []
+    assert any("more than 8 deep" in r.getMessage() for r in caplog.records)
+
+
+@_POSIX_ONLY
+def test_a_folder_link_to_a_shared_system_folder_is_logged_not_sealed(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A folder the agent cannot rename, such as ``/tmp``, is every process's to write."""
+    shared = hooks.parents[2] / "shared-tmp"
+    shared.mkdir()
+    (hooks / "tmp").symlink_to(shared)
+    with caplog.at_level(logging.WARNING):
+        files, _, _ = sandbox._linked_kiro_hook_files(
+            [str(hooks)], sandbox._resolution_entries, lambda entry: entry != str(shared)
+        )
+    assert files == []
+    assert any("shared system folder" in r.getMessage() for r in caplog.records)
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("reached", ["crew data home", "other hooks folder"])
+def test_a_folder_link_to_a_folder_holding_crew_state_is_logged_not_sealed(
+    hooks: Path, reached: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Sealing the crew data home, or a KIRO_HOME holding hooks, would break the session."""
+    kiro_home = hooks.parents[1] / "kiro-home"
+    (kiro_home / "hooks").mkdir(parents=True)
+    crew = hooks.parent / "crew"
+    target = crew if reached == "crew data home" else kiro_home
+    (hooks / "c").symlink_to(target)
+    with caplog.at_level(logging.WARNING):
+        files, _, _ = sandbox._linked_kiro_hook_files(
+            [str(hooks), str(kiro_home / "hooks")],
+            sandbox._resolution_entries,
+            lambda link: sandbox._caller_can_rename(link, os.getuid()),
+        )
+    assert str(target) not in files
+    assert any("crew data home" in r.getMessage() for r in caplog.records)
+
+
+@_POSIX_ONLY
+def test_a_hooks_tree_past_the_name_limit_is_logged(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only the person can reach the limit: every folder the scan reads is sealed."""
+    for index in range(2000):
+        (hooks / f"s{index:04}.sh").write_text("", encoding="utf-8")
+    outside = hooks.parents[1] / "dotfiles" / "zz.sh"
+    outside.parent.mkdir()
+    outside.write_text("", encoding="utf-8")
+    (hooks / "zz.sh").symlink_to(outside)
+    with caplog.at_level(logging.WARNING):
+        assert _linked(hooks) == []
+    assert any("more than 2000 names" in r.getMessage() for r in caplog.records)

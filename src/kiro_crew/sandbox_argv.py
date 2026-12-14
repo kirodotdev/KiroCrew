@@ -634,7 +634,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *app_manifest_targets(home),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
-    # A hook file linked out of the hooks folder reaches a file in the person's own
+    # A link in the hooks folder reaches a file or folder in the person's own
     # folders, so it rides the project files' field: sealed without refusing an
     # operator exception that holds it.
     # A link whose folder this user owns can be replaced after a chmod. No uid on
