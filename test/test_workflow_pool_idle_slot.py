@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew import agent_budget
 from kiro_crew.agent_budget import MIN_SLOTS, AgentBudget, workflow_run_key
 from kiro_crew.testing.wait import finished
 from kiro_crew.workflows import agent_exec, agent_pool
@@ -51,7 +52,7 @@ async def _settle() -> None:
 @pytest.mark.asyncio
 async def test_idle_pool_workers_leave_room_for_a_worker_of_another_identity(monkeypatch):
     budget = AgentBudget(read_free=lambda: 0)  # at the memory floor
-    monkeypatch.setattr(agent_pool, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)  # read by workflow_memory_fabric
     monkeypatch.setattr(agent_pool._WorkflowSessionWorker, "_configured_delete_delay", _zero)
     monkeypatch.setattr(agent_pool, "publish_turn_identity", _nothing)
     monkeypatch.setattr(agent_pool, "wait_for_declared_mcp", _nothing)

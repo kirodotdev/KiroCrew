@@ -145,6 +145,7 @@ _LINE = (
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the forecast is the fabric's
 async def test_spawn_run_asks_on_its_first_request_and_prints_once(monkeypatch):
     budget = await _budget()
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
@@ -186,6 +187,7 @@ def _fixed_age(budget: AgentBudget):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the forecast is the fabric's
 async def test_spawn_sub_agents_asks_once_and_its_reply_carries_one_forecast(monkeypatch):
     budget = await _budget()
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)

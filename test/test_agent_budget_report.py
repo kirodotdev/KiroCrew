@@ -351,6 +351,7 @@ async def test_the_adaptive_route_returns_the_report_beside_what_it_returned(mon
     assert isinstance(body["budget"]["read_age_s"], float)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the budget lines are the fabric's
 class TestResourceStatusTool:
     """The tool prints every line it printed before, and the budget's lines beside them."""
 

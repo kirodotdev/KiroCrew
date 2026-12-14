@@ -1096,7 +1096,7 @@ from kiro_crew import execution_context
 from kiro_crew.execution_context import (
     ExecutionContext, MemoryStoreRef, bind_session_execution,
 )
-from kiro_crew.workflow_memory import _bind_step
+from kiro_crew.workflow_memory import bind_session_execution as _bind
 
 os.environ["KIROCREW_RUNTIME_FABRIC"] = "1"
 first = ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew", mcp_selection=(), mcp_bare=True)
@@ -1105,7 +1105,7 @@ os.environ["KIROCREW_RUNTIME_FABRIC"] = "0"
 execution_context._LIVE_EXECUTIONS.clear()  # the gateway restarted off
 run = ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew")
 try:
-    _bind_step("wf:run-1:named", run, "kirocrew", ["slack"], None, session="named")
+    _bind("wf:run-1:named", run)  # off: WorkflowScope.prepare binds as main does
     print(json.dumps({"bind_step": "ok"}))
 except Exception as exc:
     print(json.dumps({"bind_step": f"refused: {exc}"}))
