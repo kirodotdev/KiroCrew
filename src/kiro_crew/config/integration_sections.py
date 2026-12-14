@@ -304,7 +304,8 @@ class PublishConfig:
             "Artifact Relocate Roots",
             "Extra absolute filesystem roots an artifact may be relocated into, "
             "beyond your home directory. Empty = home-only (the secure default). "
-            "The sensitive-path denylist (~/.aws, ~/.ssh, ~/.kiro/crew, …) still "
+            "The sensitive-path denylist (~/.aws, ~/.ssh, the data directory "
+            "(~/.kiro/crew by default), …) still "
             "applies inside every allowed root.",
             tags=["artifacts"],
         ),

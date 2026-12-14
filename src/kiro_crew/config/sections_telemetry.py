@@ -47,7 +47,8 @@ class TelemetryConfig:
         metadata=_meta(
             "Enabled",
             "Main switch for local usage metrics. On by default: a local-first JSONL "
-            "sink under ~/.kiro/crew/metrics records how long things take and how "
+            "sink in the data directory (~/.kiro/crew/metrics by default) records how "
+            "long things take and how "
             "often features are used (no prompts, files or credentials), with no "
             "network egress. Turn it off here, in Settings > Privacy, with kirocrew "
             "telemetry disable, KIROCREW_TELEMETRY=0 or DO_NOT_TRACK=1. When off, "
@@ -58,7 +59,8 @@ class TelemetryConfig:
         default="",
         metadata=_meta(
             "Local Metrics Dir",
-            "Directory for local JSONL metric shards. Empty = ~/.kiro/crew/metrics. "
+            "Directory for local JSONL metric shards. Empty = metrics in the data "
+            "directory (~/.kiro/crew/metrics by default). "
             "Supports ~ expansion.",
         ),
     )
@@ -151,7 +153,7 @@ class TelemetryConfig:
             "Record OpenTelemetry traces of agent turns: one trace per turn, "
             "with the model, credits, tokens where reported, and one span per "
             "tool call. Off by default, and off loads nothing. When on, spans "
-            "go to a local JSONL sink under ~/.kiro/crew/traces, pruned by the "
+            "go to a local JSONL sink under ~/.kiro/crew/traces by default, pruned by the "
             "Retention and Max Total Size settings above, which the traces "
             "directory gets as its own budget; they leave the host only when "
             "Traces OTLP Endpoint below (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / "

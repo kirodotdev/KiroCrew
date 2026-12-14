@@ -625,7 +625,7 @@ class KiroCrewConfig:
         metadata=_meta(
             "Snapshot Directory",
             "Directory for kirocrew snapshot output. "
-            "Defaults to ~/.kiro/crew/snapshots if empty.",
+            "Empty = snapshots in the data directory (~/.kiro/crew/snapshots by default).",
         ),
     )
     registries: list[ExternalRegistryConfig] = field(
