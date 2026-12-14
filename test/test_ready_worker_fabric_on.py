@@ -42,6 +42,7 @@ async def test_with_the_runtime_fabric_on_a_goal_opens_no_session_and_starts_not
 def test_the_prestart_rule_reads_the_switch_at_call_time(
     monkeypatch, started  # noqa: F811 - the fixture
 ) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 
     assert ready_worker._prestarts_on() is True
@@ -103,6 +104,7 @@ async def test_on_a_taken_worker_whose_creator_has_no_session_id_records_no_edge
 async def test_off_a_take_calls_mains_record_spawn(
     tmp_path, monkeypatch, started, after_create  # noqa: F811 - fixtures
 ):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from test_ready_worker import PLAIN, _create
 
     from kiro_crew.dashboard.session_control_parts import session_create_fabric

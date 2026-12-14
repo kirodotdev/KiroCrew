@@ -314,6 +314,7 @@ def test_with_the_fabric_off_a_relative_file_bar_is_judged_as_on_main(
 ):
     """No Crew server runs on a shared backend with the runtime fabric off: a relative
     bar, given or stored, is judged as main judges it, not refused."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _planted_default(tmp_path, monkeypatch)
     out = json.loads(
         _call(

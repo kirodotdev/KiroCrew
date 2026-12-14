@@ -143,8 +143,9 @@ class TestResumePrefetchWiring:
         assert kwargs["start_priority"] is StartPriority.BACKGROUND
 
     @pytest.mark.asyncio
-    async def test_off_the_owners_return_carries_no_person_placement(self):
+    async def test_off_the_owners_return_carries_no_person_placement(self, monkeypatch):
         """With the fabric off nothing sets ``PERSON_PLACEMENT``, a flag main has not got."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from kiro_crew import cpu_lane
 
         slot = _ChatSlot("t1")

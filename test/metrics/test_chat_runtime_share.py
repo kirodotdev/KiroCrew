@@ -390,7 +390,8 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     ]
 
 
-def test_the_preview_off_counts_no_placement(rec):
+def test_the_preview_off_counts_no_placement(rec, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.providers.chat_share_fabric import resolve_chat_share

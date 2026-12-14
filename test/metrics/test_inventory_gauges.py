@@ -344,8 +344,9 @@ def test_config_toggles_reports_zero_and_one():
     assert set(toggles.values()) <= {0, 1}
 
 
-def test_preview_toggle_reports_the_chat_runtime_sharing_preview():
+def test_preview_toggle_reports_the_chat_runtime_sharing_preview(monkeypatch):
     """Adoption of the preview reads 1 only when stored True, and 0 in an LTS build."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.acp.chat_runtime_sharing import CHAT_RUNTIME_SHARING_PREVIEW
     from kiro_crew.config.loader import KiroCrewConfig
 

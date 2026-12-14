@@ -124,6 +124,8 @@ MAINS_TEXT_SHAS = {
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -215,6 +217,7 @@ def _gated_patterns() -> list[re.Pattern[str]]:
 
 
 def test_no_off_text_tells_the_model_to_send_a_gated_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     out: dict[str, Any] = _renderings(tmp_path, monkeypatch)
     hits = {
         name: [p.pattern for p in _gated_patterns() if p.search(text)] for name, text in out.items()

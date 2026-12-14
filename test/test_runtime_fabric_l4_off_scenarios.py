@@ -842,6 +842,7 @@ MAINS: dict[str, Any] = json.loads(
 def test_the_off_family_answers_mains_value_and_reads_no_fabric_code(
     family: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     with monkeypatch.context() as trips:  # undone before any fixture's teardown reads
         hits = _trip(trips, TRIPS[family])
         got = SCENARIOS[family](tmp_path, monkeypatch)

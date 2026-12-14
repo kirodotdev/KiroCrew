@@ -122,6 +122,8 @@ def test_a_server_passes_the_loop_only_the_options_it_sets(request, fabric) -> N
     fabric on a server that offloads its calls reports too (``StdioServer.inflight``)."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert _server().loop_options() == {}
     declared = _server(advertise_caller_identity=True, reports_inflight=True, instructions="i")
     want = {"advertise_caller_identity": True, "reports_inflight": True, "instructions": "i"}

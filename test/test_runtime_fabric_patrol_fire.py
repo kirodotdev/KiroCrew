@@ -25,6 +25,8 @@ OFF_TEXT = conductor_patrol.PATROL_MESSAGE
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -84,8 +86,11 @@ async def _fired_text(tmp_path, stored: str, *, fixed: bool = True) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stored", MAIN_TEXTS, ids=[f"main-{i}" for i in range(len(MAIN_TEXTS))])
-async def test_off_a_patrol_armed_with_one_of_mains_texts_fires_it_as_stored(stored, tmp_path):
+async def test_off_a_patrol_armed_with_one_of_mains_texts_fires_it_as_stored(
+    stored, tmp_path, monkeypatch
+):
     """Main's fire paths send ``loop.message``, so an older release's patrol fires its own text."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert await _fired_text(tmp_path, stored) == stored
 
 
@@ -93,8 +98,9 @@ async def test_off_a_patrol_armed_with_one_of_mains_texts_fires_it_as_stored(sto
 @pytest.mark.parametrize(
     "stored", ON_RUN_TEXTS, ids=[f"on-run-{i}" for i in range(len(ON_RUN_TEXTS))]
 )
-async def test_off_a_patrol_armed_by_an_on_run_fires_its_stored_text(stored, tmp_path):
+async def test_off_a_patrol_armed_by_an_on_run_fires_its_stored_text(stored, tmp_path, monkeypatch):
     """As on main: the fire paths send ``loop.message``; main's set does not hold it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert await _fired_text(tmp_path, stored, fixed=False) == stored
 
 

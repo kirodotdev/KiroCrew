@@ -47,6 +47,8 @@ def test_the_origin_rides_the_caller_block_and_only_person_is_read() -> None:
 def test_a_person_call_is_answered_before_queued_worker_calls(monkeypatch, request, fabric) -> None:
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     spy = _ReadSpy(monkeypatch)
     call_tool, started, release = _slow_then_echo()
     harness = _LoopHarness(monkeypatch, call_tool)
@@ -96,6 +98,8 @@ def test_a_conductor_call_goes_after_a_person_and_before_workers(
 ) -> None:
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     spy = _ReadSpy(monkeypatch)
     call_tool, started, release = _slow_then_echo()
     harness = _LoopHarness(monkeypatch, call_tool)

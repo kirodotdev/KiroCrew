@@ -28,6 +28,8 @@ CORE = "kirocrew-core"
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 

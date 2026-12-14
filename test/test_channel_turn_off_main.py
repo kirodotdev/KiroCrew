@@ -21,6 +21,7 @@ def _sessions(gen: int) -> SimpleNamespace:
 
 
 def test_off_a_person_message_opens_no_person_window(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import cpu_lane
 
     def _opened():
@@ -33,6 +34,8 @@ def test_off_a_person_message_opens_no_person_window(monkeypatch):
 
 
 def test_off_the_claim_reads_no_conversation_generation(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
     def _read(*a, **k):
         raise AssertionError("read the generation")
 

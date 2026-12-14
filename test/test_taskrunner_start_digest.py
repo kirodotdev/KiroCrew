@@ -58,6 +58,7 @@ async def _capture(tmp_path, monkeypatch) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_the_off_task_start_digest_is_mains(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     seen = await _capture(tmp_path, monkeypatch)
     digest = request_digest(seen["operation"].value, seen["session_key"], seen["body"])
     assert digest == MAINS_DIGEST

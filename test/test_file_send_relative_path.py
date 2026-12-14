@@ -42,6 +42,7 @@ def test_a_relative_path_is_refused_and_nothing_is_read(tmp_path, monkeypatch):
 
 
 def test_with_the_fabric_off_a_relative_path_is_read_as_on_main(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _planted_default(tmp_path, monkeypatch)
     reads = _recording_reads(monkeypatch)
 

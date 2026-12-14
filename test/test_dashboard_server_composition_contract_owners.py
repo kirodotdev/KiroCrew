@@ -831,6 +831,7 @@ async def test_the_workflow_service_hooks_redact_announce_and_authorize(
     """The workflow service's callbacks: a run event is broadcast with its session, a
     finished run's result opens an agent turn whose prompt names the run and its
     status, and a workflow nudge goes through the shared authorization chokepoint."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     created: dict[str, Any] = {}
 
     async def _create(**kwargs: Any) -> Any:

@@ -256,6 +256,8 @@ def test_with_no_document_the_callers_done_items_are_evaluated(ledger, request, 
     whole board and the answer comes back from one call."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _board_doc, reads = ledger
     out = json.loads(_call("accept_eval", {}))
     # Rows and bars only: no event tails, which grow with the board (fabric on).
@@ -311,6 +313,8 @@ def test_an_item_with_no_concrete_bar_comes_back_with_the_claimed_pull_request(
     ``reported``, apart from it. The evaluator was handed neither."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     board, _reads = ledger
     board["items"] = [_row(ITEM_A, acceptance={"kind": "pr_checks", "pr": "TBD"}, pr=77)]
     board["accept_batch"] = {"items": []}
@@ -450,6 +454,8 @@ def test_every_text_that_skips_the_read_for_a_done_says_the_report_comes_back():
 def test_a_worker_that_never_reports_leaves_nothing_to_evaluate(ledger, request, fabric):
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     board, _reads = ledger
     board["items"] = [_row(ITEM_A, None)]
     board["accept_batch"] = {"items": [{"id": ITEM_A, "accept": {"kind": "file"}, "status": None}]}
@@ -749,6 +755,8 @@ def test_with_the_fabric_off_a_ledger_eval_is_one_inline_call(ledger, request, f
 
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     result = mcp_work._call_tool_inner("accept_eval", mcp_work._validate_args("accept_eval", {}))
     assert isinstance(result, DeferredTool) is fabric
     if not fabric:

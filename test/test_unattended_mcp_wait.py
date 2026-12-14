@@ -1106,6 +1106,8 @@ async def test_a_spawn_waits_for_its_slow_server_before_its_first_prompt(
     co-tenant's servers. With it off it waits main's 30 s either way."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     client = _FakeClient(slow_reports=True)
     await _acquire(client, shared=shared)
 

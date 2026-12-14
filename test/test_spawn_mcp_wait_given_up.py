@@ -424,6 +424,8 @@ def test_a_run_on_a_shared_process_waits_longer_for_its_servers(request, fabric)
     With the runtime fabric off a shared-process run waits main's 30 s."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert mcp_problems.unattended_mcp_wait(shared_runtime=False) == (
         mcp_problems.UNATTENDED_MCP_WAIT_SECS
     )

@@ -140,9 +140,10 @@ def test_the_record_equals_what_the_spawn_passed(tmp_path: Path, scoped: bool) -
     assert "gw-only" not in repr(record) and "SLACK" not in repr(record)
 
 
-def test_off_a_launch_leaves_no_record_on_the_host(tmp_path: Path) -> None:
+def test_off_a_launch_leaves_no_record_on_the_host(tmp_path: Path, monkeypatch) -> None:
     """Main keeps no child spawn record. Red with the seam's switch read forced on:
     the launch set ``child_spawn_record.HOST_ATTR`` on the host."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     host = _Host(tmp_path)
     seen: dict[str, Any] = {}
     request = launch.LaunchRequest(

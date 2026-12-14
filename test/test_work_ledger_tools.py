@@ -484,7 +484,8 @@ async def test_item_closed_is_409_for_both_halves():
 
 
 @pytest.mark.asyncio
-async def test_item_cap_exceeded_is_409():
+async def test_item_cap_exceeded_is_409(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     await two_by_two()
     # Past the goal's default concurrency cap of 6, so the store's open cap bites.
     status, _ = await _record(
@@ -584,7 +585,8 @@ async def test_the_read_carries_the_goal_total_and_no_item_cap():
 
 
 @pytest.mark.asyncio
-async def test_a_cap_past_its_ceiling_is_refused_400():
+async def test_a_cap_past_its_ceiling_is_refused_400(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     await two_by_two()
     # The removed ``item_cap`` is refused as an unknown field.
     status, body = await _record(CONDUCTOR_A, {"action": "goal", "item_cap": 20})
@@ -604,6 +606,8 @@ def test_the_tool_schemas_spell_the_stores_cap_ceilings(fabric, monkeypatch):
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     ceiling = wl.FABRIC_MAX_GOAL_CONCURRENCY_CAP if fabric else wl.MAX_GOAL_CONCURRENCY_CAP
 
     from kiro_crew.fabric_fields import narrowed

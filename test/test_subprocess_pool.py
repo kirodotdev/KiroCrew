@@ -708,6 +708,7 @@ class TestCallerBudget:
         # ``drain_secs``, whether the deadline has passed (-1.0) or is about to
         # (0.5).  The second piece is written only after the read has seen the
         # pipe empty, so a shorter wait there would refuse.
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         read_fd, write_fd = os.pipe()
         reader = os.fdopen(read_fd, "rb", buffering=0)
         writer = os.fdopen(write_fd, "wb", buffering=0)

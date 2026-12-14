@@ -56,6 +56,8 @@ def test_the_early_list_is_the_tables_list_byte_for_byte(
         from_table = [t for t in from_table if t["name"] != "crew_list"]
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     if fabric:
         from kiro_crew.fabric_fields_on import listed
 

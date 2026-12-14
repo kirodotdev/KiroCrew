@@ -658,6 +658,8 @@ def fabric(request) -> bool:
     budget) or on (a 300 s retry, a warning each time it goes off, 512 MiB)."""
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -905,6 +907,8 @@ def test_the_byte_budget_is_mains_with_the_fabric_off(request, tmp_path, caplog,
     """Off, main's 256 MiB budget, named in the warning; on, 512 MiB."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     held = 300 * 2**20
     want = 512 * 2**20 if fabric else 256 * 2**20
     assert history_listing_index._over_budget(held).endswith(f"over the {want}-byte budget")

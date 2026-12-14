@@ -702,9 +702,11 @@ def test_the_creator_log_is_a_real_unit_with_the_entry_type_registered():
 
 def test_a_cut_read_keeps_the_newest_spawns_and_says_it_was_cut_with_the_fabric_off(
     _floor_monkeypatch,
+    monkeypatch,
 ):
     """Past the per-unit bound the NEWEST child still nests, and a seed built from the
     cut read reports itself incomplete instead of complete."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _floor_monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 3)
     _spawn_many("s-l", "L", ["W1", "W2", "W3", "W4", "W5"])
 
@@ -725,11 +727,13 @@ def test_a_cut_read_keeps_the_newest_spawns_and_says_it_was_cut_with_the_fabric_
 
 def test_a_cut_read_of_spawns_whose_children_self_record_stays_complete_with_the_fabric_off(
     _floor_monkeypatch,
+    monkeypatch,
 ):
     """A creator past the per-unit bound whose children have ALL opened their own log
     naming a parent is not a cut answer the fold needs: those spawns are dead weight the
     child's own ``session/opened.parent`` wins over, so dropping them past the cap must
     leave the reading complete and keep adopt/release lineage working."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _floor_monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 3)
     children = ["W1", "W2", "W3", "W4", "W5"]
     _spawn_many("s-l", "L", children)
@@ -777,8 +781,10 @@ def test_a_cut_read_of_spawns_whose_children_self_record_stays_complete_with_the
 
 def test_a_cut_replay_is_not_cached_as_the_units_whole_answer_with_the_fabric_off(
     _floor_monkeypatch,
+    monkeypatch,
 ):
     """A checkpoint replay that hit the bound must read the unit again next boot."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _spawn_many("s-l", "L", ["W1"])
     first = _restart()
     assert first.flush_checkpoint() is True
@@ -1013,9 +1019,10 @@ _SELF_PARENTED_SETS = {
 }
 
 
-def test_with_the_fabric_off_the_spawned_read_is_mains_for_every_input():
+def test_with_the_fabric_off_the_spawned_read_is_mains_for_every_input(monkeypatch):
     """Every log, self-parented set and limit of the table: the held spawns, ``cut``
     and ``hit_cap`` are the merge base's, a spare arriving at a full window included."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     dirs = {}
     for name, kids in _SPAWN_LOGS.items():
         _spawn_many(f"s-{name}", f"L{name}", kids)
@@ -1083,9 +1090,12 @@ _OWN_LOGS = {
 
 
 @pytest.mark.parametrize("own", list(_OWN_LOGS))
-def test_with_the_fabric_off_release_and_adopt_read_the_tree_as_main(own, _floor_monkeypatch):
+def test_with_the_fabric_off_release_and_adopt_read_the_tree_as_main(
+    own, _floor_monkeypatch, monkeypatch
+):
     """With the runtime fabric off any incomplete reading is "tree not known": release and
     adopt are refused ``tree_not_ready`` as on the merge base, whatever caused it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.session_control_parts import session_tree as sct
 
     _floor_monkeypatch.setattr(stp_session_tree, "SPAWNED_PER_UNIT_CAP", 3)
@@ -1199,10 +1209,13 @@ _CAP_OWN = {
 
 @pytest.mark.parametrize("mode", ["live", "restart"])
 @pytest.mark.parametrize("own", list(_CAP_OWN))
-def test_with_the_fabric_off_the_total_spawn_cap_evicts_as_main(mode, own, _floor_monkeypatch):
+def test_with_the_fabric_off_the_total_spawn_cap_evicts_as_main(
+    mode, own, _floor_monkeypatch, monkeypatch
+):
     """With the runtime fabric off the projection's total cap evicts the oldest spawns
     whoever their children are and marks the reading incomplete, as on the merge base:
     the flags, the creation parent and the release and adopt answers per child."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.session_control_parts import session_tree as sct
     from kiro_crew.dashboard.session_control_parts.session_status import _creation_parent
 

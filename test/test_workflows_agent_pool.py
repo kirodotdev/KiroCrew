@@ -175,9 +175,10 @@ async def test_concurrent_calls_get_distinct_sessions():
 
 
 @pytest.mark.asyncio
-async def test_bounded_by_max_workers():
+async def test_bounded_by_max_workers(monkeypatch):
     """More concurrent tasks than max_workers → no more than max_workers cold
     starts (excess tasks queue and reuse released workers)."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     sessions = _FakeSessions()
     agent_fn, pool = build_pooled_agent_fn(sessions, run_id="r4", max_workers=2)
     try:
@@ -203,9 +204,10 @@ async def test_bounded_by_max_workers_and_its_spares():
 
 
 @pytest.mark.asyncio
-async def test_an_off_run_with_no_concurrency_warms_mains_four_workers():
+async def test_an_off_run_with_no_concurrency_warms_mains_four_workers(monkeypatch):
     """With the runtime fabric off a run that sets no concurrency starts at most
     main's four warm workers (``runner.run_width``), however wide its wave."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.workflows.runner import run_width
 
     sessions = _FakeSessions()

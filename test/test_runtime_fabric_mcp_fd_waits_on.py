@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew import platform_compat_fdwait as fdwait_mod
 from kiro_crew.subprocess_pool import executor as executor_mod
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.mark.parametrize("cancelled_by_raise", [True, False], ids=["raises", "returns"])
@@ -70,7 +71,7 @@ def test_tool_cancelled_exception_suppresses_response(
         if idx == 3:
             # Deliver the cancel while the tool is running. requestId is a
             # STRING while the tools/call id above was an INT (regression).
-            tool_started.wait(timeout=5)
+            assert tool_started.wait(timeout=FALLBACK_TIMEOUT_SECS), "tool never started"
             return {
                 "jsonrpc": "2.0",
                 "method": "notifications/cancelled",
@@ -185,15 +186,15 @@ def test_ping_answered_while_tool_in_flight(runtime_fabric_on) -> None:
             }
         if idx == 3:
             # Wait until tool starts before delivering ping
-            tool_started.wait(timeout=5)
+            assert tool_started.wait(timeout=FALLBACK_TIMEOUT_SECS), "tool never started"
             return {"jsonrpc": "2.0", "id": 99, "method": "ping", "params": {}}
         # After ping, wait for tool to finish then EOF
-        tool_release.wait(timeout=5)
+        assert tool_release.wait(timeout=FALLBACK_TIMEOUT_SECS), "tool never released"
         return None
 
     def slow_tool(name, args):
         tool_started.set()
-        tool_release.wait(timeout=5)
+        assert tool_release.wait(timeout=FALLBACK_TIMEOUT_SECS), "tool never released"
         return "done"
 
     def list_tools():

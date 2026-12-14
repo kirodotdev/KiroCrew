@@ -166,6 +166,8 @@ class TestTheRoute:
         path alone."""
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         state = _make_state(tmp_path)
         caller = state.get_or_create_slot("chat-1")
 

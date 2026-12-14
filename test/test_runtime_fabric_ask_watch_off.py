@@ -15,6 +15,7 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def test_a_parked_ask_does_mains_per_call_wait_off(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     gateway = _Gateway(4)
     posted: list[tuple[str, bool]] = []
     real = gateway.post

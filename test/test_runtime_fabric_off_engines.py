@@ -72,8 +72,9 @@ def _without_slice(argv: list[str]) -> list[str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("automated", [False, True])
-async def test_an_idle_kas_session_keeps_its_idle_timeout(automated):
+async def test_an_idle_kas_session_keeps_its_idle_timeout(automated, monkeypatch):
     """Red before the gate: the session left its process past the hibernation window."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.metrics.usage_attrs import TRIGGER_CRON, TRIGGER_USER
 
     manager, expired = _manager()
@@ -96,9 +97,10 @@ async def test_an_idle_kas_session_keeps_its_idle_timeout(automated):
         (12_288, (9_216, 9_830, 7_987)),
     ],
 )
-def test_small_hosts_keep_mains_slice_and_scope_lines(total_mib, main_lines):
+def test_small_hosts_keep_mains_slice_and_scope_lines(total_mib, main_lines, monkeypatch):
     """Slice MemoryHigh, slice memory.max and a scope's MemoryMax, as main computes
     them. Red before the gate: the host room lowered all three."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import kiro_crew.sandbox_slice as ss
 
     with patch("os.sysconf", side_effect=lambda n: total_mib * 256 if "PHYS" in n else 4096):
@@ -110,6 +112,7 @@ def test_small_hosts_keep_mains_slice_and_scope_lines(total_mib, main_lines):
 def test_the_scope_argv_is_mains(monkeypatch):
     """Off, every scope's argv is main's: main's ``OOMPolicy=continue`` once its probe
     answered yes, nothing more, and naming the engine scope adds no property."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import kiro_crew.sandbox as sb
 
     argv = _scope_argv()
@@ -121,8 +124,9 @@ def test_the_scope_argv_is_mains(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="systemd scopes are Linux only")
-def test_a_background_engine_takes_every_engines_cpu_weight():
+def test_a_background_engine_takes_every_engines_cpu_weight(monkeypatch):
     """Red before the gate: a background engine's scope read ``CPUWeight=1``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import kiro_crew.sandbox as sb
 
     argv = _scope_argv()
@@ -130,8 +134,11 @@ def test_a_background_engine_takes_every_engines_cpu_weight():
 
 
 @pytest.mark.asyncio
-async def test_a_tracked_shell_child_is_consulted_on_every_wake(clock, proc):  # noqa: F811
+async def test_a_tracked_shell_child_is_consulted_on_every_wake(
+    clock, proc, monkeypatch  # noqa: F811
+):
     """Red before the gate: after two steady readings the next waited check_after_secs."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _add_child(proc)
     turn = _Turn(clock, proc)
     events = await turn.run(600.0)
@@ -142,8 +149,9 @@ async def test_a_tracked_shell_child_is_consulted_on_every_wake(clock, proc):  #
 
 
 @pytest.mark.asyncio
-async def test_a_persons_clear_respawns_as_main_did():
+async def test_a_persons_clear_respawns_as_main_did(monkeypatch):
     """Red before the gate: the respawn was scheduled as the owner's return to the chat."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.acp_backends import ACP_BACKEND_CODEX
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat_turn import slash_commands
@@ -223,8 +231,9 @@ def test_the_engine_launch_asks_no_probe(monkeypatch):
 # -- the admission core (lane L3): main's objects, and no fabric module bound -----
 
 
-def test_off_the_embed_admission_is_mains_semaphore():
+def test_off_the_embed_admission_is_mains_semaphore(monkeypatch):
     """Red before the seam: the memory admission was ``cpu_lane.PriorityCountingSemaphore``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import asyncio
 
     from kiro_crew import executors
@@ -236,9 +245,10 @@ def test_off_the_embed_admission_is_mains_semaphore():
     assert asyncio.run(kind()) is asyncio.Semaphore
 
 
-def test_off_a_recall_query_in_a_normal_work_embeds_interactive():
+def test_off_a_recall_query_in_a_normal_work_embeds_interactive(monkeypatch):
     """Main passes ``PRIORITY_INTERACTIVE`` at every query embed. Red before the seam:
     a query inside a work carrying ``PRIORITY_NORMAL`` queued at NORMAL."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import embeddings_settings as es
 
     token = es.embedding_work.set(es.EmbeddingWork(priority=es.PRIORITY_NORMAL, deadline=None))
@@ -251,6 +261,7 @@ def test_off_a_recall_query_in_a_normal_work_embeds_interactive():
 def test_off_an_embed_call_adds_no_steps_to_a_timed_turn(monkeypatch):
     """Main hands the pool ``functools.partial(func, ...)``. Red before the seam: the
     ``turn_timing.pool_call`` wrap added ``embed.queued``/``embed.running`` steps."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import asyncio
 
     from kiro_crew import executors, turn_timing
@@ -276,9 +287,10 @@ _ADAPTIVE = {
 }
 
 
-def test_off_the_adaptive_state_is_the_controllers_own():
+def test_off_the_adaptive_state_is_the_controllers_own(monkeypatch):
     """Main returns the controller's state as it is. Red with the seam's switch read
     forced on: a ``learned_throttle_cap`` block and its summary line were added."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import resource_status
 
     with patch("kiro_crew.adaptive.controller.current_state", lambda: dict(_ADAPTIVE)):
@@ -295,6 +307,7 @@ def test_off_the_adaptive_state_is_the_controllers_own():
 def test_off_windows_does_not_warn_about_the_background_weight(monkeypatch, caplog):
     """Main has no ``background_cpu_weight``, so a stored one is not named. Red with the
     seam's switch read forced on: the inert-keys warning named it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import sandbox_slice
 
     monkeypatch.setattr(sandbox_slice, "_WINDOWS_INERT_LIMITS_WARNED", False)
@@ -326,9 +339,10 @@ def test_main_modules_bind_no_fabric_module_at_import(module, names):
     assert [n for n in names if hasattr(mod, n)] == []
 
 
-def test_off_no_session_keeps_a_kas_engine_of_its_own():
+def test_off_no_session_keeps_a_kas_engine_of_its_own(monkeypatch):
     """Main has no own-engine placement. Red without ``own_scope``'s early return:
     the placement's lookups ran with the switch off."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import turn_class
 
     with patch(

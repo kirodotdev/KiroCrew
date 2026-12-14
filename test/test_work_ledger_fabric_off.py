@@ -21,8 +21,9 @@ def _header() -> dict:
     return json.loads((wl.conductor_dir(CONDUCTOR) / "conductor.json").read_text("utf-8"))
 
 
-def test_off_the_fold_bound_and_the_goal_header_are_mains():
+def test_off_the_fold_bound_and_the_goal_header_are_mains(monkeypatch):
     # B=41b3bb88f3c value: work_vocab.WORK_STORED_ITEM_LIMIT
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert work_vocab.work_stored_item_limit() == work_vocab.WORK_STORED_ITEM_LIMIT == 256
     wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=8)
@@ -56,16 +57,18 @@ def test_a_cap_mark_an_on_run_stored_survives_an_off_write(monkeypatch):
     assert record.to_dict()["concurrency_cap_set"] is True
 
 
-def test_off_the_seams_no_off_path_reaches_answer_mains_values():
+def test_off_the_seams_no_off_path_reaches_answer_mains_values(monkeypatch):
     """Off, these are read only inside an on branch, so no surface shows them; each
     still answers main's value (B=41b3bb88f3c: MAX_ITEMS_PER_CONDUCTOR, no fields)."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import mcp_dashboard_session_runs, work_ledger_records
 
     assert work_ledger_records.max_items_per_conductor() == 32
     assert mcp_dashboard_session_runs._dispatch_create_fields({"mcp_servers": []}, "it_1") == {}
 
 
-def test_off_the_probe_reads_a_death_report_after_the_same_wait_as_a_repeat():
+def test_off_the_probe_reads_a_death_report_after_the_same_wait_as_a_repeat(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from types import SimpleNamespace
 
     from kiro_crew.probes import work_ledger as probe

@@ -36,7 +36,8 @@ def _gate_on(host: object) -> SimpleNamespace:
     return SimpleNamespace(_manager=SimpleNamespace(_get_parent_runtime=lambda _key: host))
 
 
-def test_with_the_fabric_off_a_shared_start_on_a_kas_parent_keeps_mains_price():
+def test_with_the_fabric_off_a_shared_start_on_a_kas_parent_keeps_mains_price(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.subagent_manager.admission.gate_execution import lean_price
 
     kas = SimpleNamespace(acp_backend="kas")
@@ -82,6 +83,7 @@ class TestSharedKasStartClearsTheFloor(_TestSpawnAdmissionGateHarness):
 class TestSharedStartOffKeepsMainsFloor(_TestSpawnAdmissionGateHarness):
     @pytest.mark.parametrize("backend", ["kas", "kiro", "claude", "codex", None])
     def test_with_the_fabric_off_a_shared_start_keeps_mains_floor(self, monkeypatch, backend):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         available = 2.5  # floor 2.0: main's shared price is 0.65, so this start waits
         monkeypatch.setattr(subagent_mod, "session_mcp_roster_gb", lambda: 0.0)
         monkeypatch.setattr(

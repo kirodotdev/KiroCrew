@@ -87,7 +87,8 @@ def test_two_concurrent_writers_leave_a_parseable_item_and_a_clean_event_log():
     assert len(wl.read_events(CONDUCTOR, item_id)) == len(lines)
 
 
-def test_the_item_cap_holds_under_concurrent_creates():
+def test_the_item_cap_holds_under_concurrent_creates(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR, goal="g")
     _lift_goal_cap()
     refused: list[str] = []

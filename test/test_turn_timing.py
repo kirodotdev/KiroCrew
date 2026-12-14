@@ -462,6 +462,8 @@ async def test_off_a_turn_through_the_fabric_s_points_writes_mains_line(timing_o
     """With the switch off, the fabric's marks, phases and start-place wait reach the
     record and the line keeps main's keys only, in main's order; nothing loads it."""
 
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
     async def turn() -> None:
         turn_timing.begin("chat-a", "dashboard")
         for name in ("dispatched", "runner", "dispatch_lock", "pre_claim_bindings"):

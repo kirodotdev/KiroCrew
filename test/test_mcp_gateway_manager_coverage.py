@@ -166,6 +166,7 @@ async def test_a_stale_incumbent_that_will_not_yield_is_adopted_once_the_ask_bud
 
 @pytest.mark.asyncio
 async def test_a_spawn_that_lost_the_lock_to_a_fit_daemon_adopts_that_daemon(monkeypatch, tmp_path):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     m = _manager(tmp_path)
     fit = {
         "type": "pong",
@@ -411,6 +412,7 @@ def test_host_memory_is_total_ram_clamped_to_a_container_limit(
 
 @pytest.mark.asyncio
 async def test_a_stand_down_for_an_orphaned_daemon_says_so(monkeypatch, tmp_path):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     m = _manager(tmp_path)
     roundtrip = AsyncMock(return_value=None)
     monkeypatch.setattr(m, "_control_roundtrip", roundtrip)

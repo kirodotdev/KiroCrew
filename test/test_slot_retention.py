@@ -984,6 +984,7 @@ async def test_sweep_does_not_count_tabs_kept_for_open_work(tmp_path, monkeypatc
 async def test_with_the_fabric_off_the_sweep_counts_every_tab(tmp_path, monkeypatch):
     """Main counts a tab kept for open work toward the high-water mark too; leaving it
     out of the count is Runtime Fabric behaviour."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
     monkeypatch.setattr(slot_retention, "crew_bound_on_disk", lambda key: key == "filler-0")
     archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())

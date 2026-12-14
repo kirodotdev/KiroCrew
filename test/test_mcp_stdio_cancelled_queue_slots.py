@@ -132,6 +132,7 @@ def test_a_cancelled_call_is_settled_once_and_live_ones_keep_their_order(monkeyp
 
 
 def test_a_queue_of_live_calls_at_its_cap_is_still_refused_busy(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 2)
     call_tool, started, release = _slow_then_echo()
     harness = _LoopHarness(monkeypatch, call_tool)
