@@ -548,10 +548,33 @@ def test_local_aliases_and_stored_copies_fold_off() -> None:
     )
 
 
-def test_a_switch_value_the_fold_cannot_make_exact_is_named() -> None:
-    src = "from kiro_crew.edition_locks import runtime_fabric_on\ndef f(x):\n    return x and runtime_fabric_on()\n"
-    with pytest.raises(g.Inexact, match="value-position and"):
-        g.project(src, "kiro_crew.m", "f")
+def test_a_finally_that_folds_away_leaves_the_try_body() -> None:
+    src = """
+    from kiro_crew.edition_locks import runtime_fabric_on
+    def f():
+        try:
+            work()
+        finally:
+            if runtime_fabric_on():
+                release()
+        done()
+    """
+    assert g.project(textwrap.dedent(src), "kiro_crew.m", "f") == "def f():\n    work()\n    done()"
+
+
+def test_an_operand_before_the_switch_still_runs_off() -> None:
+    src = """
+    from kiro_crew.edition_locks import runtime_fabric_on
+    def f(x, slot):
+        if save(slot) and runtime_fabric_on():
+            share(slot)
+        if x is not None and runtime_fabric_on():
+            share(x)
+        return x and runtime_fabric_on()
+    """
+    assert g.project(textwrap.dedent(src), "kiro_crew.m", "f") == (
+        "def f(x, slot):\n    save(slot)\n    return x and False"
+    )
 
 
 def test_pin_keeps_a_shaped_reason_and_prints_a_main_row_that_stopped_being_main(
