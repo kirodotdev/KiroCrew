@@ -7005,6 +7005,11 @@ Patterns with `*` use `fnmatch` glob matching; others use substring matching.
 
 The pattern list is `denied_rules.SUSPICIOUS_BASH_PATTERNS` itself (deletion,
 exfiltration and pipe-execution shapes); this document does not restate it.
+Beside the POSIX forms it carries a PowerShell or cmd form of several of those
+actions (piping into a shell, recursive delete, decoding or running encoded
+code, granting everyone access, setting an AWS secret, uploading a file,
+deleting shadow copies), checked on every platform; other aliases and
+spellings are not listed.
 
 The `-d @` family (`data-exfil-curl-file-body`) is a fail-closed substring: it
 denies on the text alone and is never anchored to the curl command, because
