@@ -136,6 +136,7 @@ def gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def small_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cap these cases can fill in a few reads; the product's sizes a whole fleet."""
     monkeypatch.setattr(policy_mod, "_EXCLUDED_TOOLS_CACHE_MAX", 16)
+    monkeypatch.setattr(policy_mod, "_FABRIC_EXCLUDED_TOOLS_CACHE_MAX", 16)
 
 
 def test_session_in_use_survives_a_full_cache_and_a_busy_gateway(
@@ -190,6 +191,7 @@ def test_explicit_refusal_drops_the_last_good_policy(gateway: None, small_cache:
 
 def test_last_good_record_is_bounded(gateway: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(policy_mod, "_EXCLUDED_TOOLS_CACHE_MAX", 2)
+    monkeypatch.setattr(policy_mod, "_FABRIC_EXCLUDED_TOOLS_CACHE_MAX", 2)
     monkeypatch.setattr(policy_mod, "_RETIRED_POLICY_CACHE_MAX", 3)
     for n in range(10):
         policy_mod._resolve_tool_policy(f"dashboard:s-{n}")
@@ -206,6 +208,21 @@ def test_session_that_never_resolved_is_still_refused_on_a_busy_gateway(gateway:
     assert answered.excluded == frozenset()
 
 
+def test_with_the_fabric_off_the_cache_holds_mains_256_sessions(gateway: None, monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    # B=41b3bb88f3c value: mcp_shared_policy._EXCLUDED_TOOLS_CACHE_MAX == 256
+    assert policy_mod._EXCLUDED_TOOLS_CACHE_MAX == 256
+    keys = [f"dashboard:fleet-{n}" for n in range(300)]
+    for key in keys:
+        assert policy_mod._resolve_tool_policy(key).unresolved == ""
+    assert len(policy_mod._excluded_tools_by_session) == 256
+    _reads["n"] = 0
+    for key in keys:
+        assert policy_mod._resolve_tool_policy(key).excluded == {"denied_tool"}
+    assert _reads["n"] > 0
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_fleet_of_300_sessions_reads_each_policy_once(gateway: None) -> None:
     # One shared backend serves the whole fleet, so the cache holds every session of it:
     # an evicted session reads the gateway again for each list and call it makes.
@@ -307,6 +324,7 @@ def test_a_store_waits_for_an_eviction_in_progress(
     gateway: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(policy_mod, "_EXCLUDED_TOOLS_CACHE_MAX", 2)
+    monkeypatch.setattr(policy_mod, "_FABRIC_EXCLUDED_TOOLS_CACHE_MAX", 2)
     policy_mod._resolve_tool_policy("dashboard:old-1")
     policy_mod._resolve_tool_policy("dashboard:old-2")
     resume = threading.Event()  # b finished, or b's store waits on the lock
@@ -338,6 +356,7 @@ def test_a_refusal_during_an_eviction_neither_arms_the_window_nor_serves_a_stale
     gateway: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(policy_mod, "_EXCLUDED_TOOLS_CACHE_MAX", 2)
+    monkeypatch.setattr(policy_mod, "_FABRIC_EXCLUDED_TOOLS_CACHE_MAX", 2)
     monkeypatch.setattr(policy_mod, "_RETIRED_POLICY_CACHE_MAX", 2)
     _exclude_by_key["dashboard:x"] = []
     for key in ("dashboard:refused", "dashboard:x", "dashboard:s3", "dashboard:s4"):
@@ -376,6 +395,7 @@ def test_a_hit_never_reads_exclusions_without_their_include(
     gateway: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(policy_mod, "_EXCLUDED_TOOLS_CACHE_MAX", 2)
+    monkeypatch.setattr(policy_mod, "_FABRIC_EXCLUDED_TOOLS_CACHE_MAX", 2)
     _include_by_key["dashboard:y"] = {"kirocrew-core": ["a"]}
     policy_mod._resolve_tool_policy("dashboard:y")
     policy_mod._resolve_tool_policy("dashboard:old")

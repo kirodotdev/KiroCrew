@@ -42,6 +42,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard.urls import dashboard_socket_path
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.loopback_http import tcp_verified_urlopen, unix_socket_urlopen
 from kiro_crew.mcp_caller import current_caller, current_tool_call_id, resolve_own_identity
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
@@ -439,13 +440,17 @@ ADVERTISE_CALLER_IDENTITY = True
 def run_mcp_server() -> None:
     """Run the stdio MCP server. Entry point for ``kirocrew mcp-secrets``."""
     logging.basicConfig(level=os.environ.get("KIROCREW_LOG_LEVEL", "WARNING"), stream=None)
+    # With the runtime fabric on, a buffered call waits at most this long: an approved
+    # call's grant lives this long past its approval
+    # (``mediated_request_capability._PENDING_TTL_SECONDS``). Off, main's call.
+    fabric_options: dict[str, Any] = (
+        {"pending_wait_max_secs": PENDING_CALL_WAIT_MAX_SECONDS} if runtime_fabric_on() else {}
+    )
     run_mcp_stdio_loop(
         SERVER_NAME,
         SERVER_VERSION,
         _list_tools,
         _call_tool,
         advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
-        # An approved call's grant lives this long past its approval
-        # (``mediated_request_capability._PENDING_TTL_SECONDS``).
-        pending_wait_max_secs=PENDING_CALL_WAIT_MAX_SECONDS,
+        **fabric_options,
     )

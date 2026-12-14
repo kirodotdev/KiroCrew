@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 
+import pytest
 from mcp_shared_helpers import _framing_undetected  # noqa: F401 - autouse fixture
 from mcp_shared_helpers import _LoopHarness, _tools_call
 
@@ -163,15 +164,19 @@ def _buffered_times(harness) -> dict:
     for frame in sys._current_frames().values():
         while frame is not None:
             if frame.f_code.co_name == "_run_stdio_dispatch_loop":
-                return frame.f_locals["_pending_since"]
+                return frame.f_locals["fabric"].pending_since
             frame = frame.f_back
     raise AssertionError("the dispatch loop is not running")
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_cancelled_call_settled_at_the_cap_leaves_no_wait_entry(monkeypatch):
-    """The settle takes the cancelled call out of the queue and out of the wait table,
-    so the table holds exactly the calls still queued."""
-    monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 3)
+    """The settle takes the cancelled call out of the queue and out of the wait table
+    (the fabric's, ``mcp_shared_dispatch_fabric``), so the table holds exactly the calls
+    still queued."""
+    from kiro_crew import mcp_shared_dispatch_fabric
+
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "FABRIC_PENDING_CALLS_MAX", 3)
     call_tool, started, release = _slow_then_echo()
     harness = _LoopHarness(monkeypatch, call_tool)
     try:

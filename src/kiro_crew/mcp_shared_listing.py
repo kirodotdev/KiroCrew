@@ -96,12 +96,19 @@ class StdioServer(NamedTuple):
     before_first_request: Callable[[], None] | None = None
 
     def inflight(self) -> bool:
-        """:attr:`reports_inflight`, read when the server starts: with the runtime fabric
-        off only ``kirocrew-core`` reports, as on main."""
+        """Whether this server reports its calls in flight, read when it starts.
+
+        With the runtime fabric on: the declared :attr:`reports_inflight`, or a server
+        that offloads its calls (:attr:`offload_calls`). Off, main's declaration: the
+        servers that offload only for the fabric (every one but ``kirocrew-core``,
+        which reports on main too) do not report.
+        """
         from kiro_crew.edition_locks import runtime_fabric_on
         from kiro_crew.session_directive import CORE_MCP_SERVER
 
-        return self.reports_inflight and (self.name == CORE_MCP_SERVER or runtime_fabric_on())
+        if runtime_fabric_on():
+            return self.reports_inflight or self.offload_calls
+        return self.reports_inflight and (not self.offload_calls or self.name == CORE_MCP_SERVER)
 
     def loop_options(self) -> dict[str, Any]:
         """The keyword arguments ``run_mcp_stdio_loop`` takes for this server.

@@ -201,19 +201,8 @@ def run_mcp_stdio_loop(
     ``dup2`` on fd 1 — see the ``_stdout_fd`` comment block. It is released on
     exit so repeated loops in one process (the test suite) cannot leak fds.
 
-    *step_workers* is how many threads run parked calls' steps (default
-    ``DEFERRED_STEP_WORKERS``): a server whose every call parks (``kirocrew-work``)
-    sizes it for the callers it serves at once.
-
-    A buffered call waits for the worker as long as its caller does: the caller's
-    ``notifications/cancelled`` drops it. *pending_wait_max_secs* bounds that wait
-    for a server whose calls hold something with a life of its own
-    (``kirocrew-secrets``' approved grant); past it the call is answered busy.
-
-    *offload_calls* runs every call whole on the step pool (``OnStepPool``,
-    ``OFFLOAD_STEP_WORKERS`` threads unless *step_workers* says otherwise), for a
-    backend shared by every session: one long call then holds one pool thread, not
-    the tool thread every other session's call waits for.
+    *step_workers*, *pending_wait_max_secs* and *offload_calls* are read only with
+    the runtime fabric on (``mcp_shared_dispatch_fabric.LoopFabric``).
     """
     # Declare this process's identity for loopback requests FIRST — tool calls
     # dispatched below reach the gateway through mcp_core's request helpers,
@@ -270,7 +259,6 @@ _OWNERS = (
     "kiro_crew.mcp_shared_listing",
     "kiro_crew.mcp_shared_dispatch_requests",
     "kiro_crew.mcp_shared_dispatch_wake",
-    "kiro_crew.mcp_shared_dispatch_queue",
     "kiro_crew.mcp_shared_dispatch",
 )
 for _owner in _OWNERS:
@@ -286,21 +274,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_shared_calls import (  # noqa: F401
         _ANSWER_CODE_CHARS,
         _ANSWER_CODE_MAX,
-        ABANDONED_WHILE_RUNNING,
         CANCELLED_IDS_MAX,
         DEFERRED_PARKED_MAX,
         DEFERRED_STEP_STUCK_SECS,
         DEFERRED_STEP_WORKERS,
-        FABRIC_PENDING_CALLS_MAX,
         INFLIGHT_REPORT_SECS,
-        OFFLOAD_STEP_WORKERS,
         PENDING_CALL_WAIT_MAX_SECONDS,
         PENDING_CALLS_MAX,
         PROGRESS_HEARTBEAT_SECS,
         PROGRESS_NOTIFICATION,
         PROGRESS_PHASE_MAX_CHARS,
-        STEP_RANK_DEFAULT,
-        OnStepPool,
         ToolCancelled,
         _answer_code,
         _audit_safe_args,
@@ -317,17 +300,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         progress_heartbeat,
         request_progress_token,
     )
-    from kiro_crew.mcp_shared_dispatch import LIST_STEP_WORKERS  # noqa: F401
-    from kiro_crew.mcp_shared_dispatch_queue import (  # noqa: F401
-        _answer_waited_too_long,
-        _take_next_call,
-    )
     from kiro_crew.mcp_shared_dispatch_requests import (  # noqa: F401
         JSONRPC_METHOD_NOT_FOUND,
         _approved_tool_call_id,
-        _orders,
         _tool_call_name,
-        step_rank,
     )
     from kiro_crew.mcp_shared_dispatch_wake import (  # noqa: F401
         _EOF_JOIN_SECS,
@@ -353,6 +329,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.mcp_shared_policy import (  # noqa: F401
         _EXCLUDED_TOOLS_CACHE_MAX,
+        _FABRIC_EXCLUDED_TOOLS_CACHE_MAX,
         _FAILURE_MESSAGE_MAX,
         _MAX_WARNING_FAILURES,
         _NEGATIVE_CACHE_PROBE_INTERVAL,

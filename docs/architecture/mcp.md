@@ -2069,13 +2069,15 @@ gateway start). With it off each is main's:
   answers for a path it does not have; the record route reads `close_worker` only with
   the switch on, and off the work-ledger read refuses a `batch` query key as an unknown
   field, as main does.
-- a tool server's loop is main's: off it does not offload (`offload_calls` is read with
-  the switch, `mcp_shared_dispatch._run_stdio_dispatch_loop`), so every call runs in turn
+- a tool server's loop is main's: off it does not offload (the loop reads the switch once
+  when it starts, `mcp_shared_dispatch._run_stdio_dispatch_loop`, and builds the fabric's
+  `mcp_shared_dispatch_fabric.LoopFabric` only on), so every call runs in turn
   on the one tool thread, every `tools/list` is answered on the read loop, no ask watch is
   built, the parked table refuses the 65th parked call, main's bound of 64, and a busy
   tool thread queues main's 32 calls and answers "Server busy" from the 33rd, each with
   main's busy error (a lower patched bound still holds). On, the trunk's offload, list
-  pool, ask watch, `DEFERRED_PARKED_MAX` and `PENDING_CALLS_MAX` (65,536) apply. An
+  pool, ask watch and the fabric's bounds (`mcp_shared_calls_fabric`:
+  `FABRIC_DEFERRED_PARKED_MAX` 16,384 and `FABRIC_PENDING_CALLS_MAX` 65,536) apply. An
   `accept_eval` over the caller's own ledger is main's too: one read of the whole board
   and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
@@ -2083,7 +2085,10 @@ gateway start). With it off each is main's:
   it stopped early). Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,
-  each carries its caller's origin rank (`step_rank`), a person's first.
+  each carries its caller's origin rank (`mcp_shared_dispatch_fabric.step_rank`) on the
+  fabric's `RankedStepPool`, a person's first. Off, a buffered call waits as long as its
+  caller does on every server; on, `kirocrew-secrets` bounds it at
+  `PENDING_CALL_WAIT_MAX_SECONDS` (2560 s).
   A `kirocrew-work` gateway route waits as on main off: the ledger read, `work_brief` and
   the rebuild up to `_LEDGER_READ_TIMEOUT_S` (30 s), each write (`work_report`,
   `work_ledger_record`) inside `mcp_work_once.call_deadline` (65 s, each post at most
@@ -5246,13 +5251,19 @@ goes to the owner of its responsibility:
 | Owner | Owns |
 |---|---|
 | `mcp_shared_wire` | the JSON-RPC wire: the framing the first frame decides, the private stdout fd, `respond` and `notify`, the frame size limits, the Windows stdin pump |
-| `mcp_shared_calls` | a tool call's life: the queued, parked and cancelled-call bounds, `DeferredTool` with `drive_deferred` and `map_deferred`, the step pool, `ToolCancelled`, and the audited `call_tool_with_logging` |
+| `mcp_shared_calls` | a tool call's life: the queued, parked and cancelled-call bounds, `DeferredTool` with `drive_deferred` and `map_deferred`, main's step pool, `ToolCancelled`, and the audited `call_tool_with_logging` |
 | `mcp_shared_policy` | which tools a session may list and call: `_resolve_tool_policy` with its cache and failure backoff, `_UNRESOLVED_REFUSES_CALL`, `ToolPolicy`, the identity notes, `serves_managed_tools` |
 | `mcp_shared_listing` | what a server says before it can run a tool: `initialize_result` and `listable_tools`, the one builder of each answer; `StdioServer`, a server's declaration; `serve_before_handlers` and the frames it hands the loop |
-| `mcp_shared_dispatch_requests` | what the loop reads off a request: `step_rank`, `_orders`, `_tool_call_name`, `_approved_tool_call_id`, `JSONRPC_METHOD_NOT_FOUND` |
+| `mcp_shared_dispatch_requests` | what the loop reads off a request: `_tool_call_name`, `_approved_tool_call_id`, `JSONRPC_METHOD_NOT_FOUND` |
 | `mcp_shared_dispatch_wake` | how the loop waits and wakes: `_WakePipe` and the wait tunables `_WORKER_WAIT_SECS`, `_POLL_SECS`, `_EOF_JOIN_SECS` |
-| `mcp_shared_dispatch_queue` | the loop's tool-call queue: `_take_next_call`, which buffered call runs next, and `_answer_waited_too_long`, the busy answer past the wait bound |
-| `mcp_shared_dispatch` | `_run_stdio_dispatch_loop`, the loop `run_mcp_stdio_loop` runs, with its worker, the list pool and `LIST_STEP_WORKERS` |
+| `mcp_shared_dispatch` | `_run_stdio_dispatch_loop`, the loop `run_mcp_stdio_loop` runs, with its worker |
+
+Three siblings are the runtime fabric's and are not owners: the loop reaches them only with
+the switch on. `mcp_shared_calls_fabric` holds `OnStepPool`, `RankedStepPool` (main's pool
+with a ranked queue) and the fabric's bounds; `mcp_shared_dispatch_fabric` holds
+`LoopFabric` (the offload, the list pool and `LIST_STEP_WORKERS`, the ask watch, the
+per-session order), `step_rank` and `_orders`; `mcp_shared_dispatch_queue` holds
+`_take_next_call` and `_answer_waited_too_long`.
 
 Two modules outside the family carry a server's first two answers from its gateway
 (below, "The gateway builds, the server relays"): `mcp_listing_relay`, the server's one
@@ -8278,7 +8289,7 @@ SEL-audited as `failed`, and answered with a retryable `-32000` busy error.
 
 With the Runtime Fabric on, every shared Crew backend (`kirocrew-core` and the
 `MANAGED_STUB_FOLLOWERS`: cron, guide, mate, panel, dashboard, work, crew-log, debug)
-parks EVERY call (`run_mcp_stdio_loop(offload_calls=True)`, `mcp_shared_calls.OnStepPool`;
+parks EVERY call (`run_mcp_stdio_loop(offload_calls=True)`, `mcp_shared_calls_fabric.OnStepPool`;
 off the loop ignores the option and runs each call in turn, as main): its first
 step is the whole call, so the tool thread frees at once and the call runs on a
 step pool of `OFFLOAD_STEP_WORKERS` (32) threads. One process serves every session,
@@ -8291,18 +8302,18 @@ that tool, `on_relayed` included: a pooled `spawn_sub_agents` reply is marked
 relayed as without the wrapper, so its members play no second turn. Past 32 long calls at once a short call waits for the first of
 them to end. One session's calls still take effect in the order it sent them, as on
 one thread: a call of a session still in its whole-call step holds that session's
-later calls back (`mcp_shared_dispatch._orders`), and no other session's. A directly
+later calls back (`mcp_shared_dispatch_fabric._orders`), and no other session's. A directly
 launched server's calls carry no caller block, so no session key, and order as one
 session. Such a
 server also answers `tools/list` off its read loop (with the switch on only), on its own pool of
-`mcp_shared_dispatch.LIST_STEP_WORKERS` (16) threads ranked by origin like the step
+`mcp_shared_dispatch_fabric.LIST_STEP_WORKERS` (16) threads ranked by origin like the step
 pool: a person's list first. Each list reads the session's tool policy and the app tools
 through the gateway, and on the loop a 1000-session restart wave listed one after
 another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
-per-session policy cache holds `_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions, a whole
-fleet, under one lock, so a list or call of a session that resolved once does not read
+per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
+`_EXCLUDED_TOOLS_CACHE_MAX`, 256), a whole fleet, under one lock, so a list or call of a session that resolved once does not read
 the gateway again; a read that failed or was refused is never cached. With the switch on these servers report their
-parked calls in flight (`reports_inflight`, `StdioServer.inflight`); off, only `kirocrew-core` does, as on main. On, `kirocrew-work`'s routes wait
+parked calls in flight (`StdioServer.inflight`: a server that offloads reports); off, a server reports only when it declares `reports_inflight`, as on main. On, `kirocrew-work`'s routes wait
 `mcp_work.ROUTE_TIMEOUT_SECS` (55 s, under `DEFERRED_STEP_STUCK_SECS`); off, main's 30 s.
 The SEL `completed`/`failed` row `call_tool_with_logging` writes for a
 blocking tool at return is written for a deferred one by the DRIVER, through
@@ -8363,7 +8374,7 @@ returns `None`, since the whole call may be retried. `spawn_run` preserves its
 unknown-acceptance warning even without confirmed IDs and reports only the
 unsubmitted members as safe to resubmit. An `OnStepPool` whole call still queued
 returns `None` (nothing ran); one already running returns
-`mcp_shared_calls.ABANDONED_WHILE_RUNNING`, which says its outcome is unknown, since a
+`mcp_shared_calls_fabric.ABANDONED_WHILE_RUNNING`, which says its outcome is unknown, since a
 batch `work_dispatch` may already have made items. A hook
 that returns `None` (the default) or raises keeps that moment's own refusal. However the loop ends --
 EOF, the pruned exit, an exception that escaped -- its `finally` cancels every

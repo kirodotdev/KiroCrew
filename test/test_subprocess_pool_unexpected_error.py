@@ -32,6 +32,7 @@ def pool():
 @pytest.mark.skipif(
     not executor_mod._CAN_SELECT_PIPES, reason="the per-read deadline needs select on a pipe"
 )
+@pytest.mark.usefixtures("runtime_fabric_on")  # main keeps the child (below)
 def test_an_unexpected_error_kills_the_child_and_the_next_request_answers(
     pool, tmp_path: pathlib.Path, monkeypatch
 ) -> None:
@@ -57,3 +58,27 @@ def test_an_unexpected_error_kills_the_child_and_the_next_request_answers(
     )
     assert str(target.resolve()) in answer
     assert all(child.proc is not first for child in pool._children)
+
+
+@pytest.mark.skipif(
+    not executor_mod._CAN_SELECT_PIPES, reason="the per-read deadline needs select on a pipe"
+)
+def test_with_the_fabric_off_an_unexpected_error_keeps_the_child(
+    pool, tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """Off, main's request: the error reaches the caller and the child stays in service."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    target = tmp_path / "real"
+    target.mkdir()
+    assert pool.realpath_spellings(str(target))  # spawns the one child
+    (first,) = [child.proc for child in pool._children]
+
+    def broken_select(rlist, wlist, xlist, timeout=None):
+        raise ValueError("filedescriptor out of range in select()")
+
+    with monkeypatch.context() as mp, pytest.raises(ValueError):
+        mp.setattr(executor_mod.select, "select", broken_select)
+        pool.realpath_spellings(str(target), timeout=FALLBACK_TIMEOUT_SECS)
+
+    assert first is not None and first.poll() is None
+    assert [child.proc for child in pool._children] == [first]

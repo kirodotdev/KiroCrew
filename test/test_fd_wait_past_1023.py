@@ -173,7 +173,8 @@ def fd_verdicts(tmp_path_factory) -> dict:
         KIROCREW_HOME=str(home / "crew"),
         PYTHONPATH=_SRC,
         PYTHONDONTWRITEBYTECODE="1",
-        # The waits past 1023 are the runtime fabric's: off, main's select stays.
+        # The poll wait past descriptor 1023 is the runtime fabric's: off, a long-lived
+        # process waits with main's ``select.select``, so the child runs with it on.
         KIROCREW_RUNTIME_FABRIC="1",
     )
     cases = {name: textwrap.dedent(body) for name, body in _CASES.items()}

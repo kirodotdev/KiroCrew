@@ -3,7 +3,9 @@
 ``kiro_crew.mcp_shared`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over the owners
 in its ``_OWNERS``, lowest layer first: ``mcp_shared_wire``, ``mcp_shared_calls``,
 ``mcp_shared_policy``, ``mcp_shared_listing``, ``mcp_shared_dispatch_requests``,
-``mcp_shared_dispatch_wake``, ``mcp_shared_dispatch_queue`` and ``mcp_shared_dispatch``.
+``mcp_shared_dispatch_wake`` and ``mcp_shared_dispatch``. The runtime fabric's own
+siblings (``mcp_shared_dispatch_queue`` and the ``*_fabric`` modules) are not owners: the
+loop reaches them only with the switch on.
 It keeps the server's entry, ``run_mcp_stdio_loop``, with the process identity it declares
 and its hard-exit signal handlers, and every name an owner defines still resolves as
 ``kiro_crew.mcp_shared.<name>``.
@@ -59,7 +61,6 @@ OWNERS = (
     "kiro_crew.mcp_shared_listing",
     "kiro_crew.mcp_shared_dispatch_requests",
     "kiro_crew.mcp_shared_dispatch_wake",
-    "kiro_crew.mcp_shared_dispatch_queue",
     "kiro_crew.mcp_shared_dispatch",
 )
 
@@ -257,11 +258,16 @@ def test_the_mirror_indexes_exactly_the_owners_with_no_exclusion_and_no_forward(
     assert index.divergent() == ()
 
 
+#: The runtime fabric's siblings: loaded only with the switch on, so never an owner.
+_FABRIC_SIBLINGS = frozenset({"mcp_shared_dispatch_queue"})
+
+
 def test_the_owners_are_every_mcp_shared_sibling() -> None:
     assert mcp_shared.__file__ is not None
     siblings = sorted(
         f"kiro_crew.{path.stem}"
         for path in Path(mcp_shared.__file__).parent.glob("mcp_shared_*.py")
+        if path.stem not in _FABRIC_SIBLINGS and not path.stem.endswith("_fabric")
     )
     assert siblings == sorted(OWNERS)
 

@@ -829,7 +829,7 @@ def test_run_mcp_server_serves_this_module_and_advertises_identity(monkeypatch):
     assert seen["version"] == mcp_work.SERVER_VERSION
     assert seen["list_tools"] is mcp_work._list_tools
     assert seen["call_tool"] is mcp_work._call_tool
-    # Every call runs off the one tool thread (``mcp_shared_calls.OnStepPool``).
+    # Every call runs off the one tool thread (``mcp_shared_calls_fabric.OnStepPool``).
     assert seen["offload_calls"] is True
     assert seen["advertise_caller_identity"] is True
 

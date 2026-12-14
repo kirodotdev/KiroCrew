@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew.mcp_shared_wire import respond
+from kiro_crew import mcp_shared_wire  # its ``respond`` read per call: the facade patches it
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_caller import CallerContext
@@ -32,7 +32,7 @@ def _answer_waited_too_long(
     if req_id is None or str(req_id) in _cancelled_ids:
         return False
     _sel_audit("rejected_busy", params.get("name", ""), req_id, _req_caller_key(params))
-    respond(
+    mcp_shared_wire.respond(
         req_id,
         None,
         error={

@@ -18,12 +18,8 @@ from mcp_shared_helpers import _framing_undetected, _initialize, _LoopHarness  #
 
 from kiro_crew import mcp_work, mcp_work_once
 from kiro_crew.mcp_caller import CallerContext, build_caller_meta
-from kiro_crew.mcp_shared_calls import (
-    OFFLOAD_STEP_WORKERS,
-    DeferredTool,
-    OnStepPool,
-    drive_deferred,
-)
+from kiro_crew.mcp_shared_calls import DeferredTool, drive_deferred
+from kiro_crew.mcp_shared_calls_fabric import OFFLOAD_STEP_WORKERS, OnStepPool
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Offloading is the runtime fabric's; off, every call runs in turn on the one tool
@@ -308,9 +304,9 @@ def test_a_persons_and_a_conductors_queued_step_go_before_workers():
     """A person's MCP call waited 22-38 s late in the 1000-worker run (B1). With every
     call parked, the step pool's queue decides who runs next: a person's first, then a
     conductor's, then the rest, each in arrival order."""
-    from kiro_crew.mcp_shared_calls import _StepPool
+    from kiro_crew.mcp_shared_calls_fabric import RankedStepPool
 
-    pool = _StepPool(1, "t-prio")
+    pool = RankedStepPool(1, "t-prio")
     gate = threading.Event()
     ran: list[str] = []
     try:
@@ -328,7 +324,7 @@ def test_a_persons_and_a_conductors_queued_step_go_before_workers():
 
 def test_the_loop_ranks_a_step_by_its_callers_origin():
     from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
-    from kiro_crew.mcp_shared_dispatch import step_rank
+    from kiro_crew.mcp_shared_dispatch_fabric import step_rank
 
     def entry(origin: str):
         return type("E", (), {"caller_ctx": CallerContext(session_key="k", origin=origin)})()
