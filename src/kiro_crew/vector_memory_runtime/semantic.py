@@ -585,7 +585,8 @@ def stamp_facets(
     False at this point, so an exception escaping here is recorded as "the
     consolidation attempt did not happen" and every entry point re-arms on the
     next idle tick — forever, every 60s, with no backoff. A facet is an index
-    projection; losing one costs a carve filter, and nothing else reads it.
+    projection; losing one costs the row its attribution wherever facets are read
+    (a carve, a named store's export, a V2 record's provenance), never the write.
 
     Silent on v1 because the columns do not exist there: the facet kwarg is the
     additive-with-a-safe-default shape, so a caller threads identity once and

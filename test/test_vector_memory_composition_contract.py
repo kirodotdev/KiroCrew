@@ -235,7 +235,7 @@ _STORE_MEMBERS = {
         _stamp_facets
         _touch_last_accessed _try_embed _validate_key _vector_commit _write_history
         _write_meta _write_meta_in_transaction _write_semantic append_history
-        apply_consolidation backfill_missing_embeddings begin_space_change
+        apply_consolidation attach_export_facets backfill_missing_embeddings begin_space_change
         build_faiss_index close consolidation_receipt count_by_facet count_lessons
         delete_episodic delete_lesson delete_semantic duplicate_episode_id embed_episodic
         embed_lesson embed_semantic embed_semantic_retirement embedding_repair_state
@@ -341,6 +341,7 @@ _STORE_SIGNATURES = {
     "algorithm_version": "(self) -> 'str'",
     "append_history": "(self, entry: 'str') -> 'None'",
     "apply_consolidation": "(self, *, source_id: 'str', session_key: 'str', source_total: 'int', result: 'dict', snapshot: 'dict', messages: 'list[dict]', facets: 'memory_schema.MemoryFacets | None' = None, kind_routing: 'KindRouting | None' = None, lesson_dedup_mode: 'str' = 'off') -> 'dict'",
+    "attach_export_facets": "(self, semantic: 'list[dict]', episodic: 'list[dict]') -> 'None'",
     "backfill_missing_embeddings": "(self, progress: \"'Callable[[int, int], None] | None'\" = None, *, pace: 'bool' = True, max_rows_per_kind: 'int | None' = None, should_stop: \"'Callable[[], bool] | None'\" = None) -> 'int'",
     "begin_space_change": "(self) -> 'None'",
     "build_faiss_index": "(self) -> 'int'",
