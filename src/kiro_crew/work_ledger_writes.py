@@ -492,7 +492,9 @@ def _create_item(
         if checked_round is None:
             checked_round = live.round
         if runtime_fabric_on():
-            item_id = _new_item_id_on(slot_key)
+            from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID  # noqa: PLC0415
+
+            item_id = _new_item_id_on(slot_key, PRESET_ITEM_ID.get())
         else:
             item_id = mint_item_id()
             while (items_dir(slot_key) / f"{item_id}.json").exists():
@@ -539,7 +541,13 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     # A header from before the per-goal count: its goal counts from here.
     _settle_goal_base(live)
     if runtime_fabric_on():
-        return _admit_create_on(slot_key, live)
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+        from kiro_crew.ledger_writes_fabric import ledger_items_lifted  # noqa: PLC0415
+
+        cap = limits_off.unless_unshared(
+            None, max_items_per_conductor(), UNSHARED_MAX_ITEMS_PER_CONDUCTOR
+        )
+        return _admit_create_on(slot_key, live, ledger_items_lifted(), cap)
     # Only OPEN items count toward either fan-out cap; a torn record has no
     # state and counts toward neither.
     open_items = [
@@ -578,11 +586,9 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
 # ── The runtime fabric's admission and id, called only from the seams above ──
 
 
-def _new_item_id_on(slot_key: str) -> str:
-    """The preset id (:data:`PRESET_ITEM_ID`) when one is set, else a fresh one."""
-    from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
-
-    item_id = PRESET_ITEM_ID.get()
+def _new_item_id_on(slot_key: str, preset: str) -> str:
+    """*preset* (``ledger_writes_fabric.PRESET_ITEM_ID``) when one is set, else a fresh id."""
+    item_id = preset
     if item_id and (
         not _ITEM_ID_RE.fullmatch(item_id) or (items_dir(slot_key) / f"{item_id}.json").exists()
     ):
@@ -596,17 +602,16 @@ def _new_item_id_on(slot_key: str) -> str:
     return item_id
 
 
-def _admit_create_on(slot_key: str, live: ConductorRecord) -> ConductorRecord:
+def _admit_create_on(
+    slot_key: str, live: ConductorRecord, lifted: bool, cap: int
+) -> ConductorRecord:
     """``_admit_create_locked``'s two caps with the fabric on.
 
     Lifted, a goal cap equal to a shipped default (today's or an earlier one) is not
     one the user set unless a goal write marked it given (``concurrency_cap_set``);
-    any other value is, larger or smaller.
+    any other value is, larger or smaller. *lifted*: whether the open-item caps are
+    lifted; *cap*: the open-item cap in force where they are not.
     """
-    from kiro_crew import limits_off
-    from kiro_crew.ledger_writes_fabric import ledger_items_lifted
-
-    lifted = ledger_items_lifted()
     # shortcut: a default-equal cap set with the fabric off, or on main, carries no mark
     # and still reads as unset once the fabric is on; main's writer drops the mark.
     default_lifted = (
@@ -628,9 +633,6 @@ def _admit_create_on(slot_key: str, live: ConductorRecord) -> ConductorRecord:
         "Queue this work and wait for a seat: each item that closes frees one, then "
         "create it again. If two open lines of work have stopped being two, merge "
         "them: close one line's items and reseed the surviving worker with the rest."
-    )
-    cap = limits_off.unless_unshared(
-        None, max_items_per_conductor(), UNSHARED_MAX_ITEMS_PER_CONDUCTOR
     )
     if len(open_items) >= cap and not lifted:
         raise WorkLedgerError(
