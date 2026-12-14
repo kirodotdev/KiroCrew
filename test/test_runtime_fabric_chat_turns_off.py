@@ -643,10 +643,11 @@ def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
     return False
 
 
-#: sha256 of main's (41b3bb88f3c) function through ``_off_projection`` with the same drop.
+#: sha256 of main's (41b3bb88f3c) function through ``_off_projection`` with the same drop;
+#: ``_turn_admit`` is main 4f355400397's.
 _MAIN_OFF_DIGESTS = {
     ("dashboard/chat_turn/turn_admission.py", "_turn_admit"): (
-        "be8a6459d6841aa1190b303ce11ad01adeb7b1c867dfc7b6eb435a3d45d7d772",
+        "06ae4f1782653282816dda23ef7ce05be6b1737d0c077b2dd11d3e29b9665311",
         _timing_point,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_acp_error_card"): (
