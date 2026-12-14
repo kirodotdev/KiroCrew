@@ -191,16 +191,32 @@ class TestSchemaApiEndpoint:
                 )
 
     @pytest.mark.asyncio
-    async def test_unfiltered_returns_all_entries(self) -> None:
-        """Without query params, returns every served registry entry (with the runtime
-        fabric off, all but the fabric's own settings: ``config.schema.served``)."""
-        from kiro_crew.config.schema import served_entries
-
+    @pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+    async def test_unfiltered_returns_all_entries(self, fabric, monkeypatch) -> None:
+        """Without query params, returns all registry entries; with the runtime fabric
+        off, all but the fabric's own settings, which main does not have."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get("/api/config/schema")
             assert resp.status == 200
             data = await resp.json()
-            assert len(data["entries"]) == len(served_entries())
+        expected = {e.path for e in SCHEMA_REGISTRY}
+        if fabric == "0":
+            expected -= _FABRIC_ONLY_KEYS
+        assert sorted(e["path"] for e in data["entries"]) == sorted(expected)
+
+
+#: The runtime fabric's own settings: the schema serves them only with it on.
+_FABRIC_ONLY_KEYS = {
+    "agent.chat_runtime_sharing_isolate_people",
+    "agent.learned_throttle_cap",
+    "agent.workflow_default_width",
+    "dashboard.session_create_rate",
+    "memory.consolidate_dispatched_workers",
+    "resource_limits.background_cpu_weight",
+    "work_ledger.auto_resume",
+    "work_ledger.auto_resume_tries",
+}
 
 
 # KiroCrew Agent CRUD API tests (Tasks 5.3 + 5.4)
