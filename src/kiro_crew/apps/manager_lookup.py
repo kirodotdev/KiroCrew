@@ -11,7 +11,6 @@ as ``kiro_crew.apps.manager.<name>``, and a patch there reaches this module too
 
 from __future__ import annotations
 
-import contextvars
 import functools
 import json
 import logging
@@ -298,12 +297,11 @@ def _app_agent_names(
 
     names: set[str] = set()
     screened_root = screen_app_path(app_root) if manifest.agents else None
-    rels = [rel for rel in map(str, manifest.agents) if rel]
-    accepted = [rel for rel in rels if not _app_path_refusal(rel, app_root, screened_root)]
-    # A refused path is a refused read (an unchecked root refuses every path): noted
-    # without a stat, so an answer that rests on it is never remembered.
-    for rel in set(rels).difference(accepted):
-        _note_read(app_root / rel, None)
+    accepted = [
+        rel
+        for rel in map(str, manifest.agents)
+        if rel and not _app_path_refusal(rel, app_root, screened_root)
+    ]
     admit = None
     if shipped:
         from kiro_crew.skills_discovery import _builtin_app_file_admission
@@ -311,7 +309,6 @@ def _app_agent_names(
         admit = _builtin_app_file_admission(app_root, [APP_MANIFEST_FILENAME, *accepted])
     for rel in accepted:
         data = _owner_json(app_root / rel, admit_hardlinked=admit)
-        _note_read(app_root / rel, data)
         if data is None:
             continue
         name = data.get("name", Path(rel.replace("\\", "/")).stem)
@@ -385,20 +382,6 @@ def owning_app_for_agent(
     return None
 
 
-#: The files :func:`_declared_agents` reads, collected for the Runtime Fabric's memo
-#: (``declared_agents_fabric.remembered_declared_agents``); unset (``None``) otherwise.
-_READS: contextvars.ContextVar[list[Path | None] | None] = contextvars.ContextVar(
-    "app_declared_agent_reads", default=None
-)
-
-
-def _note_read(path: Path, data: object) -> None:
-    """Stamp *path* only once :func:`_owner_json` accepted it; a refusal is never kept."""
-    reads = _READS.get()
-    if reads is not None:
-        reads.append(path if data is not None else None)
-
-
 def _declared_reader() -> Callable[[Path], tuple[str, bool, frozenset[str]] | None]:
     """:func:`_declared_agents`, or with the Runtime Fabric on its memo over it."""
     if runtime_fabric_on():
@@ -420,7 +403,6 @@ def _declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
     state are not read.
     """
     raw_meta = _owner_json(entry / INSTALLED_META_FILENAME)
-    _note_read(entry / INSTALLED_META_FILENAME, raw_meta)
     if raw_meta is None:
         return None
     shipped_root = shipped_builtin_app_root(entry.name)
@@ -432,7 +414,6 @@ def _declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
 
         admit = _builtin_app_file_admission(root, [APP_MANIFEST_FILENAME])
     raw_manifest = _owner_json(root / APP_MANIFEST_FILENAME, admit_hardlinked=admit)
-    _note_read(root / APP_MANIFEST_FILENAME, raw_manifest)
     if raw_manifest is None:
         return None
     manifest = AppManifest.from_dict(raw_manifest)

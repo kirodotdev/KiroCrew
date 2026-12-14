@@ -3,16 +3,17 @@
 ``manager_lookup.owning_app_for_agent`` reads each app's declared agents through
 ``_declared_agents``; with the switch on it reads them through
 :func:`remembered_declared_agents` instead, which keeps an answer while every file it
-was read from stats the same. The files are those ``_declared_agents`` notes through
-``manager_lookup._note_read`` while ``manager_lookup._READS`` is set, which only
-this module sets.
+was read from stats the same. The files are those :func:`_noted_declared_agents`
+notes: main's ``_declared_agents`` and ``_app_agent_names`` line for line, plus one
+note per read, so main's two readers stay main's (``test_declared_agents_fabric.py``
+pins the copy to them).
 """
 
 from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 # The facade, not its owner: only the manager family imports an owner module.
 from kiro_crew.apps import manager
@@ -65,14 +66,81 @@ def remembered_declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] 
     # answer; compare against a stamp taken from the filesystem if that ever matters.
     started_ns = time.time_ns()
     read: list[Path | None] = []
-    token = manager._READS.set(read)
-    try:
-        value = manager._declared_agents(entry)
-    finally:
-        manager._READS.reset(token)
+
+    def note(path: Path, data: object) -> None:
+        # Stamp *path* only once ``_owner_json`` accepted it; a refusal is never kept.
+        read.append(path if data is not None else None)
+
+    value = _noted_declared_agents(entry, note)
     stamped = _stamps(read)
     if stamped and all(row[4] < started_ns - _RACY_WINDOW_NS for row in stamped):
         if len(_DECLARED_MEMO) >= _DECLARED_MEMO_MAX:
             _DECLARED_MEMO.clear()
         _DECLARED_MEMO[key] = (stamped, value)
     return value
+
+
+_Note = Callable[[Path, object], None]
+
+
+def _noted_declared_agents(entry: Path, note: _Note) -> tuple[str, bool, frozenset[str]] | None:
+    """``manager_lookup._declared_agents``, noting each file it reads."""
+    raw_meta = manager._owner_json(entry / manager.INSTALLED_META_FILENAME)
+    note(entry / manager.INSTALLED_META_FILENAME, raw_meta)
+    if raw_meta is None:
+        return None
+    shipped_root = manager.shipped_builtin_app_root(entry.name)
+    root = shipped_root or entry
+    shipped = shipped_root is not None
+    admit = None
+    if shipped:
+        from kiro_crew.skills_discovery import _builtin_app_file_admission
+
+        admit = _builtin_app_file_admission(root, [manager.APP_MANIFEST_FILENAME])
+    raw_manifest = manager._owner_json(root / manager.APP_MANIFEST_FILENAME, admit_hardlinked=admit)
+    note(root / manager.APP_MANIFEST_FILENAME, raw_manifest)
+    if raw_manifest is None:
+        return None
+    manifest = manager.AppManifest.from_dict(raw_manifest)
+    if not manifest.agents:
+        return "", False, frozenset()
+    names = frozenset(_noted_app_agent_names(entry.name, manifest, root, note, shipped=shipped))
+    if not names:
+        return "", False, names
+    label = manifest.displayName.strip() or entry.name
+    return label, bool(manager.InstalledApp.from_dict(raw_meta).enabled), names
+
+
+def _noted_app_agent_names(
+    app_name: str, manifest: Any, app_root: Path, note: _Note, *, shipped: bool = False
+) -> set[str]:
+    """``manager_lookup._app_agent_names``, noting each file it reads or refuses."""
+    from kiro_crew.apps import bridges  # bridges imports this module
+    from kiro_crew.apps.manifest import _app_path_refusal, screen_app_path
+
+    names: set[str] = set()
+    screened_root = screen_app_path(app_root) if manifest.agents else None
+    accepted = [
+        rel
+        for rel in map(str, manifest.agents)
+        if rel and not _app_path_refusal(rel, app_root, screened_root)
+    ]
+    # A refused path is a refused read (an unchecked root refuses every path): noted
+    # without a stat, so an answer that rests on it is never remembered.
+    for rel in {rel for rel in map(str, manifest.agents) if rel}.difference(accepted):
+        note(app_root / rel, None)
+    admit = None
+    if shipped:
+        from kiro_crew.skills_discovery import _builtin_app_file_admission
+
+        admit = _builtin_app_file_admission(app_root, [manager.APP_MANIFEST_FILENAME, *accepted])
+    for rel in accepted:
+        data = manager._owner_json(app_root / rel, admit_hardlinked=admit)
+        note(app_root / rel, data)
+        if data is None:
+            continue
+        name = data.get("name", Path(rel.replace("\\", "/")).stem)
+        if isinstance(name, str) and name:
+            names.add(name)
+            names.add(bridges._safe_link_name(bridges._namespace(app_name, name)))
+    return names

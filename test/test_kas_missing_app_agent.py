@@ -482,7 +482,7 @@ def test_off_owning_app_lookup_reads_an_unchanged_app_on_every_lookup(agents_dir
 def test_an_answer_read_from_no_file_is_never_remembered(tmp_path, monkeypatch):
     """The memo keeps an answer only while every file it was read from stats the same,
     so a read that noted no file has nothing to stand on and is read again."""
-    from kiro_crew.apps import declared_agents_fabric, manager_lookup
+    from kiro_crew.apps import declared_agents_fabric
 
     calls: list[str] = []
 
@@ -490,7 +490,9 @@ def test_an_answer_read_from_no_file_is_never_remembered(tmp_path, monkeypatch):
         calls.append(entry.name)
         return ("label", True, frozenset({"worker"}))
 
-    monkeypatch.setattr(manager_lookup, "_declared_agents", reads_nothing)
+    monkeypatch.setattr(
+        declared_agents_fabric, "_noted_declared_agents", lambda entry, note: reads_nothing(entry)
+    )
     entry = tmp_path / "noted-nothing"
     first = declared_agents_fabric.remembered_declared_agents(entry)
     assert declared_agents_fabric.remembered_declared_agents(entry) == first
