@@ -84,7 +84,7 @@ def _client(state, principal: Principal) -> TestClient:
 def state(tmp_path, monkeypatch):
     from chat_test_helpers import _make_state
 
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)

@@ -486,7 +486,7 @@ def _creator_slot(key: str, creator: str | None) -> SimpleNamespace:
 def test_the_gateway_reader_names_the_slot_creator_from_a_prefixed_session_key():
     # The provider hands ``dashboard:<slot>`` while slots are keyed by slot name: an
     # unfolded lookup misses every row and each chat becomes a scope of its own.
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
 
     state = SimpleNamespace(
         _slots={LEAD: _creator_slot(LEAD, ALICE), WORKER_A: _creator_slot(WORKER_A, BOB)}
@@ -786,7 +786,7 @@ def test_the_preview_off_reads_no_person_and_places_nothing(monkeypatch):
 
 def test_a_cron_run_is_shared_for_its_jobs_owner():
     """A cron run's person is the tab ``cron_add`` saw as a live person's."""
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
 
     jobs = {
         "nightly": SimpleNamespace(person_owner_key=f"dashboard:{LEAD}"),

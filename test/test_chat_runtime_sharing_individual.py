@@ -91,7 +91,7 @@ def _slot(key: str, creator: Principal) -> SimpleNamespace:
 @pytest.fixture
 def gateway_reader():
     """The gateway's own reader over a slot table the test fills in."""
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
 
     state = SimpleNamespace(_slots={})
     sharing.set_share_principal_reader(lambda key: _share_principal(state, key))

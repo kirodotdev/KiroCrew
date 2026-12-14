@@ -162,7 +162,7 @@ def test_one_person_s_conductor_and_workers_share_on_a_shared_crew(gateway, peop
 
 def test_a_conductor_s_worker_lands_in_its_conductor_s_person_on_a_shared_crew(gateway):
     """The worker's slot takes its conductor's live creator (``inherit_live_creator``)."""
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
     from kiro_crew.shared_crew.attribution import inherit_live_creator, stamp_creator
     from kiro_crew.shared_crew.contracts import ActorContext, Transport
 
