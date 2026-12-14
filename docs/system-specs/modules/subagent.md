@@ -5739,7 +5739,14 @@ its session reports that failure instead of the notice. Pinned by
   retention and owner from the latest valid durable cleanup generation instead of
   treating the record as non-retained. Provider cleanup runs before lock release;
   folder and protected-record removal follow only when every trusted generation
-  reports success. kiro-cli, Claude Code and Codex are the supported providers; a Claude
+  reports success or is left to another run folder. Every run of a continued conversation records
+  one session, which a continue of any run whose folder is left resumes, so a KAS session another
+  folder's protected record names as KAS is left to that folder, and the last folder recording it
+  cleans it; folders are listed afresh per decision and count only if still there once read. An
+  ended run also counts by a session only its `state.json` names, which its own cleanup cannot
+  delete. Inside its retry window a folder whose record names all its sessions stays whole while
+  one is held only by such runs, or by a holder whose record cannot be read or lacks a session
+  its run published. kiro-cli, Claude Code and Codex are the supported providers; a Claude
   run's cleanup deletes Claude Code's own store at the generation's recorded cwd
   (`agent_sdk/claude_transcripts.py`), and a missing cwd counts as not done. The same
   route answers `spawn_release`, whose disk half reads that cwd from the trusted
@@ -5755,10 +5762,9 @@ its session reports that failure instead of the notice. Pinned by
   done once that entry is written; the next cleanup tick sends
   `_kiro/session/delete` while KAS is the chat backend. An id the entry refuses
   (`..`, a `/`), a write error, or a sandboxed process answers not done.
-  Only the prune queues it, in the same pass that removes the run folder a
-  continue resumes from; a `spawn_release` of a KAS conversation queues
+  Only the prune queues it, by the holder rule above; a `spawn_release` of a KAS conversation queues
   nothing and answers `not_disposed`, because a continue may still resume the
-  session until the run is pruned.
+  session until the prune queues it.
   Unsupported providers and transient deletion
   failures preserve
   both retry surfaces for later sweeps, capped at 90 days so a permanently missing
@@ -5781,7 +5787,9 @@ its session reports that failure instead of the notice. Pinned by
   every sweep, so a shortened window applies on the next one; a rewritten
   tombstone evaluates the run in full and a missing one drops its entry; that
   table is process memory too, and the first sweep after a restart reads every
-  tombstone. A legacy SID present
+  tombstone. The holder check keeps each run's sessions the same way (`_RUN_SESSIONS`): it samples
+  a live run at each holder decision and an ended one (it gains no session) once a sweep, with its
+  `state.json`; it rereads a record whose read failed or whose sample changed. A legacy SID present
   only in agent-folder state/tombstone likewise preserves the folder inside the
   90-day window: it cannot authorize deletion, but the lookup gives a later trusted
   migration time to reclaim the transcript. At the hard ceiling, only the run
@@ -6260,7 +6268,7 @@ Decision + lifecycle:
   `AcpRuntime.keep_record_on_teardown` when the transcript is kept and the
   runtime `can_release()`, so `terminate_session` sends `session/close` (KAS's
   teardown verb `_kiro/session/delete` would remove what `spawn_continue`
-  loads). The tombstone pruner deletes the record with the run folder
+  loads). The tombstone pruner deletes the record once no other run folder holds it back
   (`_schedule_kas_session_delete`). On kiro-cli and codex `can_release()` is
   False and the teardown is unchanged.
 
