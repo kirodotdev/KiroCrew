@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from kiro_crew import agent as agent_mod
-from kiro_crew.acp import client_mcp_array, runtime_session_setup, session_mcp
+from kiro_crew.acp import mcp_array_fabric, runtime_session_setup, session_mcp
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef, bind_session_execution
@@ -160,7 +160,7 @@ def test_the_guard_reads_no_record_and_survives_a_raising_narrowing(
     reads: list[Any] = []
     from kiro_crew import execution_context, worker_mcp_selection
 
-    monkeypatch.setattr(client_mcp_array, "guard_scope", lambda *a: reads.append(a))
+    monkeypatch.setattr(mcp_array_fabric, "guard_scope", lambda *a: reads.append(a))
     monkeypatch.setattr(worker_mcp_selection, "session_scope", lambda *a: reads.append(a))
     monkeypatch.setattr(
         execution_context, "read_session_execution", lambda *a, **k: reads.append(a)
@@ -171,7 +171,7 @@ def test_the_guard_reads_no_record_and_survives_a_raising_narrowing(
     def _boom(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("narrowing exploded")
 
-    monkeypatch.setattr(client_mcp_array, "narrowed_spec", _boom)
+    monkeypatch.setattr(mcp_array_fabric, "narrowed_spec", _boom)
     assert _guard(client, wire) == ()  # the guard is silent; the session goes on
 
 
@@ -180,7 +180,7 @@ def test_the_scope_changes_nothing_but_the_guard(fabric, tmp_path, agents_dir, m
     _bind(_NARROWED, ())
     client = _client(tmp_path, ACP_BACKEND_CLAUDE, _NARROWED)
     first = json.dumps(client._resolve_session_mcp_servers(), sort_keys=True)
-    monkeypatch.setattr(client_mcp_array, "guard_scope", lambda _k: (("other",), True))
+    monkeypatch.setattr(mcp_array_fabric, "guard_scope", lambda _k: (("other",), True))
     second = json.dumps(client._resolve_session_mcp_servers(), sort_keys=True)
     assert first == second and client._mcp_ref_scope == (("other",), True)
 
