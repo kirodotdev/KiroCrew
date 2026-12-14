@@ -564,6 +564,10 @@ class CronService:
     # The jobs[] objects the last _load could build no job from and kept
     # (StoreDocument.skipped). _save writes them back after the jobs.
     _skipped_records: tuple[Any, ...] = ()
+    # True while a restart's committed hold stands (hold_claims): no run is
+    # claimed, and a job that falls due meanwhile stays due. hold_claims sets it
+    # on the instance; the class default covers a service built without __init__.
+    _claims_held: bool = False
 
     def __init__(
         self,
@@ -793,6 +797,8 @@ class CronService:
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
     claimed_run_count = _run_registry.claimed_run_count
+    hold_claims = _run_registry.hold_claims
+    claims_held = _run_registry.claims_held
     _claim_run = _run_registry._claim_run
     attach_run_task = _run_registry.attach_run_task
     discard_finished_run = _run_registry.discard_finished_run

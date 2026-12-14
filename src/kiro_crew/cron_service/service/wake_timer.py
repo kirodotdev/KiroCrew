@@ -51,6 +51,10 @@ def _effective_delay(self: CronService) -> float:
     Ensures the timer always wakes within _TIMER_POLL_SECS to _sync()
     externally-added jobs, even when the next job is far in the future.
     """
+    if self._claims_held:
+        # A due job stays due while claims are held, which would re-arm at zero
+        # delay; the end of the hold re-arms the timer itself (hold_claims).
+        return _TIMER_POLL_SECS
     delay = self._next_wake_secs()
     if delay is None:
         return _TIMER_POLL_SECS
@@ -177,6 +181,10 @@ async def _on_timer(self: CronService) -> None:
 
     self._on_timer_running = True
     try:
+        if self._claims_held:
+            # A restart's committed hold (hold_claims): claim nothing, and keep
+            # the previous tick time so a cron minute passed now is caught up.
+            return
         snapshot = await asyncio.to_thread(self._tick_scan_locked)
         now = seams.time.time()
         # A cron minute between the previous tick and this one is due late (is_due).
@@ -244,6 +252,12 @@ async def _on_timer(self: CronService) -> None:
         elif self._admission_deferring:
             self._admission_deferring = False
             logger.info("Cron: memory posture recovered — resuming scheduled firings")
+
+        if self._claims_held:
+            # The hold was taken during an await above. The jobs stay due, and
+            # this tick does not count as seen, so its cron minute is caught up.
+            self._last_tick_ts = since
+            return
 
         if not due:
             return

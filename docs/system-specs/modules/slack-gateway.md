@@ -917,7 +917,11 @@ take the hold in `cli.main` after argument parsing.
   and which a stop cuts with nothing to rerun them. The desktop app stops an
   idle older gateway with no dialog only when it is 0. A granted commit arms a
   `COMMIT_HOLD_SECS` (120s) timer that reopens admission if the caller never restarts
-  or releases; the CLI sends `{"release": true}` when its restart fails, which reopens
+  or releases. While that hold stands the cron service claims no new run
+  (`CronService.hold_claims`, wired as `DashboardState._hold_cron_claims`, set
+  before `cron_claims` is counted): the timer claims nothing and keeps its last
+  tick time, a manual run is refused with 409, and a due job stays due until
+  the release, the expiry or a hand-over to an in-place restart ends the hold; the CLI sends `{"release": true}` when its restart fails, which reopens
   only a hold this route armed. The Remote Crew Update and Restart
   actions run that command on the remote ([instances](instances.md)).
 - **The idle check route also restarts in place, for the CLI.** `kirocrew restart`

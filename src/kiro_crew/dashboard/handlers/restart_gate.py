@@ -78,7 +78,8 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
     ``idle: false`` when that could not be taken. A commit answer also carries
     ``cron_claims``, the cron runs a stop would cut that ``idle`` leaves out
     (claimed runs, one waiting out its jitter included, and unfinished cron
-    fires). ``{"release": true}`` reopens it.
+    fires); while the hold stands no new cron run is claimed, so that count
+    cannot grow. ``{"release": true}`` reopens it.
     ``{"restart": true}`` restarts the gateway in place, from the host owner's CLI
     only (:func:`_restart_in_place`: ``403 restart_caller_not_cli`` for a caller
     that declares a session or an app, ``403 restart_in_place_unsupported`` off
@@ -205,7 +206,9 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         # Claimed cron runs (one waiting out its jitter included) and unfinished
         # cron fires: a stop cuts them and nothing reruns them, and `idle` does
         # not count them. The desktop app stops an idle older gateway with no
-        # dialog only when this is 0. Read after the hold is taken.
+        # dialog only when this is 0. Read after the hold is taken: from then on
+        # no new run is claimed (_arm_commit_hold), so the count cannot grow
+        # while the hold stands.
         answer["cron_claims"] = max(0, int(cron_claims()))
     named = getattr(census, "named_holders", None)
     if not idle and callable(named) and _is_host_cli_caller(request):
@@ -404,19 +407,33 @@ def _is_host_cli_caller(request: web.Request) -> bool:
         return False
 
 
+def _hold_cron_claims(state: DashboardState, held: bool) -> None:
+    """No new cron run is claimed while the committed hold stands (``hold_cron_claims``)."""
+    hold = getattr(state, "_hold_cron_claims", None)
+    if callable(hold):
+        hold(held)
+
+
 def _cancel_commit_hold(state: DashboardState) -> None:
     handle = getattr(state, "_restart_commit_hold", None)
     if handle is not None:
         handle.cancel()
         state._restart_commit_hold = None
+        _hold_cron_claims(state, False)
 
 
 def _arm_commit_hold(state: DashboardState) -> None:
-    """Reopen admission after :data:`COMMIT_HOLD_SECS` if nobody restarts or releases."""
+    """Reopen admission after :data:`COMMIT_HOLD_SECS` if nobody restarts or releases.
+
+    New cron claims are held for as long as the hold stands, from before the
+    commit answer counts ``cron_claims``, so a 0 stays true until the hold ends.
+    """
     _cancel_commit_hold(state)
+    _hold_cron_claims(state, True)
 
     def _expire() -> None:
         state._restart_commit_hold = None
+        _hold_cron_claims(state, False)
         release = getattr(state, "_restart_release", None)
         if callable(release):
             task = asyncio.ensure_future(release())

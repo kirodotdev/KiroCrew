@@ -150,6 +150,14 @@ def wire(state: Any, orchestrator: Any) -> None:
         orchestrator, quiet_window_secs=quiet_window_secs
     )
     state._cron_claims = lambda: cron_claims(orchestrator)
+    state._hold_cron_claims = lambda held: hold_cron_claims(orchestrator, held)
+
+
+def hold_cron_claims(orchestrator: Any, held: bool) -> None:
+    """Hold back, or let through again, every new cron run claim (``CronService.hold_claims``)."""
+    hold = getattr(getattr(orchestrator, "cron_svc", None), "hold_claims", None)
+    if callable(hold):
+        hold(held)
 
 
 def cron_claims(orchestrator: Any) -> int:
