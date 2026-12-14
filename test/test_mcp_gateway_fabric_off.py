@@ -33,8 +33,8 @@ pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
 
 @pytest.fixture(autouse=True)
-def _off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+def _off(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
 def _gone_pid() -> int:

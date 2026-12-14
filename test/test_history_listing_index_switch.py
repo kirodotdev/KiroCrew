@@ -21,8 +21,8 @@ _BASE_NS = 1_700_000_000 * 10**9
 
 
 @pytest.fixture(autouse=True)
-def _no_listing_memo(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
+def _no_listing_memo(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
 
 
 def _write(path, n: int) -> None:

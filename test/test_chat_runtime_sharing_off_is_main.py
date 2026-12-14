@@ -95,8 +95,8 @@ for _origin in (
 
 
 @pytest.fixture(autouse=True)
-def _fabric_off(monkeypatch):
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+def _fabric_off(_floor_monkeypatch):
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
 @pytest.mark.parametrize("sharing, configured, cap", MAIN["cap"])
