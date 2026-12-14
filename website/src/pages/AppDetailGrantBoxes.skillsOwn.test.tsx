@@ -7,6 +7,6 @@ describe('SkillsOwnBox', () => {
     render(<SkillsOwnBox />)
     const box = screen.getByTestId('skills-own')
     expect(box.textContent).toContain('Adds and changes skills of its own. Each new or changed skill waits for your approval in the Skills tab.')
-    expect(box.querySelector('code')?.textContent).toBe('skills')
+    expect(box.querySelector('code')).toBeNull()
   })
 })

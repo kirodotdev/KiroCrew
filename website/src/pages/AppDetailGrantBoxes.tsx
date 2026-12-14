@@ -98,9 +98,6 @@ export function SkillsOwnBox() {
         <Wrench size={13} className="mt-[2px] shrink-0 text-muted" />
         <span>{i18nT('pages.appDetailPage.skills_own_desc')}</span>
       </div>
-      <div className="mt-1.5 text-[11px] text-muted">
-        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>skills</code>
-      </div>
     </div>
   )
 }

@@ -31,6 +31,7 @@ from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS, AppManifest
 from kiro_crew.apps.manifest_sections import Permissions
 from kiro_crew.dashboard.handlers import prompts as H
 from kiro_crew.skills import PendingApprovalRefused, SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 APP = "quartizo"
 OTHER = "other-app"
@@ -295,8 +296,7 @@ def test_one_apps_skills_are_not_another_apps(loader: SkillsLoader) -> None:
     assert store_mod.AppSkillStore(loader, APP).entry("weekly") is not None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink is the planted link")
-@pytest.mark.parametrize("which", ["app", "user", "pending"])
+@pytest.mark.parametrize("which", ["app", "user", "pending", "disabled", "dismissed"])
 def test_a_link_planted_in_the_namespace_is_refused(
     loader: SkillsLoader, tmp_path: Path, which: str
 ) -> None:
@@ -305,17 +305,52 @@ def test_a_link_planted_in_the_namespace_is_refused(
     root = loader._dir
     root.mkdir(parents=True, exist_ok=True)
     if which == "app":
-        (root / APP).symlink_to(elsewhere, target_is_directory=True)
+        make_dir_link(root / APP, elsewhere)
     elif which == "user":
         (root / APP).mkdir()
-        (root / APP / "user").symlink_to(elsewhere, target_is_directory=True)
+        make_dir_link(root / APP / "user", elsewhere)
     else:
         (root / APP / "user").mkdir(parents=True)
-        (root / APP / "user" / ".pending").symlink_to(elsewhere, target_is_directory=True)
+        make_dir_link(root / APP / "user" / f".{which}", elsewhere)
     with pytest.raises(store_mod.AppSkillError) as err:
         store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
     assert err.value.code == "namespace_unavailable"
     assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("which", "name"),
+    [("pending", "weekly.md"), ("disabled", "weekly.md"), ("dismissed", "weekly.json")],
+)
+def test_a_delete_never_removes_through_a_linked_state_folder(
+    loader: SkillsLoader, tmp_path: Path, which: str, name: str
+) -> None:
+    """A state folder linked elsewhere is refused, and the file it reaches stays."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    victim = elsewhere / name
+    victim.write_text("not the app's", encoding="utf-8")
+    ns = loader._dir / APP / "user"
+    ns.mkdir(parents=True)
+    make_dir_link(ns / f".{which}", elsewhere)
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store_mod.AppSkillStore(loader, APP).delete("weekly")
+    assert err.value.code == "namespace_unavailable"
+    assert victim.read_text(encoding="utf-8") == "not the app's"
+
+
+def test_a_state_file_is_never_removed_through_a_linked_folder(tmp_path: Path) -> None:
+    """The no-follow remove screens the folder itself, whatever the caller checked."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    victim = elsewhere / "weekly.json"
+    victim.write_text("{}", encoding="utf-8")
+    make_dir_link(tmp_path / ".dismissed", elsewhere)
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store_mod._remove_file(tmp_path / ".dismissed" / "weekly.json")
+    assert err.value.code == "namespace_unavailable"
+    assert victim.exists()
+    assert store_mod._remove_file(tmp_path / "absent" / "weekly.json") is False
 
 
 def test_the_app_agents_skill_glob_matches_its_own_skills(loader: SkillsLoader) -> None:

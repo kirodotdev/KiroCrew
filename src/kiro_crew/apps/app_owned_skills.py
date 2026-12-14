@@ -345,9 +345,35 @@ def _write_file(directory: Path, name: str, text: str) -> None:
 
 
 def _remove_file(path: Path) -> bool:
-    """Unlink *path* (a link is removed, never followed). True when something was removed."""
+    """Unlink *path* (a link is removed, never followed). True when something was removed.
+
+    The folder is screened first: a link or junction planted at a state folder
+    (``.pending``, ``.disabled``, ``.dismissed``) refuses ``namespace_unavailable``
+    rather than being walked, so a state file's name never reaches a file outside
+    the namespace. Where the platform can pin, the unlink runs relative to a pinned
+    descriptor of the folder, so a folder swapped for a link after the screen is
+    refused too.
+    """
+    from kiro_crew import pinned_fs
+
+    directory = path.parent
+    if not os.path.lexists(directory):
+        return False
+    _refuse_unless_dir_or_absent(directory)
     try:
-        os.unlink(path)
+        if pinned_fs.supports_pinned_walk() and os.unlink in os.supports_dir_fd:
+            try:
+                dir_fd = pinned_fs.open_dir_pinned(directory, what="app skill folder")
+            except pinned_fs.PinnedPathRefusal:
+                raise AppSkillError(
+                    "namespace_unavailable", 409, "the app's skill folder is not a plain directory"
+                ) from None
+            try:
+                os.unlink(path.name, dir_fd=dir_fd)
+            finally:
+                os.close(dir_fd)
+        else:
+            os.unlink(path)
     except FileNotFoundError:
         return False
     except OSError as exc:
@@ -410,9 +436,11 @@ class AppSkillStore:
         return f"{self.app}/{USER_DIR}/{slug}"
 
     def check_namespace(self) -> None:
-        """Refuse a namespace whose ``<app>`` or ``user`` entry is a link or not a directory."""
+        """Refuse an ``<app>``, ``user`` or state folder that is a link or not a directory."""
         _refuse_unless_dir_or_absent(self.app_dir)
         _refuse_unless_dir_or_absent(self.ns)
+        for sub in (_PENDING_DIR, _DISABLED_DIR, _DISMISSED_DIR):
+            _refuse_unless_dir_or_absent(self.ns / sub)
 
     def _write(self, sub: str, name: str, text: str) -> None:
         """Write a state file under ``user/<sub>/``, creating the namespace screened."""
