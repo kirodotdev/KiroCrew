@@ -906,7 +906,7 @@ def get_or_create_slot(
     if runtime_fabric_on():
         # A minted key only: the slot's first predecessor read answers from the
         # store's empty answer instead of listing it (``_crew_log_fresh``). Only the
-        # new-chat and session-create paths ask (``fabric_slot_directory.fresh_creator``);
+        # new-chat and session-create paths ask (``fabric_slot_directory.fresh_scope``);
         # a path that copies or reuses history (fork, import, restore) reads the store.
         from kiro_crew.fabric_slot_directory import (  # noqa: PLC0415 -- on only
             fresh_requested,
