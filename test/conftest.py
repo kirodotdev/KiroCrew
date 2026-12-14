@@ -227,10 +227,6 @@ def posix_test_shell() -> str:
 # rather than a ``collect_ignore`` list, is in platform_collect_ignore_helpers.py.
 from platform_collect_ignore_helpers import pytest_ignore_collect  # noqa: E402,F401
 
-# ``sandbox_run_later`` is loaded before any test, so the home floor pins its run-later
-# home (``conftest_floor_home._SHARED_KIRO_PATHS``) before the first spawn: the sandbox
-# imports it at call time, after the floor would have looked for it.
-import kiro_crew.sandbox_run_later  # noqa: E402,F401
 from kiro_crew import platform_compat  # noqa: E402
 
 
