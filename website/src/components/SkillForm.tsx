@@ -821,8 +821,9 @@ export function assembleSkillContent(data: SkillFormData): string {
 
   // Joined rather than interpolated so the fence and the blank line separating
   // frontmatter from body stay structural literals, not translatable copy. The
-  // join uses the file's own ending, so a CRLF skill is saved CRLF throughout.
-  return ['---', front, '---', '', data.body || `# ${data.name}${eol}`].join(eol)
+  // join uses the file's own ending, and the body goes through `withEol` because the
+  // Instructions textarea hands back LF, so a CRLF skill is saved CRLF throughout.
+  return ['---', front, '---', '', withEol(data.body || `# ${data.name}\n`, eol)].join(eol)
 }
 
 /** The parser's own complaint about a frontmatter block, or null when it has

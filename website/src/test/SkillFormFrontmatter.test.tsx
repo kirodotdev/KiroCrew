@@ -1162,6 +1162,13 @@ describe('a CRLF skill file', () => {
     expect(meta.triggers).toBe('deploy, ship')
   })
 
+  it('writes an edited body with CRLF, since the textarea hands back LF', () => {
+    const raw = crlf(['---', 'name: demo', 'description: old text', '---', '', '# Demo', '', 'Step one.'])
+    const out = assembleSkillContent({ ...parseSkillContent(raw, 'demo'), body: '# Demo\n\nStep one.\nStep two.' })
+    expect(out).toBe(crlf(['---', 'name: demo', 'description: old text', '---', '', '# Demo', '', 'Step one.', 'Step two.']))
+    expect(lfOnlyBreaks(out)).toBe(0)
+  })
+
   it('keeps a blank line the author left before the closing fence', () => {
     const raw = crlf(['---', 'name: demo', 'description: old text', '', '---', '', '# Demo'])
     const data = parseSkillContent(raw, 'demo')
