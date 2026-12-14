@@ -86,6 +86,8 @@ async def test_a_stalled_scan_keeps_the_items_of_a_file_it_could_not_judge(tmp_p
     before = _group(store, source_id, str(doc))
     assert first["new"] == 1 and before
     assert set(before) <= _live_item_ids(store, source_id)
+    untracked = folder / "untracked.md"
+    untracked.write_text("# Untracked\n\nNEW text.\n", encoding="utf-8")
 
     # The mount under the folder is wedged: every gate answer for a path
     # beneath it is the fail-closed refusal for the cooldown's lifetime.
@@ -101,6 +103,10 @@ async def test_a_stalled_scan_keeps_the_items_of_a_file_it_could_not_judge(tmp_p
     assert second["new"] == 0 and second["changed"] == 0 and second["failed"] == 0
     assert _group(store, source_id, str(doc)) == before
     assert set(before) <= _live_item_ids(store, source_id)
+    assert store.db.execute(
+        "SELECT 1 FROM folder_file_state WHERE source_id = ? AND file_path = ?",
+        (source_id, str(untracked)),
+    ).fetchone() is None
 
 
 def test_a_file_under_a_fenced_location_is_still_left_out(tmp_path, monkeypatch):

@@ -17,6 +17,7 @@ import pytest
 from kiro_crew.knowledge import folder_watcher, readers
 from kiro_crew.knowledge.folder_watcher import FolderWatcher, walk_filters
 from kiro_crew.knowledge.readers import FileReader
+from kiro_crew.security import UNVERIFIABLE_PATH_PREFIX
 
 
 def _walk_set(root, **props):
@@ -180,6 +181,38 @@ def test_target_the_walk_marks_sensitive_is_not_read(tmp_path, monkeypatch):
     )
     text, _meta = _read(doc)
     assert text == "include::creds.adoc[]"
+
+
+def test_target_the_walk_cannot_verify_is_reported_unseen_and_not_read(tmp_path, monkeypatch):
+    (tmp_path / "creds.adoc").write_text("TOKEN", encoding="utf-8")
+    doc = tmp_path / "guide.adoc"
+    doc.write_text("include::creds.adoc[]", encoding="utf-8")
+    stalled = os.path.realpath(tmp_path / "creds.adoc")
+    monkeypatch.setattr(
+        folder_watcher,
+        "sensitive_path_refusal",
+        lambda p, *a: (
+            f"{UNVERIFIABLE_PATH_PREFIX} (stalled): {p}" if p == stalled else None
+        ),
+    )
+    screened: set[str] = set()
+    unlisted: set[str] = set()
+    unseen_real: set[str] = set()
+    FolderWatcher(None, None)._walk(
+        str(tmp_path),
+        screened_out=screened,
+        unlisted=unlisted,
+        unlisted_real=unseen_real,
+        **walk_filters({}),
+    )
+    text, _meta = FileReader().read(
+        str(doc), include_paths=frozenset(os.path.normcase(r) for r in screened)
+    )
+
+    assert text == "include::creds.adoc[]"
+    assert os.path.normcase(stalled) not in screened
+    assert [_canon(p) for p in unlisted] == [_canon(tmp_path / "creds.adoc")]
+    assert _canon(tmp_path / "creds.adoc") in unseen_real
 
 
 def test_binary_and_oversized_targets_are_not_read(tmp_path, monkeypatch):
