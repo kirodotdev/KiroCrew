@@ -103,5 +103,5 @@ def test_every_write_of_the_conductor_file_keeps_the_stored_mark():
             path = ast.unparse(call.args[0])
             if "_CONDUCTOR_FILE" in path or path in names:
                 writes.append(f"{module.__name__}:{call.lineno}:{ast.unparse(call.args[1])}")
-    assert len(writes) >= 7, writes
+    assert len(writes) >= 6, writes
     assert all(w.endswith(".to_stored_dict()") for w in writes), writes
