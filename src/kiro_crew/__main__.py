@@ -53,6 +53,7 @@ if __name__ == "__main__":
     # is here, and a refusal that names `~/concurrent` beats a version string
     # followed by a TypeError on the next command.
     refuse_if_stdlib_shadowed()
+    from kiro_crew._bootstrap import _load_healing, run_cli
 
     # Fast-path for bare `--version` (`python -m kiro_crew --version`, which
     # also covers the desktop launchers): skip importing `kiro_crew.cli`
@@ -60,14 +61,13 @@ if __name__ == "__main__":
     # script; only the bare form fast-paths to preserve
     # `artifact show --version N` semantics.
     if len(sys.argv) == 2 and sys.argv[1] == "--version":
-        print(version_line())
+        run_cli(lambda: print(version_line()))
         raise SystemExit(0)
 
     # Same slim start for the stdio MCP servers as the console script's
     # (``_bootstrap.main``): no full CLI import for a bare ``mcp-<name>``. The
     # same missing-dependency heal too: the gateway launches its chat servers as
     # ``python -OO -m kiro_crew``, so a stale editable install must still repair.
-    from kiro_crew._bootstrap import _load_healing
     from kiro_crew.mcp_entry import slim_server
 
     server = _load_healing(lambda: slim_server(sys.argv[1:]))
@@ -78,7 +78,7 @@ if __name__ == "__main__":
     # As in the console script: the CLI import reads KIROCREW_PORT with int().
     from kiro_crew.port_env import refuse_unusable_port
 
-    refuse_unusable_port()
+    run_cli(refuse_unusable_port)
 
     if sys.argv[1:2] == ["gateway"]:
         # Same as the console script (`_bootstrap.main`): import the gateway with
@@ -96,4 +96,4 @@ if __name__ == "__main__":
 
     from kiro_crew.cli import main  # noqa: E402
 
-    main()
+    run_cli(main)

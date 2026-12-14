@@ -35,13 +35,16 @@ run, so non-ASCII would UnicodeEncodeError on Windows cp1252 pipes.
 from __future__ import annotations
 
 import codecs
+import contextlib
+import errno
 import gc
 import importlib
 import os
+import select
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Callable, TextIO, TypeVar
 
 # Module scope, not function-local: these are the only package imports this file
 # can safely make at import time. dep_sync, desktop_stdio and stdlib_shadow import
@@ -195,7 +198,7 @@ def main() -> None:
     # form fast-paths so `artifact show --version N` keeps its argparse
     # semantics.
     if len(sys.argv) == 2 and sys.argv[1] == "--version":
-        print(version_line())
+        run_cli(lambda: print(version_line()))
         return
     # The stdio MCP servers the gateway launches skip the full CLI import
     # (kiro_crew.mcp_entry; its module scope is stdlib-only). slim_server
@@ -211,7 +214,7 @@ def main() -> None:
     # The CLI import below reads KIROCREW_PORT with int(); imported late, as slim starts need none.
     from kiro_crew.port_env import refuse_unusable_port
 
-    refuse_unusable_port()
+    run_cli(refuse_unusable_port)
     if sys.argv[1:2] == ["gateway"]:
         # The gateway's import graph is ~150k objects, and the cyclic collector
         # spends ~0.2 s of it in gen-2 passes over objects that all survive.
@@ -223,7 +226,68 @@ def main() -> None:
 
         install()
     cli_main = _load_healing(_import_cli)
-    cli_main()
+    run_cli(cli_main)
+
+
+def run_cli(cli_main: Callable[[], None]) -> None:
+    """Run *cli_main*; a write to stdout whose reader has gone ends it quietly with status 141."""
+    if sys.stdout is None:  # pythonw: no stdout, so no reader to leave
+        cli_main()
+        return
+    try:
+        try:
+            cli_main()
+        except SystemExit:
+            sys.stdout.flush()
+            raise
+        sys.stdout.flush()
+    except OSError as exc:
+        if not (_reader_gone(exc) and _reader_left(sys.stdout)):
+            raise
+        # The Python docs' SIGPIPE recipe, no signal handler: stdout's buffer drains to os.devnull.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        try:
+            if isinstance(exc.__context__, SystemExit) and isinstance(exc.__context__.code, str):
+                print(exc.__context__.code, file=sys.stderr)  # as the exit would have shown it
+            if sys.stderr is not None:
+                sys.stderr.flush()
+        except OSError as err:
+            if _reader_gone(err) and _reader_left(sys.stderr):  # its reader left too (2>&1)
+                os.dup2(devnull, sys.stderr.fileno())
+        os.close(devnull)
+        raise SystemExit(141) from None  # 128 + SIGPIPE (a literal: Windows has no signal.SIGPIPE)
+
+
+def _reader_gone(exc: OSError) -> bool:
+    # Windows reports a write to a pipe its reader closed as EINVAL, naming no file.
+    return isinstance(exc, BrokenPipeError) or (
+        sys.platform == "win32" and exc.errno == errno.EINVAL and exc.filename is None
+    )
+
+
+def _reader_left(stream: TextIO) -> bool:
+    # A write to another pipe breaks alike, so ask the stream: its flush hands a reader still there
+    # what is buffered, and fails too if it left, else poll() tells. Windows' EINVAL is a catch-all,
+    # so there a no-byte write tells (a reader still there may take it as the end; we are ending).
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            import _winapi
+
+            with contextlib.suppress(OSError):
+                stream.flush()
+                if stream is not sys.stdout:  # stderr: delivered, or nothing left to fail at exit
+                    return False
+            _winapi.WriteFile(msvcrt.get_osfhandle(stream.fileno()), b"")
+            return False
+        stream.flush()
+        poller = select.poll()
+        poller.register(stream, select.POLLOUT)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:  # the stream has no fd
+        return isinstance(exc, OSError) and _reader_gone(exc)
+    return any(ev & (select.POLLERR | select.POLLHUP) for _, ev in poller.poll(0))
 
 
 def _load_healing(load: Callable[[], _T]) -> _T:

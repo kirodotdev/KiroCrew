@@ -9,6 +9,7 @@ stub the import and the pip spawn — no real installs, no network.
 from __future__ import annotations
 
 import ast
+import errno
 import gc
 import importlib.util
 import os
@@ -17,6 +18,7 @@ import sys
 from configparser import ConfigParser
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -247,6 +249,51 @@ def test_gateway_imports_the_cli_with_cyclic_gc_off(monkeypatch, argv, gc_on_dur
         else:
             gc.disable()
     assert seen == [gc_on_during_import]
+
+
+@pytest.mark.parametrize(
+    "platform, code, path, gone",
+    [("linux", errno.EPIPE, None, True), ("win32", errno.EINVAL, None, True)]
+    + [("win32", errno.EINVAL, "C:\\x", False), ("linux", errno.EINVAL, None, False)],
+)
+def test_only_a_closed_pipe_write_means_its_reader_left(monkeypatch, platform, code, path, gone):
+    """``OSError(errno.EPIPE, ...)`` is a BrokenPipeError; Windows reports that write as EINVAL,
+    and an error about a path names its file."""
+    monkeypatch.setattr(_bootstrap.sys, "platform", platform)
+    assert _bootstrap._reader_gone(OSError(code, "Broken pipe or bad argument", path)) is gone
+
+
+@pytest.mark.parametrize(
+    "reader_left, printed, fails", [(False, "x", 2), (True, "x", 2), (True, "", 2), (True, "x", 1)]
+)
+def test_a_broken_pipe_ends_quietly_only_when_stdouts_own_reader_left(
+    monkeypatch, tmp_path, reader_left, printed, fails
+):
+    """Another pipe breaks alike: it surfaces, and a reader still there gets what was printed."""
+    read_end, write_end = os.pipe()
+    if reader_left:
+        os.close(read_end)
+    exc = BrokenPipeError(errno.EPIPE, "Broken pipe")
+    cli = mock.Mock(side_effect=exc)
+    # A stderr whose write fails another way stays where it was (Windows' EINVAL is a catch-all).
+    err_fd = os.open(tmp_path / "err", os.O_WRONLY | os.O_CREAT)
+    flush = mock.Mock(side_effect=[OSError(errno.EINVAL, "Invalid argument")] * fails + [None])
+    err = mock.Mock(fileno=mock.Mock(return_value=err_fd), flush=flush)
+    monkeypatch.setattr(_bootstrap.sys, "stderr", err)
+    with open(write_end, "w", encoding="utf-8") as stdout:
+        monkeypatch.setattr(_bootstrap.sys, "stdout", stdout)
+        print(printed, end="")
+        with pytest.raises((BrokenPipeError, SystemExit)) as raised:
+            _bootstrap.run_cli(cli)
+    assert raised.value.code == 141 if reader_left else raised.value is exc
+    os.write(err_fd, b"kept")
+    os.close(err_fd)
+    assert (tmp_path / "err").read_bytes() == b"kept"
+    # A retry that goes through spares stderr Windows' no-byte write, which a reader may end on.
+    assert err.fileno.called == (sys.platform == "win32" and reader_left and fails == 2)
+    if not reader_left:
+        assert os.read(read_end, 64) == printed.encode()
+        os.close(read_end)
 
 
 # ── _self_heal ──
