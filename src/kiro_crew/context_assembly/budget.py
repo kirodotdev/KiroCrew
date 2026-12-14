@@ -114,7 +114,7 @@ def _startup_recall_timeout_secs() -> float:
     """``memory.startup_recall_timeout_secs``, read at call time; 0 turns it off."""
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    return ctx.KiroCrewConfig.load().memory.startup_recall_timeout_secs
+    return ctx.live.adopted().memory.startup_recall_timeout_secs
 
 
 @contextmanager

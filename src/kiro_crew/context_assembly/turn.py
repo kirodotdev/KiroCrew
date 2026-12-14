@@ -720,7 +720,7 @@ def conductor_reread_part(
 
         if mode != DM_SLOT_MODE:
             return ""
-        cfg = ctx.KiroCrewConfig.load()
+        cfg = ctx.live.adopted()
         crewmate = crewmate_for_session(cfg, session_key)
         if not (
             ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate)
