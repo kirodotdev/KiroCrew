@@ -21,6 +21,8 @@ from kiro_crew.mcp_gateway import backend_record, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.testing.wait import DEFAULT_INTERVAL_SECS, async_wait_until, finished
 
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 UNIT_A = "kirocrew-pc-0123456789abcdef.scope"
 
 
