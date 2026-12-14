@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 import stat
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -68,17 +67,6 @@ def _scanned_name(path: Path) -> tuple[str | None] | None:
     declared name is kept, under the file's identity (device, inode, size,
     modification and change times), so a spec written meanwhile, a materialized one
     included, is read again.
-
-    With the runtime fabric on the name is also kept across builds, in
-    :data:`_SCANNED_NAMES`. The caller judges the path (:func:`_spec_path_is_safe`,
-    which refuses a link and applies the sensitive-path fence) before every call, so
-    a kept name never stands in for that check; it stands in only for reading bytes
-    the same inode held. A file whose times are inside
-    :mod:`~kiro_crew.agent_discovery_parts.dir_revision`'s racy window (a same-size
-    rewrite in one clock tick leaves them equal), and any file where that module pins
-    every entry on its bytes (Windows, whose change time is the creation time), is
-    read but not kept. Across builds only a JSON object's declared name, outside the
-    racy window, is kept.
     """
     from kiro_crew.build_reuse import reuse
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -91,30 +79,9 @@ def _scanned_name(path: Path) -> tuple[str | None] | None:
         return (declared if isinstance(declared, str) else None,)
 
     if runtime_fabric_on():
-        from kiro_crew import agent_discovery as discovery
+        from kiro_crew.spec_lookup_fabric import scanned_name  # noqa: PLC0415 -- on only
 
-        cutoff = time.time_ns() - discovery._AGENTS_DIR_RACY_WINDOW_NS
-        st = path.lstat()
-        identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-        key = (str(path), identity)
-        # One read: another thread's full-table clear may land between a check and a read.
-        if (kept := _SCANNED_NAMES.get(key)) is not None:
-            return kept
-        name = reuse(
-            ("agent-spec-name", str(path), identity),
-            read,
-            weight=lambda kept: len(str(path)) + len((kept or (None,))[0] or ""),
-        )
-        if name is None:
-            # Not kept across builds: a refusal or a read that lost to another
-            # program's hold is asked again next time.
-            return None
-        if discovery._PIN_EVERY_ENTRY_ON_BYTES or max(st.st_mtime_ns, st.st_ctime_ns) > cutoff:
-            return name
-        if len(_SCANNED_NAMES) >= _SCANNED_NAMES_MAX:
-            _SCANNED_NAMES.clear()
-        _SCANNED_NAMES[key] = name
-        return name
+        return scanned_name(path, read, _SCANNED_NAMES, _SCANNED_NAMES_MAX)
     st = path.lstat()
     identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     return reuse(
