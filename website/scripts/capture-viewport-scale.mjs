@@ -75,6 +75,37 @@ for (const theme of ['light', 'dark']) {
   await ctx.close()
 }
 
+// ── stills: the real Zoom Level stepper, phone (touch) and desktop (mouse) ──
+for (const theme of ['light', 'dark']) {
+  {
+    const { ctx, page } = await open(`?settings=1&theme=${theme}`)
+    await page.waitForSelector('[data-zoom-row] input', { timeout: 20000 })
+    await page.screenshot({ path: `${OUT}/still-phone-${theme}-100.png` })
+    const inc = page.locator('[data-zoom-row]').getByLabel('Increase')
+    for (let i = 0; i < 3; i++) { await inc.tap(); await page.waitForTimeout(250) }
+    const v = await page.locator('[data-zoom-row] input').inputValue()
+    const scale = await page.evaluate(() => window.visualViewport.scale)
+    const fit = await page.evaluate(() => ({ composer: Math.round(document.getElementById('composer').getBoundingClientRect().bottom), h: window.innerHeight }))
+    console.log(`still/phone ${theme}: stepper ${v}% · scale ${scale} · composer bottom ${fit.composer} of ${fit.h}`)
+    if (v !== '150' || Math.abs(scale - 1.5) > 0.01) fails.push(`still/phone ${theme}: three taps gave ${v}% at scale ${scale}`)
+    if (Math.abs(fit.composer - fit.h) > 1) fails.push(`still/phone ${theme}: composer ends at ${fit.composer}, screen ${fit.h}`)
+    await page.screenshot({ path: `${OUT}/still-phone-${theme}-150.png` })
+    await ctx.close()
+  }
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    await page.goto(`${BASE}/capture/viewport-scale.html?settings=1&theme=${theme}`)
+    await page.waitForSelector('#zoom-status', { timeout: 20000 })
+    const status = await page.locator('#zoom-status').innerText()
+    const stepper = await page.locator('[data-zoom-row] input').count()
+    console.log(`still/desktop ${theme}: ${status} · steppers ${stepper}`)
+    if (!status.includes('pageZoom=false') || stepper !== 0) fails.push(`still/desktop ${theme}: page scale is on with a mouse (${status})`)
+    await page.screenshot({ path: `${OUT}/still-desktop-${theme}.png` })
+    await ctx.close()
+  }
+}
+
 await browser.close()
 if (fails.length) {
   console.error('FAIL\n' + fails.join('\n'))

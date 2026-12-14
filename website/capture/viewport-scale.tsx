@@ -16,13 +16,20 @@
  *
  * window.__scale(pct) applies a scale and returns the measurements.
  */
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import indexHtml from '../index.html?raw'
 import '../src/index.css'
-import { applyViewportScale } from '../src/utils/viewportScale'
+import { applyViewportScale, VIEWPORT_SCALE_MAX, VIEWPORT_SCALE_MIN } from '../src/utils/viewportScale'
+import { useZoom } from '../src/hooks/useZoom'
+import { SettingsStepper } from '../src/components/settings'
+import { initI18n } from '../src/i18n/all'
+import { i18nT } from '../src/i18n/t'
 
 const params = new URLSearchParams(location.search)
 const cssZoom = params.get('mode') === 'css-zoom'
+const withSettings = params.get('settings') === '1'
+await initI18n()
 document.documentElement.setAttribute('data-theme', params.get('theme') === 'dark' ? 'kiro-dark' : 'kiro-light')
 
 function shippedViewport(): string {
@@ -82,6 +89,29 @@ window.__scale = async (pct: number) => {
   }
 }
 
+/** `?settings=1`: the REAL `SettingsStepper` driven by the REAL `useZoom` hook,
+ *  with the same props DisplayPanel passes (pages/settings/DisplayPanel.tsx, the
+ *  Zoom Level row). On a touch device its Increase button rescales the whole page;
+ *  on a desktop browser `pageZoom` is false, so DisplayPanel keeps its keyboard
+ *  hint and the meta is never touched. The status line prints the live values. */
+function ZoomRow() {
+  const { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, setZoom } = useZoom()
+  // Read the meta after the hook's own layout effect has written it, not during
+  // render, so the line never shows the previous step's value.
+  const [metaNow, setMetaNow] = useState(meta.content)
+  useEffect(() => { setMetaNow(meta.content) }, [zoom])
+  return (
+    <div className="border-b border-border px-3 py-2" data-zoom-row>
+      {pageZoom ? (
+        <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={VIEWPORT_SCALE_MIN} max={VIEWPORT_SCALE_MAX} decrementDisabled={zoom <= VIEWPORT_SCALE_MIN} />
+      ) : null}
+      <div id="zoom-status" className="text-[11px] text-muted font-mono">
+        pageZoom={String(pageZoom)} zoomSupported={String(zoomSupported)} meta="{metaNow}"
+      </div>
+    </div>
+  )
+}
+
 /** The shell's own frame: App.tsx draws `h-screen supports-[height:100dvh]:h-dvh`
  *  with an inner scroller and the composer at the bottom. */
 function Scene() {
@@ -89,6 +119,7 @@ function Scene() {
     <>
       <div id="shell" className="h-screen supports-[height:100dvh]:h-dvh w-full flex flex-col overflow-hidden bg-bg text-text">
         <div className="h-11 shrink-0 flex items-center px-3 border-b border-border text-[13px] font-semibold">Top bar</div>
+        {withSettings && <ZoomRow />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
           {Array.from({ length: 30 }, (_, i) => (
             <div key={i} id={i === 0 ? 'body-text' : undefined} className="text-[13px]">Message line {i + 1}: default 13px dashboard text.</div>
