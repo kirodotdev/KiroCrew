@@ -31,44 +31,30 @@ class TestTheSharedRead:
 
         assert read_merged_config_files(base, local) == {"a": {"x": 1, "y": 2}, "b": 1}
 
-    def test_a_null_overlay_section_replaces_the_base_section(
-        self, tmp_path: Path
-    ) -> None:
-        base = _write(
-            tmp_path / "config.json", {"dashboard": {"terminal": {"enabled": False}}}
-        )
+    def test_a_null_overlay_section_replaces_the_base_section(self, tmp_path: Path) -> None:
+        base = _write(tmp_path / "config.json", {"dashboard": {"terminal": {"enabled": False}}})
         local = _write(tmp_path / "config.local.json", {"dashboard": None})
 
         assert read_merged_config_files(base, local) == {"dashboard": None}
 
     @pytest.mark.parametrize(
-        "bad",
-        ["{not json", "[1, 2]", "", pytest.param("[" * 100_000, id="nested-too-deep")],
+        "bad", ["{not json", "[1, 2]", "", pytest.param("[" * 100_000, id="nested-too-deep")]
     )
-    def test_an_unusable_file_contributes_nothing(
-        self, tmp_path: Path, bad: str
-    ) -> None:
+    def test_an_unusable_file_contributes_nothing(self, tmp_path: Path, bad: str) -> None:
         base = _write(tmp_path / "config.json", {"b": 1})
         (tmp_path / "config.local.json").write_text(bad, encoding="utf-8")
 
-        assert read_merged_config_files(base, tmp_path / "config.local.json") == {
-            "b": 1
-        }
+        assert read_merged_config_files(base, tmp_path / "config.local.json") == {"b": 1}
 
     def test_absent_files_give_an_empty_document(self, tmp_path: Path) -> None:
-        assert (
-            read_merged_config_files(tmp_path / "config.json", tmp_path / "nope.json")
-            == {}
-        )
+        assert read_merged_config_files(tmp_path / "config.json", tmp_path / "nope.json") == {}
 
 
 def test_the_knowledge_pool_reads_the_overlay(tmp_path: Path, monkeypatch) -> None:
     from kiro_crew.knowledge import llm_pool
 
     monkeypatch.setattr(llm_pool, "config_dir", lambda: tmp_path)
-    _write(
-        tmp_path / "config.json", {"knowledge": {"a": 1}, "agent": {"model": "base"}}
-    )
+    _write(tmp_path / "config.json", {"knowledge": {"a": 1}, "agent": {"model": "base"}})
     _write(tmp_path / "config.local.json", {"agent": {"model": "local"}})
 
     data = llm_pool._read_config()
@@ -82,9 +68,7 @@ def test_the_terminal_settings_read_the_overlay(tmp_path: Path, monkeypatch) -> 
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     _write(tmp_path / "config.json", {"dashboard": {"terminal": {"enabled": True}}})
-    _write(
-        tmp_path / "config.local.json", {"dashboard": {"terminal": {"enabled": False}}}
-    )
+    _write(tmp_path / "config.local.json", {"dashboard": {"terminal": {"enabled": False}}})
 
     assert terminal_session._read_terminal_config() == {"enabled": False}
 
@@ -92,31 +76,14 @@ def test_the_terminal_settings_read_the_overlay(tmp_path: Path, monkeypatch) -> 
 @pytest.mark.parametrize(
     ("key", "base", "local"),
     [
-        pytest.param(
-            "read_buffer_limit_bytes", None, 5_000_000, id="read-limit-overlay-only"
-        ),
-        pytest.param(
-            "read_buffer_limit_bytes",
-            2_000_000,
-            9_000_000,
-            id="read-limit-overlay-wins",
-        ),
-        pytest.param(
-            "read_buffer_limit_bytes", 2_000_000, None, id="read-limit-base-only"
-        ),
+        pytest.param("read_buffer_limit_bytes", None, 5_000_000, id="read-limit-overlay-only"),
+        pytest.param("read_buffer_limit_bytes", 2_000_000, 9_000_000, id="read-limit-overlay-wins"),
+        pytest.param("read_buffer_limit_bytes", 2_000_000, None, id="read-limit-base-only"),
         pytest.param("read_buffer_limit_bytes", None, None, id="read-limit-default"),
-        pytest.param(
-            "response_spill_threshold_bytes", None, 0, id="spill-overlay-zero"
-        ),
-        pytest.param(
-            "response_spill_threshold_bytes", None, 123_456, id="spill-overlay-only"
-        ),
-        pytest.param(
-            "response_spill_threshold_bytes", 100_000, 0, id="spill-overlay-zero-wins"
-        ),
-        pytest.param(
-            "response_spill_threshold_bytes", 100_000, None, id="spill-base-only"
-        ),
+        pytest.param("response_spill_threshold_bytes", None, 0, id="spill-overlay-zero"),
+        pytest.param("response_spill_threshold_bytes", None, 123_456, id="spill-overlay-only"),
+        pytest.param("response_spill_threshold_bytes", 100_000, 0, id="spill-overlay-zero-wins"),
+        pytest.param("response_spill_threshold_bytes", 100_000, None, id="spill-base-only"),
         pytest.param("response_spill_threshold_bytes", None, None, id="spill-default"),
     ],
 )
@@ -154,13 +121,9 @@ def test_the_voice_fallback_reads_the_overlay(tmp_path: Path, monkeypatch) -> No
     # The live voice state is process-wide: every field is restored by monkeypatch,
     # patched in place because the handler and its owners hold the same object.
     for field in dataclasses.fields(handler_mod._vc):
-        monkeypatch.setattr(
-            handler_mod._vc, field.name, getattr(handler_mod._vc, field.name)
-        )
+        monkeypatch.setattr(handler_mod._vc, field.name, getattr(handler_mod._vc, field.name))
     base = _write(tmp_path / "config.json", {"voice_reply": {"enabled": False}})
-    local = _write(
-        tmp_path / "config.local.json", {"voice_reply": {"auto_speak": True}}
-    )
+    local = _write(tmp_path / "config.local.json", {"voice_reply": {"auto_speak": True}})
     monkeypatch.setattr(handler_mod, "config_path", lambda: base)
     monkeypatch.setattr(handler_mod, "config_local_path", lambda: local)
 

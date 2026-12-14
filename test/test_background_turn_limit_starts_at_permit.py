@@ -105,8 +105,7 @@ async def _run_queued_turn(
         queued.turn_timeout_secs = session_limit
     if global_limit is not None:
         monkeypatch.setattr(
-            "kiro_crew.dashboard.turn_dispatch.chat_turn_timeout_secs",
-            lambda: global_limit,
+            "kiro_crew.dashboard.turn_dispatch.chat_turn_timeout_secs", lambda: global_limit
         )
 
     held = asyncio.Event()
@@ -122,9 +121,7 @@ async def _run_queued_turn(
     turn = turn_factory(run_secs)
     with fake_clock() as clock:
         dispatched_at = clock._time()
-        task = spawn_guarded_turn(
-            state, queued, state.run_background_turn(queued, turn.body())
-        )
+        task = spawn_guarded_turn(state, queued, state.run_background_turn(queued, turn.body()))
         queued.task = task
         # Let the dispatch reach the permit wait.
         for _ in range(5):
@@ -179,14 +176,12 @@ async def test_a_turn_that_never_gets_a_permit_reads_never_started(
     errors = _error_rows(queued)
     assert len(errors) == 1, errors
     meta = errors[0].get("meta") or {}
-    assert meta.get("kind") != TURN_TIMEOUT_KIND, (
-        "a turn that never got a permit is reported as one its time limit stopped: "
-        + str(errors[0].get("content"))
-    )
     assert (
-        meta.get(gn.GATEWAY_NOTICE_META_KEY)
-        == gn.GATEWAY_NOTICE_BACKGROUND_TURN_ABANDONED
+        meta.get("kind") != TURN_TIMEOUT_KIND
+    ), "a turn that never got a permit is reported as one its time limit stopped: " + str(
+        errors[0].get("content")
     )
+    assert meta.get(gn.GATEWAY_NOTICE_META_KEY) == gn.GATEWAY_NOTICE_BACKGROUND_TURN_ABANDONED
     assert "never started: it waited 30 minutes" in str(errors[0].get("content"))
 
 
@@ -235,9 +230,7 @@ async def test_a_turn_that_waited_and_runs_past_its_limit_is_still_stopped(
 
 
 @pytest.mark.asyncio
-async def test_a_turn_stopped_while_it_waits_leaves_no_card_and_no_timer(
-    tmp_path,
-) -> None:
+async def test_a_turn_stopped_while_it_waits_leaves_no_card_and_no_timer(tmp_path) -> None:
     """Stop during the wait: no limit card, the permit count back to zero, no timer left."""
     state = _make_state(tmp_path)
     state.effective_max_background_turns = lambda: 1  # type: ignore[method-assign]
@@ -255,9 +248,7 @@ async def test_a_turn_stopped_while_it_waits_leaves_no_card_and_no_timer(
     await await_until(held)
     turn = _Turn(0.0)
     with fake_clock() as clock:
-        task = spawn_guarded_turn(
-            state, queued, state.run_background_turn(queued, turn.body())
-        )
+        task = spawn_guarded_turn(state, queued, state.run_background_turn(queued, turn.body()))
         queued.task = task
         for _ in range(5):
             await asyncio.sleep(0)
@@ -309,32 +300,21 @@ async def test_an_eager_turn_that_holds_its_limit_first_still_reads_never_starte
     errors = _error_rows(queued)
     assert len(errors) == 1, errors
     meta = errors[0].get("meta") or {}
-    assert (
-        meta.get(gn.GATEWAY_NOTICE_META_KEY)
-        == gn.GATEWAY_NOTICE_BACKGROUND_TURN_ABANDONED
-    )
+    assert meta.get(gn.GATEWAY_NOTICE_META_KEY) == gn.GATEWAY_NOTICE_BACKGROUND_TURN_ABANDONED
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("app", ["issue-radar", None], ids=["free-permit", "attended"])
-async def test_a_turn_that_does_not_wait_keeps_its_limit_from_dispatch(
-    tmp_path, app
-) -> None:
+async def test_a_turn_that_does_not_wait_keeps_its_limit_from_dispatch(tmp_path, app) -> None:
     """An attended turn, or an unattended one with a free permit, is bounded as before."""
     state = _make_state(tmp_path)
-    slot = (
-        state.get_or_create_slot("w1", app=app)
-        if app
-        else state.get_or_create_slot("w1")
-    )
+    slot = state.get_or_create_slot("w1", app=app) if app else state.get_or_create_slot("w1")
     assert slot.unattended is bool(app)
     slot.turn_timeout_secs = 300
     turn = _Turn(1000.0)
     with fake_clock() as clock:
         dispatched_at = clock._time()
-        task = spawn_guarded_turn(
-            state, slot, state.run_background_turn(slot, turn.body())
-        )
+        task = spawn_guarded_turn(state, slot, state.run_background_turn(slot, turn.body()))
         slot.task = task
         ended = await _walk(clock, task, lambda _second: None)
 

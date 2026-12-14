@@ -1,7 +1,7 @@
 """The memory-sized background-turn ceiling and the resizable limiter behind it.
 
 Pure arithmetic is checked against worked host sizes; the limiter is driven on
-the real event loop with no sleeps longer than its own short poll.
+the real event loop and waited on by state, never by a fixed sleep.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from kiro_crew.dashboard.background_turn_cap import (
     reserve_gb,
     size_cap,
 )
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 class TestSizing:
@@ -140,7 +141,7 @@ class TestTurnLimiter:
         await asyncio.sleep(0)
         assert not waiter.done() and lim.waiting == 1
         lim.resize(2)
-        await asyncio.wait_for(waiter, 1)
+        await await_until(waiter, what="the queued turn")
         assert lim.held == 2
 
     @pytest.mark.asyncio
@@ -152,10 +153,11 @@ class TestTurnLimiter:
         waiter = asyncio.ensure_future(lim.acquire())
         lim.release()
         lim.release()
-        await asyncio.sleep(0.1)
+        # A release grants synchronously, so a wrong admission is already visible.
+        await asyncio.sleep(0)
         assert not waiter.done(), "admitted above the new cap"
         lim.release()
-        await asyncio.wait_for(waiter, 1)
+        await await_until(waiter, what="the queued turn")
         assert lim.held == 1
 
     @pytest.mark.asyncio
@@ -174,36 +176,42 @@ class TestTurnLimiter:
         for _ in range(3):
             lim.release()
             await asyncio.sleep(0)
-        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        await await_until(asyncio.gather(*tasks), what="the queued turns")
         assert order == [0, 1, 2]
 
     @pytest.mark.asyncio
     async def test_a_refresh_reaches_a_queue_no_release_wakes(self) -> None:
-        box = {"cap": 1}
+        box = {"cap": 1, "refreshes": 0}
         lim: TurnLimiter
 
         def refresh() -> None:
+            box["refreshes"] += 1
             lim.resize(box["cap"])
 
         lim = TurnLimiter(1, refresh=refresh, poll_secs=0.05)
         await lim.acquire()
         waiter = asyncio.ensure_future(lim.acquire())
-        await asyncio.sleep(0.1)
+        await async_wait_until(lambda: box["refreshes"] >= 2)
         assert not waiter.done()
         box["cap"] = 2  # a config edit, with nothing released
-        await asyncio.wait_for(waiter, 1)
+        await await_until(waiter, what="the queued turn")
 
     @pytest.mark.asyncio
     async def test_permits_above_the_old_ceiling_wait_for_memory(self) -> None:
-        box = {"fits": False}
-        lim = TurnLimiter(LEGACY_CEIL + 2, admit_extra=lambda: box["fits"], poll_secs=0.05)
+        box = {"fits": False, "asked": 0}
+
+        def admit_extra() -> bool:
+            box["asked"] += 1
+            return box["fits"]
+
+        lim = TurnLimiter(LEGACY_CEIL + 2, admit_extra=admit_extra, poll_secs=0.05)
         for _ in range(LEGACY_CEIL):
             await lim.acquire()
         waiter = asyncio.ensure_future(lim.acquire())
-        await asyncio.sleep(0.1)
+        await async_wait_until(lambda: box["asked"] >= 2)
         assert not waiter.done(), "an extra permit was granted with no memory for it"
         box["fits"] = True
-        await asyncio.wait_for(waiter, 1)
+        await await_until(waiter, what="the queued turn")
         assert lim.held == LEGACY_CEIL + 1
 
     @pytest.mark.asyncio
@@ -217,7 +225,7 @@ class TestTurnLimiter:
         with pytest.raises(asyncio.CancelledError):
             await first
         lim.release()
-        await asyncio.wait_for(second, 1)
+        await await_until(second, what="the second waiter")
         assert lim.held == 1
 
     def test_over_release_raises(self) -> None:
