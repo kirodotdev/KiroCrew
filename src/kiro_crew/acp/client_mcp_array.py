@@ -389,7 +389,7 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     """
     # The selection this array is narrowed by, read in this hop under the same key and
     # written on every compose, so the unresolved-ref guard judges this array's own.
-    self._mcp_ref_scope = guard_scope(self._session_key or "")
+    self._mcp_ref_scope = guard_scope(getattr(self, "_session_key", None) or "")
     # One read for this assembly; both halves take it (``_assembly_spec_side``).
     spec_side = crew_spec_side_of(self)
     setattr(self, _SPEC_SIDE_ATTR, spec_side)
@@ -1712,7 +1712,7 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
         without_selection_withheld(
             (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ())),
             getattr(self, "_mcp_ref_scope", (None, False)),
-            self._agent,
+            getattr(self, "_agent", ""),
         ),
         wait_for_host=registry_record_waits(self.backend, getattr(self, "_session_key", None)),
     )
