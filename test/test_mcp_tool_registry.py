@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import mcp_core, mcp_dashboard_tool_list
+from kiro_crew import mcp_core
 from kiro_crew.mcp_tools import DOMAIN_MODULES, build_tool_list, dispatch
 
 
@@ -251,12 +251,14 @@ def test_the_dashboard_advertises_its_rows_in_order(monkeypatch, runtime_fabric_
     assert all("title" not in d for d in mcp_dashboard._tool_definitions())
     # Held on: the fabric's part is the one transform past the titles (its own test,
     # test_runtime_fabric_tools_off.py, pins it off).
-    assert mcp_dashboard._list_tools() == mcp_dashboard_tool_list.with_fabric_schema(
+    from kiro_crew.fabric_fields_on import listed
+
+    assert mcp_dashboard._list_tools() == listed(
         with_titles(
             mcp_dashboard.SERVER_NAME,
             [d for d in mcp_dashboard._tool_definitions() if d["name"] != "crew_list"],
         ),
-        True,
+        server=mcp_dashboard.SERVER_NAME,
     )
 
 
