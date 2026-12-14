@@ -455,13 +455,22 @@ async def dispatch_envelope(
         )
         return
 
-    await _route_message(
-        orch,
-        event,
-        seen,
-        is_mention=(event_type == "app_mention"),
-        from_trusted_bot=_from_trusted_bot,
+    # Track the message-routing task in orch._handler_tasks (just like
+    # interactive and slash_commands above) so gateway shutdown cancels and
+    # awaits it — ensuring in-flight voice-memo downloads/ffmpeg transcriptions
+    # run their cancellation cleanup instead of being orphaned on exit.
+    t = asyncio.create_task(
+        _route_message(
+            orch,
+            event,
+            seen,
+            is_mention=(event_type == "app_mention"),
+            from_trusted_bot=_from_trusted_bot,
+        )
     )
+    orch._handler_tasks.add(t)
+    t.add_done_callback(orch._handler_tasks.discard)
+    await t
 
 
 async def _route_message(
