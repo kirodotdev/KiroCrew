@@ -8,6 +8,7 @@ symlink or junction planted under the pod root. The fixtures come from ``pod_hel
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -21,7 +22,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
     _systemd_backend,
 )
 
-from kiro_crew import platform_compat
+from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import home_liveness, read_json
 from kiro_crew.pod import runtime as rt
@@ -852,3 +853,92 @@ class TestOrphanJunctionSafety:
         assert len(calls) == 1, "a swapped link must stop the retry window at once"
         out = capsys.readouterr().out
         assert "junction" in out and "still writing" not in out
+
+
+class TestCleanupInternal:
+    """``kirocrew pod _cleanup <name>`` must serialize on the name lock and refuse live homes."""
+
+    @staticmethod
+    def _cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "env"))
+        monkeypatch.setattr(pod_cli, "_audit", lambda *a, **k: None)
+        return PodConfig.load()
+
+    def test_refuses_when_gateway_holds_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+        (home / "sessions.db").write_text("keep")
+
+        with gateway_lock.GatewayLock(home):
+            with pytest.raises(SystemExit) as exc:
+                pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+            assert exc.value.code == 1
+            assert (home / "sessions.db").exists()
+            err = capsys.readouterr().err
+            assert "gateway.lock" in err and "NOT deleted" in err
+
+        with pytest.raises(SystemExit) as exc_after:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert exc_after.value.code == 0
+        assert not home.exists()
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "1 process(es) hold files under it (pid 99999)",
+            "whether a gateway still serves it cannot be determined (probe failed)",
+        ],
+    )
+    def test_refuses_when_reclaim_blocker_reports_open_process_or_probe_failure(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture,
+        reason: str,
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+        (home / "config.json").write_text("{}")
+        monkeypatch.setattr(home_liveness, "reclaim_blocker", lambda h, links: reason)
+
+        with pytest.raises(SystemExit) as exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert exc.value.code == 1
+        assert (home / "config.json").exists()
+        err = capsys.readouterr().err
+        assert reason in err and "NOT deleted" in err
+
+    def test_takes_pod_name_mutex_after_validating_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+
+        seen: list[str] = []
+        real_mutex = rt.pod_name_mutex
+
+        @contextlib.contextmanager
+        def _spy_mutex(cfg: PodConfig, name: str):
+            seen.append(name)
+            with real_mutex(cfg, name):
+                yield
+
+        monkeypatch.setattr(rt, "pod_name_mutex", _spy_mutex)
+
+        with pytest.raises(SystemExit) as ok_exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert ok_exc.value.code == 0
+        assert seen == ["demo"]
+        assert not home.exists()
+
+        seen.clear()
+        with pytest.raises(SystemExit) as bad_exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="../escape"))
+        assert bad_exc.value.code == 2
+        assert seen == []
