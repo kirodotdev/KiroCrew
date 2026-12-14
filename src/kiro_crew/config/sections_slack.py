@@ -5,13 +5,10 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta
 from kiro_crew.config.sections_defaults import SectionReader
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Longest stored value for any ``slack.code_channel_defaults`` string. A folder
 #: path, agent name or model id is far shorter; the cap keeps a hand-edited
@@ -705,6 +702,10 @@ def _validate_tracking_channels(raw: list) -> list[dict]:
 
     Rejects entries that are neither strings starting with C/D/G nor dicts with channel_id.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not raw:
         return []
     result: list[dict] = []
@@ -719,13 +720,13 @@ def _validate_tracking_channels(raw: list) -> list[dict]:
         else:
             rejected += 1
     if coerced:
-        logger.warning(
+        _warn_agent_field_once(
             "Config: slack.tracking_channels has %d bare string(s) — auto-coerced to "
             '{"channel_id": "..."} format. Prefer: [{"channel_id": "C...", "name": "..."}]',
             coerced,
         )
     if rejected:
-        logger.warning(
+        _warn_agent_field_once(
             "Config: slack.tracking_channels has %d invalid entries (expected objects with "
             '"channel_id" field or bare channel ID strings starting with C/D/G). '
             "These entries were ignored.",
@@ -757,6 +758,10 @@ def _validate_allowed_users(raw: list) -> list[dict]:
 
     Any other entry is ignored.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not raw:
         return []
 
@@ -782,7 +787,7 @@ def _validate_allowed_users(raw: list) -> list[dict]:
             result.append(renamed)
             coerced += 1
     if coerced:
-        logger.warning(
+        _warn_agent_field_once(
             'Config: slack.allowed_users has %d entry(ies) with a "user_id" key — '
             'auto-coerced to {"slack_id": "..."} format. '
             'Prefer: [{"slack_id": "U...", "name": "..."}]',

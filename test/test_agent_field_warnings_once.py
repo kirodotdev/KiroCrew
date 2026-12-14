@@ -5,11 +5,9 @@ came from disk or from the fingerprint cache, and a running gateway loads config
 times a minute. ``ConfigDocument.disk_read`` documents the rule the build's advisory
 warnings follow ("a cached load does not repeat them"), and the loader clears the
 ``agent`` field coercers' warn-once set on each disk read, as it clears
-``_REPORTED_CLAMPS``. The ``memory.history_idle_hours``, ``work_ledger.max_depth`` and two
-``session`` readers in ``config.section_builders`` and ``config.loader_builders``, and the
-``skills`` and ``session_summary`` checks in ``config.memory_sections``, log through the
-same set. Without that rule, one typo in ``config.json`` would write the same WARNING line
-once per load; with it, a file read again warns once again.
+``_REPORTED_CLAMPS``. The other config readers that ignore or replace a stored value log
+through the same set. Without that rule, one typo in ``config.json`` would write the same
+WARNING line once per load; with it, a file read again warns once again.
 
 The test counts log records; it never reads a clock, and counts the same on Windows.
 """
@@ -81,6 +79,165 @@ SECTION_CHECKS = [
         "session.idle_exempt_keys: dropped",
         [],
         id="session-idle-exempt-keys",
+    ),
+]
+
+#: The other config readers that log through the same set, one per row: a document with
+#: the values that reader ignores or replaces, and the text each log line starts with.
+READER_CHECKS = [
+    pytest.param(
+        {
+            "instances": {
+                "warm_set_cap": -1,
+                "tunnel_base_port": 70000,
+                "connect_timeout_secs": 0.5,
+                "mint_timeout_secs": 100000,
+                "max_recovery_attempts": 0,
+                "recover_backoff_max_secs": 0,
+                "probe_failure_threshold": 0,
+            }
+        },
+        [
+            "instances.warm_set_cap -1",
+            "instances.tunnel_base_port 70000",
+            "instances.connect_timeout_secs 0.5",
+            "instances.mint_timeout_secs 100000",
+            "instances.max_recovery_attempts 0",
+            "instances.recover_backoff_max_secs 0",
+            "instances.probe_failure_threshold 0",
+        ],
+        id="instances",
+    ),
+    pytest.param(
+        {
+            "telemetry": {
+                "export_interval_seconds": 0,
+                "retention_days": -1,
+                "max_total_mb": -1,
+                "beacon_endpoint": "http://plain.example",
+            }
+        },
+        ["export_interval_seconds 0", "retention_days -1", "max_total_mb -1", "beacon_endpoint"],
+        id="telemetry",
+    ),
+    pytest.param(
+        {"dashboard": {"tailscale": {"pin_scope": "bogus", "https_port": 0}}},
+        ["dashboard.tailscale.pin_scope 'bogus'", "dashboard.tailscale.https_port 0"],
+        id="tailscale",
+    ),
+    pytest.param(
+        {"dashboard": {"tailscale": {"trust_identity": "true", "allowed_logins": ["a@b", 1]}}},
+        [
+            "config: 'dashboard.tailscale.trust_identity'",
+            "config: 'dashboard.tailscale.allowed_logins'",
+            "config: skipping write-back migration",
+        ],
+        id="tailscale-degraded",
+    ),
+    pytest.param(
+        {"dashboard": {"tailscale": {"trust_identity": True, "allowed_logins": []}}},
+        ["dashboard.tailscale.trust_identity is on but allowed_logins is empty"],
+        id="tailscale-empty-allowlist",
+    ),
+    pytest.param(
+        {
+            "agent": {
+                "child_env_defaults": {"NOPE_THREADS": "4", "TOKIO_WORKER_THREADS": "x"},
+                "env": {"1BAD": "x"},
+            }
+        },
+        [
+            "agent.child_env_defaults: ignoring 'NOPE_THREADS'",
+            "agent.child_env_defaults: ignoring TOKIO_WORKER_THREADS",
+            "agent.env: ignoring '1BAD'",
+        ],
+        id="agent-env",
+    ),
+    pytest.param(
+        {"stt": {"custom_model_sha256": "zz"}},
+        ["Ignoring stt.custom_model_sha256"],
+        id="stt-custom-sha256",
+    ),
+    pytest.param(
+        {
+            "dashboard": {
+                "github_hosts": ["ghe.example:8443", "one.example"],
+                "gitlab_hosts": ["one.example", "two.example", "three.example"],
+                "bitbucket_server_hosts": ["two.example"],
+                "gerrit_hosts": ["three.example"],
+            }
+        },
+        [
+            "dashboard.github_hosts entry 'ghe.example:8443'",
+            "dashboard.github_hosts entry 'one.example'",
+            "dashboard.bitbucket_server_hosts entry 'two.example'",
+            "dashboard.gerrit_hosts entry 'three.example'",
+        ],
+        id="provider-hosts",
+    ),
+    pytest.param(
+        {"dashboard": {"jira_auth": [{"host": "jira.example", "custom_fields": ["Points"]}]}},
+        ["dashboard.jira_auth custom_fields entry 'Points'"],
+        id="jira-custom-fields",
+    ),
+    pytest.param(
+        {"monitoring": {"max_runtime_secs": 0}},
+        ["monitoring.max_runtime_secs=0"],
+        id="monitoring",
+    ),
+    pytest.param(
+        {
+            "tunnel": {
+                "relay_viewer_cps_url": "http://example.com",
+                "relay_viewer_credential": "plain-text",
+                "relay_viewer_oidc_scope_prefix": "BAD-1",
+            }
+        },
+        [
+            "tunnel.relay_viewer_cps_url ignored",
+            "tunnel.relay_viewer_credential ignored",
+            "tunnel.relay_viewer_oidc_scope_prefix ignored",
+        ],
+        id="relay-viewer",
+    ),
+    pytest.param(
+        {"slack": {"tracking_channels": ["C123", 5], "allowed_users": [{"user_id": "U1"}]}},
+        [
+            "Config: slack.tracking_channels has 1 bare",
+            "Config: slack.tracking_channels has 1 invalid",
+            "Config: slack.allowed_users has 1",
+        ],
+        id="slack",
+    ),
+    pytest.param(
+        {"telegram": {"forum_activation": "bogus"}},
+        ["telegram.forum_activation='bogus'"],
+        id="telegram",
+    ),
+    pytest.param(
+        {"dashboard": {"shared_crew": {"tailnet_direct": "yes"}}},
+        ["config: 'dashboard.shared_crew.tailnet_direct'"],
+        id="shared-crew",
+    ),
+    pytest.param(
+        {"publish": {"allowed_destinations": "x"}, "hooks": "x"},
+        ["config: 'publish.allowed_destinations' is not a list", "config: 'hooks' section"],
+        id="degraded-sections",
+    ),
+    pytest.param(
+        {"publish": {"allowed_destinations": ["", "ok"]}, "workspaces": []},
+        ["config: 'publish.allowed_destinations' carries", "Config 'workspaces' is not"],
+        id="publish-entries-workspaces",
+    ),
+    pytest.param(
+        {"memory_stores": {"bad name/x": {"path": "m"}}, "default_memory_store": "bad/one"},
+        ["memory_stores: store name 'bad name/x'", "default_memory_store 'bad/one'"],
+        id="memory-store-names",
+    ),
+    pytest.param(
+        {"agent": {"yolo": "x"}, "stt": {"custom_model_path": "   "}},
+        ["agent.yolo must be a real boolean", "Ignoring stt.custom_model_path"],
+        id="skip-permissions-stt-path",
     ),
 ]
 
@@ -204,6 +361,35 @@ def test_a_section_check_warns_once_per_read(
     assert (cached, total) == (0, 1), (
         f"{section}.{key}: {LOADS} loads of an unchanged file logged {cached} warnings and "
         f"{LOADS} after one edit brought the total to {total}; owed none, then one"
+    )
+
+
+@pytest.mark.parametrize(("document", "prefixes"), READER_CHECKS)
+def test_a_config_reader_warns_once_per_read(tmp_path, monkeypatch, caplog, document, prefixes):
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: cfg_file)
+
+    def counts() -> dict[str, int]:
+        # Every logger and level: ``monitoring.max_runtime_secs`` keeps ``monitoring.limits``'
+        # own logger, and the empty tailnet allowlist is an ERROR.
+        messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        return {prefix: sum(m.startswith(prefix) for m in messages) for prefix in prefixes}
+
+    _settle(cfg_file, document)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(LOADS):
+            KiroCrewConfig.load()
+        cached = counts()
+        # The settled file with one unrelated key changed, so the next load reads it again.
+        changed = json.loads(cfg_file.read_text(encoding="utf-8"))
+        changed.setdefault("cron", {})["sign_in_notice"] = False
+        cfg_file.write_text(json.dumps(changed), encoding="utf-8")
+        for _ in range(LOADS):
+            KiroCrewConfig.load()
+    assert (cached, counts()) == ({p: 0 for p in prefixes}, {p: 1 for p in prefixes}), (
+        f"{LOADS} loads of an unchanged file logged {cached}, and {LOADS} after one edit "
+        f"brought the totals to {counts()}; owed none, then one each"
     )
 
 

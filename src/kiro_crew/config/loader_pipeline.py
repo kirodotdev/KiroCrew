@@ -1004,7 +1004,7 @@ def build_config(
     if not isinstance(_dests_raw, list):
         _degraded.add("publish")
         _OBSERVED_DEGRADED_SECTIONS.add("publish")
-        logger.warning(
+        _sections._warn_agent_field_once(
             "config: 'publish.allowed_destinations' is not a list (got %s) "
             "— treating the publish section as degraded; publishing is "
             "denied until the file is fixed and the gateway restarted",
@@ -1014,7 +1014,7 @@ def build_config(
     elif any(not (isinstance(_d, str) and _d) for _d in _dests_raw):
         _degraded.add("publish")
         _OBSERVED_DEGRADED_SECTIONS.add("publish")
-        logger.warning(
+        _sections._warn_agent_field_once(
             "config: 'publish.allowed_destinations' carries entr(y/ies) "
             "that are not non-empty strings — treating the publish section "
             "as degraded; publishing is denied until the file is fixed and "
@@ -1216,7 +1216,7 @@ def build_config(
         # workspace directory that this load could not read is a directory
         # the fence would otherwise not know to cover. Same posture as the
         # ``dashboard.tailscale`` key: the consumer decides to fail closed.
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config 'workspaces' is not a JSON object (got %s); the workspace "
             "table is unavailable for this load",
             type(raw_workspaces).__name__,
@@ -1248,7 +1248,7 @@ def build_config(
                 continue
             defect = memory_store_name_defect(name)
             if defect is not None:
-                logger.warning(
+                _sections._warn_agent_field_once(
                     "memory_stores: store name %r is unusable (%s); any crew "
                     "bound to it cannot resolve a memory directory",
                     name,
@@ -1293,7 +1293,7 @@ def build_config(
     # Legacy default_memory_store is retained for V1 compatibility. Member
     # member resolution never uses it as a fallback or a filesystem path.
     elif memory_store_name_defect(default_memory_store_val) is not None:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "default_memory_store %r is not a usable store name (%s); preserved "
             "for V1 compatibility but not used for member memory resolution",
             default_memory_store_val,
@@ -1667,8 +1667,8 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
             # allow-all at the next restart. Keep the malformed
             # bytes; every future process re-observes and re-denies until
             # the operator actually fixes the file. Migration re-runs on
-            # the first clean load.
-            logger.warning(
+            # the first clean load. Said once per disk read: a cached load runs this too.
+            _sections._warn_agent_field_once(
                 "config: skipping write-back migration — this load "
                 "degraded section(s) %s and writing back would erase the "
                 "evidence; fix the file to clear",
