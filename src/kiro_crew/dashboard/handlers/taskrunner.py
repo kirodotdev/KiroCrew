@@ -1017,7 +1017,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     lines = [f"# Task Review: {spec_name}\n"]
     lines.append(f"**Status**: {run.status} | **Steps**: {len(run.tasks)}\n")
     # A git run works in its own worktree, which the run removes as it ends
-    # (``git_coord.finalize``; a retried run keeps it). Once it is gone, the work
+    # (``git_coord.finalize``). Once it is gone, the work
     # is on the run's branch in the repository the worktree came from.
     worktree_gone = bool(
         run.worktree_path and run.branch_name and run.repo_root
