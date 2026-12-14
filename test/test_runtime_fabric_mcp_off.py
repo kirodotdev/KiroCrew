@@ -85,14 +85,23 @@ def test_a_narrowed_records_child_gets_no_note_with_the_fabric_off(monkeypatch, 
 def test_the_mcp_not_given_row_refuses_only_with_the_fabric_on(fabric, monkeypatch) -> None:
     monkeypatch.setattr(worker_mcp_selection, "gate_refusal", lambda key, server: "not given")
     facts: Any = SimpleNamespace(
-        call=SimpleNamespace(mcp_server="slack"), normalized="post", session_key="dashboard:w"
+        call=SimpleNamespace(mcp_server="slack", spec_parent_limits=()),
+        normalized="post",
+        session_key="dashboard:w",
     )
 
-    verdict = hooks._tier_mcp_not_given(facts, None)
+    # Main's table has no such row: the refusal runs where ``spec-parent-limits``
+    # would answer nothing, on only, stamped with the row name the fabric gave it.
+    assert all(t.name != "mcp-not-given" for t in hooks.GATE_TIERS)
+    verdict = hooks._tier_spec_parent_limits(facts, None)
 
     assert (verdict is not None) is fabric
     if fabric:
-        assert verdict == hooks.ToolHookResult.deny_policy("not given")
+        assert (verdict.action, verdict.reason, verdict.tier) == (
+            hooks.ToolHookResult.deny_policy("not given").action,
+            "not given",
+            "mcp-not-given",
+        )
 
 
 # Row 15: Kiro Crew's own servers stubbed through the daemon.
