@@ -1290,7 +1290,9 @@ async def _spawn_admitted_prefetch(
     # AGAIN here rather than reusing the admission value: the host
     # may have tightened while the handshake ran, and a cap read
     # before the spawn cannot see that.
-    if is_shared_chat_runtime(_provider) and not (allow_resume and resumed):
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on() and is_shared_chat_runtime(_provider) and not (allow_resume and resumed):
         # On a shared process this session costs no process of its own, so it takes
         # no place in the population below; the idle sweep still reaps it.
         return
