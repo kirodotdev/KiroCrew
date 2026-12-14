@@ -237,12 +237,12 @@ async def test_a_gateway_with_the_fabric_on_arms_the_fabrics_patrol_text(
     svc, audits, runtime_fabric_on
 ):
     """Off arms main's text (the test above); on, the fabric's (``fabric_texts``)."""
-    from kiro_crew import fabric_texts
+    from kiro_crew import fabric_texts_on
 
     item_id = await _setup()
     await _bind(item_id, WORKER)
 
-    assert svc.added[0]["message"] == fabric_texts.ON_TEXTS["patrol_message"]
+    assert svc.added[0]["message"] == fabric_texts_on.ON_TEXTS["patrol_message"]
     assert any(e.get("outcome") == "success" for e in audits)
 
 

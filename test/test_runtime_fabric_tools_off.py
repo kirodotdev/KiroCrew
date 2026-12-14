@@ -108,11 +108,11 @@ FIVE = [
 
 @pytest.mark.parametrize("module, name, arg", FIVE)
 def test_the_five_descriptions_are_the_trunks_on_and_mains_off(fabric, module, name, arg):
-    from kiro_crew import fabric_texts
+    from kiro_crew import fabric_texts_on
 
     tool = _tools(module)[name]
     text = tool["inputSchema"]["properties"][arg] if arg else tool
-    trunk = fabric_texts.ON_TEXTS[f"desc:{name}" + (f".{arg}" if arg else "")]
+    trunk = fabric_texts_on.ON_TEXTS[f"desc:{name}" + (f".{arg}" if arg else "")]
     assert (text["description"] == trunk) is fabric
 
 

@@ -21,7 +21,14 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import agent, edition_locks, fabric_fields, fabric_texts
+from kiro_crew import (
+    agent,
+    edition_locks,
+    fabric_fields,
+    fabric_fields_on,
+    fabric_texts,
+    fabric_texts_on,
+)
 
 #: consumer -> (main's sha256, the trunk's sha256).
 HASHES = {
@@ -162,7 +169,7 @@ def test_each_consumer_renders_mains_text_off_and_the_trunks_on(fabric, tmp_path
 def test_only_the_recorded_names_differ_between_the_two_texts(tmp_path, monkeypatch):
     """The on rendering of every consumer is the off one with only the recorded
     blocks swapped (and the one added section inserted)."""
-    names = set(fabric_texts.ON_TEXTS) | {
+    names = set(fabric_texts_on.ON_TEXTS) | {
         f"crewmate:{k}" for k in json.loads(_crewmate_fabric_file()) if not k.startswith("_")
     }
     assert names == RECORDED
@@ -177,10 +184,10 @@ def test_only_the_recorded_names_differ_between_the_two_texts(tmp_path, monkeypa
     ):
         expected = off[name]
         for section, text in sections:
-            if section in fabric_texts.ON_TEXTS:
-                expected = expected.replace(text, fabric_texts.ON_TEXTS[section], 1)
-            if section in fabric_texts.ON_INSERTS:
-                expected = expected.replace(text, text + fabric_texts.ON_INSERTS[section][1], 1)
+            if section in fabric_texts_on.ON_TEXTS:
+                expected = expected.replace(text, fabric_texts_on.ON_TEXTS[section], 1)
+            if section in fabric_texts_on.ON_INSERTS:
+                expected = expected.replace(text, text + fabric_texts_on.ON_INSERTS[section][1], 1)
         assert expected == on[name], name
     changed = {name for name in off if off[name] != on[name]}
     assert {name for name in changed if name.startswith("crewmate:")} <= RECORDED
@@ -200,7 +207,7 @@ def _crewmate_fabric_file() -> str:
 def _gated_patterns() -> list[re.Pattern[str]]:
     """Derived from the validators' own table: an argument set (``name=``, not a quoted
     attribute such as a code block's ``summary="..."``) or a tool by name."""
-    fields = sorted({f for names in fabric_fields.FABRIC_FIELDS.values() for f in names})
+    fields = sorted({f for names in fabric_fields_on.FABRIC_FIELDS.values() for f in names})
     return [re.compile(rf"\b{re.escape(f)}=(?!\")") for f in fields] + [
         re.compile(rf"\b{re.escape(t)}\b") for t in sorted(fabric_fields.FABRIC_TOOLS)
     ]
@@ -274,7 +281,7 @@ async def test_a_stored_patrol_survives_a_switch_flip(fabric, armed_on, tmp_path
     from kiro_crew.autonudge import AutoNudgeService
 
     message = (
-        fabric_texts.ON_TEXTS["patrol_message"] if armed_on else conductor_patrol.PATROL_MESSAGE
+        fabric_texts_on.ON_TEXTS["patrol_message"] if armed_on else conductor_patrol.PATROL_MESSAGE
     )
     svc = AutoNudgeService(base_dir=tmp_path)
     try:
@@ -304,10 +311,10 @@ def test_rules_block_replaces_each_changed_rule_on(runtime_fabric_on):
     fabric text and not main's, so a rule ``str.replace`` misses goes red by name."""
     rules = agent._LEDGER_CONDUCTOR_RULES
     block = fabric_texts.rules_block(agent._SHARED_CONDUCTOR_RULES_BLOCK, rules)
-    changed = [name for name in rules if name in fabric_texts.ON_TEXTS]
+    changed = [name for name in rules if name in fabric_texts_on.ON_TEXTS]
     assert changed
     for name in changed:
-        on = fabric_texts.ON_TEXTS[name].strip()
+        on = fabric_texts_on.ON_TEXTS[name].strip()
         assert on in block, name
         # Main's text is gone, unless the fabric's only appends to it.
         assert rules[name].strip() in on or rules[name].strip() not in block, name
@@ -377,7 +384,7 @@ def _main_keys(name: str, texts: dict[str, str]) -> list[str]:
 def test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against(monkeypatch):
     """Main's own text of every name the fabric replaces, by sha256, beside the fabric's
     text. A change on main to one of these texts turns this red until someone has
-    carried main's change into the fabric's text (``fabric_texts.ON_TEXTS``,
+    carried main's change into the fabric's text (``fabric_texts_on.ON_TEXTS``,
     ``crewmate_prompts_fabric.json``) and recorded main's new sha here."""
     monkeypatch.delenv(edition_locks.RUNTIME_FABRIC_ENV, raising=False)
     texts = _mains_text_by_name()
@@ -435,4 +442,4 @@ def test_main_rule_is_in_mains_text_and_in_the_fabrics(name, sentence, monkeypat
     texts = _mains_text_by_name()
     keys = _main_keys(name, texts)
     assert keys and all(_words(sentence) in _words(texts[key]) for key in keys)
-    assert _words(sentence) in _words(fabric_texts._on_text(name) or "")
+    assert _words(sentence) in _words(fabric_texts_on.on_text(name) or "")

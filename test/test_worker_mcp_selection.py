@@ -972,7 +972,7 @@ def test_kas_without_a_selection_projects_byte_for_byte(selections, kas_agents, 
 
 def test_the_texts_say_where_the_default_holds_and_what_a_worker_gets_elsewhere():
     """L5: the default narrows only on SELECTION_BACKENDS; every text says so."""
-    from kiro_crew import fabric_texts
+    from kiro_crew import fabric_texts_on
     from kiro_crew.context_assembly import worker_mcp
 
     names = (
@@ -982,7 +982,7 @@ def test_the_texts_say_where_the_default_holds_and_what_a_worker_gets_elsewhere(
         Path(sel.__file__).parent / "builtin_skills/goal-conductor/references/dispatch.md"
     ).read_text(encoding="utf-8")
     texts = {
-        "prompt": fabric_texts.ON_INSERTS["bind_before_seed"][1],
+        "prompt": fabric_texts_on.ON_INSERTS["bind_before_seed"][1],
         "dispatch.md": dispatch,
         "[WORKER MCP]": worker_mcp._PLAIN_RULES,
         "[WORKER MCP] for a Bot": worker_mcp._BOT_RULES,
@@ -1367,7 +1367,7 @@ def test_the_session_tools_schema_says_what_an_omitted_list_gives():
     """``session_create`` / ``work_dispatch``'s ``mcp_servers`` text matches the code:
     the kept set is named, and an omitted list on the worker template is not every
     server (``takes_default``)."""
-    from kiro_crew.mcp_dashboard_session_tools import _MCP_SERVERS_PROPERTY
+    from kiro_crew.fabric_fields_on import _MCP_SERVERS_PROPERTY
 
     text = " ".join(_MCP_SERVERS_PROPERTY["description"].split())
 

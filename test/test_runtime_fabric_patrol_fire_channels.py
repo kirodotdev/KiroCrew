@@ -22,13 +22,13 @@ from test_channel_wake_prompt_pictures import (  # noqa: F401 - fixtures registe
 )
 from webex_dispatch_helpers import _EMAIL
 
-from kiro_crew import conductor_patrol, fabric_texts
+from kiro_crew import conductor_patrol, fabric_texts_on
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.slack import gateway as gw
 
 pytestmark = pytest.mark.usefixtures("close_skills_loaders")
 
-ON_TEXT = fabric_texts.ON_TEXTS["patrol_message"]
+ON_TEXT = fabric_texts_on.ON_TEXTS["patrol_message"]
 OFF_TEXT = conductor_patrol.PATROL_MESSAGE
 
 
