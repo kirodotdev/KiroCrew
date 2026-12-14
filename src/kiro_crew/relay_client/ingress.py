@@ -40,8 +40,10 @@ import time
 from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
+    Any,
     AsyncIterator,
     Callable,
+    Dict,
     Optional,
     Protocol,
     Sequence,
@@ -438,13 +440,34 @@ class LoopbackIngress:
             self._refuse_token(exc.code, user, path)
             raise IngressForbidden(str(exc)) from None
 
+    def access_check(self) -> Optional[Dict[str, Any]]:
+        """Why relayed tokens may go unchecked now, or ``None``.
+
+        Set while the host is bound and the last fetch of its issuer's key set
+        failed (:meth:`AccessTokenVerifier.access_check`), so the relay status can
+        name the URL the Crew must reach instead of leaving only ``unknown_key``-like
+        refusals to read.
+        """
+        scope = self._scope
+        return None if scope is None else self._verifier.access_check(scope)
+
     def _refuse_token(self, code: str, user: str, path: str) -> None:
         self.refused_tokens += 1
         if self._due(self._refused_warned):
             self._refused_warned = self._monotonic()
-            logger.warning(
-                "relay_access_check=refused reason=%s refused=%d", code, self.refused_tokens
-            )
+            check = self.access_check() if code == "key_set_unreachable" else None
+            if check is not None:
+                logger.warning(
+                    "relay_access_check=refused reason=%s refused=%d key_set=%s error=%s",
+                    code,
+                    self.refused_tokens,
+                    check["key_set_url"],
+                    check["key_set_error"],
+                )
+            else:
+                logger.warning(
+                    "relay_access_check=refused reason=%s refused=%d", code, self.refused_tokens
+                )
         try:
             from kiro_crew.sel import sel
 

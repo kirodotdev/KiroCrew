@@ -630,11 +630,51 @@ address: the addresses change. Do not allow all of `*.on.aws`.
 | The one opening a Crew (viewer) | `*.kiro-relay.us-east-1.on.aws`, `*.kiro-relay.eu-central-1.on.aws` |
 | The viewer, for the list of Crews | `management.us-east-1.kiro.dev`, `management.eu-central-1.kiro.dev` |
 | The viewer, for Crews still on the old address | `*.us-east-1.relay.kiro.dev` |
-| The one running a Crew (host) | `host.us-east-1.relay.kiro.dev`, `management.us-east-1.kiro.dev` |
-| A host in Frankfurt | `host.eu-central-1.relay.kiro.dev`, `management.eu-central-1.kiro.dev` |
+| The one running a Crew (host) | `host.us-east-1.relay.kiro.dev`, `management.us-east-1.kiro.dev`, `authproxy.us-east-1.kiroservice.kiro.aws.dev` |
+| A host in Frankfurt | `host.eu-central-1.relay.kiro.dev`, `management.eu-central-1.kiro.dev`, `authproxy.eu-central-1.kiroservice.kiro.aws.dev` |
+
+A host whose Region is `eu-west-1` leases from Frankfurt, so it needs the Frankfurt
+names.
 
 A proxy must pass WebSocket upgrades through: the Crew page and the host's lease
-both stay open as WebSockets.
+both stay open as WebSockets. The host finds a proxy only in the `HTTPS_PROXY`,
+`ALL_PROXY` and `NO_PROXY` environment variables of the process that runs Kiro
+Crew, never in the operating system's proxy settings.
+
+The host needs the `authproxy` name to check who is calling. When the relay hands
+the host a request that carries the person's Kiro access token, the host checks
+the token's signature itself, against the key set its issuer publishes at
+`https://authproxy.<Region>.kiroservice.kiro.aws.dev/.well-known/jwks.json`. It
+fetches the key set the first time a token arrives, and again only for a key it
+does not hold, at most once every 10 seconds, with a 5-second timeout. When the
+fetch fails, the host refuses the request, and its log shows:
+
+```text
+relay issuer key set fetch failed: <key set URL> (<error type>)
+relay_access_check=refused reason=key_set_unreachable refused=<count> key_set=<key set URL> error=<error type>
+```
+
+A firewall that rejects the connection fails the fetch at once (for example
+`ClientConnectorError`). A path that drops or stalls the traffic instead ends in
+the 5-second timeout (`TimeoutError`): the first request through the relay after
+an idle spell waits about 5 seconds and is then refused, and the ones after it are
+refused at once until the next try 10 seconds later.
+
+The local dashboard and model calls do not use this name, so a host that cannot
+reach it looks healthy on its own machine; only requests through the relay fail.
+While the last fetch failed, `kirocrew doctor` prints a `relay keys:` row that
+names the URL and the host to allow, and `/api/tunnel/status` carries an
+`access_check` object with the same URL and error type. Both clear on the next
+fetch that succeeds, with no restart. An earlier Crew logs
+`relay issuer key set fetch failed (<error type>)` and `reason=unknown_key` for the
+same failure, and shows it nowhere else.
+To check by hand, run this where the Crew runs, with the host's Region:
+
+```bash
+curl -v https://authproxy.us-east-1.kiroservice.kiro.aws.dev/.well-known/jwks.json
+```
+
+A JSON document with a `keys` list means the host can reach it.
 
 ## The four things called "crew"
 
