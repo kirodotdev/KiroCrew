@@ -499,7 +499,7 @@ export default function KiroCrewCfgTab() {
       <Card>
         <CardTitle><Settings className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.config_summary')}</CardTitle>
         {/* Each row saves its own edit and is reset to the stored value when that
-            save fails, so the hand-off leaves no unsaved edit behind. */}
+            save fails, so this card holds no unsaved edit for the hand-off to drop. */}
         <ErrorNotice message={saveErr} variant="inline" className="mb-2" askAgent />
         <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.provider')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.provider}</span></div>

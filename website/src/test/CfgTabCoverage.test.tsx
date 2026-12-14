@@ -660,12 +660,12 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
       fireEvent.change(num('Kept Ready'), { target: { value: '4' } })
       fireEvent.blur(num('Kept Ready'))
     }],
-  ])('names an unreadable config.json in %s and links its note', async (_where, trigger) => {
+  ])('names an unreadable config.json in an alert in %s and links its note', async (_where, trigger) => {
     vi.mocked(api).patchConfig = vi.fn().mockRejectedValue(unreadableConfig())
 
     await trigger()
 
-    expect(await screen.findByText(UNREADABLE_TEXT)).toBeInTheDocument()
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
     expect(screen.queryByText('failed to read config file')).toBeNull()
   })
