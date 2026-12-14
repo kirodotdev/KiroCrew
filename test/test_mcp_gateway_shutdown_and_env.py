@@ -103,9 +103,9 @@ class TestShutdownBudget:
         ending = sb.DRAIN_SECS + sb.POOL_SHUTDOWN_SECS + sb.COPY_SCOPE_STOPS_SECS
         assert ending < manager._SHUTDOWN_GRACE_SECS + sb.copy_scope_stops_secs() == 25.0
 
-    @pytest.mark.parametrize("fabric", ["0", "1"])
+    @pytest.mark.parametrize(("fabric", "expected"), [("0", 20.0), ("1", 25.0)])
     def test_with_the_fabric_off_the_supervisor_waits_mains_twenty_seconds(
-        self, monkeypatch: pytest.MonkeyPatch, fabric: str
+        self, monkeypatch: pytest.MonkeyPatch, fabric: str, expected: float
     ):
         from kiro_crew.mcp_gateway import shutdown_budget as sb
 
@@ -113,7 +113,7 @@ class TestShutdownBudget:
         # B=41b3bb88f3c value: shutdown_budget.TOTAL_SHUTDOWN_BUDGET_SECS
         assert sb.TOTAL_SHUTDOWN_BUDGET_SECS == 20.0
         grace = manager._SHUTDOWN_GRACE_SECS + sb.copy_scope_stops_secs()
-        assert grace == (25.0 if fabric == "1" else 20.0)
+        assert grace == expected
 
 
 class TestInFlightRequests:

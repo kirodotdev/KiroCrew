@@ -194,9 +194,11 @@ async def test_a_spawn_that_lost_the_lock_to_a_fit_daemon_adopts_that_daemon(mon
         pytest.param(False, True, 1, 1, id="daemon-never-pongs"),
     ],
 )
+@pytest.mark.parametrize(("fabric", "grace"), [("0", 20.0), ("1", 25.0)])
 async def test_a_start_that_cannot_confirm_its_daemon_terminates_it(
-    monkeypatch, tmp_path, stopping, socket_up, waits, pings
+    monkeypatch, tmp_path, stopping, socket_up, waits, pings, fabric, grace
 ):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     m = _manager(tmp_path)
 
     async def spawn_once():
@@ -215,9 +217,7 @@ async def test_a_start_that_cannot_confirm_its_daemon_terminates_it(
     monkeypatch.setattr(m, "_terminate_process", terminate)
 
     assert await m._spawn_and_confirm() is None
-    terminate.assert_awaited_once_with(
-        grace_secs=mgr._SHUTDOWN_GRACE_SECS + mgr.copy_scope_stops_secs()
-    )
+    terminate.assert_awaited_once_with(grace_secs=grace)  # off: 41b3bb88f3c's 20.0
     assert (waited.await_count, pinged.await_count) == (waits, pings)
 
 
