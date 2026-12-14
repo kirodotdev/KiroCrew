@@ -48,6 +48,7 @@ from aiohttp import web
 # The work-ledger routes' facade, never one of its owners or the store: the caller
 # gate, the refusals and the item read and decide all come through it.
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.dashboard.handlers import work_ledger_grant as grant_routes
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -247,7 +248,7 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     try:
-        item = await asyncio.to_thread(routes.read_own_item, key, item_id)
+        item = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
     except OSError:
         return routes._refuse_503(
             "ledger_unreadable", "The item could not be read right now; retry."
@@ -286,7 +287,7 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
         )
     failure: web.Response | None = None
     try:
-        recorded = await routes.record_decision(
+        recorded = await grant_routes.record_decision(
             state, key, item_id, _decision(added, item.decision or ""), operation=OPERATION
         )
         if recorded.status != 200:
@@ -373,7 +374,7 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
         execution = read_session_execution(record_key)
         if execution is None or not execution.mcp_granted:
             return False
-        if routes.holds_open_item(slot_key):
+        if grant_routes.holds_open_item(slot_key):
             return False
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)

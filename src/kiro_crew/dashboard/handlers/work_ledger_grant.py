@@ -1,9 +1,9 @@
 """The ledger calls ``work_grant_mcp`` makes: the caller's own item by id, the
 ``decide`` that names the servers it granted, and whether a revived chat holds an open item.
 
-Served through :mod:`kiro_crew.dashboard.handlers.work_ledger`, which callers and tests
-import and patch; this module never imports it. Split out of ``work_ledger_conductor``,
-whose one commit-and-record path the decision write takes.
+Not an owner of the :mod:`kiro_crew.dashboard.handlers.work_ledger` facade: only the
+runtime fabric loads it, through ``work_grant_mcp``. It reads the conductor's names
+through that facade, at call time, so a patch through the facade reaches them.
 """
 
 from __future__ import annotations
@@ -12,9 +12,7 @@ from aiohttp import web
 
 from kiro_crew import session_ledger, work_ledger
 from kiro_crew.crew_log import emit as crew_log_emit
-from kiro_crew.dashboard.handlers.work_ledger_conductor import _record_conductor_write
-from kiro_crew.dashboard.handlers.work_ledger_recording import _acting_unit
-from kiro_crew.dashboard.handlers.work_ledger_refusals import _refuse_400
+from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.state import DashboardState
 
 
@@ -50,7 +48,7 @@ async def record_decision(
     the ``session_send`` hand-back writes its ``decide``. A 200 when written; any other
     response is the refusal, and nothing is written then.
     """
-    unit, refusal = _acting_unit(state, key, operation, item_id)
+    unit, refusal = routes._acting_unit(state, key, operation, item_id)
     if refusal is not None:
         return refusal
     assert unit is not None
@@ -63,5 +61,7 @@ async def record_decision(
             }
         )
     except crew_log_emit.WorkFieldError as exc:
-        return _refuse_400("invalid_value", str(exc), "decision")
-    return await _record_conductor_write(state, key, unit, "decide", cleaned, operation=operation)
+        return routes._refuse_400("invalid_value", str(exc), "decision")
+    return await routes._record_conductor_write(
+        state, key, unit, "decide", cleaned, operation=operation
+    )
