@@ -1224,8 +1224,8 @@ class CrewLogPublisher:
         if loop is None:
             return
         send = self._push_crew_work
-        if runtime_fabric_on():  # one patch per row per window (``crew_log_fabric``)
-            from kiro_crew.dashboard.handlers.crew_log_fabric import coalescer
+        if runtime_fabric_on():  # one patch per row per window (``crew_work_fabric``)
+            from kiro_crew.dashboard.handlers.crew_work_fabric import coalescer
 
             send = coalescer(self).schedule
         try:
@@ -1722,7 +1722,7 @@ class CrewLogPublisher:
             self._sessions_armed = True
             loop.call_later(COALESCE_SECONDS, self._drain_sessions)
         if runtime_fabric_on():
-            from kiro_crew.dashboard.handlers.crew_log_fabric import coalescer
+            from kiro_crew.dashboard.handlers.crew_work_fabric import coalescer
 
             coalescer(self).rearm(loop)
 

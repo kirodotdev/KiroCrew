@@ -624,8 +624,8 @@ class SpawnWindow:
     spare spawns; the load-bearing ones are held up to ``TREE_UNIT_CAP``, the most the
     projection keeps, and past it the oldest goes and ``cut`` is set. ``hit_cap`` is set
     whenever the cap evicted or refused anything, so a caller never caches a held set
-    that depended on *parented*. Runtime Fabric only (``store_retention_fabric``); it
-    stays here while the ``store`` facade serves it.
+    that depended on *parented*. Runtime Fabric only (``find_spawned_entries`` builds it
+    on only).
     """
 
     def __init__(self, limit: int, parented: "Container[str]") -> None:
@@ -705,14 +705,6 @@ def find_spawned_entries(
     :func:`find_last_tree_edge` does: "no child recorded" and "the bytes were not seen"
     are different answers, and only the first may be cached.
     """
-    # Imported here, not at module level: the store facade serves every name an owner
-    # binds, and the switch is not one of its names.
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    if runtime_fabric_on():
-        from kiro_crew.crew_log.store_retention_fabric import find_spawned_entries_on
-
-        return find_spawned_entries_on(directory, limit, self_parented)
     found = [
         (first, child)
         for child in directory.iterdir()
@@ -729,6 +721,11 @@ def find_spawned_entries(
     # fold would discard a self-parented child's spawn anyway.
     cut = False
     hit_cap = False
+    # Imported here, not at module level: the store facade serves every name an owner
+    # binds, and the switch is not one of its names.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    window = SpawnWindow(limit, self_parented) if runtime_fabric_on() else None
     for _first, segment in found:
         if segment.stat().st_size == 0:
             continue
@@ -741,7 +738,9 @@ def find_spawned_entries(
                     if parsed is None:
                         continue
                     entry = Entry.from_dict(parsed)
-                    if entry is not None and entry.type == _SPAWNED_TYPE:
+                    if entry is not None and entry.type == _SPAWNED_TYPE and window:
+                        window.add(entry)
+                    elif entry is not None and entry.type == _SPAWNED_TYPE:
                         # Appending to a full maxlen deque evicts the oldest. The cap
                         # was hit either way (hit_cap, which gates CACHING); the eviction
                         # is only a lost answer -- cut, which gates the INCOMPLETE
@@ -757,6 +756,8 @@ def find_spawned_entries(
                 raise ValueError(
                     f"crew log segment {segment.name} holds an unreadable record"
                 ) from exc
+    if window is not None:
+        return window.entries(), window.cut, window.hit_cap
     return list(kept), cut, hit_cap
 
 

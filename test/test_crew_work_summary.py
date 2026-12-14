@@ -174,7 +174,7 @@ def _fire(timers: list) -> None:
 
 
 def test_many_reports_in_one_window_send_one_patch_per_row(monkeypatch, runtime_fabric_on):
-    from kiro_crew.dashboard.handlers import crew_log_fabric
+    from kiro_crew.dashboard.handlers import crew_work_fabric
 
     state = MagicMock()
     state._slots = {"chat-7": object(), "chat-9": object()}
@@ -189,7 +189,7 @@ def test_many_reports_in_one_window_send_one_patch_per_row(monkeypatch, runtime_
         reports.append(f"r{n}")
         publisher.on_crew_work("chat-7" if n % 2 else "chat-9")
     assert state._send_slot_patch.call_count == 0
-    assert [delay for delay, _fn, _args in timers] == [crew_log_fabric.CREW_WORK_COALESCE_SECONDS]
+    assert [delay for delay, _fn, _args in timers] == [crew_work_fabric.CREW_WORK_COALESCE_SECONDS]
     _fire(timers)
     rows = [call.args[0]["slots"][0] for call in state._send_slot_patch.call_args_list]
     assert [row["key"] for row in rows] == ["chat-7", "chat-9"]
