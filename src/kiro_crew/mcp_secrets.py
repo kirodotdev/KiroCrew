@@ -440,14 +440,17 @@ ADVERTISE_CALLER_IDENTITY = True
 def run_mcp_server() -> None:
     """Run the stdio MCP server. Entry point for ``kirocrew mcp-secrets``."""
     logging.basicConfig(level=os.environ.get("KIROCREW_LOG_LEVEL", "WARNING"), stream=None)
+    # With the runtime fabric on, a buffered call waits at most this long: an approved
+    # call's grant lives this long past its approval
+    # (``mediated_request_capability._PENDING_TTL_SECONDS``). Off, main's call.
+    fabric_options: dict[str, Any] = (
+        {"pending_wait_max_secs": PENDING_CALL_WAIT_MAX_SECONDS} if runtime_fabric_on() else {}
+    )
     run_mcp_stdio_loop(
         SERVER_NAME,
         SERVER_VERSION,
         _list_tools,
         _call_tool,
         advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
-        # With the runtime fabric on, a buffered call waits at most this long: an
-        # approved call's grant lives this long past its approval
-        # (``mediated_request_capability._PENDING_TTL_SECONDS``). Off, main's call.
-        **({"pending_wait_max_secs": PENDING_CALL_WAIT_MAX_SECONDS} if runtime_fabric_on() else {}),
+        **fabric_options,
     )

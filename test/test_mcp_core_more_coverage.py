@@ -1554,7 +1554,10 @@ def test_the_early_initialize_answer_reports_inflight_as_the_loop_does(
     monkeypatch.setattr(mcp_shared, "respond", lambda _id, result, error=None: sent.append(result))
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
     for name, want in (("kirocrew-core", True), ("kirocrew-cron", fabric)):
-        server = listing.StdioServer(name=name, version="1", list_tools=list, reports_inflight=True)
+        # Declared as the shipped servers are: both offload their calls for the fabric.
+        server = listing.StdioServer(
+            name=name, version="1", list_tools=list, reports_inflight=True, offload_calls=True
+        )
         sent.clear()
         assert listing._answer_early(server, listing.EarlyFrames(), init)
         experimental = sent[0]["capabilities"].get("experimental", {})

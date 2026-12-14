@@ -150,7 +150,7 @@ class LoopFabric:
         cancelled_ids: set,
         sel_audit: Callable[..., None],
         req_caller_key: Callable[..., str],
-    ) -> Any:
+    ) -> "dict[str, Any] | None":
         """The buffered call to run next (a person's, then a conductor's, then any, oldest
         first), or ``None`` when it waited past the server's bound and was answered busy."""
         req = _take_next_call(pending, req_caller)

@@ -20,7 +20,7 @@ import logging
 import sys
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.install_liveness import install_pruned, is_pooled_backend, respawned_by_pool
@@ -95,6 +95,9 @@ from kiro_crew.validation_parts.wire_envelopes import (
     build_tool_response,
     validate_jsonrpc_request,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_shared_dispatch_fabric import LoopFabric
 
 #: The family logs as ``kiro_crew.mcp_shared``, the name callers and log filters use.
 logger = logging.getLogger("kiro_crew.mcp_shared")
@@ -243,11 +246,11 @@ def _run_stdio_dispatch_loop(
     # *step_workers*, *pending_wait_max_secs* and *offload_calls* are read only by it.
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    fabric: Any = None
+    fabric: LoopFabric | None = None
     if runtime_fabric_on():
-        from kiro_crew.mcp_shared_dispatch_fabric import LoopFabric  # noqa: PLC0415 -- on only
+        from kiro_crew import mcp_shared_dispatch_fabric  # noqa: PLC0415 -- on only
 
-        fabric = LoopFabric(
+        fabric = mcp_shared_dispatch_fabric.LoopFabric(
             server_name,
             step_workers=step_workers,
             pending_wait_max_secs=pending_wait_max_secs,
