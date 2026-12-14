@@ -130,9 +130,9 @@ def bot_worker_cap_refusal(
         # A conducting worker keeps the bound until its next start, so for it the switch
         # may already be off: the text says so and offers no switch to turn off.
         limit = (
-            f'allows {cap} at once: the limit "Workers can conduct" sets when no number '
-            'is set under "Workers at once" (a worker started while that switch was on '
-            "keeps it until its next start)"
+            f'allows {cap} at once: the limit the "Workers can conduct" switch sets while '
+            'no number is set under "Workers at once" (a conducting worker keeps this '
+            "limit until its next start, even if the switch is turned off)"
         )
         change = (
             "Only the owner can change this limit, on the Bot's settings page: a number "

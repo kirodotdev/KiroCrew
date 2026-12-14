@@ -41,10 +41,10 @@ FOUR = 4
 
 #: The refusal under the conducting bound, switch on or kept from a start.
 CONDUCTING_REFUSAL = (
-    'this Bot already has 4 sessions open and allows 4 at once: the limit "Workers '
-    'can conduct" sets when no number is set under "Workers at once" (a worker '
-    "started while that switch was on keeps it until its next start). A session "
-    "keeps its seat until it is closed: close one that has finished "
+    'this Bot already has 4 sessions open and allows 4 at once: the limit the "Workers '
+    'can conduct" switch sets while no number is set under "Workers at once" (a '
+    "conducting worker keeps this limit until its next start, even if the switch is "
+    "turned off). A session keeps its seat until it is closed: close one that has finished "
     "(session_close), then try again. Only the owner can change this limit, on "
     'the Bot\'s settings page: a number under "Workers at once" replaces it.'
 )
