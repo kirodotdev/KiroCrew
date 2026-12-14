@@ -863,11 +863,19 @@ def run(
         done.keys = tuple(o.key for o in terminal)  # type: ignore[attr-defined]
         raise done
 
-    for obs in observations:
-        if obs.severity is Severity.IMMEDIATE and should_alert(_dedupe_key(obs)):
-            alerted[_dedupe_key(obs)] = now
-            persist()
-            raise Report(with_warning(body([obs.brief])))
+    immediate = [
+        o for o in observations if o.severity is Severity.IMMEDIATE and should_alert(_dedupe_key(o))
+    ]
+    if immediate:
+        alerted[_dedupe_key(immediate[0])] = now
+        persist()
+        if persist_ok:
+            raise Report(with_warning(body([immediate[0].brief])))
+    # Past here an IMMEDIATE is still fresh only when its mark could not be saved,
+    # so the next tick finds it fresh again. Delivered alone it would come first on
+    # every tick while it lasts, and nothing behind it -- another IMMEDIATE, a WAKE,
+    # an open window -- would ever be read. It rides with what this tick delivers.
+    immediate_briefs = [o.brief for o in immediate]
 
     fresh_wakes = {
         _dedupe_key(o): o.brief
@@ -876,11 +884,11 @@ def run(
     }
 
     if coalesce_secs <= 0:
-        if fresh_wakes:
+        if fresh_wakes or immediate_briefs:
             for key in fresh_wakes:
                 alerted[key] = now
             persist()
-            raise Report(with_warning(body(list(fresh_wakes.values()))))
+            raise Report(with_warning(body(immediate_briefs + list(fresh_wakes.values()))))
         persist_if_changed()
         raise Skip(tick.detail or f"{tick.pending} pending")
 
@@ -948,6 +956,8 @@ def run(
         # age and could fire without any settling time of its own.
         _install_window(state, window)
         persist_if_changed()
+        if immediate_briefs:
+            raise Report(with_warning(body(immediate_briefs)))
         raise Skip(tick.detail or f"{tick.pending} pending")
 
     converged = tick.pending == 0
@@ -1054,7 +1064,9 @@ def run(
         # operator is about to see repeats. Without coalescing this hazard did
         # not exist (an unwritable directory only caused duplicate wakes), so it
         # arrived with the window and is guarded where the window is.
-        raise Report(with_warning(body([row["brief"] for row in window.values()])))
+        raise Report(
+            with_warning(body(immediate_briefs + [row["brief"] for row in window.values()]))
+        )
 
     persist()
     raise Skip(
