@@ -815,43 +815,47 @@ async def transcribe_audio_attachments(result: IngestResult, source: str) -> Ing
         return result
 
     try:
-        available = await asyncio.to_thread(transcribe.is_available)
-    except Exception:
-        logger.exception("%s: failed to check speech-to-text availability", source)
-        available = False
-
-    if not available:
-        result.rejections.extend(
-            "[Audio attachment — transcription is unavailable]" for _ in result.audio_paths
-        )
-        return result
-
-    for path in result.audio_paths:
         try:
-            stt_config = await asyncio.to_thread(transcribe.load_stt_config)
-            duration_cap = transcribe.batch_duration_cap_secs(stt_config)
-            if duration_cap is not None:
-                exceeds = await transcribe.audio_exceeds_secs(
-                    path, duration_cap, timeout_secs=stt_config.timeout_secs
-                )
-                if exceeds is not False:
-                    reason = "duration could not be verified"
-                    if exceeds:
-                        reason = f"exceeds the {duration_cap // 60}-minute transcription limit"
-                    result.rejections.append(f"[Audio attachment — {reason}]")
-                    continue
-            transcript = await transcribe.transcribe_audio(path, stt_config)
+            available = await asyncio.to_thread(transcribe.is_available)
         except Exception:
-            logger.exception("%s: audio transcription raised", source)
-            transcript = None
-        if transcript:
-            result.text_blocks.append(
-                f"[Voice memo transcription]\n{transcript}\n[End of transcription]"
-            )
-        else:
-            result.rejections.append("[Audio attachment — transcription failed]")
+            logger.exception("%s: failed to check speech-to-text availability", source)
+            available = False
 
-    return result
+        if not available:
+            result.rejections.extend(
+                "[Audio attachment — transcription is unavailable]" for _ in result.audio_paths
+            )
+            return result
+
+        for path in result.audio_paths:
+            try:
+                stt_config = await asyncio.to_thread(transcribe.load_stt_config)
+                duration_cap = transcribe.batch_duration_cap_secs(stt_config)
+                if duration_cap is not None:
+                    exceeds = await transcribe.audio_exceeds_secs(
+                        path, duration_cap, timeout_secs=stt_config.timeout_secs
+                    )
+                    if exceeds is not False:
+                        reason = "duration could not be verified"
+                        if exceeds:
+                            reason = f"exceeds the {duration_cap // 60}-minute transcription limit"
+                        result.rejections.append(f"[Audio attachment — {reason}]")
+                        continue
+                transcript = await transcribe.transcribe_audio(path, stt_config)
+            except Exception:
+                logger.exception("%s: audio transcription raised", source)
+                transcript = None
+            if transcript:
+                result.text_blocks.append(
+                    f"[Voice memo transcription]\n{transcript}\n[End of transcription]"
+                )
+            else:
+                result.rejections.append("[Audio attachment — transcription failed]")
+
+        return result
+    except BaseException:
+        await cleanup_offloaded(result.temp_paths)
+        raise
 
 
 def image_location_note(path: str) -> str:
