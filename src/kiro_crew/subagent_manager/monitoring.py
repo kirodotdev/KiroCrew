@@ -8,6 +8,7 @@ import os as _os
 import time as _time
 from typing import TYPE_CHECKING, Any
 
+from ..edition_locks import runtime_fabric_on
 from ..session_map import session_files_resumable
 from ..subagent_persistence import (
     _agent_dir,
@@ -82,13 +83,13 @@ if TYPE_CHECKING:
         has_dashboard_surface,
         list_leaked_processes,
         list_orphans,
-        liveness_executor,
         logger,
         maintenance_executor,
         prune_stale_tombstones,
         read_learned_costs_checked,
         sel,
         single_completion_meta,
+        subprocess_executor,
         time,
         write_tombstone,
     )
@@ -1776,11 +1777,17 @@ class OrphanStallMonitor(ManagerComponent):
         # walk still wedged on a stuck fd keeps suppressing resubmission instead
         # of letting each later sweep strand another blocked worker.
         submitted_gen = info._stall_gen
+        executor_factory = subprocess_executor
+        if runtime_fabric_on():
+            # Runtime Fabric: the consults' own pool (``executors.liveness_executor``).
+            from kiro_crew.executors import liveness_executor  # noqa: PLC0415
+
+            executor_factory = liveness_executor
         verdict = await consult_offloaded(
             info,
             info._stall_oracle.check_tool,
             (info._pid, tool),
-            executor_factory=liveness_executor,
+            executor_factory=executor_factory,
             log_label=f"stall consult for {info.id}",
         )
         # The consult awaits, so fresh activity, a final tool result, or the next
