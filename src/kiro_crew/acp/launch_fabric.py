@@ -8,7 +8,7 @@ Fabric-only: imported only from the switch-on branches of ``acp.launch`` and
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from kiro_crew import cpu_lane
 from kiro_crew.acp import child_spawn_record
@@ -63,6 +63,7 @@ def record_child_spawn(
     session_host_profile: str,
     env: dict[str, str],
     argv: list[str],
+    agent_env: Mapping[str, str],
 ) -> None:
     """What a child of this engine inherits, for a copy started outside it
     (``child_spawn_record``). Copies, so a later edit of the spawn's own maps cannot
@@ -82,5 +83,6 @@ def record_child_spawn(
             cwd=process_directory(host)[0],
             wrapped_by_crew=bool(host._sandbox_wrapped_by_crew),
             scope_slice=scope_slice_of(argv),
+            agent_env=dict(agent_env),
         ),
     )

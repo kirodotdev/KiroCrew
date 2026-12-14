@@ -1590,10 +1590,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # scrub, which still removes any denied name. Off-loop (reads config);
     # guarded because the sandbox launcher above is live. A driver that already
     # read it for this spawn hands that snapshot over instead.
-    if request.agent_env is not None:
-        env.update(request.agent_env)
-    else:
-        env.update(await host._to_thread_guarding_sandbox(tools.agent_env_overlay))
+    agent_env = request.agent_env
+    if agent_env is None:
+        agent_env = await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
+    env.update(agent_env)
     if request.extra_env:
         env.update(request.extra_env)
     # The contributed MCP launcher dirs go LAST, after everything the gateway's
@@ -1688,6 +1688,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             session_host_profile=session_host_profile,
             env=env,
             argv=argv,
+            agent_env=agent_env,
         )
 
     await host._discard_bound_workspace()
