@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 import kiro_crew
+from kiro_crew.testing.wait import default_timeout
 
 _SRC = str(Path(kiro_crew.__file__).resolve().parents[1])
 
@@ -109,7 +110,7 @@ def _fresh(tmp_path: Path, name: str, fabric: str) -> dict:
         env=env,
         capture_output=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=default_timeout(),
         check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]

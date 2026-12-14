@@ -19,6 +19,7 @@ from kiro_crew import consolidation_gate
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.platform.governance_profiles import resolve_active_scope
 from kiro_crew.sel import _infer_source
+from kiro_crew.testing.wait import default_timeout
 
 _LANES = ("_consolidate-2", "_consolidate-8")
 _SRC = os.path.dirname(os.path.dirname(os.path.abspath(kiro_crew.__file__)))
@@ -115,7 +116,7 @@ def _fresh_reader(tmp_path, reader: str, fabric: str) -> dict:
         env=env,
         capture_output=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=default_timeout(),
         check=True,
     )
     return json.loads(done.stdout.strip().splitlines()[-1])
