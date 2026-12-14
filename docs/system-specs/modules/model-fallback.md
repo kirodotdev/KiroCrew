@@ -264,8 +264,12 @@ families — a different model routinely accepts what another's filter declined
   disables the feature (junk input collapses to disabled, never to enabled);
   the automatic sentinel defers to the `recommended_model` the provider's
   refusal envelope names, resolving to disabled when it names none; a concrete
-  id is used directly. The dashboard PATCH schema applies the same grammar and
-  validator as `agent.fallback_model`.
+  id is used directly. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written, and
+  `_resolve_refusal_fallback_target` sends it as written only to a chat whose model
+  list holds it; any other chat (KAS lists no models) is sent its kiro id. The
+  dashboard PATCH schema applies the same grammar and validator as
+  `agent.fallback_model`.
 - `chat_turn.model_fallback._refusal_fallback_retry` (called with the turn) gates the
   retry: interactive prompts only (no nested depth, and only a turn whose
   ledger actor is `user` — a cron, autonudge, or sub-agent wake keeps the
