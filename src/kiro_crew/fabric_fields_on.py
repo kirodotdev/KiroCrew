@@ -104,6 +104,24 @@ SHIPPED_GRANTS: dict[str, frozenset[str]] = dict.fromkeys(
 )
 
 
+_GRANT = "@kirocrew-dashboard/work_grant_mcp"
+_GRANT_AFTER = "@kirocrew-dashboard/worker_capabilities"
+
+
+def granted(refs: tuple[str, ...]) -> tuple[str, ...]:
+    """*refs* with ``work_grant_mcp`` after ``worker_capabilities`` when *refs* is the
+    goal conductor's or a member's dashboard grant tuple (by identity: the pipeline and
+    security conductors' tuples never gain it)."""
+    from kiro_crew.agent_parts import spec_grants
+
+    tuples = (spec_grants._CONDUCTOR_DASHBOARD_GRANTS, spec_grants._MEMBER_DASHBOARD_GRANTS)
+    if not any(refs is t for t in tuples) or _GRANT in refs:
+        return refs
+    items = list(refs)
+    _insert_after(items, lambda ref: ref, _GRANT_AFTER, _GRANT)
+    return tuple(items)
+
+
 def _crew_schema(name: str) -> Any:
     """Crew's own registered schema of tool *name* (one object per tool), or ``None``."""
     from kiro_crew import validation as v

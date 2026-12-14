@@ -38,8 +38,13 @@ def tool_off(name: str) -> bool:
 
 def granted(refs: tuple[str, ...]) -> tuple[str, ...]:
     """*refs* (``@server/tool`` grants) without the fabric's tools while it is off, so
-    an off spec carries main's ``allowedTools``."""
-    return tuple(ref for ref in refs if not tool_off(ref.rpartition("/")[2]))
+    an off spec carries main's ``allowedTools``; on, with the fabric's grants added
+    (``fabric_fields_on.granted``)."""
+    if not runtime_fabric_on():
+        return tuple(ref for ref in refs if not tool_off(ref.rpartition("/")[2]))
+    from kiro_crew.fabric_fields_on import granted as granted_on
+
+    return granted_on(refs)
 
 
 def narrowed(schema: Any) -> Any:
