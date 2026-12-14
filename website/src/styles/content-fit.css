@@ -59,7 +59,7 @@ html[data-font-family="mono"] .rail-community-links{ letter-spacing:-0.05em; wor
    tracking-* utilities, plus the classes that set letter-spacing in a stylesheet.
    Matched by class, not `*`, because xterm's DOM renderer aligns its cell grid
    through inherited letter-spacing. Kept after the mono rule so it wins that tie. */
-html:is(:lang(hi), :lang(bn)) :is([class*="tracking-"], .rail-community-links, .le-palette-label, .le-cell-preview){ letter-spacing:normal }
+html:is(:lang(hi), :lang(bn)) :is([class*="tracking-"], .rail-community-links, .le-palette-label, .le-cell-preview, .kw-num){ letter-spacing:normal }
 
 /* OpenDyslexicMono (data-font-family="opendyslexic" in CLI mode) is measured
    ~22% wider than JetBrains Mono at 12px (advance 8.784 vs 7.20 for capital 'S'

@@ -79,6 +79,14 @@ KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (
     "starts."
 )
 
+#: ``agent.kas_workflows`` help text, kept here for the same line budget.
+KAS_WORKFLOWS_HELP = (
+    "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When "
+    "on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can "
+    "start, follow and answer them, and the gateway reconnects a chat's interrupted runs "
+    "when it starts. No effect unless the backend is Kiro Agent."
+)
+
 
 #: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
 CODEX_EXTERNAL_SANDBOX_HELP = (

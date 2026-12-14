@@ -1,9 +1,7 @@
-"""With Kiro Workflows off, an ordinary Kiro Agent chat's frames are main's, byte for byte.
+"""With Kiro Workflows off, a Kiro Agent chat's frames are main's plus ``workflows.enabled:false``.
 
-``session/new`` carries no workflow key, nor does the ``session/load`` of a session Crew
-never drove with workflows on. Only the load of a session Crew last started or loaded
-with the surface on says ``workflows.enabled:false``: KAS resolves
-``enabled ?? persisted ?? false`` there, so only that load can carry a persisted surface.
+Every ``session/new`` and ``session/load`` of a chat states the switch: KAS resolves
+``enabled ?? persisted ?? false``, so a frame stating nothing keeps a saved ``true``.
 
 Drives the real ``create_session`` / ``load_session`` against the fake subprocess of
 ``test_acp_harness_wire_parity``, whose golden (``fixtures/acp_harness_wire/kas.json``,
@@ -40,13 +38,6 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.kas_workflows import chat as kas_chat
-
-
-@pytest.fixture(autouse=True)
-def _no_workflow_sessions_known(_floor_monkeypatch):
-    # Which KAS sessions were driven with workflows on is process state; each test
-    # starts with none known and leaves none behind.
-    _floor_monkeypatch.setattr(kas_chat, "_WORKFLOW_SESSIONS", {}, raising=False)
 
 
 async def _session_new(backend: str, monkeypatch: pytest.MonkeyPatch) -> dict:
@@ -130,19 +121,6 @@ def _workflow_key(params: dict):
 
 
 @pytest.mark.asyncio
-async def test_a_kas_chat_with_the_switch_off_starts_with_no_workflow_key(monkeypatch):
-    params = await _session_new(ACP_BACKEND_KAS, monkeypatch)
-    assert _workflow_key(params) is None
-    assert "workflows" not in json.dumps(params)
-
-
-@pytest.mark.asyncio
-async def test_a_never_workflows_session_loads_with_no_workflow_key(monkeypatch):
-    _new, load = await _frames(ACP_BACKEND_KAS, monkeypatch)
-    assert "workflows" not in json.dumps(load)
-
-
-@pytest.mark.asyncio
 async def test_a_switched_off_kas_chats_frames_are_mains_byte_for_byte(monkeypatch):
     # The golden is main's capture (this PR leaves it unchanged); a switched-off
     # dashboard chat's session/new and session/load must serialize to the same bytes.
@@ -150,18 +128,8 @@ async def test_a_switched_off_kas_chats_frames_are_mains_byte_for_byte(monkeypat
     mains = {r["method"]: r["params"] for r in golden["requests"]}
     new, load = await _frames(ACP_BACKEND_KAS, monkeypatch)
     for method, params in ((METHOD_SESSION_NEW, new), (METHOD_SESSION_LOAD, load)):
+        assert _settings(params).pop("workflows") == {"enabled": False}, "then main's bytes"
         assert json.dumps(params, sort_keys=True) == json.dumps(mains[method], sort_keys=True)
-
-
-@pytest.mark.asyncio
-async def test_only_the_load_of_a_workflows_session_says_workflows_off(monkeypatch):
-    kas_chat.note_workflow_session(_RESUME_SID, on=True)  # Crew last drove it with them on
-    new, load = await _frames(ACP_BACKEND_KAS, monkeypatch)
-    assert _workflow_key(new) is None, "a new session has nothing persisted to clear"
-    assert _workflow_key(load) == {"enabled": False}
-    assert not kas_chat.was_workflow_session(_RESUME_SID), "cleared once, then main's frame"
-    _new, again = await _frames(ACP_BACKEND_KAS, monkeypatch)
-    assert "workflows" not in json.dumps(again)
 
 
 @pytest.mark.parametrize("backend, asked", [(ACP_BACKEND_KIRO, False), (ACP_BACKEND_KAS, True)])
@@ -283,34 +251,10 @@ def _tools(params: dict) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_a_switched_on_chat_with_no_dashboard_wiring_is_sent_no_workflow_key(monkeypatch):
+async def test_a_switched_on_chat_with_no_dashboard_wiring_is_sent_workflows_off(monkeypatch):
     for params in await _new_and_load(monkeypatch, starter=False):
-        assert _workflow_key(params) is None
+        assert _workflow_key(params) == {"enabled": False}
         assert "run_workflow" not in _tools(params)
-
-
-@pytest.mark.asyncio
-async def test_a_switched_on_load_with_no_sink_keeps_the_record_for_the_off_load(monkeypatch):
-    # No sink (the router failed to build): the switched-on load sends no key, so it
-    # must not clear the record the later switched-off load needs.
-    kas_chat.note_workflow_session("pinned-resume-sid", on=True)
-    _new, load = await _new_and_load(monkeypatch, starter=True, sink=False)
-    assert _workflow_key(load) is None
-    assert kas_chat.was_workflow_session("pinned-resume-sid")
-
-
-@pytest.mark.asyncio
-async def test_a_session_driven_with_workflows_then_switched_off_is_loaded_with_them_off(
-    monkeypatch,
-):
-    await _new_and_load(monkeypatch, starter=True)  # started and loaded with them on
-    assert kas_chat.was_workflow_session("pinned-new-sid")
-    assert kas_chat.was_workflow_session("pinned-resume-sid")
-    new, load = await _new_and_load(monkeypatch, starter=False)
-    assert _workflow_key(new) is None
-    assert _workflow_key(load) == {"enabled": False}
-    _new, again = await _new_and_load(monkeypatch, starter=False)
-    assert _workflow_key(again) is None, "said once; the session no longer has the surface"
 
 
 @pytest.mark.asyncio
@@ -342,39 +286,7 @@ async def test_a_kiro_cli_resume_reads_no_workflow_record(monkeypatch):
     from kiro_crew.acp import runtime_session_load
 
     asked: list[str] = []
-    monkeypatch.setattr(
-        runtime_session_load, "kas_was_workflow_session", lambda sid: asked.append(sid) or False
-    )
-    monkeypatch.setattr(
-        runtime_session_load,
-        "note_kas_workflow_session",
-        lambda sid, *, on: asked.append(sid),
-    )
+    monkeypatch.setattr(runtime_session_load, "kas_chat_wants_workflows", asked.append)
     _new, load = await _frames(ACP_BACKEND_KIRO, monkeypatch)
     assert asked == []
     assert "workflows" not in json.dumps(load)
-
-
-@pytest.mark.asyncio
-async def test_the_off_load_moves_the_record_only_as_its_frame_said(monkeypatch):
-    # The decision is the frame's: a record written while the load awaited KAS is
-    # not cleared by a load that sent no key.
-    from kiro_crew.acp import runtime_session_load
-
-    real_note = kas_chat.note_workflow_session
-    seen = {"reads": 0}
-
-    def _was(sid: str) -> bool:
-        seen["reads"] += 1
-        return kas_chat.was_workflow_session(sid)
-
-    monkeypatch.setattr(runtime_session_load, "kas_was_workflow_session", _was)
-    moved: list[tuple[str, bool]] = []
-    monkeypatch.setattr(
-        runtime_session_load,
-        "note_kas_workflow_session",
-        lambda sid, *, on: (moved.append((sid, on)), real_note(sid, on=on)),
-    )
-    _new, load = await _frames(ACP_BACKEND_KAS, monkeypatch)
-    assert "workflows" not in json.dumps(load)
-    assert moved == [] and seen["reads"] == 1, "read once, with the frame; nothing moved"
