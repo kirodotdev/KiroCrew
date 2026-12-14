@@ -25,8 +25,11 @@ def _stub(name: str) -> dict:
 
 
 @pytest.fixture
-def front(monkeypatch):
-    """Grant FRONT_TOKEN on the front, as ``serve_over_http`` does before the pin runs."""
+def front(monkeypatch, runtime_fabric_on):
+    """Grant FRONT_TOKEN on the front, as ``serve_over_http`` does before the pin runs.
+
+    The front exists only with the Runtime Fabric on.
+    """
     frame = {"token": FRONT_TOKEN, "servers": ["kirocrew-cron", "github"]}
     granted = {"stub-tok": http_session._Granted("/run/gw.sock", frame, 40000, 1)}
     monkeypatch.setattr(http_session, "_GRANTED", granted)
@@ -69,3 +72,13 @@ def test_an_http_element_that_is_not_ours_is_left_alone(front):
     element = http_session.http_element(_stub("github"), 40000, "o" * 64)
     [out] = _pin_legacy_negotiation([element], STUB_MS)
     assert out is element
+
+
+def test_off_a_front_shaped_element_keeps_mains_pin(monkeypatch):
+    """Off, main's pass runs alone: an ``http`` element is left as it is."""
+    frame = {"token": FRONT_TOKEN, "servers": ["github"]}
+    granted = {"stub-tok": http_session._Granted("/run/gw.sock", frame, 40000, 1)}
+    monkeypatch.setattr(http_session, "_GRANTED", granted)
+    element = http_session.http_element(_stub("github"), 40000, FRONT_TOKEN)
+    [pinned] = _pin_legacy_negotiation([element], STUB_MS)
+    assert pinned is element

@@ -23,9 +23,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.hashing import queue_session_digest
-from kiro_crew.mcp_gateway.http_session import served_on_front
 from kiro_crew.mcp_gateway.live_manager import live_manager
 
 if TYPE_CHECKING:
@@ -81,12 +81,16 @@ class GateRead:
 
 
 def through_gateway(handle: AcpSessionHandle, required: tuple[str, ...]) -> bool:
-    """Whether a required server launches as a broker stub, or is served on Crew's
-    HTTP front (which opens it through the daemon's stub handler), so the daemon's
-    spawn gate stands between it and its first ``initialize``."""
-    token = getattr(handle, "stub_session_token", "") or ""
-    if any(served_on_front(token, name) for name in required):
-        return True
+    """Whether a required server launches as a broker stub, so the daemon's spawn
+    gate stands between it and its first ``initialize``. With the Runtime Fabric on,
+    also one served on Crew's HTTP front, which opens it through the daemon's stub
+    handler."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_session import served_on_front  # noqa: PLC0415
+
+        token = getattr(handle, "stub_session_token", "") or ""
+        if any(served_on_front(token, name) for name in required):
+            return True
     launches = getattr(handle, "_mcp_launches", None)
     if not isinstance(launches, Mapping):
         return False

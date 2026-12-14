@@ -968,8 +968,13 @@ class TestASharedServerOverHttp:
     """With sharing on, the gateway serves a shared stub as an ``http`` element instead.
 
     A start must treat that element exactly as it treats the stub it replaced: the
-    same brief wait, the same servers left to the first turn, for every start.
+    same brief wait, the same servers left to the first turn, for every start. The
+    front runs only with the Runtime Fabric on.
     """
+
+    @pytest.fixture(autouse=True)
+    def _fabric(self, runtime_fabric_on):
+        """The ``http`` element exists only with the Runtime Fabric on."""
 
     @pytest.mark.parametrize("priority", [FOREGROUND, BACKGROUND])
     def test_the_start_answers_as_it_does_for_the_stub(self, priority):
