@@ -73,7 +73,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable
 
-from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG, drop_unserved_fabric_keys
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle with the loader at runtime
     from kiro_crew.config.loader import KiroCrewConfig
@@ -151,6 +151,7 @@ def watch_document(cfg: Any) -> dict[str, Any]:
     )
 
     doc = cfg.to_dict()
+    drop_unserved_fabric_keys(doc, main_kept=False)  # off, main's loader dropped these
     agent = doc.get("agent")
     loaded = getattr(cfg, "agent", None)
     inherited = getattr(loaded, MEMBER_BACKEND_INHERITED_ATTR, None)
