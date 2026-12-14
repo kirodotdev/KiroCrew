@@ -5155,6 +5155,16 @@ HTML translation apply the same objects, and `test_markdown_link_parentheses`
 fails on a second spelling of any of them in either module, on a pass added,
 dropped or reordered, and on any placement of `[`, `]`, a delimiter pair and
 `(https://x)` around a split key where the screen and the fallback disagree. The
+HTML translation first takes out a `~~~` block, and one opened by four or more
+backticks, as the splitter reads them (`split.iter_fence_lines`; an unclosed one runs
+to the end), shows each body as written in `<pre>`, and `_strip_hr` keeps them whole;
+the shared pattern reads the ``` blocks and spans between them, and where the two meet
+(a `~~~` line inside a ``` block opened mid-line or indented four spaces) the
+splitter's reading wins, as CommonMark's does. A body shown as written is the source's
+own text, which the screen scans as written. The screen's rendered form drops
+delimiter runs in and out of code (all but a lone `_` between letters or digits, which
+no HTML pass removes), so text this reading turns from code into prose was already
+scanned with its markup gone. The
 heading pass is shared because removing `# ` can expose a named credential
 assignment. The bullet pass writes a visible bullet in place of its marker, so it
 leaves a separator and stays the renderer's own. That reading matters here for two shapes.
