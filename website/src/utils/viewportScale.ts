@@ -64,7 +64,8 @@ export function viewportContentFor(base: string, pct: number): string {
   const factor = String(pct / 100)
   const kept = base.split(',').map(s => s.trim()).filter(Boolean)
     .filter(part => !SCALE_KEYS.has(part.split('=')[0].trim().toLowerCase()))
-  return [`initial-scale=${factor}`, `minimum-scale=${factor}`, `maximum-scale=${factor}`, ...kept].join(', ')
+  const scales = ['initial-scale', 'minimum-scale', 'maximum-scale'].map(key => key + '=' + factor)
+  return [...scales, ...kept].join(', ')
 }
 
 /** Apply `pct` to the viewport meta. 100 restores the shipped content exactly. */

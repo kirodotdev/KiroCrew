@@ -729,13 +729,9 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
       <SettingsSection title={i18nT('pages.settings.displayPanel.zoom_font')}>
         <SettingsCard>
           {zoomSupported ? (
-            pageZoom ? (
-              // A touch browser: the page scale (utils/viewportScale.ts). No
-              // keyboard hint, since a phone has no Cmd/Ctrl +/- to point at.
-              <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={VIEWPORT_SCALE_MIN} max={VIEWPORT_SCALE_MAX} decrementDisabled={zoom <= VIEWPORT_SCALE_MIN} />
-            ) : (
-              <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} hint={i18nT('pages.settings.displayPanel.native_window_zoom_tip', { mod: modKey })} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={50} max={300} />
-            )
+            // pageZoom is a touch browser's page scale (utils/viewportScale.ts):
+            // 100-200%, and no keyboard hint, since a phone has no Cmd/Ctrl +/-.
+            <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} hint={pageZoom ? undefined : i18nT('pages.settings.displayPanel.native_window_zoom_tip', { mod: modKey })} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={pageZoom ? VIEWPORT_SCALE_MIN : 50} max={pageZoom ? VIEWPORT_SCALE_MAX : 300} decrementDisabled={pageZoom && zoom <= VIEWPORT_SCALE_MIN} />
           ) : (
             <div className="flex items-center justify-between gap-4 py-1.5">
               <div className="flex items-center gap-1.5">
