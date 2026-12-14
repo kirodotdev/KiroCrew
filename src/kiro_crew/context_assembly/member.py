@@ -22,6 +22,8 @@ New member layers and envelope rules belong here.
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly import agent_spec as _agent_spec
@@ -33,6 +35,28 @@ if TYPE_CHECKING:
     from kiro_crew.folder_steering import SteeringCollection
 
 logger = logging.getLogger("kiro_crew.context")
+
+
+def harness_loads_global_steering(provider_type: str | None) -> bool:
+    """Whether the harness behind *provider_type* loads ``~/.kiro/steering`` itself.
+
+    Asked of the backend that carries the label
+    (``SessionCapabilities.loads_global_steering``). A label no known backend
+    carries, ``None`` and ``""`` answer False.
+
+    shortcut: the harness reads the tree under its Kiro home (``KIRO_HOME``), while
+    the essentials read the host ``~/.kiro``; under a relocated ``KIRO_HOME`` the
+    two differ, so this answers False and the essentials keep their copy. Drop
+    the check once the essentials read the Kiro home's tree.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+    from kiro_crew.config.paths import kiro_home
+
+    backend = backend_of_provider_label(provider_type)
+    if backend is None or not capabilities_for(backend).loads_global_steering:
+        return False
+    return os.path.realpath(kiro_home()) == os.path.realpath(Path.home() / ".kiro")
 
 
 def _essential_part_cost(source: str, body: str) -> int:
@@ -785,6 +809,14 @@ def build_v2_essentials(
         and ctx.label_inherits_kiro_defaults(provider_type)
     ):
         inherits_default_resources = ctx.member_inherits_default_resources(project)
+    # A harness that loads the global steering tree itself would get it twice
+    # if the snapshot sent it too. A validation pass keeps it, as it keeps
+    # inheritance.
+    loads_global_steering = (
+        profile_overrides is None
+        and include_project
+        and harness_loads_global_steering(provider_type)
+    )
     # A validation pass keeps the file, as it keeps inheritance.
     reads_agents_md = (
         profile_overrides is None
@@ -814,6 +846,7 @@ def build_v2_essentials(
         include_project=include_project,
         inherits_default_resources=inherits_default_resources,
         harness_reads_agents_md=reads_agents_md,
+        harness_loads_global_steering=loads_global_steering,
         core_sources_out=core_sources,
         generated_sources_out=generated_sources,
         template_dir=template_dir,
@@ -830,6 +863,7 @@ def build_v2_essentials(
             include_project=include_project,
             inherits_default_resources=inherits_default_resources,
             harness_reads_agents_md=reads_agents_md,
+            harness_loads_global_steering=loads_global_steering,
             core_sources_out=core_sources,
             generated_sources_out=generated_sources,
             template_dir=template_dir,

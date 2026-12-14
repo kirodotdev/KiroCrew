@@ -420,6 +420,15 @@ class SessionCapabilities:
     #: other harness lends those trees, so Crew delivers them itself or not at all.
     inherits_kiro_default_resources: bool
 
+    #: Whether the harness loads the operator's global steering (the
+    #: ``steering`` tree under the Kiro home) into every session itself, so a
+    #: member's essential context leaves its own copy of that tree out instead of
+    #: sending it a second time.
+    #:
+    #: True for KAS. False everywhere else, an unknown backend included: there the
+    #: essential context carries the tree.
+    loads_global_steering: bool
+
     #: Whether the parent's ACP stream reports a stubbed ``kirocrew-core``
     #: ``spawn_sub_agents`` call's raw MCP result in the parent's own session
     #: (:data:`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`), so ``mark-collected`` may hold
@@ -476,6 +485,7 @@ def capabilities_for(backend: str) -> SessionCapabilities:
         crew_merges_user_hook_files=backend == ACP_BACKEND_KAS,
         keeps_session_across_compaction=is_claude_backend_name(backend),
         inherits_kiro_default_resources=backend == ACP_BACKEND_KIRO,
+        loads_global_steering=backend == ACP_BACKEND_KAS,
         reports_spawn_call_receipts=backend in ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     )
 
@@ -527,6 +537,7 @@ UNKNOWN_BACKEND_CAPABILITIES = SessionCapabilities(
     crew_merges_user_hook_files=False,
     keeps_session_across_compaction=False,
     inherits_kiro_default_resources=False,
+    loads_global_steering=False,
     reports_spawn_call_receipts=False,
 )
 
