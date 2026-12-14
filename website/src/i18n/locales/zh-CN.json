@@ -8305,6 +8305,13 @@
       "item_chip_hint": "来自 {{path}} 的 worker 指引",
       "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "已删除的内置技能",
+      "load_failed": "无法加载已删除的内置技能。",
+      "restore": "恢复",
+      "restoring": "正在恢复…",
+      "restore_failed": "无法恢复此技能，请重试。"
+    },
     "softConfirm": {
       "high_risk": "高风险：此云命令无法撤销。“允许一次”只放行这一次调用。",
       "manage_link": "在设置中选择哪些云命令需要先询问",
@@ -14737,6 +14744,7 @@
         "saving": "保存中…",
         "delete_failed_error": "无法删除“{{name}}”：{{error}}",
         "readonly_skill_error": "此技能在磁盘上管理，无法在此页面中更改。",
+        "uninstall_not_recorded_error": "等技能文件夹可写入后再删除一次。这次删除没有保存，下次重启时它会回来。",
         "disk_conflict_title": "未保存：此技能的文件在你打开后被编辑过",
         "disk_conflict_message": "某个智能体或其他应用修改了此文件。你的编辑仍保留在下方的表单中。请选择要保留的版本；选择后即可再次使用“保存”。",
         "disk_conflict_list_message": "代理或其他应用更改了“{{name}}”的文件。打开该技能以选择要保留的版本。",

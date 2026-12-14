@@ -8627,6 +8627,13 @@
       "item_chip_hint": "Indicazioni per i worker da {{path}}",
       "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome."
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Skill integrate eliminate",
+      "load_failed": "Impossibile caricare le skill integrate eliminate.",
+      "restore": "Ripristina",
+      "restoring": "Ripristino…",
+      "restore_failed": "Impossibile ripristinare questa skill. Riprova."
+    },
     "softConfirm": {
       "high_risk": "Rischio alto: questo comando cloud non si può annullare. Consenti una volta lascia passare solo questa chiamata.",
       "manage_link": "Scegli nelle Impostazioni quali comandi cloud chiedono prima",
@@ -15515,6 +15522,7 @@
         "saving": "Salvataggio…",
         "delete_failed_error": "Impossibile eliminare «{{name}}»: {{error}}",
         "readonly_skill_error": "Questa skill è gestita su disco e non può essere modificata da questa pagina.",
+        "uninstall_not_recorded_error": "Eliminala di nuovo quando la cartella degli skill sarà scrivibile. L’eliminazione non è stata salvata e tornerà al prossimo riavvio.",
         "disk_conflict_title": "Non salvato: il file di questa skill è stato modificato dopo che l'hai aperto",
         "disk_conflict_message": "Un agente o un'altra app ha modificato questo file. Le tue modifiche sono ancora nel modulo qui sotto. Scegli quale versione mantenere; «Salva» torna a funzionare appena scegli.",
         "disk_conflict_list_message": "Un agente o un'altra app ha modificato il file di “{{name}}”. Apri la skill per scegliere quale versione tenere.",

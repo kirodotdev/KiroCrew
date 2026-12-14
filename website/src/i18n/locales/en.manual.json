@@ -4826,6 +4826,13 @@
       "item_chip_hint": "Worker guidance from {{path}}",
       "omitted": "{{n}} more files are not listed. The conductor can still use one by its name."
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Deleted built-in skills",
+      "load_failed": "Could not load the deleted built-in skills.",
+      "restore": "Restore",
+      "restoring": "Restoring…",
+      "restore_failed": "Could not restore this skill. Try again."
+    },
     "softConfirm": {
       "high_risk": "High risk: this cloud command cannot be undone. Allow once lets only this call run.",
       "manage_link": "Choose which cloud commands ask first in Settings",
@@ -8375,6 +8382,7 @@
         "saving": "Saving…",
         "delete_failed_error": "Could not delete “{{name}}”: {{error}}",
         "readonly_skill_error": "This skill is managed on disk and cannot be changed from this page.",
+        "uninstall_not_recorded_error": "Delete it again once the skills folder can be written to. The deletion was not saved, and it comes back on the next restart.",
         "disk_conflict_title": "Not saved: this skill's file was edited after you opened it",
         "disk_conflict_message": "An agent or another app changed this file. Your edits are still in the form below. Choose which version to keep; Save works again once you choose.",
         "disk_conflict_list_message": "An agent or another app changed the file for “{{name}}”. Open the skill to choose which version to keep.",
