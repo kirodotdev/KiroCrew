@@ -836,6 +836,19 @@ The fake backend answers the turns, so the cases hold the gateway's side of
 `POST /v1/responses` (what it accepts, refuses and the shape it answers in), not
 what a signed-in engine says.
 
+The same step runs `test/e2e/test_crew_api_openai_client.py`. It boots one
+`kirocrew gateway --headless` (`spawn_feature_gateway(headless=True)`) and calls
+it with the unmodified `openai` package, built with only `base_url`, `api_key`, a
+bounded timeout and no retries: the client lists the models, parses a streamed
+and a plain response to completion, turns a wrong key into its
+`AuthenticationError`, and the gateway serves no dashboard page and listens on
+loopback only. `openai` is a test-only pin in the dev dependency group.
+
+A harness gateway never inherits the variables a running gateway exports to its
+sessions (its port, checkout, interpreter and data home;
+`harness._RUNNING_INSTANCE_ENV`), so a test started from inside a Kiro Crew
+session boots against its own checkout and nothing else.
+
 ## Real-`kiro-cli` opt-in smoke
 
 `test/e2e/test_real_kiro_smoke.py` is the one test in this gate that uses the

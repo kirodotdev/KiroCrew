@@ -29,6 +29,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     _with_timeout,
     excluded_whole,
 )
+from kiro_crew.acp.mcp_mount_check import stub_server
 from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
 
 logger = logging.getLogger("kiro_crew.acp.kas_agents")
@@ -524,12 +525,14 @@ def _may_cover(ref: Any, name: str) -> bool:
 def is_moved_user_element(element: Any) -> bool:
     """Whether session-level *element* is one of the agent's own servers this hoist moved.
 
-    The one element outside Kiro Crew's own servers that carries
-    ``_meta.kiro.versionNegotiation`` (:func:`_user_element`). Read by
-    ``mcp_start_wait``, which leaves the agent's own servers to the first turn
+    The one element outside Kiro Crew's own servers and the pooled broker stubs
+    that carries ``_meta.kiro.versionNegotiation`` (:func:`_user_element`). Read
+    by ``mcp_start_wait``, which leaves the agent's own servers to the first turn
     when a person is waiting.
     """
     if not isinstance(element, dict) or element.get("name") in MANAGED_MCP_SERVER_NAMES:
+        return False
+    if stub_server(element):
         return False
     meta = element.get("_meta")
     kiro = meta.get("kiro") if isinstance(meta, dict) else None

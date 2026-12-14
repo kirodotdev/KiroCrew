@@ -149,7 +149,7 @@ export function groupCrewWorkers(workers: CrewWorker[]): { group: CrewWorkerGrou
     .filter(g => g.workers.length > 0)
 }
 
-/** The finished group: a closed tab, a closed ledger item, or a `done` report.
+/** The finished group: a closed tab, a closed ledger item, or a `done` report not ruled `fail`.
  *  The side panel folds it away under one toggle so live workers stay on top. */
 export const CREW_FINISHED_GROUP: CrewWorkerGroup = 'done'
 

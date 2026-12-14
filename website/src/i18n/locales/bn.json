@@ -134,7 +134,7 @@
     "workers_search_clear": "খোঁজা মুছুন",
     "workers_search_empty": "“{{query}}”-এর সাথে মেলে এমন কোনো দলের সদস্য নেই।",
     "workers_sort_label": "সদস্যদের সাজান",
-    "workers_sort_default": "ডিফল্ট",
+    "workers_sort_default": "অসমাপ্ত আগে",
     "workers_sort_newest": "নতুনতম",
     "workers_sort_oldest": "পুরনোতম",
     "worker_started_at": "{{time}}-এ শুরু",
@@ -214,7 +214,9 @@
       "sign_in_url_not_verified_here": "এই {{productName}} ওই সাইন-ইন URL যাচাই করতে পারেনি। এই ঠিকানা হয়তো তুমি যেটি চেয়েছিলে তার বদলে অন্য একটি {{productName}}-এ পৌঁছায়, যেমন ফরোয়ার্ড করা পোর্টের মাধ্যমে, অথবা URL হয়তো পুরোটা কপি হয়নি। নিশ্চিত করো যে এই ঠিকানা তোমার চাওয়া {{productName}}-এ পৌঁছায়, সেখানে kirocrew token চালাও এবং নতুন সাইন-ইন URL নিচে পেস্ট করো।",
       "sign_in_page_gateway_id": "এই পেজটি {{id}} আইডির {{productName}} থেকে আসছে। kirocrew token যদি তোমার URL-এর সঙ্গে অন্য আইডি দেখিয়ে থাকে, তাহলে সেই URL অন্য একটি {{productName}}-এর জন্য।",
       "token_exchange_unreachable": "গেটওয়েতে পৌঁছানো যায়নি, তাই সাইন-ইন URL যাচাই করা হয়নি। এটি চলছে কিনা নিশ্চিত করে আবার Enter চাপো।",
-      "unexpected_server_response": "সার্ভার থেকে অপ্রত্যাশিত সাড়া"
+      "unexpected_server_response": "সার্ভার থেকে অপ্রত্যাশিত সাড়া",
+      "relay_rate_limited_http_429": "একটু অপেক্ষা করো: Kiro রিলে এই Crew-এ পাঠানো অনুরোধ সীমিত করছে (HTTP 429)। রিলে অনুমতি দিলেই ড্যাশবোর্ড আবার চেষ্টা করে।",
+      "rate_limited_http_429": "একটু অপেক্ষা করো: তোমার Crew-এর সামনের একটি সার্ভার অনুরোধ সীমিত করছে (HTTP 429)। ড্যাশবোর্ড শিগগিরই আবার চেষ্টা করে।"
     }
   },
   "app": {
@@ -3546,7 +3548,8 @@
     "errorNotice": {
       "dismiss": "খারিজ করুন",
       "review_pending_change": "পরিবর্তনটি দেখো",
-      "open_config_note": "নোটিফিকেশন-এ নোটটি খোলো"
+      "open_config_note": "নোটিফিকেশন-এ নোটটি খোলো",
+      "waiting_for_crew": "তোমার Crew-এর উত্তরের অপেক্ষা চলছে।"
     },
     "excalidrawBlock": {
       "render_failed": "ডায়াগ্রাম রেন্ডার করা যায়নি — সোর্স দেখানো হচ্ছে"
@@ -8433,11 +8436,18 @@
       "default_when_none": "যে কাজে কিছু বাছা নেই, তার ডিফল্ট",
       "default_none": "কোনোটি নয়",
       "rules_label": "conductor নিয়ম",
-      "rules_none": "এখনো নেই। {{global}} বা ওয়ার্কস্পেসের {{project}} ফোল্ডারে conductor.md যোগ করো।",
+      "rules_global": "গ্লোবাল",
+      "rules_project": "এই ওয়ার্কস্পেস",
+      "rules_global_scope": "বিল্ট-ইন conductor থাকা প্রতিটি চ্যাটে প্রযোজ্য।",
+      "rules_project_scope": "এই ওয়ার্কস্পেসে বিল্ট-ইন conductor থাকা চ্যাটে প্রযোজ্য।",
+      "rules_found": "পাওয়া গেছে",
+      "rules_missing": "এখনো ফাইল নেই",
+      "rules_unusable": "পড়া হয়নি। দেখো ফাইলটি খালি নয়, লিংক নয় বরং আসল ফাইল, 32 KB-এর কম, UTF-8-এ সেভ করা এবং পড়া যায়।",
+      "rules_no_workspace": "এই চ্যাটের কোনো ওয়ার্কস্পেস নেই",
       "steering_label": "ওয়ার্কস্পেসের steering",
       "steering_note": "Steering ফাইলগুলোও এই চ্যাটে প্রযোজ্য।",
       "steering_open": "এই চ্যাটের steering দেখো",
-      "edit_by_hand": "নির্দেশনা ফাইল আর conductor.md হাতে সম্পাদনা করো। পরিবর্তন conductor-এর দেওয়া পরের কাজ থেকে প্রযোজ্য।",
+      "edit_by_hand": "এই ফাইলগুলো ওপরের পাথে হাতে সম্পাদনা করো। নির্দেশনার পরিবর্তন পরের দেওয়া কাজ থেকে প্রযোজ্য। conductor.md-এর পরিবর্তন তার পরে শুরু হওয়া conductor চ্যাটে প্রযোজ্য।",
       "item_chip_hint": "{{path}} থেকে ওয়ার্কার নির্দেশনা",
       "omitted": "আরও {{n}}টি ফাইল তালিকায় নেই। conductor তবুও নাম দিয়ে সেগুলো ব্যবহার করতে পারে।"
     },
@@ -8450,6 +8460,18 @@
       "always_root": "এখনই চালাও এবং এই কমান্ডটিকে যেকোনো আর্গুমেন্টসহ সবসময় অনুমতি দাও",
       "always_rule": "এখনই চালাও এবং এই সব কমান্ডকে সবসময় অনুমতি দাও",
       "always_hint": "যেকোনো অনুমতি পরে সেটিংসে সরাতে পারবে।"
+    },
+    "connectionBanner": {
+      "title": "এখন তোমার Crew-এ পৌঁছানো যাচ্ছে না",
+      "cause_relay_rate_limited": "Kiro রিলে এই Crew-এ পাঠানো অনুরোধ সীমিত করছে।",
+      "cause_edge_rate_limited": "টানেল এজ এই Crew-এ পাঠানো অনুরোধ সীমিত করছে।",
+      "cause_rate_limited": "তোমার Crew-এর সামনের একটি সার্ভার অনুরোধ সীমিত করছে (HTTP 429)।",
+      "cause_relay_offline": "তোমার Crew-এর কম্পিউটার Kiro রিলের সাথে যুক্ত নেই।",
+      "cause_proxy_unavailable": "তোমার Crew-এর সামনের একটি সার্ভার HTTP {{status}} ফেরত দিয়েছে।",
+      "cause_network": "তোমার Crew-এর সাথে নেটওয়ার্ক সংযোগ বিচ্ছিন্ন হয়েছে।",
+      "retry_in": "{{wait}} পরে আবার চেষ্টা হবে।",
+      "retrying_now": "এখন আবার চেষ্টা হচ্ছে।",
+      "retry": "এখনই আবার চেষ্টা করো"
     }
   },
   "hooks": {
@@ -10904,6 +10926,8 @@
         "updated": "হালনাগাদ",
         "updated_behind": "{{when}} আপডেট হয়েছে — কথোপকথনের চেয়ে পিছিয়ে",
         "where_it_stands": "এখন কী অবস্থা",
+        "where_you_left_off": "যেখানে ছেড়েছিলে: {{recap}}",
+        "where_you_left_off_failed": "যেখানে ছেড়েছিলে তা লোড করা যায়নি।",
         "you_asked_for": "আপনি যা চেয়েছিলেন"
       },
       "fileBrowserRail": {
@@ -11296,7 +11320,8 @@
       "messageContextMenu": {
         "copy_link_text": "লিঙ্কের টেক্সট কপি করো",
         "copy_link_address": "লিঙ্কের ঠিকানা কপি করো",
-        "open_link_new_tab": "লিঙ্ক নতুন ট্যাবে খোলো"
+        "open_link_new_tab": "লিঙ্ক নতুন ট্যাবে খোলো",
+        "search_with_google": "Google-এ খোঁজো"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}} (প্রিভিউ)",
@@ -13282,7 +13307,8 @@
         "kas_subagents_permissions": "সাব-এজেন্ট অনুমোদন ছাড়া শুধু তা-ই চালায়, যা তার চ্যাট অনুমোদন ছাড়া চালায়। শেল আগে থেকে অনুমোদিত থাকলেও denyByDefault তালিকা প্রযোজ্য থাকে।",
         "chat_runtime_sharing_harness_desc": "চালু থাকলে এই হারনেসের নতুন চ্যাট একটি ব্যাকগ্রাউন্ড প্রোগ্রাম ভাগ করে। বন্ধ থাকলে প্রতিটি চ্যাট নিজের প্রোগ্রাম চালায়।",
         "conductor_worker_guidance": "conductor চ্যাটের জন্য ওয়ার্কার নির্দেশনা",
-        "conductor_worker_guidance_desc": "conductor চ্যাটকে {{global}} বা ওয়ার্কস্পেসের {{project}} ফোল্ডারের কোনো ফাইলের নোট এক ধরনের ওয়ার্কারকে দিতে দেয়, আর conductor-এর জন্য conductor.md নিয়ম যোগ করে। ফাইল প্রতিটি চ্যাটে বেছে নেওয়া হয়। ফাইলগুলো শুধু নোট যোগ করে; এগুলো ওয়ার্কারকে নতুন টুল বা অ্যাক্সেস দিতে পারে না।"
+        "conductor_worker_guidance_desc": "conductor চ্যাট {{rulesGlobal}} বা ওয়ার্কস্পেসের {{rulesProject}} ফোল্ডারের conductor.md মেনে চলে, আর {{global}} বা ওয়ার্কস্পেসের {{project}} ফোল্ডারের নোট ওয়ার্কারকে দিতে পারে। ফাইল প্রতিটি চ্যাটে বেছে নেওয়া হয়। ফাইল শুধু নোট যোগ করে, টুল বা অ্যাক্সেস নয়।",
+        "conductor_worker_guidance_doc": "conductor.md আর workers/ ফোল্ডার কীভাবে কাজ করে"
       },
       "kasBundleCard": {
         "installed": "বিল্ট-ইন ইঞ্জিন {{version}}",

@@ -34,7 +34,9 @@
       "token_exchange_unreachable": "Ağ geçidine ulaşılamadığı için oturum açma URL'si denetlenmedi. Ağ geçidinin çalıştığından emin olun, ardından yeniden Enter tuşuna basın.",
       "token_not_accepted": "Bu oturum açma URL'si kabul edilmedi. kirocrew token komutunu yeniden çalıştırın ve yeni oturum açma URL'sini aşağıya yapıştırın.",
       "too_many_open_sessions_http_429_close_old": "Çok fazla oturum açık. Birkaç eski oturumu kapatın (Geçmiş bölümünde kalırlar ve istediğiniz zaman yeniden açılabilirler), ardından yeniden deneyin.",
-      "unexpected_server_response": "Beklenmeyen sunucu yanıtı"
+      "unexpected_server_response": "Beklenmeyen sunucu yanıtı",
+      "relay_rate_limited_http_429": "Lütfen biraz bekleyin: Kiro aktarıcısı bu ekibe gelen istekleri sınırlıyor (HTTP 429). Pano, aktarıcı izin verdiğinde yeniden dener.",
+      "rate_limited_http_429": "Lütfen biraz bekleyin: ekibinizin önündeki bir sunucu istekleri sınırlıyor (HTTP 429). Pano kısa süre içinde yeniden dener."
     }
   },
   "app": {
@@ -4277,6 +4279,7 @@
     "errorNotice": {
       "dismiss": "Kapat",
       "open_config_note": "Notu Bildirimler'de aç",
+      "waiting_for_crew": "Ekibinizin yanıt vermesi bekleniyor.",
       "review_pending_change": "Değişikliği incele"
     },
     "excalidrawBlock": {
@@ -7604,6 +7607,18 @@
       "always_root": "Şimdi çalıştır, sonra bu komuta her bağımsız değişkenle her zaman izin ver",
       "always_rule": "Şimdi çalıştır, sonra tüm bu komutlara her zaman izin ver"
     },
+    "connectionBanner": {
+      "title": "Şu anda ekibinize ulaşılamıyor",
+      "cause_relay_rate_limited": "Kiro aktarıcısı bu ekibe gelen istekleri sınırlıyor.",
+      "cause_edge_rate_limited": "Tünel ucu bu ekibe gelen istekleri sınırlıyor.",
+      "cause_rate_limited": "Ekibinizin önündeki bir sunucu istekleri sınırlıyor (HTTP 429).",
+      "cause_relay_offline": "Ekibinizin bilgisayarı Kiro aktarıcısına bağlı değil.",
+      "cause_proxy_unavailable": "Ekibinizin önündeki bir sunucu HTTP {{status}} yanıtı verdi.",
+      "cause_network": "Ekibinize giden ağ bağlantısı koptu.",
+      "retry_in": "{{wait}} içinde yeniden denenecek.",
+      "retrying_now": "Şimdi yeniden deneniyor.",
+      "retry": "Şimdi yeniden dene"
+    },
     "startupModules": {
       "dismiss": "{{name}} için başlangıç bildirimini yeniden yüklemeye kadar kapat",
       "failed": "{{name}} başlatılamadı.",
@@ -8365,7 +8380,7 @@
       "chip": "Çalışan yönergeleri · {{n}}",
       "default_none": "Yok",
       "default_when_none": "Seçim yapılmamış görevler için varsayılan",
-      "edit_by_hand": "Yönerge dosyalarını ve conductor.md dosyasını elle düzenleyin. Değişiklik, şefin dağıttığı bir sonraki göreve uygulanır.",
+      "edit_by_hand": "Bu dosyaları yukarıdaki yollarda elle düzenleyin. Yönerge değişikliği bir sonraki dağıtılan göreve uygulanır. conductor.md değişikliği bundan sonra başlatılan şef sohbetlerine uygulanır.",
       "error_bad_name": "Dosyayı ve `name:` değerini, kısa çizgiyle birleştirilmiş küçük harfli sözcüklerden oluşacak şekilde yeniden adlandırın.",
       "error_name_mismatch": "`name:` değerini dosya adı ({{stem}}) olarak ayarlayın.",
       "error_no_description": "Dosyanın ön bilgi bölümüne bir `description:` satırı ekleyin.",
@@ -8381,7 +8396,14 @@
       "no_files": "Henüz yönerge dosyası yok. {{global}} altına veya çalışma alanının {{project}} klasörüne bir tane ekleyin.",
       "omitted": "{{n}} dosya daha listelenmiyor. Şef bunlardan birini yine de adıyla kullanabilir.",
       "rules_label": "Şef kuralları",
-      "rules_none": "Henüz yok. {{global}} altına veya çalışma alanının {{project}} klasörüne conductor.md ekleyin.",
+      "rules_global": "Genel",
+      "rules_project": "Bu çalışma alanı",
+      "rules_global_scope": "Yerleşik bir şef kullanan her sohbete uygulanır.",
+      "rules_project_scope": "Bu çalışma alanında yerleşik bir şef kullanan sohbetlere uygulanır.",
+      "rules_found": "Bulundu",
+      "rules_missing": "Henüz dosya yok",
+      "rules_unusable": "Okunmadı. Dosyanın boş olmadığını, bağlantı değil gerçek bir dosya olduğunu, 32 KB'tan küçük olduğunu, UTF-8 olarak kaydedildiğini ve okunabildiğini kontrol edin.",
+      "rules_no_workspace": "Bu sohbetin çalışma alanı yok",
       "save_failed": "Seçiminiz kaydedilemedi. Yeniden deneyin.",
       "steering_label": "Çalışma alanı yönlendirmesi",
       "steering_note": "Yönlendirme dosyaları bu sohbete de uygulanır.",
@@ -11429,7 +11451,8 @@
       "messageContextMenu": {
         "copy_link_address": "Bağlantı adresini kopyala",
         "copy_link_text": "Bağlantı metnini kopyala",
-        "open_link_new_tab": "Bağlantıyı yeni sekmede aç"
+        "open_link_new_tab": "Bağlantıyı yeni sekmede aç",
+        "search_with_google": "Google'da ara"
       },
       "noticeCard": {
         "blocked": "Engellendi",
@@ -11679,6 +11702,8 @@
         "updated": "Güncellendi",
         "updated_behind": "{{when}} güncellendi — sohbetin gerisinde",
         "where_it_stands": "Mevcut durum",
+        "where_you_left_off": "Kaldığınız yer: {{recap}}",
+        "where_you_left_off_failed": "Kaldığınız yer yüklenemedi.",
         "you_asked_for": "İstediğiniz"
       },
       "share": {
@@ -13780,7 +13805,8 @@
         "chat_runtime_sharing_harness_load_failed": "Bu anahtarlar yüklenemedi.",
         "chat_runtime_sharing_harness_save_failed": "Anahtar kaydedilemedi. Yeniden deneyin.",
         "conductor_worker_guidance": "Şef sohbetleri için çalışan yönergeleri",
-        "conductor_worker_guidance_desc": "Bir şef sohbeti, {{global}} veya çalışma alanının {{project}} klasöründeki bir dosyadan bir çalışana not verebilir ve conductor.md kurallarına uyar. Dosyaları her sohbet için siz seçersiniz. Dosyalar yalnızca not ekler; bir çalışana yeni araçlar veya erişim veremez.",
+        "conductor_worker_guidance_desc": "Bir şef sohbeti {{rulesGlobal}} veya çalışma alanının {{rulesProject}} klasöründeki conductor.md dosyasına uyar ve {{global}} veya çalışma alanının {{project}} klasöründen bir çalışana not verebilir. Dosyaları her sohbet için siz seçersiniz. Dosyalar yalnızca not ekler, araç veya erişim vermez.",
+        "conductor_worker_guidance_doc": "conductor.md ve workers/ klasörü nasıl çalışır",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Kiro tarafından yönetilen uzak makineleri Ayarlar > Uzak Ekip bölümündeki “Ekip ekle” seçeneğine ekler. Onların şirket oturumunu kullandığınız sürece bu bilgisayardaki ajanla sohbet edemezsiniz.",
         "crew_oauth": "{{productName}} ile MCP oturumu açma",

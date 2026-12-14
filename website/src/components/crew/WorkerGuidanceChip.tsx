@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Info, Settings2 } from 'lucide-react'
 
 import { api } from '../../api/client'
-import type { WorkerGuidanceState, WorkItemGuidance } from '../../api/crewBoard'
+import type { WorkerGuidanceRulesLayer, WorkerGuidanceState, WorkItemGuidance } from '../../api/crewBoard'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -12,9 +12,6 @@ import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../../utils/previewFlags'
 import SimpleSelect from '../SimpleSelect'
 import ErrorNotice from '../ErrorNotice'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
-
-/** Where conductor.md lives (`worker_guidance.rules_files`): the layer roots, one level above `guidanceDirs`. */
-const rulesDirs = { global: '~/.kiro/crew/', project: '.kiro/crew/' } as const
 
 /** The query key of one conductor chat's worker guidance read. */
 export function workerGuidanceQueryKey(conductor: string): readonly unknown[] {
@@ -51,6 +48,37 @@ export function ItemGuidanceChip({ guidance }: { guidance?: WorkItemGuidance | n
     >
       {guidance.name}
     </span>
+  )
+}
+
+/** One conductor.md place: its layer, who it reaches (`worker_guidance.conductor_rules_section`
+ *  adds the global file to every built-in conductor, `CONDUCTOR_TEMPLATES`, and the project
+ *  file to those of that workspace), its path and whether it is there. Literal keys for the i18n check. */
+function RulesLayerRow({ row }: { row: WorkerGuidanceRulesLayer }) {
+  const global = row.layer === 'global'
+  const state = (() => {
+    switch (row.state) {
+      case 'found': return i18nT('components.workerGuidance.rules_found')
+      case 'unusable': return i18nT('components.workerGuidance.rules_unusable')
+      case 'no_workspace': return i18nT('components.workerGuidance.rules_no_workspace')
+      default: return i18nT('components.workerGuidance.rules_missing')
+    }
+  })()
+  return (
+    <li className="flex flex-col" data-testid={`worker-guidance-rules-${row.layer}`} data-state={row.state}>
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <span className="font-medium text-text">
+          {global ? i18nT('components.workerGuidance.rules_global') : i18nT('components.workerGuidance.rules_project')}
+        </span>
+        {row.state !== 'unusable' && <span className={row.state === 'found' ? 'text-ok-text' : 'text-muted'}>{state}</span>}
+      </span>
+      {/* A file that is there but not read is an error to fix, with the agent hand-off. */}
+      {row.state === 'unusable' && <ErrorNotice variant="inline" message={state} askAgent testId={`worker-guidance-rules-error-${row.layer}`} />}
+      <span className="text-muted">
+        {global ? i18nT('components.workerGuidance.rules_global_scope') : i18nT('components.workerGuidance.rules_project_scope')}
+      </span>
+      {row.path && <span className="text-muted break-all">{row.path}</span>}
+    </li>
   )
 }
 
@@ -198,9 +226,8 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
         {data && (
           <div className="mt-3">
             <span className="block font-medium text-text">{i18nT('components.workerGuidance.rules_label')}</span>
-            {data.rules.length === 0
-              ? <span className="block text-muted">{i18nT('components.workerGuidance.rules_none', rulesDirs)}</span>
-              : <ul className="list-none p-0 m-0">{data.rules.map(path => <li key={path} className="text-muted break-all">{path}</li>)}</ul>}
+            {/* Both places always, found or not: the path itself is how a person learns where the file goes. */}
+            <ul className="mt-1 flex flex-col gap-1.5 list-none p-0 m-0">{data.rule_layers.map(row => <RulesLayerRow key={row.layer} row={row} />)}</ul>
           </div>
         )}
         {/* Steering reaches every chat; its own per-chat list lives in the

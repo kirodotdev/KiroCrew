@@ -23,11 +23,20 @@ from __future__ import annotations
 import sys
 
 from kiro_crew import platform_compat, version_line
+from kiro_crew._bootstrap import reexec_in_utf8_mode
 from kiro_crew._llama_lib_path import drop_inherited_lib_path
 from kiro_crew._ssl_compat import _ensure_ssl_certs
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
 from kiro_crew.inherited_signal_ignores import release_inherited_ignores
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
+
+if __name__ == "__main__":
+    # Before anything below can spawn: a SIGTERM ignore this process inherited
+    # must not reach its children.
+    release_inherited_ignores()
+    # Before the prelude below edits os.environ: under a legacy POSIX locale the
+    # process restarts itself in UTF-8 mode, as the console script does.
+    reexec_in_utf8_mode()
 
 # Windows desktop: aim stdout/stderr at the shell's launch log before anything
 # prints, so a traceback from the steps below still reaches it (no-op otherwise).
@@ -38,10 +47,6 @@ _ensure_ssl_certs()
 drop_inherited_lib_path()
 
 if __name__ == "__main__":
-    # Before anything below can spawn: a SIGTERM ignore this process inherited
-    # must not reach its children.
-    release_inherited_ignores()
-
     # BEFORE the `--version` fast-path, not after: a stdlib shadowed from the
     # launch directory has already been imported by `kiro_crew.__init__`
     # (asyncio -> concurrent.futures), so the earliest this process can say so

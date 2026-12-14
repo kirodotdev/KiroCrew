@@ -431,7 +431,8 @@ project, terminating an instance, releasing an address, and similar commands for
   (shown as its root, for example `gcloud compute instances delete`), or **all of these commands** (the
   whole rule). Global options such as `--region` do not change what an allow
   matches.
-- YOLO never asks.
+- YOLO never asks. Turning YOLO on while such a card waits answers it with
+  **Allow once**.
 - A run with nobody to ask (a cron job, the task runner, a workflow step, a
   background sub-agent) runs the command as before and records it in the
   security log.

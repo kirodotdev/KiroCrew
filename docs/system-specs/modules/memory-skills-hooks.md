@@ -1393,7 +1393,7 @@ crew lineage has:
 | `vector_memory_lifecycle` | `init`, `_init_database`, `close`, owner-only file lockdown, the writer lock (`StoreDbLock`), the pool of read-only connections (`ReaderPool`), and the V1 schema (`_SCHEMA_V1`, `_migrate_v2`, `_MEMORY_META_TABLE`, `_MIGRATIONS`) |
 | `vector_memory_member` | Member-database provisioning and admission identity (`create_member_database`, `read_member_database_identity`, `open_member_database`, `declared_store`), the history files and their FTS index, `consolidation_receipt`, `apply_consolidation` and `seed_item_if_absent` |
 | `vector_memory_semantic_write` | `_write_semantic` with its consolidation branches |
-| `vector_memory_inventory` | `get_episodic_list`, the facet readers (`list_by_facets`, `count_by_facet`) and `memory_stats` |
+| `vector_memory_inventory` | `get_episodic_list`, the facet readers (`list_by_facets`, `count_by_facet`, and `attach_export_facets`, which copies a named V1 store's facets onto its export rows) and `memory_stats` |
 
 **Row counts.** `memory_stats`, `count_lessons` and the NULL-vector count of
 `embedding_repair_state` each scan the whole row table, so each answer is kept on
@@ -1547,6 +1547,11 @@ The critical sections that matter most:
   conflict-resolve → `UPSERT` sequence. Unlocked, a read-modify-write can
   interleave with a concurrent writer and lose an update.
 - **Episodic write** (`write_episodic`): the under-lock dedup re-check, the
+  rebuild of a FAISS index it finds dropped or older than the file's
+  `data_version` (a restore, an edit, a model swap or another connection's
+  commit), so the similarity dedup keeps running in a long-lived process (a
+  write on a V1 store with faiss and numpy whose vector has the store's width
+  rebuilds; any other write finds the index as it was), the
   `INSERT`, and the FAISS `add` + `_faiss_id_map.append`. The index and the id
   map MUST commit together: a reader that sees `index.ntotal == N+1` while
   `len(id_map) == N` raises `IndexError`. The id is appended first and popped
@@ -1762,11 +1767,15 @@ through `FACET_STAMP_SQL` and returns immediately on v1, where the columns do no
 
 **A stamp is additive, and never fails a write.** Each axis is written through a
 `CASE WHEN ? = '' THEN <column> ELSE ? END`, so a second writer that knows only the
-surface cannot blank a scope the first established. `_stamp_facets` swallows every
+surface cannot blank a scope the first established. The semantic upsert does not carry
+a forgotten row's attribution into the row it brings back: `_SEMANTIC_UPSERT_CREW`
+resets the five facet columns of a row that is forgotten when it runs, so only the
+write's own stamp attributes it. `_stamp_facets` swallows every
 exception and logs, because a raise would land inside `HistoryConsolidator._consolidate`'s
 try while `billed` is still `False` — the attempt would be recorded as never having
 happened and all four consolidation entry points would re-arm on every idle tick, forever,
-with no backoff. A lost facet costs one carve filter; nothing else reads the column.
+with no backoff. A lost facet costs that row its attribution wherever facets are read (a
+carve, a named store's export, a V2 record's provenance); it never costs the write.
 
 **Two writers hold real identity, and only those two thread it.** The history
 consolidator builds the facets in `_session_facets(meta, key)` and passes them to both
@@ -1795,11 +1804,15 @@ value rather than a recorded one.
 
 #### Who reads a facet
 
-Two methods on `VectorMemoryStore`, and they are the only readers: `list_by_facets` pages
-the rows matching a carve, and `count_by_facet` answers "what is actually in this store's
-memory" — how much each crew, surface, scope, session or kind contributed. Both take
-`filters` as a **mapping from facet name to exact value**, ANDed together, plus an optional
-`kind`.
+Two methods on `VectorMemoryStore` carve by facet, and they are the only carve readers:
+`list_by_facets` pages the rows matching a carve, and `count_by_facet` answers "what is
+actually in this store's memory" — how much each crew, surface, scope, session or kind
+contributed. Both take `filters` as a **mapping from facet name to exact value**, ANDed
+together, plus an optional `kind`. `attach_export_facets` reads them too and filters
+nothing: `memory export` calls it to copy each live row's five facets onto the rows a named
+V1 store's export read through the compatibility views, which omit them. Other readers
+select the facet columns from `memory_items` directly too, a V2 store's own row readers
+among them.
 
 A mapping and deliberately not a `MemoryFacets`: the dataclass spells absence and "not
 applicable" identically (both `""`), which is right for a stamp and would make one carve
@@ -2006,7 +2019,7 @@ Six monotonic per-store-instance integer totals recording how much the store REA
 | `episodic_rows_read` | rows materialized by whole-population **episodic retrieval** scans |
 | `episodic_full_scans` | how many such episodic scans ran |
 
-The marked scan sites (`_fetch_all_locked(..., scan=...)`, plus one direct `record()` inside `_build_episodic_scoring_set`'s own locked block) are exactly the whole-population reads: the V1 and V2 semantic candidate helpers used by `get_semantic_context`, `get_lessons()` unbounded (what the `_stored_similarity_scorer` callers score over), `_sqlite_vector_search`'s per-call read, the resident scoring-set build, and the V2 episodic candidate scan. A bounded read — V1 `get_semantic_context` with no query, `get_lessons(limit=N)`, any keyed lookup — contributes to the all-tables totals only, so a rising `*_full_scans` always means a population was re-read. On the episodic side both rungs land on the same counter, so `episodic_full_scans` rising with WRITES rather than with searches is what the resident set looks like from outside; the semantic surface carries the same resident set (`_SemanticScoringSet`, above), so `semantic_full_scans` likewise rises with a semantic write rather than with a repeated query — an oversized store or a library without `data_version` is the exception that keeps a per-call scan.
+The marked scan sites (`_fetch_all_locked(..., scan=...)`, plus one direct `record()` inside `_build_episodic_scoring_set`'s own locked block) are exactly the whole-population reads: the V1 and V2 semantic candidate helpers used by `get_semantic_context`, the second read of V1 `get_semantic_context` with no query (taken when its first read is full and holds fewer rows its block can render than the window), `get_lessons()` unbounded (what the `_stored_similarity_scorer` callers score over), `_sqlite_vector_search`'s per-call read, the resident scoring-set build, and the V2 episodic candidate scan. A bounded read — the first read of V1 `get_semantic_context` with no query, `get_lessons(limit=N)`, any keyed lookup — contributes to the all-tables totals only, so a rising `*_full_scans` always means a population was re-read. On the episodic side both rungs land on the same counter, so `episodic_full_scans` rising with WRITES rather than with searches is what the resident set looks like from outside; the semantic surface carries the same resident set (`_SemanticScoringSet`, above), so `semantic_full_scans` likewise rises with a semantic write rather than with a repeated query — an oversized store or a library without `data_version` is the exception that keeps a per-call scan, and so is that second read, on each call while such a row sits among the newest.
 
 Semantics that matter to a caller: per instance and per process (two processes over one file report their own reads independently, never a shared total), never persisted, never reset, and no timing metric is recorded or derived. Every increment and `read_counters()` take the counters' own lock (pooled reads run outside `_db_lock`), so a snapshot is untorn and no count is lost to a concurrent reader. Two identical `GET /api/memory/observability?q=…` calls with no write in between, compared field by field, are the intended probe.
 
@@ -6429,7 +6442,7 @@ The canonical command and flag inventory is in the [CLI spec](cli.md#member-memo
 - `show [preferences|projects|history]` — read the markdown layer through `MemoryStore` (all three targets when none given); `--format md|json` (json entries carry `path`, `updated_at` mtime in UTC ISO-8601, `content`), `--since YYYY-MM-DD` filters history days. Missing/empty files print as empty rather than erroring
 - `search <query>` — searches BOTH memories and labels each section: the vector store's episodic recall, then keyword hits from the markdown layer's FTS5 index (`MemoryStore.search`, over `preferences.md` / `projects.md` / every `history/*.md`). `--layer vector|history|all` (default `all`); `--layer vector` reproduces the previous vector-only output exactly, and `--layer history` skips constructing the vector store entirely, the same way `show` does. The two indexes answer different questions — "where did I write this word" versus "what does this mean like" — so they are reported separately rather than merged into one ranking. `search_episodic` text-searches whenever `query_embedding` is None and does not auto-embed, so the vector section embeds the query in-process, blocking once on the model load (`_SEARCH_MODEL_LOAD_TIMEOUT_SECS`, 120 s) — a one-shot read cannot lean on the gateway's boot re-embed sweep the way a WRITE can. It degrades to keyword matching, naming the reason on **stderr** (stdout shape is unchanged), when the model is not downloaded (a one-shot CLI never kicks the download), when the store's vectors were produced by a different model, or when the model fails to load; and when the semantic pass returns nothing it retries the keyword leg once before reporting "No episodic memories found.", because the vector legs score only rows with a non-NULL embedding and deferred/imported/re-embed-pending rows are keyword-searchable only until the gateway's sweep reaches them
 - `stats` — counts, embedded coverage (when rows lack a vector, a line under `Embedded:` names how many wait for the gateway's background re-embed sweep, so a just-imported store does not read as broken), FAISS accelerator status, audit event count, and a **`Reads (this process)`** block from `read_counters()` (rows + statements, then the semantic/episodic population-scan tallies). Labelled per-process because the CLI constructs its own store, so the totals describe only what this invocation read; the gateway's totals are the `reads` object on `GET /api/memory/observability`
-- `export [--store <name>]` — vector-store collections; `--include-markdown` opts in a `markdown` collection (`preferences`/`projects` entries + per-day `history` list from `MemoryStore.markdown_snapshot()`) without changing the default payload shape. `--store` names one store, and as a READ it is admitted only against a database that already exists: a name with no database is refused rather than answered with an empty payload, and nothing is created. For a named store that check and the open are one hold of `memory_store_namespace_lock`, the lock `import` holds, so an export cannot recreate the empty database a running `import` removes; the hold ends once the store is open, so writing the payload never keeps another named-store operation waiting. `--include-markdown` together with a named store is refused. Named V1 stores read their markdown through the descriptor-pinned reader (`MemoryFiles._read_entry_bytes`, `O_NOFOLLOW` under the store's own root), so the refusal is not a fence that would read empty; it is kept as a conservative contract for moving a named store, where the markdown tree is not part of this verb's payload. The rows still export on their own. A V2 member store is opened through `declared_store`'s member admission, and its rows come out of the canonical relation with their facets
+- `export [--store <name>]` — vector-store collections; `--include-markdown` opts in a `markdown` collection (`preferences`/`projects` entries + per-day `history` list from `MemoryStore.markdown_snapshot()`) without changing the default payload shape. `--store` names one store, and as a READ it is admitted only against a database that already exists: a name with no database is refused rather than answered with an empty payload, and nothing is created. For a named store that check and the open are one hold of `memory_store_namespace_lock`, the lock `import` holds, so an export cannot recreate the empty database a running `import` removes; the hold ends once the store is open, so writing the payload never keeps another named-store operation waiting. `--include-markdown` together with a named store is refused. Named V1 stores read their markdown through the descriptor-pinned reader (`MemoryFiles._read_entry_bytes`, `O_NOFOLLOW` under the store's own root), so the refusal is not a fence that would read empty; it is kept as a conservative contract for moving a named store, where the markdown tree is not part of this verb's payload. The rows still export on their own. A V2 member store is opened through `declared_store`'s member admission, and its rows come out of the canonical relation with their facets. A named V1 store's rows are read through the compatibility views, which omit the facets, so the store's `attach_export_facets` copies each live row's five facets onto them, read from `memory_items` in one statement
 - `migrate` — one-time markdown → structured migration (preferences.md → semantic, history/*.md → episodic)
 - `import <file> [--store <name>]` — restore from JSON export with full validation. `--store` is the one verb here permitted to CREATE a named store's database, so admission, the destination's version check, the absence check and the removal of a database this run created are one hold of `memory_store_namespace_lock`. When this run creates that file and no row lands, the file is removed and the refusal says the store still has no database; when the run is interrupted, nothing is deleted and the file is named, since rows may have been committed before the abort. The CLI store has no `embed_fn`, so imported episodes land without vectors; when `has_pending_embeddings()` is true after the write the summary says so (`_IMPORT_EMBED_NOTE`) and names `memory stats` for progress, rather than reporting a keyword-only import as complete
 - A refusal raised past admission by whichever opener a verb took (a `ValueError` from member admission or the startup barrier, a SQLite error on a corrupt file) prints one `Error:` line on stderr and exits 1, never a traceback. `_memory_cmd` is that boundary; the refusals a verb prints itself are unchanged
@@ -7229,8 +7242,9 @@ where it is off is not told to pin anything.
   a lesson saved to the JSONL
   fallback, which has no key, is reported saved but not pinnable; a refused write is
   not a pin. An episode the store already holds is not written again: the live episode
-  its text dedup matches (`episodic_write.duplicate_episode_id`) is pinned and the answer
-  says it already existed; when the match was by similarity and cannot be named, the
+  with the same text (`episodic_write.duplicate_episode_id` with `exact_text`) is pinned
+  and the answer says it already existed; when the match was by similarity, or by the
+  first 80 characters of an episode with other text, and cannot be named, the
   answer says it already exists and to pin it by its id. A fact the store already holds
   under the key its text hashes to is pinned only while that fact's value is still the
   same text; a fact edited since answers that it already exists, and nothing is pinned. Every pin and unpin appends one
@@ -7868,8 +7882,11 @@ context, search, list and get, paging to the end and `status=all` for a provider
 keeps retired items; with `write`, put, idempotent put, the verbatim round-trip, kept
 timestamps and kept origin (each when the provider claims it) and delete (a read-only
 provider must refuse `put`). Write checks run only on a provider that can `delete`, use
-a kind it advertises (`Capabilities.kind_for`), and remove every probe they inserted
-whichever check fails. `python -m kiro_crew.memory_provider.conformance --app
+a kind it advertises (`Capabilities.kind_for`), and ask the provider to delete every probe
+a `put` answered as inserted whichever check fails (after a first `put` that raised
+`unavailable` or `invalid`, the same idempotency key is sent once more to learn the id of
+a write that may have landed); a run whose `put` passed with no new probe fails `delete`,
+since no delete was checked. `python -m kiro_crew.memory_provider.conformance --app
 <app>[/<provider>]` runs the read-only checks through the gateway. The route refuses
 Crew's own memory (400 `not_an_app_provider`): the kit's fixed `conformance` store is
 not one Crew declares. With `write` and a

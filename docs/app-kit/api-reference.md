@@ -14,7 +14,8 @@ How you talk to the Gateway depends on where your code runs:
   section below.
 - **Python apps / external CLI tools / services** — use the standalone
   `kirocrew-client` package, carried in this repository under
-  `packages/kirocrew-client-py/`. It is async (`aiohttp`) and has no dependency on
+  `packages/kirocrew-client-py/`. Its App Kit client is async (`aiohttp`), it also
+  carries a preview Crew API client, and it has no dependency on
   the Kiro Crew main package, but it is not published to PyPI — use it from a source
   checkout. See the [Python Client](#python-client) section.
 - **Node.js / Electron apps** — call the Gateway REST/WS endpoints directly via
@@ -5213,6 +5214,23 @@ surface documented above.
 
 ```bash
 python -m pip install -e /path/to/KiroCrew/packages/kirocrew-client-py
+```
+
+The same package also carries a **Crew API client (preview)** for the `/v1`
+routes in the [Crew API reference](../reference/crew-api/README.md): `Crew`
+(blocking) and `AsyncCrew` hold the address (default `http://127.0.0.1:5476`), the
+token and the declared `Crew-API-Version` (`1.0`); `api` holds one generated
+function per operation, `aio` the asyncio forms, and `models` the generated
+pydantic types. It uses `httpx` and `pydantic`, and an App Kit app that imports
+only `KiroCrewClient` never loads them. Names and shapes may change between
+releases.
+
+```python
+from kirocrew_client import Crew, api
+
+with Crew("http://127.0.0.1:5476", token=my_token) as crew:
+    for model in api.list_models(crew).data:
+        print(model.id)
 ```
 
 ```python

@@ -10,13 +10,29 @@ from __future__ import annotations
 
 import gc
 import importlib.util
+import os
 import subprocess
 from configparser import ConfigParser
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew import _bootstrap
+
+#: The real function, for the tests below that drive it against a faked process.
+_REAL_REEXEC = _bootstrap.reexec_in_utf8_mode
+
+
+@pytest.fixture(autouse=True)
+def _no_utf8_reexec(_floor_monkeypatch):
+    """Keep ``main()`` and the ``__main__`` block from exec'ing over pytest.
+
+    On a host whose locale names a legacy codeset the real function would
+    replace the test process.
+    """
+    _floor_monkeypatch.setattr(_bootstrap, "reexec_in_utf8_mode", lambda: None)
+
 
 # ── Helpers ──
 
@@ -408,3 +424,147 @@ def test_every_console_script_target_resolves():
         assert (
             spec is not None
         ), f"console script {script.strip()!r} names missing module {module!r}"
+
+
+# ── UTF-8 mode re-exec ──
+
+_EXE = "/venv/bin/python3"
+_ORIG_ARGV = [_EXE, "-OO", "-m", "kiro_crew", "gateway"]
+_REEXEC = [_EXE.encode(), b"-X", b"utf8", b"-OO", b"-m", b"kiro_crew", b"gateway"]
+
+
+def _fake_process(
+    monkeypatch,
+    tmp_path,
+    *,
+    utf8_mode=0,
+    fsenc="iso8859-1",
+    os_name="posix",
+    environ=None,
+    frozen=False,
+    cmdline=b"python3\0-OO\0-m\0kiro_crew\0gateway\0",
+    orig_argv=None,
+    argv=("kiro_crew", "gateway"),
+):
+    """Stand in ``_bootstrap``'s ``sys``, ``os`` and cmdline; return execv calls and env."""
+    execs: list[tuple[str, list[bytes]]] = []
+    env = {} if environ is None else environ
+    fake_sys = SimpleNamespace(
+        flags=SimpleNamespace(utf8_mode=utf8_mode),
+        getfilesystemencoding=lambda: fsenc,
+        executable=_EXE,
+        orig_argv=list(_ORIG_ARGV if orig_argv is None else orig_argv),
+        argv=list(argv),
+    )
+    if frozen:
+        fake_sys.frozen = True
+    fake_os = SimpleNamespace(
+        name=os_name,
+        environ=env,
+        fsencode=os.fsencode,
+        execv=lambda path, argv: execs.append((path, argv)),
+    )
+    cmdline_file = tmp_path / "cmdline"
+    if cmdline is not None:
+        cmdline_file.write_bytes(cmdline)
+    monkeypatch.setattr(_bootstrap, "sys", fake_sys)
+    monkeypatch.setattr(_bootstrap, "os", fake_os)
+    monkeypatch.setattr(_bootstrap, "_CMDLINE", str(cmdline_file))
+    return execs, env
+
+
+@pytest.mark.parametrize("fsenc", ["iso8859-1", "euc_jp", "ISO-8859-15"])
+def test_legacy_locale_reexecs_in_utf8_mode_with_the_same_argv(monkeypatch, tmp_path, fsenc):
+    execs, env = _fake_process(monkeypatch, tmp_path, fsenc=fsenc)
+    _REAL_REEXEC()
+    assert execs == [(_EXE, _REEXEC)]
+    assert env["PYTHONUTF8"] == "1"
+
+
+def test_reexec_hands_back_the_argv_bytes_unchanged(monkeypatch, tmp_path):
+    """UTF-8 argument bytes reach the successor as given, whatever the codec."""
+    arg = "日本語 🎉".encode()
+    execs, _env = _fake_process(
+        monkeypatch,
+        tmp_path,
+        fsenc="euc_jp",
+        cmdline=b"python3\0/venv/bin/kirocrew\0" + arg + b"\0",
+        # What EUC-JP made of those bytes: not what the successor must get.
+        orig_argv=[_EXE, "/venv/bin/kirocrew", "\udce6\x97"],
+    )
+    _REAL_REEXEC()
+    assert execs == [(_EXE, [_EXE.encode(), b"-X", b"utf8", b"/venv/bin/kirocrew", arg])]
+
+
+def test_reexec_without_proc_falls_back_to_orig_argv(monkeypatch, tmp_path):
+    execs, _env = _fake_process(monkeypatch, tmp_path, cmdline=None)
+    _REAL_REEXEC()
+    assert execs == [(_EXE, _REEXEC)]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({"fsenc": "utf-8"}, id="utf8-locale"),
+        pytest.param({"fsenc": "UTF8"}, id="utf8-alias"),
+        pytest.param({"utf8_mode": 1}, id="already-utf8-mode"),
+        pytest.param({"environ": {"PYTHONUTF8": "1"}}, id="pythonutf8-inherited"),
+        pytest.param({"os_name": "nt"}, id="windows"),
+        pytest.param({"frozen": True}, id="frozen"),
+        pytest.param({"argv": ("kirocrew", "mcp-core")}, id="mcp-stdio-server"),
+    ],
+)
+def test_no_reexec_outside_a_legacy_posix_locale(monkeypatch, tmp_path, kwargs):
+    execs, _env = _fake_process(monkeypatch, tmp_path, **kwargs)
+    _REAL_REEXEC()
+    assert execs == []
+
+
+def test_failed_reexec_keeps_running(monkeypatch, tmp_path):
+    _execs, env = _fake_process(monkeypatch, tmp_path)
+
+    def _refuse(path, argv):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(_bootstrap.os, "execv", _refuse)
+    _REAL_REEXEC()
+    assert env["PYTHONUTF8"] == "1"
+
+
+def test_main_releases_ignores_then_reexecs_before_anything_else(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(_bootstrap, "release_inherited_ignores", lambda: calls.append("release"))
+    monkeypatch.setattr(_bootstrap, "reexec_in_utf8_mode", lambda: calls.append("reexec"))
+    monkeypatch.setattr(_bootstrap, "redirect_desktop_stdio", lambda: calls.append("stdio"))
+    monkeypatch.setattr(_bootstrap, "_import_cli", lambda: lambda: calls.append("cli"))
+    _bootstrap.main()
+    assert calls[:3] == ["release", "reexec", "stdio"]
+    assert calls[-1] == "cli"
+
+
+def test_short_proc_cmdline_falls_back_to_orig_argv(monkeypatch, tmp_path):
+    """An empty or truncated ``/proc`` read never drops arguments from the exec."""
+    execs, _env = _fake_process(monkeypatch, tmp_path, cmdline=b"python3\0-OO\0")
+    _REAL_REEXEC()
+    assert execs == [(_EXE, _REEXEC)]
+
+
+def test_reexec_runs_inside_kept_across_exec(monkeypatch, tmp_path):
+    """The successor gets back the SIGTERM ignore this process released."""
+    import contextlib
+
+    events: list[str] = []
+
+    @contextlib.contextmanager
+    def _kept():
+        events.append("enter")
+        yield ()
+        events.append("exit")
+
+    execs, _env = _fake_process(monkeypatch, tmp_path)
+    monkeypatch.setattr(_bootstrap, "kept_across_exec", _kept)
+    monkeypatch.setattr(
+        _bootstrap.os, "execv", lambda path, argv: events.append("exec") or execs.append(1)
+    )
+    _REAL_REEXEC()
+    assert events == ["enter", "exec", "exit"]

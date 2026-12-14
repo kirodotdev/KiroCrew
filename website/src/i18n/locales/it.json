@@ -143,7 +143,7 @@
     "workers_search_clear": "Cancella ricerca",
     "workers_search_empty": "Nessun membro della squadra corrisponde a “{{query}}”.",
     "workers_sort_label": "Ordina i membri",
-    "workers_sort_default": "Predefinito",
+    "workers_sort_default": "Non finiti prima",
     "workers_sort_newest": "Più recenti",
     "workers_sort_oldest": "Più vecchi",
     "worker_started_at": "Avviato {{time}}",
@@ -224,7 +224,9 @@
       "sign_in_url_not_verified_here": "Questo {{productName}} non è riuscito a verificare quell’URL di accesso. Questo indirizzo potrebbe raggiungere un {{productName}} diverso da quello che intendevi, per esempio tramite una porta inoltrata, oppure l’URL potrebbe non essere stato copiato per intero. Assicurati che questo indirizzo raggiunga il {{productName}} che intendevi, esegui lì kirocrew token e incolla qui sotto il nuovo URL di accesso.",
       "sign_in_page_gateway_id": "Questa pagina è servita dal {{productName}} con id {{id}}. Se kirocrew token ha mostrato un id diverso insieme al tuo URL, quell’URL è per un altro {{productName}}.",
       "token_exchange_unreachable": "Non è stato possibile raggiungere il gateway, quindi l'URL di accesso non è stato verificato. Verifica che sia in esecuzione, poi premi di nuovo Invio.",
-      "unexpected_server_response": "Risposta del server inaspettata"
+      "unexpected_server_response": "Risposta del server inaspettata",
+      "relay_rate_limited_http_429": "Attendi un momento: il relay di Kiro sta limitando le richieste a questa Crew (HTTP 429). La dashboard riprova quando il relay lo consente.",
+      "rate_limited_http_429": "Attendi un momento: un server davanti alla tua Crew sta limitando le richieste (HTTP 429). La dashboard riprova a breve."
     }
   },
   "app": {
@@ -3617,7 +3619,8 @@
     "errorNotice": {
       "dismiss": "Ignora",
       "review_pending_change": "Controlla la modifica",
-      "open_config_note": "Apri la nota in Notifiche"
+      "open_config_note": "Apri la nota in Notifiche",
+      "waiting_for_crew": "In attesa della risposta della tua Crew."
     },
     "excalidrawBlock": {
       "render_failed": "Impossibile visualizzare il diagramma — sorgente mostrata"
@@ -8594,11 +8597,18 @@
       "default_when_none": "Predefinita per le attività senza scelta",
       "default_none": "Nessuna",
       "rules_label": "Regole del conductor",
-      "rules_none": "Ancora nessuno. Aggiungi conductor.md in {{global}} o {{project}} del workspace.",
+      "rules_global": "Globale",
+      "rules_project": "Questo workspace",
+      "rules_global_scope": "Vale per ogni chat con un conductor integrato.",
+      "rules_project_scope": "Vale per le chat con un conductor integrato in questo workspace.",
+      "rules_found": "Trovato",
+      "rules_missing": "Ancora nessun file",
+      "rules_unusable": "Non letto. Controlla che il file non sia vuoto, sia un file vero e non un link, sia sotto i 32 KB, sia salvato in UTF-8 e si possa leggere.",
+      "rules_no_workspace": "Questa chat non ha un workspace",
       "steering_label": "Steering del workspace",
       "steering_note": "Anche i file di steering valgono per questa chat.",
       "steering_open": "Vedi lo steering di questa chat",
-      "edit_by_hand": "Modifica a mano i file di indicazioni e conductor.md. Una modifica vale dalla prossima attività che il conductor assegna.",
+      "edit_by_hand": "Modifica questi file a mano nei percorsi qui sopra. Una modifica alle indicazioni vale dalla prossima attività assegnata. Una modifica a conductor.md vale per le chat conductor avviate dopo.",
       "item_chip_hint": "Indicazioni per i worker da {{path}}",
       "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome."
     },
@@ -8611,6 +8621,18 @@
       "always_root": "Esegui ora e consenti sempre questo comando con qualsiasi argomento",
       "always_rule": "Esegui ora e consenti sempre tutti questi comandi",
       "always_hint": "Puoi rimuovere un consenso in qualsiasi momento nelle Impostazioni."
+    },
+    "connectionBanner": {
+      "title": "Impossibile raggiungere la tua Crew in questo momento",
+      "cause_relay_rate_limited": "Il relay di Kiro sta limitando le richieste a questa Crew.",
+      "cause_edge_rate_limited": "L'edge del tunnel sta limitando le richieste a questa Crew.",
+      "cause_rate_limited": "Un server davanti alla tua Crew sta limitando le richieste (HTTP 429).",
+      "cause_relay_offline": "Il computer della tua Crew non è collegato al relay di Kiro.",
+      "cause_proxy_unavailable": "Un server davanti alla tua Crew ha risposto HTTP {{status}}.",
+      "cause_network": "La connessione di rete con la tua Crew si è interrotta.",
+      "retry_in": "Nuovo tentativo tra {{wait}}.",
+      "retrying_now": "Nuovo tentativo in corso.",
+      "retry": "Riprova ora"
     }
   },
   "hooks": {
@@ -11149,6 +11171,8 @@
         "updated": "Aggiornato",
         "updated_behind": "Aggiornato {{when}} — in ritardo rispetto alla conversazione",
         "where_it_stands": "Situazione attuale",
+        "where_you_left_off": "A che punto eri: {{recap}}",
+        "where_you_left_off_failed": "Non è stato possibile caricare il punto a cui era arrivata la conversazione.",
         "you_asked_for": "Cosa hai chiesto"
       },
       "fileBrowserRail": {
@@ -11544,7 +11568,8 @@
       "messageContextMenu": {
         "copy_link_text": "Copia testo del link",
         "copy_link_address": "Copia indirizzo del link",
-        "open_link_new_tab": "Apri link in una nuova scheda"
+        "open_link_new_tab": "Apri link in una nuova scheda",
+        "search_with_google": "Cerca con Google"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}} (anteprima)",
@@ -13618,7 +13643,8 @@
         "kas_subagents_permissions": "Un sub-agente esegue senza approvazione solo ciò che la sua chat esegue senza approvazione. Una lista denyByDefault vale comunque, anche se la shell è pre-approvata.",
         "chat_runtime_sharing_harness_desc": "Attivo: le nuove chat su questo harness condividono un programma in background. Disattivo: ogni chat esegue il proprio.",
         "conductor_worker_guidance": "Indicazioni per i worker nelle chat conductor",
-        "conductor_worker_guidance_desc": "Permette a una chat conductor di dare a un tipo di worker note da un file in {{global}} o {{project}} del workspace e aggiunge le regole di conductor.md per il conductor. Scegli i file in ogni chat. I file aggiungono solo note; non possono dare a un worker nuovi strumenti o accessi."
+        "conductor_worker_guidance_desc": "Una chat conductor segue conductor.md in {{rulesGlobal}} o {{rulesProject}} del workspace, e può dare a un worker note da {{global}} o {{project}} del workspace. Scegli i file in ogni chat. I file aggiungono solo note, mai strumenti o accessi.",
+        "conductor_worker_guidance_doc": "Come funzionano conductor.md e la cartella workers/"
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",

@@ -42,8 +42,10 @@ export const CREW_FINISHED_OPEN_KEY = 'mc-crew-workers-finished-open'
 /** Where the Board's worker sort is kept: one choice for every crew, per browser. */
 export const CREW_WORKER_SORT_KEY = 'mc-crew-workers-sort'
 
-/** How the Board orders workers that share a lead: the server's order, newest
- *  created first, or oldest created first. */
+/** How the Board orders workers that share a lead: `default` keeps the list's own
+ *  order (unfinished members above the finished ones folded under Finished), then
+ *  newest created first, or oldest created first. `default` is also the stored
+ *  value, kept so an earlier choice still reads. */
 export type CrewWorkerSort = 'default' | 'newest' | 'oldest'
 
 const CREW_WORKER_SORTS: readonly CrewWorkerSort[] = ['default', 'newest', 'oldest']
@@ -61,7 +63,8 @@ export function useCrewWorkerSort(): [CrewWorkerSort, (sort: CrewWorkerSort) => 
   return [sort, setStored]
 }
 
-/** The Board's Default / Newest / Oldest choice. */
+/** The Board's Unfinished first / Newest / Oldest choice. Shown with the search
+ *  box (`CREW_WORKER_SEARCH_MIN` members up), as a shorter list is read at a glance. */
 export function CrewWorkerSortSwitch({ sort, onChange }: { sort: CrewWorkerSort; onChange: (sort: CrewWorkerSort) => void }) {
   const { t } = useTranslation()
   return <RadioChipGroup ariaLabel={t('commandCenter.workers_sort_label')} className="flex gap-1 rounded-lg border border-border bg-bg-hover/40 p-0.5" data-testid="crew-worker-sort">

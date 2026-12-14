@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -375,6 +376,37 @@ describe('AgentTemplatesTab editing', () => {
     await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledTimes(1))
     expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', { prompt: 'prompt only' })
     expect(mockApi.agentPatch.mock.calls[0][1]).not.toHaveProperty('model')
+  })
+
+  // Line breaks in a stored description (#52239): the field holds them, and Save sends them.
+  const withDescription = (description: string) => {
+    const detail = mockApi.agentDetail.getMockImplementation()!
+    mockApi.agentDetail.mockImplementation(async (name: string) => ({ ...(await detail(name)), description }))
+  }
+
+  it('keeps a multi-line description\'s line breaks through an edit, and a typed Enter adds one', async () => {
+    withDescription('zzq-line-one\nzzq-line-two')
+    renderTab()
+    const box = await screen.findByRole('textbox', { name: 'Description' })
+    await waitFor(() => expect(box).toHaveValue('zzq-line-one\nzzq-line-two'), EDITOR_CHAIN)
+    await userEvent.type(box, '{Enter}zzq-line-three')
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom agent' }))
+
+    await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', {
+      description: 'zzq-line-one\nzzq-line-two\nzzq-line-three',
+    }))
+  })
+
+  it('never resends an untouched multi-line description, Windows line breaks included', async () => {
+    withDescription('zzq-line-one\r\nzzq-line-two')
+    renderTab()
+    const prompt = await screen.findByRole('textbox', { name: 'Prompt' })
+    await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'), EDITOR_CHAIN)
+    fireEvent.change(prompt, { target: { value: 'prompt only' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom agent' }))
+
+    await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledTimes(1))
+    expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', { prompt: 'prompt only' })
   })
 
   it('writes a saved skill list into the detail cache before the refetch lands', async () => {

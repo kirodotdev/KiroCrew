@@ -119,14 +119,13 @@ def _scope():
 
 
 def report_tree() -> int:
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
     tracked = subprocess.run(
         ["git", "ls-files", "-z"],
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
-        encoding="utf-8",
-        errors="replace",
-    ).stdout.split("\0")
+    ).stdout.decode("utf-8", "replace").split("\0")
     found = []
     for path in sorted(p for p in tracked if p):
         lines = read_lines(path)

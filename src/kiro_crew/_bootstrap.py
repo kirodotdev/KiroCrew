@@ -34,8 +34,10 @@ run, so non-ASCII would UnicodeEncodeError on Windows cp1252 pipes.
 
 from __future__ import annotations
 
+import codecs
 import gc
 import importlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -48,10 +50,11 @@ from typing import Callable, TypeVar
 # none can raise the ModuleNotFoundError this file exists to heal.
 from kiro_crew import dep_sync, version_line
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
-from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+from kiro_crew.inherited_signal_ignores import kept_across_exec, release_inherited_ignores
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
 
 _PIP_TIMEOUT_SECS = 300
+_CMDLINE = "/proc/self/cmdline"
 _T = TypeVar("_T")
 
 
@@ -112,11 +115,72 @@ def _self_heal(missing: str) -> bool:
     return rc == 0
 
 
+def reexec_in_utf8_mode() -> None:
+    """Restart this interpreter in Python UTF-8 mode under a legacy POSIX locale.
+
+    CPython decodes argv, file names and the environment with the locale codec
+    it saw at startup, so the ``PYTHONUTF8=1`` that ``ensure_utf8_console()``
+    sets reaches only children and exec successors. A restart already runs in
+    UTF-8 mode (``reexec_python_module``); this gives the first lifetime the
+    same mode. ``C``, ``POSIX`` and unset locales already get UTF-8 mode from
+    CPython (PEP 540) and macOS file names are always UTF-8, so only a named
+    non-UTF-8 codeset on another POSIX system (Linux in practice) takes the
+    exec, which keeps the PID. Windows never takes it (see the ``execv``
+    divergence above). A stdio MCP server (``mcp-<name>``) never takes it: the
+    package import may already have answered its first requests on stdin
+    (``kiro_crew.mcp_relay_first``), and its gateway starts it with
+    ``PYTHONUTF8=1``. ``PYTHONUTF8=1`` already in
+    the environment ends it, so it cannot loop. An explicit ``-X utf8=0`` or
+    ``PYTHONUTF8=0`` is overridden; a restart already overrides
+    ``PYTHONUTF8=0``. Prints nothing; a failed exec, or an argv this codec
+    cannot hand back, leaves this process running as it was started.
+    """
+    if os.name == "nt" or sys.flags.utf8_mode or getattr(sys, "frozen", False):
+        return
+    if not sys.executable or sys.argv[1:2] and sys.argv[1].startswith("mcp-"):
+        return
+    if codecs.lookup(sys.getfilesystemencoding()).name == "utf-8":
+        return
+    if os.environ.get("PYTHONUTF8") == "1":
+        return
+    os.environ["PYTHONUTF8"] = "1"
+    try:
+        argv = [os.fsencode(sys.executable), b"-X", b"utf8", *_argv_bytes()]
+        with kept_across_exec():
+            os.execv(sys.executable, argv)
+    except (OSError, UnicodeError):
+        return
+
+
+def _argv_bytes() -> list[bytes]:
+    """This process's arguments after the interpreter, as the bytes it was given.
+
+    Read from ``/proc/self/cmdline``, not ``sys.orig_argv``: under a codec such
+    as EUC-JP some byte sequences decode to text that does not encode back. A
+    read that does not give one entry per ``sys.orig_argv`` argument is not
+    used. Raises ``UnicodeError`` when the fallback cannot encode an argument.
+    """
+    expected = len(sys.orig_argv) - 1
+    try:
+        with open(_CMDLINE, "rb") as cmdline:
+            raw = cmdline.read()
+    except OSError:
+        raw = b""
+    if raw.endswith(b"\0"):
+        args = raw[:-1].split(b"\0")[1:]
+        if len(args) == expected:
+            return args
+    return [os.fsencode(arg) for arg in sys.orig_argv[1:]]
+
+
 def main() -> None:
     """Import the real CLI, self-healing a stale editable install once."""
     # Before anything below can spawn (the self-heal runs pip): a SIGTERM
     # ignore this process inherited must not reach its children.
     release_inherited_ignores()
+    # Before anything reads argv or the environment: under a legacy locale the
+    # process restarts itself in UTF-8 mode here.
+    reexec_in_utf8_mode()
     # Windows desktop: aim stdout/stderr at the shell's launch log before
     # anything below prints or raises (no-op otherwise).
     redirect_desktop_stdio()

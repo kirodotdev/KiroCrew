@@ -128,19 +128,18 @@ def repo_top_level(root: Path) -> set[str]:
     """
     try:
         # `-z` prints each name verbatim: line output C-quotes a name holding a
-        # quote, a backslash, a control character or a non-ASCII byte.
+        # quote, a backslash, a control character or a non-ASCII byte. Bytes, decoded
+        # below: text mode turns a CR inside a name into a newline.
         completed = subprocess.run(
             _git_names().git_argv("ls-tree", "-z", "--name-only", "HEAD"),
             cwd=root,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             check=True,
             env=_git_names().git_env(),
         )
     except (OSError, subprocess.CalledProcessError):
         return {entry.name for entry in root.iterdir()} - _EXCLUDED_PARTS
-    entries = {name for name in completed.stdout.split("\0") if name}
+    entries = {name for name in completed.stdout.decode("utf-8").split("\0") if name}
     return entries - _EXCLUDED_PARTS
 
 

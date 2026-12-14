@@ -597,6 +597,7 @@ class TestMigrationContract:
     def test_pending_migrations_produce_this_document_and_are_idempotent(self) -> None:
         """Pins the migrated document, its key order, and that a second pass is a no-op."""
         doc = {
+            "meta": {"lastTouchedVersion": "0.6.0"},
             "agent": {"default_agent": "kiro-base"},
             "workspaces": {"default": "~/w", "kept": {"dir": "~/k"}},
             "connections_ui": False,
@@ -613,7 +614,7 @@ class TestMigrationContract:
         kwargs = {"overlay_kiro_agent": None, "default_kiro_agent": "kirocrew"}
 
         assert loader._apply_document_migrations(doc, pending, **kwargs) is True
-        assert list(doc) == ["agent", "workspaces", "default_agent", "agents"]
+        assert list(doc) == ["meta", "agent", "workspaces", "default_agent", "agents"]
         assert doc["workspaces"] == {"default": {"dir": "~/w"}, "kept": {"dir": "~/k"}}
         assert doc["agents"]["default"]["kiro_agent"] == "kiro-base"
         assert doc["agents"]["default"]["workspace"] == "default"

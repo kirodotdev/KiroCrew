@@ -298,25 +298,25 @@ def recall_once(
 
         Returns the characters those lines consume and the selected evidence.
         ``bound_recall_payload`` renders the model-facing context from the
-        evidence, so there is one formatter and the two cannot drift.
+        evidence, so there is one formatter and the two cannot drift. Each line
+        is sized with that formatter's own :func:`memory_recall.context_line`.
         """
         chosen = []
         remaining = budget
+        marker = "… [truncated]"
         for row in rows:
-            truncated = False
-            head = context_line_head(row, episodic=episodic)
             if episodic:
                 body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
             else:
                 body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
-            line = f"{head}{body}\n"
+            evidence = recall_evidence(row, body, episodic=episodic)
+            line = memory_recall.context_line(evidence, episodic=episodic)
             if len(line) > remaining:
                 # V2 admitted this evidence already. Preserve one bounded,
                 # locatable snippet when its full text alone exceeds this
                 # section's share rather than silently dropping the row.
-                framing = len(f"{head}\n")
+                framing = len(context_line_head(evidence, episodic=episodic)) + 1
                 available = remaining - framing
-                marker = "… [truncated]"
                 if available < 32 or available <= len(marker):
                     continue
                 if not episodic:
@@ -324,11 +324,9 @@ def recall_once(
                     value = memory_v2.visible_json(row["value_json"])
                     body = f"{label}: {value}"
                 body = body[: available - len(marker)] + marker
-                line = f"{head}{body}\n"
-                truncated = True
-            evidence = recall_evidence(row, body, episodic=episodic)
-            if truncated:
+                evidence = recall_evidence(row, body, episodic=episodic)
                 evidence["text_truncated" if episodic else "snippet_truncated"] = True
+                line = memory_recall.context_line(evidence, episodic=episodic)
             chosen.append(evidence)
             remaining -= len(line)
         return budget - remaining, chosen
