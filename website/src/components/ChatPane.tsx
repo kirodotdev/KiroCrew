@@ -983,6 +983,9 @@ export default function ChatPane({
         data-pane-slot={slotKey}
         data-chat-scope=""
         aria-busy={firstPageSkeleton || undefined}
+        /* The host band floating over the pane's top (see `topInset`), for the
+           approval card's cap (requestRegionCap.ts), which must stay under it. */
+        data-pane-top-inset={topInset || undefined}
         {...dropTargetProps}
         /* No background of its own, like the single chat page's pane: each
            host paints `bg-bg` under it (the split grid, the side panel, the
