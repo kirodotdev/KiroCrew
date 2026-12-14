@@ -628,6 +628,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     from kiro_crew.sandbox_run_later import run_later_targets
     from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
+    run_later_kept = namespace and _SESSION_SERVICES_KEPT.get()
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
@@ -636,7 +637,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
-        *run_later_targets(home, namespace=namespace, env=os.environ, tier=request.tier),
+        # Not for a spawn that keeps the session services (Dev Fleet's pod verbs write
+        # their own user units there, and reach the user manager anyway).
+        *(
+            ()
+            if run_later_kept
+            else run_later_targets(home, namespace=namespace, env=os.environ, tier=request.tier)
+        ),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
     # A hook file linked out of the hooks folder reaches a file in the person's own
@@ -656,8 +663,10 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # inside a sealed folder are sealed already and add nothing.
     from kiro_crew.sandbox_run_later import run_later_link_folders, writable_by_caller
 
-    run_later_folders, run_later_linked = run_later_link_folders(
-        home, namespace=namespace, env=os.environ, tier=request.tier
+    run_later_folders, run_later_linked, run_later_dir_links = (
+        ([], [], [])
+        if run_later_kept
+        else run_later_link_folders(home, namespace=namespace, env=os.environ, tier=request.tier)
     )
     sealed_trees = (*run_later_folders, *run_later_linked)
 
@@ -677,8 +686,26 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *run_later_linked,
         *(f for f in linked_files if _outside_sealed(f) and writable_by_caller(f)),
     ]
-    hook_links = [*hook_links, *(link for link in linked_links if _outside_sealed(link))]
-    hook_way_folders = [*hook_way_folders, *(f for f in linked_way if _outside_sealed(f))]
+    # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
+    # and folder on its way outside the sealed trees is guarded, so none can be re-pointed.
+    dir_way = [
+        entry
+        for link in run_later_dir_links
+        for entry in _resolution_entries(link)
+        if entry != link
+        and _outside_sealed(entry)
+        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
+    ]
+    hook_links = [
+        *hook_links,
+        *(link for link in linked_links if _outside_sealed(link)),
+        *(e for e in dir_way if os.path.islink(e)),
+    ]
+    hook_way_folders = [
+        *hook_way_folders,
+        *(f for f in linked_way if _outside_sealed(f)),
+        *(e for e in dir_way if not os.path.islink(e)),
+    ]
     project_targets = tuple(
         dict.fromkeys(
             t

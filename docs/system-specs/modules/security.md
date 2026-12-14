@@ -382,10 +382,12 @@ shell start files (`SHELL_START_FILES`: bash, zsh including `$ZDOTDIR`, fish's
 global git files (`GIT_GLOBAL_FILES`: `~/.gitconfig`, `~/.config/git/config` and
 `attributes`, plus `$XDG_CONFIG_HOME/git/`) are sealed when present at the tiers in
 `START_FILE_TIERS` (`cc`, `strict`) and never created; at `standard` they stay
-writable, because people ask an agent to add a line to them in ordinary work. `~/.git-credentials` stays writable at every tier. On macOS, `~/Library/LaunchAgents` is denied as a path rule at
-every tier, which also refuses creating it. A write gets `Read-only file system` (Linux)
-or `Operation not permitted` (macOS); the person runs that command in their own
-terminal. Not covered by this rule: shell start files and global git files at `standard`;
+writable, because people ask an agent to add a line to them in ordinary work. `~/.git-credentials` stays writable at every tier. A spawn that keeps the session
+services (`keep_session_services`: Dev Fleet's pod verbs, which write their own user
+units) gets none of the run-later seals. A write gets `Read-only file system` (Linux)
+or `Operation not permitted` (macOS, start files at `cc` / `strict`); the person runs
+that command in their own terminal. Not covered by this rule: macOS
+`~/Library/LaunchAgents` (`kirocrew service install` writes its plist there); shell start files and global git files at `standard`;
 at `cc` and `strict`, a shell start file, X session file or global git file that does
 not exist yet, which a sandboxed command can still create (the seal stops a change to a
 file the person has, not a new one; no empty stand-in is put in the home); files a

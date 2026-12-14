@@ -284,6 +284,14 @@ def _linked_kiro_hook_files(
     # Call-time import, so the facade's census of this module's names is unchanged.
     from kiro_crew.project_mcp_files import _sealable
 
+    def is_dir(entry: os.DirEntry[str]) -> bool:
+        # A name that cannot be followed (a link loop) reads as not a folder, so one bad
+        # entry does not drop the rest of its folder.
+        try:
+            return entry.is_dir()
+        except OSError:
+            return False
+
     targets: list[str] = []
     chain_links: list[str] = []
     way_folders: list[str] = []
@@ -299,7 +307,7 @@ def _linked_kiro_hook_files(
                 names = sorted(
                     e.name
                     for e in listing
-                    if (e.name.endswith(suffixes) if suffixes is not None else not e.is_dir())
+                    if (e.name.endswith(suffixes) if suffixes is not None else not is_dir(e))
                 )
         except OSError:
             continue

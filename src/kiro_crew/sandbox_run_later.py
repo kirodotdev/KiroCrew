@@ -3,20 +3,21 @@
 A sandboxed command that writes a systemd user unit, a session-bus service file, a
 desktop autostart entry or a user-manager environment file has a program started
 OUTSIDE the sandbox, with the person's full rights, at the next login, session start or
-bus call. Nothing in ordinary agent work writes these folders, so both launchers seal
-them read-only at every tier, beside kiro-cli's trusted files: they ride
+bus call. Nothing in ordinary agent work writes these folders, so the namespace
+launcher seals them read-only at every tier, beside kiro-cli's trusted files: they ride
 ``PlanHost.kiro_agents_targets`` (``sandbox_argv._live_plan_host``), so each is bound
-over itself read-only on Linux, denied as a subpath on macOS, and its parents are guarded
-against rename on both.
+over itself read-only and its parents are guarded against rename. A spawn that keeps
+the session services (``keep_session_services``: Dev Fleet's pod verbs, which write
+their own user units) gets none of them: it reaches the user manager anyway.
 
 * Linux: :data:`LINUX_RUN_LATER_DIRS` under ``$HOME``, plus the same folders under the
   gateway's own absolute ``XDG_CONFIG_HOME`` / ``XDG_DATA_HOME`` when those are set.
-* macOS: :data:`MACOS_RUN_LATER_DIRS` (launchd's per-user agents).
+* macOS: no folder (``kirocrew service install`` writes ``~/Library/LaunchAgents``).
 
 The namespace launcher seals only a name that exists, and a folder created later would
 be writable, so :func:`materialize_run_later_dirs` creates each absent default folder
 (0o700) before a Linux spawn. An empty unit, service, autostart or environment folder
-reads the same as none. Seatbelt is a path rule and needs no folder to hold.
+reads the same as none.
 
 Files are sealed only when they exist, and never created: an empty one is not safe to
 create (an empty ``~/.bash_profile`` stops bash reading ``~/.profile``, an empty
@@ -56,9 +57,6 @@ LINUX_RUN_LATER_DIRS = (
     ".config/user-tmpfiles.d",
     ".local/share/user-tmpfiles.d",
 )
-
-#: The same on macOS: launchd loads every plist here at login.
-MACOS_RUN_LATER_DIRS = ("Library/LaunchAgents",)
 
 #: ``$HOME``-relative files the X session or PAM reads at login, Linux only; sealed when
 #: present, at every tier.
@@ -134,8 +132,8 @@ def run_later_targets(
 ) -> list[str]:
     """Every spelling to seal read-only for this backend and *tier*, each resolved one beside it.
 
-    *namespace* picks the Linux folders and X session files, else the macOS folder (the
-    Seatbelt backend); the shell start files follow *tier* on both. The resolved spelling
+    *namespace* picks the Linux folders and X session files (the Seatbelt backend gets
+    neither); the shell start files follow *tier* on both. The resolved spelling
     is the one Seatbelt matches and the one a Linux bind lands on when a name is a link.
     Never raises.
     """
@@ -143,7 +141,9 @@ def run_later_targets(
         spellings = [os.path.join(home, rel) for rel in LINUX_RUN_LATER_DIRS]
         spellings += _xdg_spellings(env)
     else:
-        spellings = [os.path.join(home, rel) for rel in MACOS_RUN_LATER_DIRS]
+        # No macOS folder: ``kirocrew service install`` writes its launchd plist to
+        # ``~/Library/LaunchAgents`` from an agent shell (``service/macos.py``).
+        spellings = []
     try:
         spellings += _present_files(home, tier, namespace=namespace, env=env)
     except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
@@ -240,17 +240,18 @@ def _inside_any(path: str, roots: list[str]) -> bool:
 
 def run_later_link_folders(
     home: str, *, namespace: bool, env: Mapping[str, str], tier: str = "standard"
-) -> tuple[list[str], list[str]]:
-    """The folders to scan for links out of the sealed run-later folders, and the folders
-    those links reach.
+) -> tuple[list[str], list[str], list[str]]:
+    """The folders to scan for links out of the sealed run-later folders, the folders
+    those links reach, and the folder links themselves.
 
     The seal covers a folder's names, not what a link there points to, and the user
     manager or the desktop follows the link when it loads a unit or an entry
-    (``systemctl --user link``, a dotfiles manager). Returns ``(folders, linked)``:
+    (``systemctl --user link``, a dotfiles manager). Returns ``(folders, linked, links)``:
     every folder under a sealed run-later folder, each to be scanned for linked files
-    (``sandbox_seals._linked_kiro_hook_files`` with no suffix filter), and every folder
-    outside them that a folder link there reaches and the caller can write, to be sealed
-    as well (and scanned too). Never raises.
+    (``sandbox_seals._linked_kiro_hook_files`` with no suffix filter); every folder
+    outside them that a folder link there reaches and the caller could change, to be
+    sealed as well (and scanned too); and each such folder link, whose chain the caller
+    guards so a link on its way cannot be re-pointed. Never raises.
     """
     roots: list[str] = []
     for spelling in run_later_targets(home, namespace=namespace, env=env, tier=tier):
@@ -261,6 +262,7 @@ def run_later_link_folders(
             continue
     folders: list[str] = []
     linked: list[str] = []
+    links: list[str] = []
     pending = list(dict.fromkeys(roots))
     seen: set[str] = set()
     while pending:
@@ -279,20 +281,29 @@ def run_later_link_folders(
                     if (
                         os.path.isdir(resolved)
                         and not _inside_any(resolved, roots)
-                        and os.access(resolved, os.W_OK)
+                        and writable_by_caller(resolved)
                     ):
+                        links.append(entry)
                         linked.append(resolved)
                         pending.append(resolved)
         except (OSError, ValueError, RecursionError):
             continue
-    return list(dict.fromkeys(folders)), list(dict.fromkeys(linked))
+    return (
+        list(dict.fromkeys(folders)),
+        list(dict.fromkeys(linked)),
+        list(dict.fromkeys(links)),
+    )
 
 
 def writable_by_caller(path: str) -> bool:
-    """Whether this uid could change *path*: the file itself or its folder is writable.
-    A unit linked to a system file (``/usr/lib/systemd/user/...``) is not, and needs no
-    seal of its own."""
-    try:
-        return os.access(path, os.W_OK) or os.access(os.path.dirname(path), os.W_OK)
-    except (OSError, ValueError):
-        return False
+    """Whether this uid could change *path*: it or its folder is writable, or this uid
+    owns either (and so can make it writable with a chmod). A unit linked to a system
+    file (``/usr/lib/systemd/user/...``) is neither, and needs no seal of its own."""
+    uid = os.geteuid() if hasattr(os, "geteuid") else None
+    for name in (path, os.path.dirname(path)):
+        try:
+            if os.access(name, os.W_OK) or (uid is not None and os.stat(name).st_uid == uid):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False

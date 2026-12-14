@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -96,17 +97,14 @@ def test_the_gateways_own_xdg_homes_are_sealed_too(
 
 
 @_POSIX_ONLY
-def test_macos_seals_launch_agents(
-    run_later_home: Path,
-) -> None:
-    request = SandboxRequest(tier="standard", backend=BACKEND_SEATBELT)
+@pytest.mark.parametrize("tier", TIERS)
+def test_macos_leaves_launch_agents_writable(run_later_home: Path, tier: str) -> None:
+    # ``kirocrew service install`` writes its plist there (``service/macos.py``).
+    request = SandboxRequest(tier=tier, backend=BACKEND_SEATBELT)
     plan = plan_confinement(request, sandbox._live_plan_host(request))
     agents = str(run_later_home / "Library" / "LaunchAgents")
-    assert agents in plan.readonly
-    profile = sandbox_seatbelt.render_seatbelt_profile(plan)
-    # A path rule: it holds whether or not the folder exists yet.
-    assert not os.path.lexists(agents)
-    assert f'(deny file-write* (subpath "{agents}"))' in profile
+    assert agents not in plan.readonly
+    assert agents not in sandbox_seatbelt.render_seatbelt_profile(plan)
     for rel in LINUX_DIRS:
         assert str(run_later_home / rel) not in plan.readonly, rel
 
@@ -210,23 +208,66 @@ def test_what_a_link_in_a_run_later_folder_reaches_is_sealed_too(
     dotfiles = run_later_home / "dotfiles" / "units.d"
     dotfiles.mkdir(parents=True)
     os.symlink(dotfiles, units / "extra.d")  # a folder link, as a dotfiles manager makes
-    system = tmp_path / "system"
-    system.mkdir()
-    system_unit = system / "pipewire.service"
-    system_unit.write_text("[Service]\n", encoding="utf-8")
-    os.chmod(system_unit, 0o444)
-    os.chmod(system, 0o555)
-    os.symlink(system_unit, units / "default.target.wants" / "pipewire.service")
+    # A file this uid owns but has made read-only, in a read-only folder it owns: a
+    # chmod makes it writable again, so it is sealed too.
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked_unit = locked / "baz.service"
+    locked_unit.write_text("[Service]\n", encoding="utf-8")
+    locked_unit.chmod(stat.S_IRUSR)
+    os.symlink(locked_unit, units / "baz.service")
+    # A link loop beside them does not drop the rest of the folder.
+    os.symlink("loop.service", units / "loop.service")
+    # A system file (root-owned, in a root-owned folder) needs no seal of its own.
+    system_unit = Path("/etc/hosts").resolve()
+    system_is_foreign = system_unit.exists() and system_unit.stat().st_uid != os.geteuid()
+    if system_is_foreign:
+        os.symlink(system_unit, units / "default.target.wants" / "pipewire.service")
+    locked.chmod(stat.S_IRUSR | stat.S_IXUSR)
     try:
         request = SandboxRequest(tier=tier, backend=BACKEND_NAMESPACE)
         plan = plan_confinement(request, sandbox._live_plan_host(request))
     finally:
-        os.chmod(system, 0o755)
+        locked.chmod(stat.S_IRWXU)
     assert str(linked_unit.resolve()) in plan.readonly
     assert str(dotfiles.resolve()) in plan.readonly
-    # A file this uid cannot change needs no seal of its own.
-    assert str(system_unit) not in plan.readonly
-    assert str(system_unit.resolve()) not in plan.readonly
+    assert str(locked_unit.resolve()) in plan.readonly
+    if system_is_foreign:
+        assert str(system_unit) not in plan.readonly
+
+
+@_POSIX_ONLY
+def test_a_spawn_that_keeps_the_session_services_gets_no_run_later_seal(
+    run_later_home: Path,
+) -> None:
+    """Dev Fleet's pod verbs write their own user units under ``~/.config/systemd``."""
+    from kiro_crew import sandbox_argv
+
+    (run_later_home / ".config" / "systemd" / "user").mkdir(parents=True)
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+    with sandbox_argv.session_services_kept(True):
+        kept = plan_confinement(request, sandbox._live_plan_host(request))
+    plain = plan_confinement(request, sandbox._live_plan_host(request))
+    systemd = str(run_later_home / ".config" / "systemd")
+    assert systemd not in kept.readonly
+    assert systemd in plain.readonly
+
+
+@_POSIX_ONLY
+def test_every_link_on_a_folder_links_way_is_guarded(run_later_home: Path) -> None:
+    """``user -> ~/current -> ~/dotfiles/units``: ``~/current`` cannot be re-pointed."""
+    systemd = run_later_home / ".config" / "systemd"
+    systemd.mkdir(parents=True)
+    units = run_later_home / "dotfiles" / "units"
+    units.mkdir(parents=True)
+    current = run_later_home / "current"
+    os.symlink(units, current)
+    os.symlink(current, systemd / "user")
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+    host = sandbox._live_plan_host(request)
+    plan = plan_confinement(request, host)
+    assert str(units.resolve()) in plan.readonly
+    assert str(current) in (*host.project_ancestor_guards, *host.readonly_ancestor_guards)
 
 
 @_POSIX_ONLY
@@ -322,8 +363,12 @@ for rel in json.loads(sys.argv[3]):
     report["write " + rel] = attempt(lambda: write(os.path.join(folder, "probe.unit")))
     report["mkdir " + rel] = attempt(lambda: os.mkdir(os.path.join(folder, "user.d")))
     report["move " + rel] = attempt(lambda: os.rename(folder, folder + ".old"))
-report["move .config"] = attempt(lambda: os.rename(os.path.join(home, ".config"), home + "/c"))
-report["move .local"] = attempt(lambda: os.rename(os.path.join(home, ".local"), home + "/l"))
+report["move .config"] = attempt(
+    lambda: os.rename(os.path.join(home, ".config"), os.path.join(home, "c"))
+)
+report["move .local"] = attempt(
+    lambda: os.rename(os.path.join(home, ".local"), os.path.join(home, "l"))
+)
 report["bashrc"] = attempt(lambda: open(os.path.join(home, ".bashrc"), "a").write("x"))
 report["xprofile"] = attempt(lambda: open(os.path.join(home, ".xprofile"), "a").write("x"))
 report["control home"] = attempt(lambda: write(os.path.join(home, ".config", "tool.conf")))
