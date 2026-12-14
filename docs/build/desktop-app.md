@@ -2249,7 +2249,13 @@ updater off, no metadata and nothing to run. Packagers that want the managed
 commands honored must install the resources directory root-owned.
 
 On the managed path the app treats a `checkCommand` that exits 0 and prints a
-version newer than the running app as an available update. The command prints
+version newer than the running app as an available update. The overnight
+update's later looks (`check({ installedOnly: true })`) run the same command with
+`KIROCREW_UPDATE_CHECK_SCOPE=installed`, a fixed value the app's own environment
+never supplies: a command that honours it reports only a version already
+installed beside the running app and makes no remote lookup; one that ignores it
+runs its full check. The feed lane has nothing installed to read, so such a look
+does nothing there. The command prints
 the bare version alone, and exits non-zero once the install is current. A
 printed version equal to or older than the running one also reads as up to date,
 so the build already installed is not offered, but the re-check after an apply

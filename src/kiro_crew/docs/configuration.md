@@ -1523,21 +1523,23 @@ in for you at night:
   Your time zone is the `timezone` setting, or the computer's when that is not
   set or does not name a zone. Each computer waits a few minutes past midnight of
   its own (up to 20), so they do not all check at once.
-- It restarts even while work is running. Running work first gets up to a minute
-  to settle (a tool call or a settings save finishing), then the restart cuts what
-  is still running and records it. After the restart, every chat that had a
-  running turn picks up where it stopped, in the order those turns started; one
-  that was waiting on an approval asks again. YOLO and chat trust come back on
-  every chat, and every other open chat reopens with its history. A turn in a
-  Slack or other channel thread that you have not opened in the dashboard cannot
-  be picked up again, and neither can a sub-agent still waiting for you to
-  approve its start, so the restart waits for those (until 06:00, then it tries
-  the next night).
+- It restarts at its time even while work is running, and waits for nothing: the
+  restart cuts what is running and records it. After the restart, every chat that
+  had a running turn picks up where it stopped, in the order those turns started;
+  one that was waiting on an approval asks again. A chat whose turn failed earlier
+  because an update removed the version the gateway ran from (the "was removed,
+  so it cannot start an agent" card) picks up too. YOLO and chat trust come back
+  on every chat, and every other open chat reopens with its history. A turn in a
+  Slack or other channel thread that you have not opened in the dashboard, a
+  workflow run and a script cron run are cut and not picked up again.
 - It restarts onto an update at most once a night. A gateway started by a
   service or the `kirocrew` launcher may restart once before that, on the same
   version, so the update can be prepared. If a restart came back on the old version,
-  that version is not tried again overnight, and one note in the bell says so;
+  one note in the bell says so, and the next night tries it again; you can also
   restart yourself or update from Settings > About.
+- A night that finds nothing waiting looks again every 15 minutes until 06:00,
+  so an update installed later that night (by Builder Toolbox, say) still comes
+  in that night. These looks read what is installed and run no update check.
 - A computer asleep through the whole night skips that night.
 
 Turn it off with the **Update overnight** switch on the About page,

@@ -1628,7 +1628,8 @@ checks read, and content bounded to
 window replay redacts it, and is read with `read_messages_chained_tail`.
 Both open-tab restore drivers build tabs newest first and stop
 building ordinary ones at `slot_retention.RESTORE_SLOT_BUDGET`; pinned,
-foldered, loop-driven and crew-bound tabs are always built, and one notification reports
+foldered, loop-driven and crew-bound tabs, and tabs a restart record names
+(`restart_resume.recorded_slot_names`), are always built, and one notification reports
 the tabs left in history (see the `slot_retention.py` entry in
 learn-cron-dashboard):
 

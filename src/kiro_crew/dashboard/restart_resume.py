@@ -177,6 +177,72 @@ def cut_slots(
     return sorted(resumed, key=_resume_order), lost
 
 
+def removed_install_slots(state: DashboardState | None, skip: set[str]) -> list[str]:
+    """The idle chats an update cut earlier by removing the install this process runs from.
+
+    No agent could start since, so the restart (or the stop) about to run is
+    what lets their turns run again: they resume with the turns it cuts itself.
+    The chats in *skip* (already recorded) are left out. Same predicate as the
+    next start's resume (``chat_resume_all.restart_can_resume``). Only a card
+    this process wrote counts: one from an earlier process already had its
+    restart, so its chat is left to the person.
+    """
+    from kiro_crew.dashboard.chat_resume_all import restart_can_resume
+
+    since = getattr(state, "start_time", None)
+    if not isinstance(since, (int, float)):
+        return []
+    return [
+        name
+        for name, slot in list(getattr(state, "_slots", {}).items())
+        if name not in skip
+        and restart_can_resume(slot)
+        and cut_by_removed_install(slot, since=since)
+    ]
+
+
+def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
+    """Whether *slot*'s last turn ended on the "install removed" card, unanswered.
+
+    With *since*, the card must also be stamped at or after that epoch time; a
+    card whose stamp cannot be read does not count.
+
+    The card a turn gets when an update removed the folder this gateway runs
+    from (``acp.install_removed``, ``GATEWAY_NOTICE_INSTALL_REMOVED``): the
+    transcript shows an interrupted turn and its newest error row carries that
+    token. Reads the rows the sidebar reads, so nothing is loaded from disk.
+    """
+    from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.slot_projection import summary_rows
+    from kiro_crew.dashboard.state import is_turn_interrupted
+    from kiro_crew.history_schema import transcript_sort_key
+
+    try:
+        rows = summary_rows(slot)
+    except AttributeError:
+        # A slot with no transcript (a duck-typed one) shows no such card.
+        return False
+    if not isinstance(rows, list) or not rows or not is_turn_interrupted(rows):
+        return False
+    for row in reversed(rows):
+        if not isinstance(row, dict):
+            continue
+        if row.get("role") == "error":
+            meta = row.get("meta")
+            if not (
+                isinstance(meta, dict)
+                and meta.get(gn.GATEWAY_NOTICE_META_KEY) == gn.GATEWAY_NOTICE_INSTALL_REMOVED
+            ):
+                return False
+            if since is None:
+                return True
+            bucket, at = transcript_sort_key(str(row.get("ts") or ""))
+            return bucket == 0 and at >= since
+        if row.get("role") in ("user", "assistant"):
+            return False
+    return False
+
+
 def _task_running(slot: Any) -> bool:
     task = getattr(slot, "task", None)
     return task is not None and not task.done()
@@ -197,6 +263,7 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     try:
         slots = list(getattr(state, "_slots", {}).items())
         names = [n for n, _s in cut_slots(state)[0]]
+        names += removed_install_slots(state, set(names))
         write = write_last_stop if stop else write_intent
         await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
     except Exception:
@@ -288,6 +355,32 @@ def record_resumes(
     if current - mtime > _INTENT_MAX_AGE_SECS:
         return False
     return stop_build is None or stop_build != build
+
+
+def recorded_slot_names() -> frozenset[str]:
+    """The chats this start's records would resume, read without consuming them. BLOCKING.
+
+    The open-tab restore builds these past its budget: a recorded chat it left in
+    History would be dropped by the resume, which acts only on built tabs. Same
+    freshness rules as the takes; an unreadable record names nothing.
+    """
+    names: list[str] = []
+    try:
+        found = _read(intent_path())
+        if found is not None and record_resumes(found[0]):
+            names += _names(found[1])
+        stop = _stop_record()
+        if stop is not None and stop[1].get("boot_seen") is not True:
+            stop_build = stop[1].get("build")
+            if record_resumes(
+                stop[0],
+                stop_build=stop_build if isinstance(stop_build, str) else "",
+                build=running_build(),
+            ):
+                names += _names_of(stop[1])
+    except OSError:
+        logger.warning("Could not read the restart records for the restore", exc_info=True)
+    return frozenset(names)
 
 
 def take_stop_cut_by_update() -> frozenset[str]:

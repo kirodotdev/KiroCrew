@@ -15903,7 +15903,7 @@
         "armed_why_host": "この更新を承認できるのは、ゲートウェイのホストにいる人だけです。承認されると、ここに進行状況が表示されます。",
         "overnight_update": "夜間に更新",
         "overnight_update_description": "更新の準備ができると、{{productName}} はあなたのタイムゾーンで深夜0時を少し過ぎた頃に再起動して新しいバージョンに切り替えます。実行中だったチャットは止まったところから再開し、各チャットは設定を保ちます。オフにすると、更新はあなたが自分で再起動するまで待ちます。",
-        "overnight_update_did_not_come_in": "バージョン {{version}} は夜間にインストールされなかったため、夜間には再試行されません。次に {{productName}} を終了したときにインストールされます。"
+        "overnight_update_did_not_come_in": "バージョン {{version}} は夜間にインストールされませんでした。次の夜にもう一度試すか、次に {{productName}} を終了したときにインストールされます。"
       },
       "botChannelPanel": {
         "allowed_user_ids": "許可されたユーザー ID",

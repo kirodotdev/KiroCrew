@@ -21,15 +21,17 @@ host step-up, a channel move, a source override, a policy that manages the host)
 is untouched: such installs only show the badge. A git checkout and a
 gateway the desktop app hosts are never restarted here.
 
-The restart runs at the night's time whether or not work is running (the
-maintainer's ruling: the resume carries the work). It gives running work a
-bounded grace (``GRACE_SECS``) to settle, then restarts through the in-app
-restart with ``force=True``: the pause, the inbound callback drain and the fence
+The restart runs at the night's time whether or not work is running, and waits
+for nothing (the maintainer's ruling: the resume
+carries the work). It restarts through the in-app restart with ``force=True``: the pause, the inbound callback drain and the fence
 still run, every chat with a running turn is recorded (``restart_resume``) and
 the next start resumes those chats, running turns in the order their runs
 started, with history, YOLO and chat trust back. A turn cut while it waited on an
-approval asks again when it resumes. Sub-agent runs it cut are recorded for the
-next start too (``subagent_restart_resume``).
+approval asks again when it resumes, and so does a chat whose turn an update cut
+earlier by removing the folder this process runs from (``restart_resume.
+cut_by_removed_install``). Sub-agent runs it cut are recorded for the next start
+too (``subagent_restart_resume``). Work no record resumes (a channel thread no
+chat page holds, a workflow run, a script cron) is cut and counted in the log.
 
 A gateway a service or the launcher started through the stable link
 (``crew-venv-current``) cannot build beside itself, so its night arms the update
@@ -39,8 +41,8 @@ same: its next start hands the signed installer to the silent helper, which
 installs it and starts the gateway again.
 
 At most one restart onto an update a night, recorded in ``overnight_update.json`` in the data
-home; a restart that came back on the old version marks that version, which this
-cycle never tries again, and leaves one bell entry. A refusal (the launcher or
+home; a restart that came back on the old version marks that version and leaves
+one bell entry, and the next night tries it again. A refusal (the launcher or
 the interpreter is gone, another restart is under way) ends the night.
 config.json is never left locked: nothing here writes it, and a lock a writer
 holds is an fd the exec closes.
@@ -68,13 +70,23 @@ WINDOW_END_HOUR = 6
 JITTER_MAX_SECS = 20 * 60
 #: The longest single sleep, so a suspend, a clock jump or a zone change is seen.
 _MAX_SLEEP_SECS = 15 * 60
-#: The checkpoint grace: how long the restart waits for running work to settle
-#: before it cuts it, and how often it looks.
-GRACE_SECS = 60.0
-_GRACE_POLL_SECS = 5.0
 #: The record of the last overnight restart, in the data home.
 RECORD_FILE = "overnight_update.json"
 _MAX_FAILED_VERSIONS = 20
+#: How often a night that found nothing looks again, until the window ends: an
+#: install manager may install the update after the night's first look (Builder
+#: Toolbox's sweep, say, at 01:46). The look reads files only (no update check).
+RECHECK_SECS = 15 * 60
+
+
+def look_again_tonight(outcome: str) -> bool:
+    """Whether a night that ended with *outcome* looks again later in its window.
+
+    Only a night that found nothing to restart onto, or whose update moved under
+    it: every other end (a restart, the switch off, a refusal, a closed window,
+    the night already spent) stands for the night.
+    """
+    return outcome.startswith("nothing") or outcome == "changed"
 
 
 def _wall() -> float:
@@ -315,8 +327,8 @@ def note_boot(running: str) -> str:
 
     Returns the version that restart failed to bring in (the process came back
     on the version it left), else ``""``. That version is kept in the record's
-    ``failed`` list, which the cycle never tries again; a person's own restart or
-    Update brings it in.
+    ``failed`` list, which the About page and the bell entry read; the next night
+    tries it again, and a person's own restart or Update brings it in sooner.
     """
     record = read_record()
     target, source = record.get("to"), record.get("from")
@@ -552,7 +564,7 @@ async def run_night(
 
     *deadline* is the window's end, epoch seconds. *unresumable* counts the
     running turns no restart record covers (channel threads with no chat page);
-    the restart waits for them, unlike for the work it resumes.
+    the restart logs that count and does not wait for them.
     """
     import kiro_crew
     from kiro_crew import update_boot_apply
@@ -574,7 +586,7 @@ async def run_night(
     target = version
     if not version:
         pending = await asyncio.to_thread(relaunch_first, running)
-        if pending and pending not in _failed(record):
+        if pending:
             relaunch = True
             target = pending
         else:
@@ -583,9 +595,6 @@ async def run_night(
             note = update_restart_ready.current()
             # Says whether an update was found but nothing staged, the case a person asks about.
             return f"nothing (ready: {note.reason if note else 'none'})"
-    elif version in _failed(record):
-        logger.info("overnight update: %s did not come in last time; left to a person", version)
-        return "failed_before"
     # One restart a night. A record an older build wrote for its same-version
     # relaunch (``relaunched``) did not spend it.
     if record.get("night") == night and not record.get("relaunched"):
@@ -605,48 +614,29 @@ async def run_night(
         )
     else:
         logger.info("overnight update: restarting onto %s", version)
-    # The checkpoint grace: a tool call, a config write or an approval answered
-    # just now gets a bounded moment to land before the restart cuts the turn.
-    grace_end = _wall() + GRACE_SECS
+    # No wait (the maintainer's ruling): the restart runs at its scheduled time,
+    # whatever is running, and the resume carries the work it cuts.
     reason = _busy(state)
-    while reason and _wall() < grace_end:
-        if shutdown_event.is_set():
-            return "shutdown"
-        await _sleep(min(_GRACE_POLL_SECS, max(0.0, grace_end - _wall())))
-        reason = _busy(state)
     if shutdown_event.is_set():
         return "shutdown"
-    # Work nothing would resume (a Slack thread nobody opened here, a workflow
-    # run, a script cron; ``unresumable``) would be cut for good, so the restart
-    # waits for that alone, up to the window's end, and tries the next night.
-    while await _unresumable_count(unresumable) and _wall() < deadline:
-        if shutdown_event.is_set():
-            return "shutdown"
-        await _sleep(min(_GRACE_POLL_SECS, max(0.0, deadline - _wall())))
-    if await _unresumable_count(unresumable):
-        logger.warning(
-            "overnight update: work the restart cannot resume is still running; "
-            "trying the next night"
-        )
-        return "channel_turns"
     # Read again at the point of no return: the switch may have been turned off
-    # during the check, the staging build or the grace, and a wake late in the
+    # during the check or the staging build, and a wake late in the
     # window may have run past its end while they ran.
     if not await asyncio.to_thread(overnight_enabled):
         return "off"
     if _wall() >= deadline:
         return "window_closed"
     # The zone in force now decides, not the one the night started in: a
-    # timezone changed during the check, the staging or the waits moves the window.
+    # timezone changed during the check or the staging moves the window.
     _name, zone = overnight_zone()
     if not _inside_window(_wall(), zone):
         logger.info("overnight update: it is not night in the configured timezone now")
         return "window_closed"
-    # The offer may have moved during the grace (a channel switch, a newer
+    # The offer may have moved during these checks (a channel switch, a newer
     # release): restart only onto what is still eligible now.
     now_target = await asyncio.to_thread(relaunch_first if relaunch else waiting_version, running)
     if now_target != target:
-        logger.info("overnight update: the update changed during the grace; not restarting")
+        logger.info("overnight update: the update changed during the checks; not restarting")
         return "changed"
     # Close admission BEFORE the last census, so work nothing resumes (a workflow
     # run, a script cron) cannot start between that census and the restart. The
@@ -695,11 +685,14 @@ async def run_night(
     restarted = False
     try:
         # Inside the try: a cancel while this counts must reopen the admission too.
-        if await _unresumable_count(unresumable):
+        # Work no record resumes (a Slack thread nobody opened here, a workflow
+        # run, a script cron) is cut; it is counted for the log, never waited on.
+        lost = await _unresumable_count(unresumable)
+        if lost:
             logger.warning(
-                "overnight update: work the restart cannot resume started; trying the next night"
+                "overnight update: restarting with %d running item(s) no restart record resumes",
+                lost,
             )
-            return "channel_turns"
         if reason:
             logger.info(
                 "overnight update: work still running (%s); it resumes after the restart", reason
