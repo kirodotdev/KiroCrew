@@ -1626,6 +1626,38 @@ configuration before it is useful). The contract, end to end:
   through the same route-call context `set_route_call` opens) and the route
   cancels each one still running, the same way. A call that removes nothing,
   including a refusal over an unreadable store, cancels nothing.
+  `kirocrew cron remove` (one id, or each job `--managed-by` names) removes
+  through a `CronService` of its own too, so when the install names a gateway
+  port (`resolve_client_port_ex` found `KIROCREW_PORT`, `KIROCREW_BOUND_PORT`, a
+  configured dashboard port or the sole gateway run marker) it first ends the
+  job's run through that gateway's Cancel run route, `POST /api/crons/{id}/cancel`
+  (`cli_commands_gateway_api._stop_cron_run`, peer-verified with
+  `X-Internal-Secret`), and prints `Cancelled the run in progress: <id>` when
+  the route answers that it cancelled the run, as it does when a refused kill
+  left the run's process group alive (the cancel's audit names that failure).
+  It asks before the removal, because the route answers 404 for a job the store
+  does not list; a cancel answered in time has written its `cancelled` history
+  row by then, and the row goes with the job's history. `cron remove` ends the
+  run in progress only when a person runs it at a terminal
+  (`cli_commands_gateway_api._RunStopper`): stdout a terminal, and not inside a
+  process Kiro Crew spawned for an agent or a job (`cloud.aws._in_agent_session`).
+  Inside one it cannot tell whether the run is the one it belongs to, and the
+  cancel would end it before the removal, so it removes as before. Agents and jobs
+  remove jobs with the cron tools, which end runs themselves. No
+  port named (no gateway, or several up, which `resolve_client_port_ex` warns of),
+  a refused connection, a job with no run in progress and an unknown id read as
+  before. A socket file a crashed gateway left behind counts as no gateway: it
+  refuses the connect, and the cancel is not retried over TCP, so a gateway
+  restarted on TCP alone behind that file is not asked, and the job's run goes
+  on. Any other failure (a refusal, a timeout, a reset or cut-off answer)
+  prints `Warning: a run of <id> may still be in progress: <reason>` on stderr
+  and still removes the job. With `--managed-by`, once no gateway is named the
+  rest are not asked, and once the ask for a job got no answer to read (a
+  timeout, a reset or cut-off answer, an unproven peer, which is sent nothing)
+  the rest are warned of as not asked, as the ask for that job failed. An error
+  answer does not stop the asks for the others. Pinned by `test/test_cli_cron_remove_stops_run.py`. Not covered: a job
+  the gateway's timer read as due before the removal can still start once after
+  the ask.
 - **Lifecycle caveat**: `on_app_disable` removes the app's jobs; re-enabling
   the app re-registers from the manifest, so a cron the user had resumed
   returns to **paused** (manifest is the sole source of truth on
