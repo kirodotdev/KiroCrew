@@ -222,6 +222,30 @@ async def test_the_gateway_process_pseudo_files_are_refused(leaf):
                 assert "error" in await resp.json()
 
 
+@pytest.mark.asyncio
+@requires_symlinks
+@pytest.mark.skipif(not os.path.isfile("/proc/self/environ"), reason="needs a Linux procfs")
+async def test_a_dotdot_through_a_symlink_loop_cannot_reach_procfs(tmp_path):
+    """``loop/../d/environ`` with ``loop -> loop`` and ``d -> /proc/self`` is refused.
+
+    Strict ``realpath`` raises on the loop, the lenient result leaves ``d``
+    unfollowed, and the later ``O_NOFOLLOW`` open still follows ``d``. The
+    validator must judge the fully resolved spelling too.
+    """
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "loop").symlink_to("loop")
+    (ws / "d").symlink_to("/proc/self")
+    with patch("kiro_crew.sel.sel") as m:
+        m.return_value = MagicMock()
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/file-download", params={"path": f"{ws}/loop/../d/environ"}
+            )
+            assert resp.status == 400
+            assert "error" in await resp.json()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="a POSIX root-level path")
 @pytest.mark.parametrize("path", ["/proc", "/proc/self/environ", "/proc/thread-self/environ"])
 def test_the_dashboard_validator_refuses_procfs(path):

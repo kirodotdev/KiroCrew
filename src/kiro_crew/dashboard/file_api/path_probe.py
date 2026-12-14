@@ -89,14 +89,18 @@ def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str |
     else:
         validated = validate_file_path(raw)
     # Refuses procfs. ``/proc/self/environ`` and ``/proc/self/cmdline`` hold the
-    # gateway's own environment and argv, which no sensitive-path row names, and
-    # ``realpath`` leaves a pseudo-file where it is, so the canonical spelling is
-    # the one to match. A ``/proc/<pid>/fd`` or ``cwd`` link has already resolved
-    # to its target by now and is judged as that target.
+    # gateway's own environment and argv, which no sensitive-path row names. Both the
+    # validated spelling and a fresh ``realpath`` of it are matched: when a symlink
+    # loop makes the strict resolution raise, the validated value can keep a link such
+    # as ``d -> /proc/self`` unfollowed, and the later ``O_NOFOLLOW`` open still follows
+    # it. A ``/proc/<pid>/fd`` or ``cwd`` link resolves to its target and is judged as
+    # that target.
     # shortcut: lexical, so a procfs mounted somewhere other than /proc is not
     # refused; match the mount's filesystem type if a host is found doing that.
-    if validated and (validated == "/proc" or validated.startswith("/proc/")):
-        return None
+    if validated:
+        for spelling in (validated, os.path.realpath(validated)):
+            if spelling == "/proc" or spelling.startswith("/proc/"):
+                return None
     return validated
 
 
