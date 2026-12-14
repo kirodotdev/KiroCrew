@@ -31,6 +31,9 @@ from kiro_crew.acp.liveness import (
     ToolCallState,
 )
 
+#: The own-child match reads ``KIRO_SESSION_ID``, with the runtime fabric on only.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 OWN, OTHER = "sess-a", "sess-b"
 
 #: name -> (command text, json?, [(pid, cmdline, id)], scan order, pid that exits,

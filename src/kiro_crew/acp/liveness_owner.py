@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Callable
 
 from kiro_crew import platform_compat
-from kiro_crew.acp.liveness_proc import DarwinProcessBackend, ProcessRow
+from kiro_crew.acp.liveness_proc import DarwinProcessBackend, LibprocBackend, ProcessRow
 from kiro_crew.session_memory_guard import shell_tool_session_id
 
 
@@ -25,11 +25,14 @@ def read_shell_session_id(
 ) -> str | None:
     """The session id *pid*'s environment names, or None when unset or unreadable.
 
-    A darwin backend without ``environ`` (a test double, a host that cannot read
-    the record) answers None, as an unreadable record does.
+    Main's libproc backend has no ``environ``, so it reads the kernel record here.
+    Another darwin backend without ``environ`` (a test double) answers None, as an
+    unreadable record does.
     """
     try:
-        if darwin is not None:
+        if isinstance(darwin, LibprocBackend):
+            env = platform_compat.darwin_process_environ(pid)
+        elif darwin is not None:
             probe = getattr(darwin, "environ", None)
             env = probe(pid) if probe is not None else None
         else:
