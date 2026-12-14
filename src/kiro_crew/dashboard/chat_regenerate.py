@@ -25,6 +25,7 @@ from kiro_crew.dashboard.chat_runner import (
     release_regenerate_on_done,
 )
 from kiro_crew.dashboard.chat_utils import (
+    CARRIED_USER_SEGMENT_META_KEY,
     GATEWAY_PROMPT_INJECT_KINDS,
     TEXT_INJECTED_META_KEY,
     adopt_variant_text,
@@ -430,6 +431,11 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         ):
             if (msgs[u_idx].get("meta") or {}).get(_off) is True:
                 _regen_kwargs[_kwarg] = True
+        # An API request's row keeps its last user message, the only part read for
+        # skills: the plain text re-run here does not say where it starts.
+        _carried = _request_meta.get(CARRIED_USER_SEGMENT_META_KEY)
+        if _text_injected and isinstance(_carried, str):
+            _regen_kwargs["_carried_user_segment"] = _carried
         # A hold a restart restored into this idle slot is owed to this turn.
         # Regenerate writes no row of its own, so the notes land after the reply it
         # replaces, above the new one, and stay when the swap retires that reply:
