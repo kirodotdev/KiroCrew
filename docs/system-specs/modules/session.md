@@ -2605,7 +2605,10 @@ against sweep completeness, and are torn down at `close_all`.
   harness, keep the ordinary limit. There is no setting: with the runtime fabric off
   (`edition_locks.runtime_fabric_on`) `session_hibernate` is not loaded, `_expire_idle`
   is main's sweep (no hibernation, no deferred expiry, no `turn_waiting` probe, which
-  the dashboard wires only on), and every session keeps the ordinary limit.
+  the dashboard wires only on), and every session keeps the ordinary limit. With it
+  on, `_expire_idle`'s one seam runs `idle_sweep_fabric.expire_idle`, the sweep with
+  hibernation, moved whole; a change to main's sweep is carried there by hand
+  (`test_idle_sweep_fabric_seam.py` pins main's function).
   An explicit `/new` supersedes the conversation it leaves:
   `SessionManager.reserve_generation` stamps `_Session.superseded_at` on every
   live session of the bucket on an older generation, and

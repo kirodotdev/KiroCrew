@@ -1155,20 +1155,15 @@ class SessionCleanup:
     _idle_exempt_keys = _sc_idle._idle_exempt_keys
 
     async def _expire_idle(self, timeout_secs: int, tally: _SweepTally) -> None:
-        now = self._deps.monotonic()
-        # Hibernation and the admitted-turn probe are the runtime fabric's
-        # (``session_hibernate``); off this sweep is main's.
-        hib: Any = None
         if runtime_fabric_on():
-            from kiro_crew import session_hibernate as hib  # noqa: PLC0415 -- on only
+            from kiro_crew.idle_sweep_fabric import expire_idle  # noqa: PLC0415 -- on only
 
-            await hib.expire_hibernated(self, now)
+            return await expire_idle(self, timeout_secs, tally)
+        now = self._deps.monotonic()
         # The session object travels with its key: every judgement below is
         # about THAT incarnation, and the reset must not land on a different one
         # that took the key while this sweep was suspended.
         expired: list[tuple[str, bool, SessionEntry]] = []
-        scan_stamps: dict[str, float | None] = {}
-        cotenant_ended = False
         total_checked = 0
         persistent_keys = self._deps.get_persistent_keys()
         channel_prefix = self._deps.get_channel_prefix()
@@ -1179,17 +1174,13 @@ class SessionCleanup:
                 if key in persistent_keys or key.startswith(channel_prefix):
                     continue
                 total_checked += 1
-                if session.semaphore.locked() or (hib is not None and hib.turn_waiting(self, key)):
+                if session.semaphore.locked():
                     continue
                 limit = _idle_limit(session, timeout_secs, automated_timeout_secs)
-                if hib is not None:
-                    limit = hib.limit_for(self, key, session, limit)
                 idle = key not in idle_exempt_keys and now - _last_activity(session, limit) > limit
                 orphaned = self._owner_is_gone(key)
                 if idle or orphaned:
                     expired.append((key, orphaned, session))
-                    if hib is not None:
-                        scan_stamps[key] = hib.scan_stamp(session)
             # A key is only worth remembering while the thing it describes still
             # exists, which bounds the record by two finite sets rather than by
             # uptime: the live session map, and the open slots themselves.
@@ -1275,7 +1266,7 @@ class SessionCleanup:
                 continue
             # Then the turn: the scan skipped a held semaphore, and a turn that
             # took it during the await is exactly as live.
-            if scanned.semaphore.locked() or (hib is not None and hib.turn_waiting(self, key)):
+            if scanned.semaphore.locked():
                 self._deps.logger.info(
                     "Idle sweep: %s began a turn mid-sweep - left running",
                     key,
@@ -1304,18 +1295,11 @@ class SessionCleanup:
             # bumped ``last_used`` on its way in, so the session is not idle now, and
             # the idle hold may name the key by now. The orphan axis ignores both and
             # re-asks the live set below.
-            limit = full = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
-            if hib is not None:
-                limit = hib.limit_for(self, key, scanned, full)
-                seen = hib.recheck_activity(scanned, limit, scan_stamps.get(key), cotenant_ended)
-                active = key in self._idle_exempt_keys() or self._deps.monotonic() - seen <= limit
-                held = not is_orphan and active
-            else:
-                held = not is_orphan and (
-                    key in self._idle_exempt_keys()
-                    or self._deps.monotonic() - _last_activity(scanned, limit) <= limit
-                )
-            if held:
+            limit = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
+            if not is_orphan and (
+                key in self._idle_exempt_keys()
+                or self._deps.monotonic() - _last_activity(scanned, limit) <= limit
+            ):
                 self._deps.logger.info(
                     "Idle sweep: %s became active mid-sweep - left running",
                     key,
@@ -1364,14 +1348,7 @@ class SessionCleanup:
             except Exception:
                 turn_active = False
 
-            # A hibernation ends the resident copy only: the session's expiry (and its
-            # consolidation) waits for the ordinary timeout (``session_hibernate``).
-            hibernating = (
-                hib is not None
-                and not is_orphan
-                and hib.defer_expiry(self, key, scanned, full, _last_activity(scanned, full))
-            )
-            if self._owner.on_session_expire and not hibernating:
+            if self._owner.on_session_expire:
                 try:
                     self._deps.sel_factory().log_api_access(
                         caller="session_manager",
@@ -1468,8 +1445,6 @@ class SessionCleanup:
                     key,
                 )
             else:
-                if hib is not None:
-                    cotenant_ended = cotenant_ended or hib.on_shared_process(scanned)
                 tally.ended.append(key)
                 self._deps.emit_counter(
                     self._deps.get_session_idle_expired_event(),
