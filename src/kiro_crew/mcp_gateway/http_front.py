@@ -1027,11 +1027,12 @@ async def _authorized_or_held(request: Any) -> Optional[_Grant]:
 
     KAS drops a server for the session when its connect meets a ``401``, so a request
     no live grant admits yet waits for a grant, the pass's end, the window's end or the
-    stop, and is judged again each time: nothing is served without a live grant. Only
-    a request whose body is already in is held: aiohttp would buffer the rest meanwhile.
+    stop, and is judged again each time: nothing is served without a live grant. One
+    whose body is still arriving is held too: its connection reads nothing meanwhile, so
+    it holds no more than what aiohttp had buffered before the hold, as a complete one.
     """
     grant = _authorized(request)
-    if grant is not None or not request.content.is_eof() or not _in_regrant_window():
+    if grant is not None or not _in_regrant_window():
         return grant
     # Held, the connection reads nothing more (a request pipelined behind this one would
     # be parsed and its body buffered); a transport aiohttp paused is left to aiohttp.
