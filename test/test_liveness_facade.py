@@ -3,7 +3,9 @@
 ``liveness.py`` keeps the oracle (:class:`~kiro_crew.acp.liveness.LivenessOracle`) and
 re-exports every name its sibling owners define: ``liveness_evidence``, ``liveness_proc``,
 ``liveness_command``, ``liveness_interactive``, ``liveness_tool_state``,
-``liveness_cleanup`` and ``liveness_consult`` (the offloaded-consult guard). It is a plain facade, with no module ``__getattr__`` and no
+and ``liveness_cleanup``. The fabric-only ``liveness_fabric``, ``liveness_consult_fabric``,
+``liveness_owner`` and ``liveness_proc_fabric`` load only with the runtime fabric on, and
+the facade re-exports none of their names. It is a plain facade, with no module ``__getattr__`` and no
 mirror, so a patch through it rebinds the facade's own global. The oracle reads that
 global, so such a patch reaches what it reached in the one module exactly when no owner
 reads the patched name as a global of its own. These tests pin that from the patches the
@@ -41,8 +43,14 @@ OWNERS = (
     "kiro_crew.acp.liveness_interactive",
     "kiro_crew.acp.liveness_tool_state",
     "kiro_crew.acp.liveness_cleanup",
-    "kiro_crew.acp.liveness_consult",
+)
+#: The fabric-only modules, loaded only with the runtime fabric on. The facade re-exports
+#: none of their names (that would load them with the switch off), so they are not owners.
+FACADE_SIDE = (
+    "kiro_crew.acp.liveness_consult_fabric",
+    "kiro_crew.acp.liveness_fabric",
     "kiro_crew.acp.liveness_owner",
+    "kiro_crew.acp.liveness_proc_fabric",
 )
 #: Names the test trees are known to patch through the facade, both read by the oracle:
 #: the boot-clock converter and the darwin backend selector. The scan must find them, so a
@@ -210,7 +218,7 @@ def test_the_owners_import_downward_and_never_the_facade() -> None:
         if wrong:
             late[owner] = wrong
     assert late == {}
-    assert sorted(OWNERS) == sorted(
+    assert sorted((*OWNERS, *FACADE_SIDE)) == sorted(
         f"kiro_crew.acp.{p.stem}"
         for p in Path(liveness.__file__).resolve().parent.glob("liveness_*.py")
     )
@@ -218,7 +226,7 @@ def test_the_owners_import_downward_and_never_the_facade() -> None:
 
 def _owner_importers(sources: dict[str, str]) -> dict[str, list[str]]:
     """Module -> the owners it imports, for every module outside the family."""
-    family = {FACADE, *OWNERS}
+    family = {FACADE, *OWNERS, *FACADE_SIDE}
     found: dict[str, list[str]] = {}
     for module, source in sources.items():
         if module in family:
