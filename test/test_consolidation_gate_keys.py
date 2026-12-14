@@ -22,7 +22,8 @@ from kiro_crew.sel import _infer_source
 _LANES = ("_consolidate-2", "_consolidate-8")
 
 
-def test_off_there_is_main_s_one_key() -> None:
+def test_off_there_is_main_s_one_key(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert consolidation_gate.keys() == ("_consolidate",)
 
 
@@ -33,7 +34,8 @@ def test_on_every_lane_has_a_key(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("key", _LANES)
-def test_off_a_lane_key_reads_as_on_main(key) -> None:
+def test_off_a_lane_key_reads_as_on_main(monkeypatch, key) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     # B=41b3bb88f3c value: [telemetry_channel_of(k), _infer_source(k)] for _consolidate-2/-8
     assert [telemetry_channel_of(key), _infer_source(key)] == ["other", "slack"]
     # B=41b3bb88f3c value: governance_profiles.resolve_active_scope(k) is None

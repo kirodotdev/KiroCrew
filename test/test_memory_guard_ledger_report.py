@@ -184,10 +184,12 @@ def test_a_rebound_worker_gets_no_report_about_its_earlier_item(
 
 
 def test_the_guards_log_lines_keep_mains_prefix(
-    caplog: pytest.LogCaptureFixture, _recorded: Any
+    caplog: pytest.LogCaptureFixture, _recorded: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``memory guard:`` starts the route's log lines, as on main (B=41b3bb88f3c)."""
     import logging
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
     from kiro_crew.dashboard.memory_guard_report import record_guard_report
 

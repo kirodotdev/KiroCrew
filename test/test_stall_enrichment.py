@@ -382,9 +382,11 @@ def test_a_thread_parked_in_a_native_queue_get_is_idle() -> None:
         worker.join(timeout=FALLBACK_TIMEOUT_SECS)
 
 
-def test_by_default_the_loop_thread_lines_are_mains() -> None:
+def test_by_default_the_loop_thread_lines_are_mains(monkeypatch) -> None:
     """``describe_loop_thread``'s default names no callers, as on main (B=41b3bb88f3c)."""
     import threading
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
     lines = describe_loop_thread(threading.get_ident())
     assert lines and not any(line.startswith("  from ") for line in lines)

@@ -44,7 +44,8 @@ def _answers(cons: HistoryConsolidator) -> tuple:
     )
 
 
-def test_off_every_count_is_main_s(tmp_path) -> None:
+def test_off_every_count_is_main_s(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _, cons = _consolidator(tmp_path)
     assert _answers(cons) == ((4, 4), True, (4, 4))
 

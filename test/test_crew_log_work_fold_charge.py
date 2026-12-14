@@ -14,7 +14,8 @@ _STATE = {
 }
 
 
-def test_off_each_whole_kept_value_is_charged_a_whole_entry() -> None:
+def test_off_each_whole_kept_value_is_charged_a_whole_entry(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     fold = _FOLDS["work"]
     assert fold.count_rows is not None and fold.count_opaque is not None
     rows, opaque = fold.count_rows(_STATE), fold.count_opaque(_STATE)
@@ -25,6 +26,7 @@ def test_off_each_whole_kept_value_is_charged_a_whole_entry() -> None:
 
 
 def test_on_each_value_is_charged_by_its_own_size(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     off = slot_fold_cell_bytes("work", _STATE)
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     on = slot_fold_cell_bytes("work", _STATE)

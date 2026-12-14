@@ -463,6 +463,8 @@ def test_off_an_identity_reader_waits_for_another_as_on_main(tmp_path, monkeypat
     exclusively, as main does, so a second reader waits for the first."""
     from kiro_crew.auth import bridge
 
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
     store = TokenStore(tmp_path)
     store.save(
         KasToken(
