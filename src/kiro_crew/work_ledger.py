@@ -1267,8 +1267,10 @@ from kiro_crew.work_ledger_undelivered import (  # noqa: E402, F401
 from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     RELEASE_WORKER_DELETED,
     _admit_create_locked,
+    _admit_create_on,
     _create_item,
     _header_under_lock,
+    _new_item_id_on,
     _read_binding_text,
     _refuse_if_host_critical,
     _refuse_if_worker_holds_open_item,

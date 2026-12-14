@@ -32,6 +32,7 @@ from kiro_crew.work_ledger_records import (
     CODE_NO_LEDGER,
     CODE_UNKNOWN_ITEM,
     CONDUCTOR_ACTIONS,
+    FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP,
     ITEM_STATES,
     LEGACY_GOAL_BASE,
     MAX_DECISION_CHARS,
@@ -41,8 +42,10 @@ from kiro_crew.work_ledger_records import (
     MAX_ITEMS_PER_CONDUCTOR,
     MAX_SUMMARY_CHARS,
     MAX_TITLE_CHARS,
+    PAST_DEFAULTS_GOAL_CONCURRENCY_CAP,
     SCHEMA_VERSION,
     TERMINAL_ITEM_STATES,
+    UNSHARED_MAX_ITEMS_PER_CONDUCTOR,
     VERDICTS,
     ConductorRecord,
     WorkItem,
@@ -53,6 +56,7 @@ from kiro_crew.work_ledger_records import (
     coerce_guidance,
     logger,
     max_goal_concurrency_cap,
+    max_items_per_conductor,
 )
 from kiro_crew.work_ledger_rules import (
     _require_acceptance,
@@ -488,9 +492,7 @@ def _create_item(
         if checked_round is None:
             checked_round = live.round
         if runtime_fabric_on():
-            from kiro_crew.ledger_writes_fabric import new_item_id  # noqa: PLC0415
-
-            item_id = new_item_id(slot_key)
+            item_id = _new_item_id_on(slot_key)
         else:
             item_id = mint_item_id()
             while (items_dir(slot_key) / f"{item_id}.json").exists():
@@ -537,9 +539,7 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     # A header from before the per-goal count: its goal counts from here.
     _settle_goal_base(live)
     if runtime_fabric_on():
-        from kiro_crew.ledger_writes_fabric import admit_create_on  # noqa: PLC0415
-
-        return admit_create_on(slot_key, live)
+        return _admit_create_on(slot_key, live)
     # Only OPEN items count toward either fan-out cap; a torn record has no
     # state and counts toward neither.
     open_items = [
@@ -569,6 +569,83 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
             "Do not ask to raise it. Only a bound the user sets changes "
             "it, with work_ledger_record action=goal concurrency_cap=<new cap> "
             f"(at most {MAX_GOAL_CONCURRENCY_CAP})",
+            code=CODE_GOAL_CONCURRENCY_CAP_REACHED,
+            field="concurrency_cap",
+        )
+    return live
+
+
+# ── The runtime fabric's admission and id, called only from the seams above ──
+
+
+def _new_item_id_on(slot_key: str) -> str:
+    """The preset id (:data:`PRESET_ITEM_ID`) when one is set, else a fresh one."""
+    from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
+
+    item_id = PRESET_ITEM_ID.get()
+    if item_id and (
+        not _ITEM_ID_RE.fullmatch(item_id) or (items_dir(slot_key) / f"{item_id}.json").exists()
+    ):
+        raise WorkLedgerError(
+            f"item id {item_id!r} is taken or malformed",
+            code=CODE_INVALID_VALUE,
+            field="item_id",
+        )
+    while not item_id or (items_dir(slot_key) / f"{item_id}.json").exists():
+        item_id = mint_item_id()
+    return item_id
+
+
+def _admit_create_on(slot_key: str, live: ConductorRecord) -> ConductorRecord:
+    """``_admit_create_locked``'s two caps with the fabric on.
+
+    Lifted, a goal cap equal to a shipped default (today's or an earlier one) is not
+    one the user set unless a goal write marked it given (``concurrency_cap_set``);
+    any other value is, larger or smaller.
+    """
+    from kiro_crew import limits_off
+    from kiro_crew.ledger_writes_fabric import ledger_items_lifted
+
+    lifted = ledger_items_lifted()
+    # shortcut: a default-equal cap set with the fabric off, or on main, carries no mark
+    # and still reads as unset once the fabric is on; main's writer drops the mark.
+    default_lifted = (
+        lifted
+        and not live.concurrency_cap_set
+        and (
+            live.concurrency_cap == FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP
+            or live.concurrency_cap in PAST_DEFAULTS_GOAL_CONCURRENCY_CAP
+        )
+    )
+    if lifted and (live.goal_version <= 0 or default_lifted):
+        # Neither cap can refuse, so the board is not listed: a listing per create
+        # made a batch of 1000 creates on a 4000-item board take 100 s.
+        return live
+    open_items = [
+        item for item in list_work_items(slot_key) if item.state not in TERMINAL_ITEM_STATES
+    ]
+    wait_for_a_seat = (
+        "Queue this work and wait for a seat: each item that closes frees one, then "
+        "create it again. If two open lines of work have stopped being two, merge "
+        "them: close one line's items and reseed the surviving worker with the rest."
+    )
+    cap = limits_off.unless_unshared(
+        None, max_items_per_conductor(), UNSHARED_MAX_ITEMS_PER_CONDUCTOR
+    )
+    if len(open_items) >= cap and not lifted:
+        raise WorkLedgerError(
+            f"conductor holds {len(open_items)} open items; the cap is {cap}, so nothing "
+            f"was created. {wait_for_a_seat} This cap is fixed",
+            code=CODE_ITEM_CAP_EXCEEDED,
+            field="items",
+        )
+    if live.goal_version > 0 and len(open_items) >= live.concurrency_cap and not default_lifted:
+        raise WorkLedgerError(
+            f"this goal holds {len(open_items)} open items and its concurrency cap "
+            f"is {live.concurrency_cap}, so nothing was created. {wait_for_a_seat} "
+            "Do not ask to raise it. Only a bound the user sets changes "
+            "it, with work_ledger_record action=goal concurrency_cap=<new cap> "
+            f"(at most {max_goal_concurrency_cap()})",
             code=CODE_GOAL_CONCURRENCY_CAP_REACHED,
             field="concurrency_cap",
         )
