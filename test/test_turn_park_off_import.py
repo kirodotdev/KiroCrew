@@ -13,6 +13,8 @@ import os
 import subprocess
 import sys
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _PROBE = r"""
 import builtins, json, sys
 
@@ -55,7 +57,7 @@ def test_off_this_lanes_modules_do_not_import_turn_park(tmp_path):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=FALLBACK_TIMEOUT_SECS,
         check=True,
     )
     got = json.loads(out.stdout.strip().splitlines()[-1])
