@@ -30,7 +30,6 @@ from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.agent_discovery_parts import dir_revision
 from kiro_crew.agent_sdk.tool_search import CUSTOM_AGENT_JOB_TOOLS
 from kiro_crew.config import paths as paths_mod
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 
 #: A custom agent's job tools as the handshake lists them.
@@ -370,9 +369,16 @@ class TestOneSpawnReadsEachInstalledAppOnce:
         return start, app_reads
 
     @pytest.mark.asyncio
-    async def test_each_app_is_read_once_and_the_handshake_does_not_move(self, spawn, monkeypatch):
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+    async def test_each_app_is_read_once_and_the_handshake_does_not_move(
+        self, request, spawn, monkeypatch, fabric
+    ):
         from kiro_crew import build_reuse
 
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+        else:
+            monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         start, app_reads = spawn
         real_reuse = build_reuse.reuse
         monkeypatch.setattr(build_reuse, "reuse", lambda key, compute, **_: compute())
@@ -382,8 +388,10 @@ class TestOneSpawnReadsEachInstalledAppOnce:
         assert before["neverDefer"] == [*_CUSTOM_JOB_IDS, "own::one"]
         # The spec read and the servers Crew added each ask; with the Runtime Fabric on
         # the app loader's owner ask (``kas_app_loader``) is a third.
-        asks = 3 if runtime_fabric_on() else 2
-        assert app_reads == [*self.APPS] * asks, "without reuse each ask reads"
+        if fabric:
+            assert app_reads == [*self.APPS] * 3, "without reuse each ask reads"
+        else:
+            assert app_reads == [*self.APPS, *self.APPS], "without reuse each ask reads"
         app_reads.clear()
 
         monkeypatch.setattr(build_reuse, "reuse", real_reuse)
