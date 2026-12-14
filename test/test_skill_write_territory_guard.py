@@ -77,7 +77,7 @@ class _RecordingSkills:
         self.calls.append(("delete_skill", (name,)))
         return True
 
-    def load_skill(self, name: str):
+    def load_skill(self, name: str, **_kw: object):
         self.calls.append(("load_skill", (name,)))
         return None
 

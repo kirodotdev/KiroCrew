@@ -228,7 +228,7 @@ def _wire_detail(monkeypatch, root_a, root_b):
     from kiro_crew.dashboard.handlers import prompts
 
     loader = MagicMock()
-    loader.load_skill = lambda _name: None
+    loader.load_skill = lambda _name, **_kw: None
     monkeypatch.setattr(prompts, "_get_skills", lambda _state: loader)
     mgr = MagicMock()
     mgr.available = lambda: True
@@ -305,7 +305,7 @@ async def test_each_rekeyed_nested_leaf_row_opens_its_own_copy(tmp_path, monkeyp
         if r["source"] == "package"
     ]
     loader = MagicMock()
-    loader.load_skill = lambda _name: None
+    loader.load_skill = lambda _name, **_kw: None
     monkeypatch.setattr(prompts, "_get_skills", lambda _state: loader)
     mgr = MagicMock()
     mgr.available = lambda: True
@@ -347,7 +347,7 @@ async def test_the_detail_view_serves_one_file_listed_through_an_alias(tmp_path,
 
     rows = _alias_rows(tmp_path, monkeypatch)
     loader = MagicMock()
-    loader.load_skill = lambda _name: None
+    loader.load_skill = lambda _name, **_kw: None
     monkeypatch.setattr(prompts, "_get_skills", lambda _state: loader)
     mgr = MagicMock()
     mgr.available = lambda: True

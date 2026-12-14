@@ -866,7 +866,11 @@ export function canEditStructured(raw: string): boolean {
  *  `frontmatter`, which opens the raw editor. The structured form would have to
  *  guess where its fields live in bytes it could not parse, and a wrong guess
  *  rewrites the file. */
-export function parseSkillContent(raw: string, key: string): SkillFormData {
+export function parseSkillContent(raw: string, key: string, eol?: '\r\n'): SkillFormData {
+  // The skill API folds a CRLF file to LF and reports the file's ending beside
+  // the text. Expanding it back here means the form reads and writes the file
+  // as it is on disk, and saving does not silently convert it to LF.
+  if (eol === '\r\n') raw = withEol(raw, eol)
   const slash = key.indexOf('/')
   const name = slash > 0 ? key.slice(slash + 1) : key
   const category = slash > 0 ? key.slice(0, slash) : ''
