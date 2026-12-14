@@ -17,7 +17,8 @@ from work_ledger_helpers import CONDUCTOR, WORKER
 
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import worker_recovery as wr
-from kiro_crew.work_vocab import RECOVERY_PERSON_STOPPED, is_death_report
+from kiro_crew.ledger_wake_fabric import is_death_report
+from kiro_crew.work_vocab import RECOVERY_PERSON_STOPPED
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
