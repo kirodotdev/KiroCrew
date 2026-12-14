@@ -324,3 +324,19 @@ def test_main_modules_bind_no_fabric_module_at_import(module, names):
 
     mod = importlib.import_module(module)
     assert [n for n in names if hasattr(mod, n)] == []
+
+
+def test_off_no_session_keeps_a_kas_engine_of_its_own():
+    """Main has no own-engine placement. Red without ``own_scope``'s early return:
+    the placement's lookups ran with the switch off."""
+    from kiro_crew import turn_class
+
+    with patch(
+        "kiro_crew.crewmate_harness.route_pin",
+        side_effect=AssertionError("the placement was read with the fabric off"),
+    ):
+        answers = [
+            turn_class.own_scope(key, "kas")
+            for key in ("dashboard:chat-1-1", "cron:job-1", "subagent:abc")
+        ]
+    assert answers == [False, False, False]
