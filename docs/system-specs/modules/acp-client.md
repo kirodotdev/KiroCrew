@@ -3728,12 +3728,16 @@ whose owner has not declared since a restart, gets the current generation. Start
 one engine process are between start and handshake answer, counted with `flock`
 files under `cache/mcp-lazy/starts/<engine pid>.<n>` (POSIX only; a turn not
 granted in 60 s is skipped), since an engine starting every server of 99 sessions
-at once ran out of process ids. `npx -y <pkg>` and `uvx <pkg>` start the installed
-server directly (`kas_mcp_lazy.direct_command`): npx's `_npx/<hash>` install made
-for exactly that spec, with its `.bin` put first on `PATH`, or a `uv tool install`
-(which `uvx` itself would run). Any other flag, a spec ending in `@latest` (npm
-looks for a newer release each run), nothing installed, or Windows keeps the
-launcher.
+at once ran out of process ids. `npx -y <pkg>@<version>` and `uvx <pkg>` start the
+installed server directly (`kas_mcp_lazy.direct_command`): npx's `_npx/<hash>`
+install made for exactly that spec, with its `.bin` put first on `PATH`, or a
+`uv tool install` (which `uvx` itself would run). The npx shortcut is taken only
+where npm would run that same install, judged from the folder the server starts
+in (the launcher's own, which the server inherits). The launcher runs as given
+for a spec with no version or with a tag (npm checks those against the registry
+each run), for a package or a bin of that name in the project tree at or above
+that folder, for a global install, and for an `.npmrc` that sets `cache` or
+`prefix`. So do any other flag, nothing installed, and Windows.
 
 Before either request goes out, the runtime carries the ACTIVE agent's managed
 declarations in the session-level array (`kas_agents.hoist_servers_for_session`).

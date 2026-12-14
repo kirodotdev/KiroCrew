@@ -277,7 +277,10 @@ def test_a_windows_command_is_found_only_on_absolute_path_entries(tmp_path: Path
 @pytest.mark.skipif(os.name == "nt", reason="the direct start is POSIX only")
 def test_a_launcher_command_that_cannot_be_resolved_runs_as_given(tmp_path: Path) -> None:
     env = {"HOME": str(tmp_path), "UV_TOOL_DIR": str(tmp_path / "uv")}
-    direct = kas_mcp_lazy.direct_command
+
+    def direct(argv, env):
+        return kas_mcp_lazy.direct_command(argv, env, str(tmp_path / "work"))
+
     assert direct([], env) is None
     assert direct(["npx", "-y"], env) is None
     assert direct(["npx", "--flag", "pkg"], env) is None
@@ -302,13 +305,14 @@ def test_an_npx_package_with_one_bin_of_another_name_runs_that_bin(tmp_path: Pat
     bin_dir.mkdir()
     (bin_dir / "other").write_text("")
     (bin_dir / "other").chmod(0o755)
-    env = {"npm_config_cache": str(tmp_path)}
-    assert kas_mcp_lazy.direct_command(["npx", "--yes", "@s/srv@1", "a"], env) == (
+    env = {"npm_config_cache": str(tmp_path), "HOME": str(tmp_path / "home")}
+    cwd = str(tmp_path / "work")
+    assert kas_mcp_lazy.direct_command(["npx", "--yes", "@s/srv@1", "a"], env, cwd) == (
         [str(bin_dir / "other"), "a"],
         str(bin_dir),
     )
     (pkg / "package.json").write_text(json.dumps({"bin": 3}))
-    assert kas_mcp_lazy.direct_command(["npx", "@s/srv@1"], env) is None
+    assert kas_mcp_lazy.direct_command(["npx", "@s/srv@1"], env, cwd) is None
 
 
 # -- the server process --------------------------------------------------------
