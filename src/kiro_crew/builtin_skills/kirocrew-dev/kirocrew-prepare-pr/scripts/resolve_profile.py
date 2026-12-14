@@ -94,23 +94,30 @@ def err(msg):
     sys.stderr.write(msg + "\n")
 
 
-def run(args, cwd=None, env=None):
+def run(args, cwd=None, env=None, verbatim=False):
+    """``(returncode, stdout, stderr)``, stripped. ``verbatim`` keeps stdout as git
+    wrote it, for ``-z`` output: text mode turns a CR inside a name into a newline,
+    and strip drops a space a name starts with."""
     argv, refused = _tool_argv.resolve(args)
     if refused:
         return refused
     try:
-        p = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        return p.returncode, p.stdout.strip(), p.stderr.strip()
+        if not verbatim:
+            p = subprocess.run(
+                argv,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            return p.returncode, p.stdout.strip(), p.stderr.strip()
+        raw = subprocess.run(argv, cwd=cwd, env=env, capture_output=True)
     except OSError:
         return 127, "", ""
+    out, err = raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace")
+    return raw.returncode, out, err.strip()
 
 
 def _git(root, *args, env=None):
@@ -280,7 +287,7 @@ def _ref_ls(root, base_ref, reldir):
     argv = _tool_argv.git_output(
         ["git", "-C", where, "ls-tree", "-z", "--name-only", base_ref, reldir.rstrip("/") + "/"]
     )
-    rc, out, _ = run(argv, cwd=where, env=env)
+    rc, out, _ = run(argv, cwd=where, env=env, verbatim=True)
     if rc != 0 or not out:
         return []
     return [name for name in out.split("\0") if name]

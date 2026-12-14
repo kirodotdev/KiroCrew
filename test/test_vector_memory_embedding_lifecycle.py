@@ -1324,7 +1324,7 @@ class TestPromotionSkipIsObservable:
 
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db", embedding_dim=8))
         store.init()
-        store._faiss_index = None  # keep the promotion corpus independent of optional dedup
+        store._dedup_threshold = 1.01  # keep the promotion corpus independent of optional dedup
         store.embed_fn = lambda text: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         for i in range(3):
@@ -1365,7 +1365,7 @@ class TestPromotionSkipIsObservable:
 
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db", embedding_dim=8))
         store.init()
-        store._faiss_index = None  # keep the promotion corpus independent of optional dedup
+        store._dedup_threshold = 1.01  # keep the promotion corpus independent of optional dedup
         store.embed_fn = lambda text: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         for i in range(3):
@@ -1401,7 +1401,7 @@ class TestPromotionSkipIsObservable:
 
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db", embedding_dim=8))
         store.init()
-        store._faiss_index = None  # keep the promotion corpus independent of optional dedup
+        store._dedup_threshold = 1.01  # keep the promotion corpus independent of optional dedup
         store.embed_fn = lambda text: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         for i in range(3):

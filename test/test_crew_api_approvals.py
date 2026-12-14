@@ -194,7 +194,7 @@ async def test_the_owner_lists_reads_and_filters_what_is_waiting(client):
             ("app-slot", "notely", "shell"),
         ]
         assert rows[1]["reason"] == "List the files"
-        assert rows[1]["arguments"] == {"input": "ls"}
+        assert rows[1]["arguments"] == {"input": "ls", "length": 2, "truncated": False}
         assert all(r["state"] == "pending" and r["decided_by"] is None for r in rows)
         assert len({r["id"] for r in rows}) == 3
         # The ids are stable: a second read gives the same ones.
@@ -409,7 +409,11 @@ async def test_after_a_restart_old_ids_read_expired_and_waiting_requests_get_new
         for row in old:
             _valid("OwnerApproval", row)
             assert row["expired_reason"] == "gateway_restart"
-            assert (row["tool"], row["reason"], row["arguments"]) == ("", "", {"input": ""})
+            assert (row["tool"], row["reason"], row["arguments"]) == (
+                "",
+                "",
+                {"input": "", "length": 0, "truncated": False},
+            )
             assert (row["conversation"], row["client_id"], row["decided_by"]) == (SLOT, None, None)
             assert row["decided_at"] is not None
             answered = await second.post(

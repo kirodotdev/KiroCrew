@@ -1005,7 +1005,7 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 | `client_id` | string or null | no | The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk). |
 | `tool` | string | no |  |
 | `reason` | string | no | Redacted and cut short. |
-| `arguments` | object | no |  |
+| `arguments` | object | no | input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted. |
 | `state` | [OwnerApprovalState](schemas.md#ownerapprovalstate) | yes |  |
 | `created_at` | integer | yes | When the gateway gave the id. |
 | `decided_at` | integer or null | no |  |

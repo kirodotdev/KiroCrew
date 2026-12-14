@@ -889,16 +889,22 @@ def _refuse_unrecorded(paths, what, git_dir, base, mode, max_ahead=DEFAULT_MAX_A
 
 
 def _display(raw):
-    """One ``-z`` path for a human: shell-quoted when plain, escaped otherwise.
+    """One ``-z`` path for a human: quoted for this platform's shells when plain, escaped otherwise.
 
     The plain form is ``:(top,literal)<path>``, which git and this script both
     read as that top-relative path from any directory; an escaped one is
-    named through its refusal's list file (``--paths-from-file``).
+    named through its refusal's list file (``--paths-from-file``). On Windows
+    the plain form is one PowerShell and cmd.exe both read, so a path neither
+    can take that way is escaped too.
     """
     text = raw.decode("utf-8", "surrogateescape")
     spec = _TOP_LITERAL + text
     if spec.isascii() and spec.isprintable():
-        return shlex.quote(spec)
+        if os.name != "nt":
+            return shlex.quote(spec)
+        quoted = _quoting.windows_word(spec)
+        if quoted:
+            return quoted
     return "{} (escaped; use the list file)".format(ascii(text))
 
 
@@ -1291,6 +1297,8 @@ def _load_owner(stem):
 _tool_argv = _load_owner("_tool_argv")
 # How --base is read, the same in every prepare-pr script.
 _base_ref = _load_owner("_base_ref")
+# How a printed command or path is quoted for the shell it is pasted into.
+_quoting = _load_owner("_review_quoting")
 _which = _tool_argv.which
 _CMD_META = _tool_argv.CMD_META
 

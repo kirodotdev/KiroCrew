@@ -730,7 +730,7 @@ SESSION_STATUS_SCHEMA = ToolSchema(
 
 CREW_LIST_SCHEMA = ToolSchema(
     tool_name="crew_list",
-    fields=[FieldSpec("logins", bool)],
+    fields=[FieldSpec("logins", bool), FieldSpec("mcp", bool)],
 )
 
 WORKER_CAPABILITIES_SCHEMA = ToolSchema(

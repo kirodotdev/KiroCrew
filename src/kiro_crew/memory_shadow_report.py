@@ -1398,11 +1398,14 @@ def render_text(report: dict[str, Any]) -> list[str]:
         f"miss <={MISS_BAR:.0%} and <= ctrl."
     )
     if report["stages"] and len({c["stage"].split(":")[0] for c in report["stages"]}) == 1:
-        card = report["stages"][0]
-        if card["by_day"]:
+        # A Dreaming card keeps the stage's day counters from its kind's first listed
+        # row on, and a label-only kind lists no row and keeps every day, so the
+        # cards' days together are the stage's.
+        by_day = {day: t for card in report["stages"] for day, t in card["by_day"].items()}
+        if by_day:
             out.append("")
-            out.append(f"{card['stage'].split(':')[0]} by day:")
-            for day, tally in card["by_day"].items():
+            out.append(f"{report['stages'][0]['stage'].split(':')[0]} by day:")
+            for day, tally in sorted(by_day.items()):
                 fields = ", ".join(f"{k}={v}" for k, v in sorted(tally.items()))
                 out.append(f"  {day}  {fields}")
     return out

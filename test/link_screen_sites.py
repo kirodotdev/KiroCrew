@@ -241,6 +241,7 @@ DECLARED_SITES = frozenset(
         ("platform_compat_links.py", "unlink_link_or_junction"),
         ("platform_compat_links.py", "unlink_path_if_identity"),
         ("platform_compat_trust.py", "traversed_components_and_links"),
+        ("pod/cli.py", "_cleanup_internal"),
         ("pod/provision.py", "build_dist"),
         ("pod/runtime_home.py", "_pin_created_dir_windows"),
         ("pod/runtime_home.py", "_pin_outermost_existing_windows"),

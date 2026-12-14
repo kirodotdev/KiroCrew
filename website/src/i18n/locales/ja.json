@@ -125,7 +125,7 @@
     "workers_search_clear": "検索をクリア",
     "workers_search_empty": "「{{query}}」に一致するクルーはいません。",
     "workers_sort_label": "メンバーの並べ替え",
-    "workers_sort_default": "デフォルト",
+    "workers_sort_default": "未完了を先頭",
     "workers_sort_newest": "新しい順",
     "workers_sort_oldest": "古い順",
     "worker_started_at": "{{time}} 開始",
@@ -204,7 +204,9 @@
       "sign_in_url_not_verified_here": "この {{productName}} はそのサインイン URL を検証できませんでした。このアドレスは、転送されたポートを経由するなどして、意図したものとは別の {{productName}} につながっている可能性があります。または、URL が完全にコピーされていない可能性があります。このアドレスが意図した {{productName}} につながっていることを確認し、そこで kirocrew token を実行して、新しいサインイン URL を下に貼り付けてください。",
       "sign_in_page_gateway_id": "このページは ID {{id}} の {{productName}} から提供されています。kirocrew token が URL と一緒に別の ID を表示していた場合、その URL は別の {{productName}} 用です。",
       "token_exchange_unreachable": "ゲートウェイに接続できなかったため、サインイン URL は検証されていません。起動していることを確認して、もう一度 Enter を押してください。",
-      "unexpected_server_response": "予期しないサーバーレスポンス"
+      "unexpected_server_response": "予期しないサーバーレスポンス",
+      "relay_rate_limited_http_429": "少し待ってください。Kiro リレーがこの Crew へのリクエストを制限しています (HTTP 429)。リレーが許可するとダッシュボードが再試行します。",
+      "rate_limited_http_429": "少し待ってください。Crew の手前にあるサーバーがリクエストを制限しています (HTTP 429)。ダッシュボードはまもなく再試行します。"
     }
   },
   "app": {
@@ -3475,7 +3477,8 @@
     "errorNotice": {
       "dismiss": "閉じる",
       "review_pending_change": "変更を確認",
-      "open_config_note": "通知 でこのお知らせを開く"
+      "open_config_note": "通知 でこのお知らせを開く",
+      "waiting_for_crew": "Crew の応答を待っています。"
     },
     "excalidrawBlock": {
       "render_failed": "図を描画できませんでした — ソースを表示しています"
@@ -8272,11 +8275,18 @@
       "default_when_none": "指定のないタスクの既定",
       "default_none": "なし",
       "rules_label": "conductor のルール",
-      "rules_none": "まだありません。{{global}} またはワークスペースの {{project}} に conductor.md を追加してください。",
+      "rules_global": "グローバル",
+      "rules_project": "このワークスペース",
+      "rules_global_scope": "組み込みの conductor を使うすべてのチャットに届きます。",
+      "rules_project_scope": "このワークスペースで組み込みの conductor を使うチャットに届きます。",
+      "rules_found": "あり",
+      "rules_missing": "ファイルはまだありません",
+      "rules_unusable": "読み込まれません。ファイルが空でないこと、リンクではない通常のファイルであること、32 KB 未満であること、UTF-8 で保存されていること、読み取れることを確認してください。",
+      "rules_no_workspace": "このチャットにはワークスペースがありません",
       "steering_label": "ワークスペースのステアリング",
       "steering_note": "ステアリングファイルもこのチャットに適用されます。",
       "steering_open": "このチャットのステアリングを見る",
-      "edit_by_hand": "ガイダンスファイルと conductor.md は手で編集します。変更は conductor が次に渡すタスクから使われます。",
+      "edit_by_hand": "これらのファイルは上のパスで手で編集します。ガイダンスの変更は次に渡すタスクから使われます。conductor.md の変更は、そのあとに始めた conductor チャットから使われます。",
       "item_chip_hint": "{{path}} のワーカーガイダンス",
       "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
     },
@@ -8289,6 +8299,18 @@
       "always_root": "今すぐ実行し、このコマンドを引数を問わず常に許可",
       "always_rule": "今すぐ実行し、これらすべてのコマンドを常に許可",
       "always_hint": "許可はあとで設定から削除できます。"
+    },
+    "connectionBanner": {
+      "title": "現在 Crew に接続できません",
+      "cause_relay_rate_limited": "Kiro リレーがこの Crew へのリクエストを制限しています。",
+      "cause_edge_rate_limited": "トンネルエッジがこの Crew へのリクエストを制限しています。",
+      "cause_rate_limited": "Crew の手前にあるサーバーがリクエストを制限しています (HTTP 429)。",
+      "cause_relay_offline": "Crew のコンピューターが Kiro リレーに接続されていません。",
+      "cause_proxy_unavailable": "Crew の手前にあるサーバーが HTTP {{status}} を返しました。",
+      "cause_network": "Crew へのネットワーク接続が切れました。",
+      "retry_in": "{{wait}}後に再試行します。",
+      "retrying_now": "再試行しています。",
+      "retry": "今すぐ再試行"
     }
   },
   "hooks": {
@@ -10660,6 +10682,8 @@
         "updated": "更新",
         "updated_behind": "{{when}}に更新 — 会話に追いついていません",
         "where_it_stands": "現在の状況",
+        "where_you_left_off": "前回の進捗：{{recap}}",
+        "where_you_left_off_failed": "前回の進捗を読み込めませんでした。",
         "you_asked_for": "依頼した内容"
       },
       "fileBrowserRail": {
@@ -11049,7 +11073,8 @@
       "messageContextMenu": {
         "copy_link_text": "リンクのテキストをコピー",
         "copy_link_address": "リンクのアドレスをコピー",
-        "open_link_new_tab": "リンクを新しいタブで開く"
+        "open_link_new_tab": "リンクを新しいタブで開く",
+        "search_with_google": "Google で検索"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}}（プレビュー）",
@@ -12947,7 +12972,8 @@
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
         "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。",
         "conductor_worker_guidance": "conductor チャットのワーカーガイダンス",
-        "conductor_worker_guidance_desc": "conductor チャットが {{global}} またはワークスペースの {{project}} のファイルにあるメモを、ある種類のワーカーに渡せるようにし、conductor.md のルールを conductor に追加します。ファイルはチャットごとに選びます。ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。"
+        "conductor_worker_guidance_desc": "conductor チャットは {{rulesGlobal}} またはワークスペースの {{rulesProject}} にある conductor.md に従い、{{global}} またはワークスペースの {{project}} のメモをワーカーに渡せます。ファイルはチャットごとに選びます。ファイルはメモを足すだけで、ツールやアクセスは与えません。",
+        "conductor_worker_guidance_doc": "conductor.md と workers/ フォルダーのしくみ"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -16031,7 +16057,7 @@
         "armed_why_host": "この更新を承認できるのは、ゲートウェイのホストにいる人だけです。承認されると、ここに進行状況が表示されます。",
         "overnight_update": "夜間に更新",
         "overnight_update_description": "更新の準備ができると、{{productName}} はあなたのタイムゾーンで深夜0時を少し過ぎた頃に再起動して新しいバージョンに切り替えます。実行中だったチャットは止まったところから再開し、各チャットは設定を保ちます。オフにすると、更新はあなたが自分で再起動するまで待ちます。",
-        "overnight_update_did_not_come_in": "バージョン {{version}} は夜間にインストールされなかったため、夜間には再試行されません。次に {{productName}} を終了したときにインストールされます。"
+        "overnight_update_did_not_come_in": "バージョン {{version}} は夜間にインストールされませんでした。次の夜にもう一度試すか、次に {{productName}} を終了したときにインストールされます。"
       },
       "botChannelPanel": {
         "allowed_user_ids": "許可されたユーザー ID",
@@ -20091,6 +20117,7 @@
       "profile_worker_cap": "同時に開けるワーカー",
       "profile_worker_cap_hint": "{{name}} が同時に開いておけるセッションの上限です。対象はそのワーカーと、その下で開かれるすべてのセッションです。セッションは作業が終わっても閉じるまで数えられ、上限に達すると、どれかが閉じるまで新しいセッションは拒否されます。あなた自身の {{name}} とのチャットと、サブエージェントの実行は数えません。変更できるのはあなただけで、{{name}} は変更できません。",
       "profile_worker_cap_none": "上限なし",
+      "profile_worker_cap_conducting": "{{limit}}（「ワーカーによる指揮」がオン）",
       "schedule_up_next": "次回",
       "schedule_in": "{{time}}後に実行",
       "schedule_none": "この Bot を自動で起動するものはまだありません。",

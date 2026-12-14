@@ -665,7 +665,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // offers no Approve or Reject; opening it leads to that card.
                 // A decided stored note whose DELETE failed is settled too:
                 // its controls are withdrawn and its notice says why it stayed.
-                const isApproval = n.kind === 'approval' && !n.acked && !n.crew_member && phase === 'live'
+                const isApproval = n.kind === 'approval' && !n.acked && !n.crew_member && !n.deny_override && phase === 'live'
                 // A persisted row is untrusted: a truthy non-string body must
                 // not reach the renderer, its raw fallback, or the flattener.
                 const { title, body } = noteText(n)

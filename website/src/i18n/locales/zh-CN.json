@@ -125,7 +125,7 @@
     "workers_search_clear": "清除搜索",
     "workers_search_empty": "没有与“{{query}}”匹配的团队成员。",
     "workers_sort_label": "排序成员",
-    "workers_sort_default": "默认",
+    "workers_sort_default": "未完成优先",
     "workers_sort_newest": "最新",
     "workers_sort_oldest": "最早",
     "worker_started_at": "开始于 {{time}}",
@@ -204,7 +204,9 @@
       "sign_in_url_not_verified_here": "此 {{productName}} 无法验证该登录 URL。此地址可能连到了另一个 {{productName}}，而非你想要的那个（例如经由转发端口），也可能该 URL 未完整复制。请确认此地址连到你想要的那个 {{productName}}，在那里运行 kirocrew token，然后将新的登录 URL 粘贴到下方。",
       "sign_in_page_gateway_id": "此页面由 ID 为 {{id}} 的 {{productName}} 提供。如果 kirocrew token 随你的 URL 打印了不同的 ID，则该 URL 属于另一个 {{productName}}。",
       "token_exchange_unreachable": "无法连接到网关，因此没有校验登录 URL。请确认它正在运行，然后再按一次 Enter。",
-      "unexpected_server_response": "服务器响应异常"
+      "unexpected_server_response": "服务器响应异常",
+      "relay_rate_limited_http_429": "请稍等：Kiro 中继正在限制发往这个 Crew 的请求（HTTP 429）。中继允许后，仪表板会再次尝试。",
+      "rate_limited_http_429": "请稍等：你的 Crew 前面的服务器正在限制请求（HTTP 429）。仪表板很快会再次尝试。"
     }
   },
   "app": {
@@ -3475,7 +3477,8 @@
     "errorNotice": {
       "dismiss": "忽略",
       "review_pending_change": "查看更改",
-      "open_config_note": "在“通知”中打开这条提示"
+      "open_config_note": "在“通知”中打开这条提示",
+      "waiting_for_crew": "正在等待你的 Crew 响应。"
     },
     "excalidrawBlock": {
       "render_failed": "无法渲染此图 — 显示源码"
@@ -8272,11 +8275,18 @@
       "default_when_none": "未指定指引的任务默认使用",
       "default_none": "无",
       "rules_label": "conductor 规则",
-      "rules_none": "还没有。在 {{global}} 或工作区的 {{project}} 下添加 conductor.md。",
+      "rules_global": "全局",
+      "rules_project": "这个工作区",
+      "rules_global_scope": "作用于每个使用内置 conductor 的聊天。",
+      "rules_project_scope": "作用于这个工作区里使用内置 conductor 的聊天。",
+      "rules_found": "已找到",
+      "rules_missing": "还没有文件",
+      "rules_unusable": "未读取。请确认文件不为空、是真实文件而不是链接、小于 32 KB、以 UTF-8 保存并且可以读取。",
+      "rules_no_workspace": "这个聊天没有工作区",
       "steering_label": "工作区 Steering",
       "steering_note": "Steering 文件也会用于这个聊天。",
       "steering_open": "查看此聊天中的 Steering",
-      "edit_by_hand": "指引文件和 conductor.md 需要手动编辑。修改从 conductor 下一次分派的任务开始生效。",
+      "edit_by_hand": "请在上面的路径手动编辑这些文件。指引的修改从下一次分派的任务开始生效。conductor.md 的修改从之后新开的 conductor 聊天开始生效。",
       "item_chip_hint": "来自 {{path}} 的 worker 指引",
       "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
     },
@@ -8289,6 +8299,18 @@
       "always_root": "立即运行，并始终允许此命令（任意参数）",
       "always_rule": "立即运行，并始终允许以下所有命令",
       "always_hint": "你可以随时在设置中移除允许。"
+    },
+    "connectionBanner": {
+      "title": "暂时无法连接到你的 Crew",
+      "cause_relay_rate_limited": "Kiro 中继正在限制发往这个 Crew 的请求。",
+      "cause_edge_rate_limited": "隧道边缘正在限制发往这个 Crew 的请求。",
+      "cause_rate_limited": "你的 Crew 前面的服务器正在限制请求（HTTP 429）。",
+      "cause_relay_offline": "你的 Crew 所在的电脑没有连接到 Kiro 中继。",
+      "cause_proxy_unavailable": "你的 Crew 前面的服务器返回了 HTTP {{status}}。",
+      "cause_network": "与你的 Crew 的网络连接已断开。",
+      "retry_in": "将在 {{wait}}后重试。",
+      "retrying_now": "正在重试。",
+      "retry": "立即重试"
     }
   },
   "hooks": {
@@ -10660,6 +10682,8 @@
         "updated": "更新于",
         "updated_behind": "{{when}}更新，落后于当前对话",
         "where_it_stands": "当前进展",
+        "where_you_left_off": "上次的进度：{{recap}}",
+        "where_you_left_off_failed": "无法加载上次的进度。",
         "you_asked_for": "你的要求"
       },
       "fileBrowserRail": {
@@ -11049,7 +11073,8 @@
       "messageContextMenu": {
         "copy_link_text": "复制链接文本",
         "copy_link_address": "复制链接地址",
-        "open_link_new_tab": "在新标签页中打开链接"
+        "open_link_new_tab": "在新标签页中打开链接",
+        "search_with_google": "用 Google 搜索"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}}（预览）",
@@ -12947,7 +12972,8 @@
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
         "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
         "conductor_worker_guidance": "conductor 聊天的 worker 指引",
-        "conductor_worker_guidance_desc": "让 conductor 聊天把 {{global}} 或工作区的 {{project}} 中某个文件里的说明交给某一类 worker，并为 conductor 加上 conductor.md 规则。文件在每个聊天里单独挑选。文件只添加说明，无法给 worker 新的工具或访问权限。"
+        "conductor_worker_guidance_desc": "conductor 聊天遵循 {{rulesGlobal}} 或工作区 {{rulesProject}} 下的 conductor.md，并能把 {{global}} 或工作区 {{project}} 下文件里的说明交给 worker。文件在每个聊天里单独挑选。文件只添加说明，不给工具或权限。",
+        "conductor_worker_guidance_doc": "conductor.md 和 workers/ 文件夹如何工作"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -16031,7 +16057,7 @@
         "armed_why_host": "只有网关主机上的人才能批准此更新。批准后，进度会显示在这里。",
         "overnight_update": "夜间自动更新",
         "overnight_update_description": "有更新可用时，{{productName}} 会在你所在时区的午夜后不久重启并切换到新版本。正在运行的对话会从中断处继续，每个对话都保留自己的设置。关闭后，更新会等你自己重启时再生效。",
-        "overnight_update_did_not_come_in": "版本 {{version}} 未能在夜间装上，因此夜间不会再尝试。下次退出 {{productName}} 时会安装。"
+        "overnight_update_did_not_come_in": "版本 {{version}} 未能在夜间装上。下一个夜里会再试一次，或在下次退出 {{productName}} 时安装。"
       },
       "botChannelPanel": {
         "allowed_user_ids": "允许的用户 ID",
@@ -20091,6 +20117,7 @@
       "profile_worker_cap": "同时运行的工作会话",
       "profile_worker_cap_hint": "{{name}} 同时最多能保持打开的会话数：工作会话，以及在它们之下打开的每个会话。会话在关闭前一直计数，即使工作已经完成；达到上限后，新会话会被拒绝，直到有会话关闭。你自己与 {{name}} 的对话和子代理运行不计入。只有你能修改，{{name}} 不能。",
       "profile_worker_cap_none": "不限",
+      "profile_worker_cap_conducting": "{{limit}}（“工作会话可担任指挥”已开启）",
       "schedule_up_next": "下一次",
       "schedule_in": "{{time}}后运行",
       "schedule_none": "还没有任何日程会自动唤醒这个 Bot。",

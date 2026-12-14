@@ -18,6 +18,7 @@ other part of the tool-call title family.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -234,7 +235,71 @@ def positional_operands(args: list[str], flags_with_vals: list[str]) -> list[str
     return out
 
 
+def _bundle_value_flag(arg: str, flags_with_vals: Collection[str]) -> str | None:
+    """The value option a bundle of short options ends in, else ``None``.
+
+    ``-hd`` is ``-h -d`` in one word, so with ``-d`` among *flags_with_vals* its
+    value is the next word, as it is after ``-d`` alone. Only the last letter can
+    take the next word: a listed letter earlier in the word owns the rest of it as
+    an attached value (``-d1``, ``-tpy``), and such a word takes nothing.
+    """
+    before, last = arg[1:-1], "-" + arg[-1:]
+    if arg[:1] != "-" or not (before.isascii() and before.isalnum()):
+        return None
+    if any("-" + letter in flags_with_vals for letter in before):
+        return None
+    return last if last in flags_with_vals else None
+
+
+def _attached_pattern_words(arg: str, flags_with_vals: Collection[str]) -> list[str] | None:
+    """The words a pattern option written as one word stands for, else ``None``.
+
+    ``-eTODO`` is ``-e TODO`` and ``--regexp=TODO`` is ``--regexp TODO``. Only a
+    reader whose table lists ``-e`` takes them, and only a word that starts with the
+    option: what the letters in front of an ``e`` are is for the tool to say
+    (``rg -fqueries.txt`` names a file), so any other word is left alone. So is the
+    option with nothing after it.
+    """
+    if "-e" not in flags_with_vals:
+        return None
+    if arg.startswith("--regexp="):
+        return ["--regexp", arg[len("--regexp=") :]] if len(arg) > len("--regexp=") else None
+    if arg.startswith("-e") and len(arg) > len("-e"):
+        return ["-e", arg[len("-e") :]]
+    return None
+
+
+def _split_value_bundles(args: list[str], flags_with_vals: Collection[str]) -> list[str]:
+    """*args* with each bundle that ends in a value option written apart.
+
+    ``-hd 1`` becomes ``-h -d 1``, so a reader that matches a value option as a
+    word of its own skips the value instead of taking it for an operand. A pattern
+    option written as one word (``-eTODO``, ``--regexp=TODO``) is written apart too.
+    The word after a value option is that option's value and passes through whole,
+    even when it looks like a bundle (``-e -rnA``); so do the words after ``--``.
+    """
+    out: list[str] = []
+    is_value = False
+    for i, a in enumerate(args):
+        if is_value:
+            out.append(a)
+            is_value = False
+            continue
+        if a == "--":
+            out.extend(args[i:])
+            break
+        attached = _attached_pattern_words(a, flags_with_vals)
+        if attached is not None:
+            out.extend(attached)
+            continue
+        flag = _bundle_value_flag(a, flags_with_vals)
+        out.extend([a] if flag is None else [a[:-1], flag])
+        is_value = flag is not None or a in flags_with_vals
+    return out
+
+
 def first_non_flag_operand(args: list[str], flags_with_vals: list[str]) -> str | None:
+    args = _split_value_bundles(args, flags_with_vals)
     return _at(positional_operands(args, flags_with_vals), 0)
 
 
@@ -494,6 +559,7 @@ _GREP_VALUE_FLAGS = (
 
 
 def parse_grep_like(args: list[str]) -> ToolAction:
+    args = _split_value_bundles(args, ("-e", "--regexp", "-f", "--file", *_GREP_VALUE_FLAGS))
     operands: list[str] = []
     pattern: str | None = None
     after_dd = False

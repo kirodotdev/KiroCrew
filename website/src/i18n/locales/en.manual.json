@@ -134,7 +134,7 @@
     "workers_search_clear": "Clear search",
     "workers_search_empty": "No crew member matches “{{query}}”.",
     "workers_sort_label": "Sort workers",
-    "workers_sort_default": "Default",
+    "workers_sort_default": "Unfinished first",
     "workers_sort_newest": "Newest",
     "workers_sort_oldest": "Oldest",
     "worker_started_at": "Started {{time}}",
@@ -214,7 +214,9 @@
       "sign_in_url_not_verified_here": "This {{productName}} could not verify that sign-in URL. This address may reach a different {{productName}} than the one you meant, for example through a forwarded port, or the URL may not have been copied in full. Make sure this address reaches the {{productName}} you meant, run kirocrew token there, and paste the new sign-in URL below.",
       "sign_in_page_gateway_id": "This page is served by the {{productName}} with id {{id}}. If kirocrew token printed a different id with your URL, that URL is for another {{productName}}.",
       "token_exchange_unreachable": "Could not reach the gateway, so the sign-in URL was not checked. Make sure it is running, then press Enter again.",
-      "unexpected_server_response": "Unexpected server response"
+      "unexpected_server_response": "Unexpected server response",
+      "relay_rate_limited_http_429": "Wait a moment: the Kiro relay is limiting requests to this Crew (HTTP 429). The dashboard tries again when the relay allows it.",
+      "rate_limited_http_429": "Wait a moment: a server in front of your Crew is limiting requests (HTTP 429). The dashboard tries again shortly."
     }
   },
   "app": {
@@ -3402,7 +3404,8 @@
     "errorNotice": {
       "dismiss": "Dismiss",
       "review_pending_change": "Review the change",
-      "open_config_note": "Open the note in Notifications"
+      "open_config_note": "Open the note in Notifications",
+      "waiting_for_crew": "Waiting for your Crew to answer."
     },
     "reportProblemModal": {
       "report_a_problem": "Report a Problem",
@@ -4794,11 +4797,18 @@
       "default_when_none": "Default for tasks with none picked",
       "default_none": "None",
       "rules_label": "Conductor rules",
-      "rules_none": "None yet. Add conductor.md under {{global}} or the workspace's {{project}}.",
+      "rules_global": "Global",
+      "rules_project": "This workspace",
+      "rules_global_scope": "Reaches every chat on a built-in conductor.",
+      "rules_project_scope": "Reaches chats on a built-in conductor in this workspace.",
+      "rules_found": "Found",
+      "rules_missing": "No file yet",
+      "rules_unusable": "Not read. Check that the file is not empty, is a real file and not a link, is under 32 KB, is saved as UTF-8 and can be read.",
+      "rules_no_workspace": "This chat has no workspace",
       "steering_label": "Workspace steering",
       "steering_note": "Steering files also apply to this chat.",
       "steering_open": "See steering in this chat",
-      "edit_by_hand": "Edit the guidance files and conductor.md by hand. A change applies to the next task the conductor hands out.",
+      "edit_by_hand": "Edit these files by hand at the paths above. A guidance change reaches the next task handed out. A conductor.md change reaches conductor chats started after it.",
       "item_chip_hint": "Worker guidance from {{path}}",
       "omitted": "{{n}} more files are not listed. The conductor can still use one by its name."
     },
@@ -4811,6 +4821,18 @@
       "always_root": "Run now, then always allow this command with any arguments",
       "always_rule": "Run now, then always allow all of these commands",
       "always_hint": "You can remove an allow at any time in Settings."
+    },
+    "connectionBanner": {
+      "title": "Can't reach your Crew right now",
+      "cause_relay_rate_limited": "The Kiro relay is limiting requests to this Crew.",
+      "cause_edge_rate_limited": "The tunnel edge is limiting requests to this Crew.",
+      "cause_rate_limited": "A server in front of your Crew is limiting requests (HTTP 429).",
+      "cause_relay_offline": "Your Crew's computer is not connected to the Kiro relay.",
+      "cause_proxy_unavailable": "A server in front of your Crew answered HTTP {{status}}.",
+      "cause_network": "The network connection to your Crew dropped.",
+      "retry_in": "Trying again in {{wait}}.",
+      "retrying_now": "Trying again now.",
+      "retry": "Retry now"
     }
   },
   "hooks": {
@@ -5667,7 +5689,8 @@
       "messageContextMenu": {
         "copy_link_text": "Copy link text",
         "copy_link_address": "Copy link address",
-        "open_link_new_tab": "Open link in new tab"
+        "open_link_new_tab": "Open link in new tab",
+        "search_with_google": "Search with Google"
       },
       "chatNavPanel": {
         "link": "Link"
@@ -5987,6 +6010,8 @@
         "updated": "Updated",
         "updated_behind": "Updated {{when}} — behind the conversation",
         "where_it_stands": "Where it stands",
+        "where_you_left_off": "Where you left off: {{recap}}",
+        "where_you_left_off_failed": "Could not load where you left off.",
         "you_asked_for": "You asked for"
       },
       "fileBrowserRail": {
@@ -9074,7 +9099,7 @@
         "armed_why_host": "Only someone on the gateway host can approve this update. Once it is approved, progress appears here.",
         "overnight_update": "Update overnight",
         "overnight_update_description": "When an update is ready, {{productName}} restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
-        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight, so it is not tried overnight again. It installs the next time you quit {{productName}}."
+        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight. It is tried again the next night, or it installs the next time you quit {{productName}}."
       },
       "crewmatesSection": {
         "reply_threads": "Reply threads on bot chat messages",
@@ -11339,7 +11364,8 @@
         "chat_runtime_sharing_harness_desc": "When on, new chats on this harness share one background program. When off, each chat runs its own.",
         "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
         "conductor_worker_guidance": "Worker guidance for conductor chats",
-        "conductor_worker_guidance_desc": "A conductor chat can hand a worker notes from a file in {{global}} or the workspace's {{project}}, and follows conductor.md rules. You pick files per chat. Files only add notes; they cannot give a worker new tools or access."
+        "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} or the workspace's {{project}}. You pick files per chat. Files only add notes, never tools or access.",
+        "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work"
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",

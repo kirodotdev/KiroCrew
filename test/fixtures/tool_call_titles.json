@@ -529,6 +529,124 @@
       }
     },
     {
+      "name": "du: a bundle that ends in -d takes the next word as its depth",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "du -hd 1 src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "tree: a bundle that ends in -I takes the next word as what it skips",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "tree -aI node_modules src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "grep: a bundle that ends in -A takes the next word as its count",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "grep -rnA 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: a bundle that ends in -C takes the next word as its count",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -nC 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "grep: a pattern option in one word names the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "grep -rn -eTODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: a long pattern option with its value attached names the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -n --regexp=TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
       "name": "find -name",
       "input": {
         "kind": "execute",

@@ -1,0 +1,240 @@
+"""The Crew API chat list against the dashboard's own chat list, on one real gateway.
+
+The dashboard reads its chats through ``/api/chat/slots``; an app reads them through
+``GET /v1/crew/chats``. This module matches the two lists row by row. It computes each
+dashboard row's chat id itself, from the gateway's own ``token_signing.key`` and the
+row's ``history_key``, through ``crew_api_chat_rows.id_key`` and ``chat_id``, the
+functions the Public list uses. Then:
+
+* the same chats: the Public ids are exactly the ids of the dashboard rows the
+  Public list should list, and an incognito or temporary chat, which is on the
+  dashboard, is in neither set;
+* the same facts: each Public row equals this module's own projection of its
+  dashboard row (title redacted and cut to 80, the status flags, the turn times, the
+  last speaker, the parent, the conductor mark). The projection is written here, not
+  imported from ``crew_api_chat_rows``, so a change on one side alone fails.
+
+:data:`KNOWN_DIFFERENCES` names what the dashboard reads that the Crew API does not
+serve. Each row is a check that passes once the Crew API covers it, run as a strict
+xfail: when one passes, the run fails and the row is deleted.
+
+Gated like the other real-gateway modules (``docs/ci/e2e-gate.md``): ``KIROCREW_E2E``
+lifts the skip, and the cases run with ``-n0``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from typing import Any
+
+import pytest
+from e2e.crew_api_contract_gateway import Gateway
+from e2e.test_gateway_boot_matrix import _await_assistant_reply, _booted
+
+from kiro_crew.dashboard import crew_api_chat_rows
+from kiro_crew.dashboard.state import NEW_SESSION_TITLE
+from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("KIROCREW_E2E"),
+    reason="Boots a real gateway. Set KIROCREW_E2E=1 to run.",
+)
+
+DASHBOARD_LIST = "/api/chat/slots?crew=all"
+PUBLIC_LIST = "/v1/crew/chats"
+
+
+@pytest.fixture(scope="module")
+def seeded() -> Iterator[tuple[Gateway, dict[str, str]]]:
+    """One gateway and the keys of the chats this module made, by what each is."""
+    with _booted("minimal") as (handle, client):
+        talked = str(client.post("/api/chat/slots", {})["key"])
+        client.post("/api/chat?ws=1", {"message": "hello", "slot": talked})
+        _await_assistant_reply(client, talked)
+        chats = {
+            "talked": talked,
+            "empty": str(client.post("/api/chat/slots", {})["key"]),
+            "incognito": str(client.post("/api/chat/slots", {"memory_mode": "incognito"})["key"]),
+            "temporary": str(client.post("/api/chat/slots", {"memory_mode": "temporary"})["key"]),
+        }
+        yield Gateway(handle), chats
+
+
+def _chat_ids(gateway: Gateway, rows: list[dict[str, Any]]) -> dict[str, str]:
+    """Each dashboard row's chat id by its ``key``, made under the gateway's own key."""
+    secret = (gateway.home / "token_signing.key").read_bytes()
+    key = crew_api_chat_rows.id_key(secret)
+    return {
+        row["key"]: crew_api_chat_rows.chat_id(key, row["history_key"])
+        for row in rows
+        if isinstance(row.get("history_key"), str) and row["history_key"]
+    }
+
+
+def _rows(reply: Any) -> list[dict[str, Any]]:
+    assert reply.status == 200, reply.status
+    body = json.loads(reply.body)
+    return list(body["data"] if isinstance(body, dict) and "data" in body else body)
+
+
+def _dashboard_rows(gateway: Gateway) -> list[dict[str, Any]]:
+    reply = gateway.owner_as_dashboard("GET", DASHBOARD_LIST)
+    assert reply.status == 200, reply.status
+    body = json.loads(reply.body)
+    return list(body["slots"] if isinstance(body, dict) else body)
+
+
+def _both(gateway: Gateway) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The dashboard's list and the Public list, read while the chats held still.
+
+    The gateway keeps working on a chat after its turn (it names it, for one), so the
+    Public list is read between two dashboard reads, and the pair is kept only when
+    those two agree.
+    """
+    pair: list[list[dict[str, Any]]] = []
+
+    def still() -> bool:
+        first = _dashboard_rows(gateway)
+        public = _rows(gateway.owner_call("GET", PUBLIC_LIST))
+        again = _dashboard_rows(gateway)
+        pair[:] = [first, public]
+        return first == again
+
+    wait_until(
+        still,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        interval=0.5,
+        describe=lambda: f"the dashboard's list kept changing\n{gateway.diagnostics()}",
+    )
+    return pair[0], pair[1]
+
+
+def _seconds(value: object) -> int | None:
+    if not isinstance(value, str) or not value:
+        return None
+    moment = datetime.fromisoformat(value)
+    return int((moment if moment.tzinfo else moment.astimezone()).timestamp())
+
+
+def _title(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip() or value == NEW_SESSION_TITLE:
+        return None
+    value, _ = redact_exfiltration_urls(value)
+    value, _ = redact_credentials(value)
+    return value[:80] or None
+
+
+def _status(row: dict[str, Any]) -> str:
+    for status, flag in (
+        ("needs_approval", "pending_approval"),
+        ("needs_input", "needs_input"),
+        ("needs_choice", "has_options"),
+        ("running", "running"),
+    ):
+        if row.get(flag) is True:
+            return status
+    return "idle"
+
+
+def _expected(row: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
+    """What the Public list should say about the chat of dashboard *row*."""
+    parent = row.get("parent")
+    parent_key = (
+        parent.get("key")
+        if isinstance(parent, dict) and parent.get("ancestor") is not True
+        else None
+    )
+    return {
+        "title": _title(row.get("title")),
+        "parent_id": ids.get(parent_key) if isinstance(parent_key, str) else None,
+        "conductor": row.get("crew_mode_root") is True,
+        "status": _status(row),
+        "last_turn_at": _seconds(row.get("last_turn_ts")),
+        "last_activity_at": _seconds(row.get("last_activity_ts")),
+        "last_speaker": {"user": "user", "assistant": "agent"}.get(row.get("last_conv_role") or ""),
+    }
+
+
+def test_the_two_lists_hold_the_same_chats(seeded: tuple[Gateway, dict[str, str]]) -> None:
+    gateway, chats = seeded
+    dashboard, public = _both(gateway)
+    ids = _chat_ids(gateway, dashboard)
+    assert set(chats.values()) <= set(ids), "a chat this module made is not on the dashboard"
+    listed = {row["id"] for row in public}
+
+    assert listed <= set(ids.values()), "the Public list holds a chat the dashboard does not"
+    assert {ids[chats["talked"]], ids[chats["empty"]]} <= listed
+    assert ids[chats["incognito"]] not in listed
+    assert ids[chats["temporary"]] not in listed
+
+
+def test_each_public_row_says_what_its_dashboard_row_says(
+    seeded: tuple[Gateway, dict[str, str]],
+) -> None:
+    gateway, chats = seeded
+    dashboard, public = _both(gateway)
+    ids = _chat_ids(gateway, dashboard)
+    served_ids = {row["id"] for row in public}
+    # A parent is named only when the Public list lists it too.
+    listed = {key: chat for key, chat in ids.items() if chat in served_ids}
+    by_id = {ids[row["key"]]: row for row in dashboard if row["key"] in ids}
+    assert public, "no listed chat to compare"
+    for served in public:
+        expected = _expected(by_id[served["id"]], listed)
+        assert {name: served[name] for name in expected} == expected, served["id"]
+    talked = next(row for row in public if row["id"] == ids[chats["talked"]])
+    assert talked["last_speaker"] == "agent"
+    assert talked["last_turn_at"] is not None
+
+
+def _live_frames(gateway: Gateway, chat_id: str) -> None:
+    # The dashboard follows a chat over /api/ws; no Crew API stream carries its frames.
+    reply = gateway.owner_call("GET", f"/v1/crew/events?conversation={chat_id}")
+    assert reply.status == 200, reply.status
+
+
+def _writes(gateway: Gateway, _chat_id: str) -> None:
+    assert gateway.owner_call("POST", PUBLIC_LIST, {}).status in (200, 201)
+
+
+def _items(gateway: Gateway, chat_id: str) -> None:
+    assert gateway.owner_call("GET", f"{PUBLIC_LIST}/{chat_id}/items").status == 200
+
+
+#: What the dashboard reads that the Crew API does not serve, with the reason. Strict
+#: xfail. The ids are final-A's D1, D4 and D5.
+KNOWN_DIFFERENCES: dict[str, tuple[str, Callable[[Gateway, str], None]]] = {
+    "D1 live state stays on /api/ws": (
+        "No Public live read for dashboard chats exists; a conversation stream takes a "
+        "conv_ id, and a chat id is not one.",
+        _live_frames,
+    ),
+    "D4 every write stays on /api/*": (
+        "The chat list is a read; creating, sending and changing a chat stay on "
+        "/api/chat/slots/*.",
+        _writes,
+    ),
+    "D5 the content page renders from /api/* only": (
+        "No Crew API route serves a dashboard chat's messages yet.",
+        _items,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "difference",
+    [
+        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason=reason))
+        for name, (reason, _check) in sorted(KNOWN_DIFFERENCES.items())
+    ],
+)
+def test_a_known_difference_still_holds(
+    seeded: tuple[Gateway, dict[str, str]], difference: str
+) -> None:
+    gateway, chats = seeded
+    chat_id = _chat_ids(gateway, _dashboard_rows(gateway))[chats["talked"]]
+    KNOWN_DIFFERENCES[difference][1](gateway, chat_id)

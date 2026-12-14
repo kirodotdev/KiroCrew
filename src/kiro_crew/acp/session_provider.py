@@ -1185,9 +1185,9 @@ class AcpSessionProvider(LLMProvider):
         )
         if not stalled and not getattr(handle, "prompt_or_tool_seen", True):
             tail = getattr(self._runtime, "redacted_stderr_tail", lambda: "")()
-            cause = registration_throttle_line(tail) if tail else None
-            if cause is not None:
-                return registration_rate_limited_error(str(exc), cause)
+            if tail and (cause := registration_throttle_line(tail)) is not None:
+                shown = getattr(self._runtime, "shown_stderr_line", lambda line: line)(cause)
+                return registration_rate_limited_error(str(exc), shown)
         return AcpProcessDied(str(exc), ambiguous_delivery=ambiguous)
 
     async def _guarded(self, awaitable: Any, *, own_write_only: bool = False) -> Any:

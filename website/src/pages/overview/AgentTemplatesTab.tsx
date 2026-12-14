@@ -6,7 +6,7 @@ import { useAppDispatch } from '../../store'
 import { createSlot } from '../../store/chatSlice'
 import { api, ApiError } from '../../api/client'
 import { defaultAgentQuery, type DefaultAgentReadout } from '../../api/defaultAgentQuery'
-import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader } from '../../components/ui'
+import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader, Textarea } from '../../components/ui'
 import Modal from '../../components/Modal'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -1047,7 +1047,7 @@ export default function AgentTemplatesTab() {
                       <Section title={i18nT('pages.overview.agentTemplatesTab.definition')}>
                         <div className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-2 items-start">
                           <label className="text-[12.5px] text-muted pt-1.5" htmlFor="tpl-description">{i18nT('pages.overview.agentTemplatesTab.description')}</label>
-                          <input id="tpl-description" aria-label={i18nT('pages.overview.agentTemplatesTab.description')} className="w-full px-2.5 py-1.5 rounded-md border border-border bg-bg-elevated text-[12.5px] text-text disabled:opacity-70" value={detailDraft.description} disabled={detailReadOnly} onChange={e => setD({ description: e.target.value })} />
+                          <Textarea id="tpl-description" aria-label={i18nT('pages.overview.agentTemplatesTab.description')} className="w-full px-2.5 py-1.5 rounded-md border border-border bg-bg-elevated text-[12.5px] text-text disabled:opacity-70" value={detailDraft.description} disabled={detailReadOnly} onChange={e => setD({ description: e.target.value })} />
                           <span className="text-[12.5px] text-muted pt-1.5">{i18nT('pages.overview.agentTemplatesTab.model')}</span>
                           <div className="max-w-[320px]">
                             <SimpleSelect

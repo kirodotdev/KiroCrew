@@ -96,11 +96,20 @@ def bot_max_workers(member_id: str) -> int:
 
 
 def bot_worker_cap_refusal(
-    state: "DashboardState", member_id: str, cap: int, exclude: str = ""
+    state: "DashboardState",
+    member_id: str,
+    cap: int,
+    exclude: str = "",
+    *,
+    conducting: bool = False,
 ) -> str | None:
     """Why Bot *member_id* may not open another session under *cap*, or ``None``.
 
     *exclude* is a slot key left out of the count: a fork's own just-minted child.
+    The reason names the setting behind *cap*: the owner's ``max_workers``, or, with
+    *conducting*, the bound Workers can conduct sets when the owner set none (the
+    caller says which: ``mate_worker_conducts.effective_worker_cap_refusal``). It
+    asks for as many closes as free one seat.
     """
     from kiro_crew.members import _slot_part, crewmate_worker_member_id
 
@@ -117,11 +126,28 @@ def bot_worker_cap_refusal(
     )
     if held < cap:
         return None
+    if conducting:
+        # A conducting worker keeps the bound until its next start, so for it the switch
+        # may already be off: the text says so and offers no switch to turn off.
+        limit = (
+            f'allows {cap} at once: the limit the "Workers can conduct" switch sets while '
+            'no number is set under "Workers at once" (a conducting worker keeps this '
+            "limit until its next start, even if the switch is turned off)"
+        )
+        change = (
+            "Only the owner can change this limit, on the Bot's settings page: a number "
+            'under "Workers at once" replaces it.'
+        )
+    else:
+        limit = f"its owner allows {cap} at once"
+        change = "Only the owner can change this limit, on the Bot's settings page."
+    # More can be open than the limit (it was lowered while they were open, or a
+    # conducting worker keeps the bound it started under): then one close frees no seat.
+    closes = held - cap + 1
+    close = "one that has finished" if closes == 1 else f"{closes} sessions that have finished"
     return (
-        f"this Bot already has {held} sessions open and its owner allows {cap} "
-        "at once. A session keeps its seat until it is closed: close one that has "
-        "finished (session_close), then try again. Only the owner can change this "
-        "limit, on the Bot's settings page."
+        f"this Bot already has {held} sessions open and {limit}. A session keeps its "
+        f"seat until it is closed: close {close} (session_close), then try again. {change}"
     )
 
 

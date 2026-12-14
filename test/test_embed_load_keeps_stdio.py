@@ -348,6 +348,11 @@ _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
         "upstream's suppress_stdout_stderr; embeddings_native replaces its enter and"
         " exit, so these statements never run (the tests above hold it open)",
     ),
+    "browser_harness/helper_worker.py": (
+        1,
+        "the venv's helper worker, its own process: one helper call's prints go to"
+        " stderr so they cannot corrupt the JSON-line replies; never imported by the gateway",
+    ),
     "cli_logging.py": (
         1,
         "a detached gateway's descriptors 1 and 2 already point at gateway.log and"

@@ -593,12 +593,21 @@ def resolve_state_approval(
         session_key,
         system_initiator(str(record.get("source") or "")),
     )
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
+    from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
+
+    # A deny-rule override card's allow (the route checked the owner's own click):
+    # never a plain approve, which ``resolve_state`` refuses on such a card.
     resolution = registry.resolve(
         decision_id,
         response_id=response_id,
         responder=request_principal(request),
         outcome=resolved,
-        apply=lambda: bool(state.resolve_state_approval(request_id, approved)),
+        apply=(
+            (lambda: ApprovalCoordinator.resolve_state_override(state, request_id, resolved))
+            if approved and resolved in DENY_OVERRIDE_ACTIONS
+            else (lambda: bool(state.resolve_state_approval(request_id, approved)))
+        ),
     )
     if resolution.applied and resolution.decision is not None:
         broadcast_decision(state, resolution.decision)

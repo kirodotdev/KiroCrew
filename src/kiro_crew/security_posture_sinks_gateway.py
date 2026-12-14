@@ -325,6 +325,18 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`clean_url` first. No field's value is read.",
     ),
     (
+        "Browser site notes",
+        "browser_harness/judge.py",
+        "The notes `browser.task_judge` keeps per site and hands back on a `reflex` "
+        "result (`judge.notes`) and a `navigate` result (`site_notes`). Each is built "
+        "by code from the loop's own move labels and fixed words, never from model "
+        "text or the goal; it passes `change_report.clean` (control characters, the "
+        "credential and exfiltration-URL redactor, split tokens) whole, then loses "
+        "field values, e-mail addresses, links, long digit runs, token-like strings "
+        "and element refs, and is cut to 120 characters before it is stored or "
+        "leaves the op route.",
+    ),
+    (
         "Subagent wait broadcasts",
         "subagent_manager/admission/waits.py",
         "The wait REASON on the `subagent_waiting` frame, which reaches every dashboard "

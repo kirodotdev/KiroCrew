@@ -558,9 +558,21 @@ class OutputText(BaseModel):
 
 
 class Arguments(BaseModel):
-    input: Annotated[str, Field(max_length=2000)]
     """
-    The tool call's input as the approval card shows it, redacted and cut short.
+    input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+    """
+
+    input: str
+    """
+    The tool call's input as the approval card shows it, redacted. While the approval is pending, its first 1,000,000 characters (the whole input for every input shorter than that); once it has ended, its first 2,000 characters. Proposed, not accepted.
+    """
+    length: Annotated[int, Field(ge=0)]
+    """
+    The whole input's length in characters. Proposed, not accepted.
+    """
+    truncated: bool
+    """
+    Whether input is shorter than the whole input. A client shows a pending approval whose input is truncated as cut before it offers allow. Proposed, not accepted.
     """
 
 
@@ -1323,6 +1335,9 @@ class ModelList(BaseModel):
 
 class OwnerApproval(BaseModel):
     arguments: Arguments | None = None
+    """
+    input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+    """
     client_id: str | None = None
     """
     The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk).

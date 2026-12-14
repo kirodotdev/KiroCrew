@@ -61,6 +61,10 @@ let guidance = {
   ],
   omitted: 0,
   rules: ['/home/me/.kiro/crew/conductor.md'],
+  rule_layers: [
+    { layer: 'global', path: '/home/me/.kiro/crew/conductor.md', state: 'found' },
+    { layer: 'project', path: '/home/me/project/.kiro/crew/conductor.md', state: 'missing' },
+  ],
   allowed: params.get('ticked') === '1' || steeringScene ? ['test-writer'] : [],
   default: steeringScene ? 'test-writer' : '',
   workspace: '/home/me/project',

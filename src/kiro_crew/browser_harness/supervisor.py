@@ -96,9 +96,14 @@ ERROR = "error"
 #: be one of THEIR tabs.
 DAEMON_NAME = "kirocrew"
 
-#: Harness's runtime file stems with ``BH_RUNTIME_DIR`` set (``_ipc._runtime_stem``).
-_SOCK_FILE = "bu.sock"
-_PORT_FILE = "bu.port"
+#: Harness's runtime file names, ``bu-<BU_NAME>.*`` (``_ipc._stem``).
+_SOCK_FILE = f"bu-{DAEMON_NAME}.sock"
+_PORT_FILE = f"bu-{DAEMON_NAME}.port"
+#: The names a 0.1.13 daemon used under ``BH_RUNTIME_DIR``. One a gateway before the
+#: upgrade left running is found there and stopped like any stray daemon, before the
+#: venv it runs from is rebuilt.
+_LEGACY_SOCK_FILE = "bu.sock"
+_LEGACY_PORT_FILE = "bu.port"
 
 #: AF_UNIX ``sun_path`` is 104 bytes on macOS (108 on Linux). A data home whose socket
 #: path would exceed this is REFUSED rather than relocated: the only other place a
@@ -1364,21 +1369,44 @@ class HarnessSupervisor:
                 (runtime / name).unlink(missing_ok=True)
             except OSError:
                 pass
+        await self._shutdown_legacy_daemon(runtime)
+
+    async def _shutdown_legacy_daemon(self, runtime: Path) -> None:
+        """:meth:`_shutdown_stray_daemon` for a daemon on the 0.1.13 file names."""
+        request = functools.partial(self._ipc_request_at, _LEGACY_SOCK_FILE, _LEGACY_PORT_FILE)
+        reply = await request({"meta": "ping"})
+        if isinstance(reply, dict) and reply.get("pong") is True:
+            pid = reply.get("pid")
+            await request({"meta": "shutdown"})
+            deadline = time.monotonic() + _STOP_GRACE_SECS
+            while time.monotonic() < deadline and (
+                await request({"meta": "ping"}) is not None
+                or (isinstance(pid, int) and platform_compat.pid_exists(pid))
+            ):
+                await asyncio.sleep(_POLL_SECS)
+        for name in (_LEGACY_SOCK_FILE, _LEGACY_PORT_FILE):
+            try:
+                (runtime / name).unlink(missing_ok=True)
+            except OSError:
+                pass
 
     async def _ipc_request(self, body: dict[str, Any]) -> Any:
+        return await self._ipc_request_at(_SOCK_FILE, _PORT_FILE, body)
+
+    async def _ipc_request_at(self, sock_file: str, port_file: str, body: dict[str, Any]) -> Any:
         runtime = self._runtime_dir_or_none()
         if runtime is None:
             return None
         try:
             if platform_compat.IS_WINDOWS:
                 port_text = await asyncio.to_thread(
-                    (runtime / _PORT_FILE).read_text, encoding="utf-8"
+                    (runtime / port_file).read_text, encoding="utf-8"
                 )
                 port_info = json.loads(port_text)
                 body = {**body, "token": port_info["token"]}
                 opener = asyncio.open_connection(_LOOPBACK, int(port_info["port"]))
             else:
-                opener = asyncio.open_unix_connection(str(runtime / _SOCK_FILE))
+                opener = asyncio.open_unix_connection(str(runtime / sock_file))
             reader, writer = await asyncio.wait_for(opener, _IPC_TIMEOUT_SECS)
         except (OSError, ValueError, KeyError, asyncio.TimeoutError):
             return None

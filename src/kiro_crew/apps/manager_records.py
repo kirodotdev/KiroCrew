@@ -45,7 +45,7 @@ from kiro_crew.apps.point_grants import (
 )
 from kiro_crew.apps.worker_auto_approve import WORKER_AUTO_APPROVE_GRANT_FAMILIES
 from kiro_crew.apps.worker_auto_approve import revoke_app as revoke_worker_auto_approve
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import config_dir
 from kiro_crew.jsonl_util import open_regular_nofollow
 from kiro_crew.owner_only_files import ensure_directory
@@ -791,7 +791,8 @@ def _write_installed(
     ``approvedGrantsStored`` is kept set while the app's stored set exists, so a
     writer holding a record read before the set was stored cannot clear it. A
     write that turns an enabled record off first records the owner's disable in
-    the protected store.
+    the protected store. That write, the record and the folder's entry are synced to
+    disk before this returns, so a power loss cannot turn the app back on.
 
     The import is deferred because ``apps.registry`` imports this module.
     """
@@ -816,12 +817,13 @@ def _write_installed(
         if rule == "unrecorded":
             body.pop(SESSION_APPROVAL_PENDING_KEY, None)
         meta_path = app_dir(name) / INSTALLED_META_FILENAME
-        if not credential_free_meta.enabled and _enabled_on_disk(meta_path):
+        turning_off = not credential_free_meta.enabled and _enabled_on_disk(meta_path)
+        if turning_off:
             # Recorded before the record says disabled, so no read in between
             # sees the app off on disk yet on in the protected store.
             protected_app_state.set_owner_disabled(name, True)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(meta_path, json.dumps(body, indent=2) + "\n")
+        atomic_write(meta_path, json.dumps(body, indent=2) + "\n", fsync=turning_off)
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
         # here go stale but keep their names (see _recorded_app_names).
@@ -870,6 +872,8 @@ def _write_installed(
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh
 
         request_hiding_refresh()
+        if turning_off:
+            fsync_dir(meta_path.parent)
 
 
 # Grant families held back on a widening update. ``sessionApproval`` is a flag

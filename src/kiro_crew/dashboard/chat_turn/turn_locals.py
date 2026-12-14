@@ -84,9 +84,10 @@ class _ChatTurn:
     # prompt): the only text of the turn that goes out as the person's
     # (``prompt_assembly._context_but_typed_words``). ``None`` otherwise.
     _mention_typed_words: "str | None"
-    # The one user segment a retry of an API request carries (``queue_drain`` from
-    # ``_queue_recovery``'s entry): its requeued text is a plain string, and this is
-    # what ``_turn_dispatch_prep`` reads as what the person asked. ``None`` otherwise.
+    # The one user segment a retry, Resume or Regenerate of an API request carries
+    # (``queue_drain`` from the queue entry, ``chat_regenerate`` from the request's
+    # row): its text is a plain string, and this is what ``_turn_dispatch_prep``
+    # reads as what the person asked. ``None`` otherwise.
     _carried_user_segment: "str | None"
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
