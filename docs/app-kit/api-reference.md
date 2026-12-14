@@ -5478,6 +5478,35 @@ The standalone package exports `KiroCrewClient`, `KiroCrewError`, `ErrorCode`,
 manifests through the main package's install path, manage the Gateway with the `kirocrew` CLI, and use
 `kiro_crew.apps.proxy_auth` only from a backend that can import the main package.
 
+### Host-local helpers
+
+`kirocrew_client.host_local` holds the
+[Backend SDK](#backend-sdk-kiro_crewappsbackend_sdk) helpers an app's own process can
+run by itself, so an app that does not import `kiro_crew` keeps the same behaviour. It is standard library only: importing it loads none of the HTTP
+clients' dependencies, and nothing in it calls the Gateway. It is not in
+`1.0.0a1`; the first `kirocrew-client` release after it carries it.
+
+| Area | Names |
+|---|---|
+| Platform | `IS_POSIX`, `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX` |
+| Files | `is_link_or_junction` (a Windows junction counts as a link), `open_file_no_reparse` (`O_NOFOLLOW`; every reparse point refused on Windows) |
+| Processes | `kill_and_reap`, `kill_process_tree`, `kill_process_tree_async`, `kill_popen_tree`, `process_descendants`, `run_killing_tree_on_timeout`, `REAP_TIMEOUT_SECS` |
+| Liveness | `pid_identity_alive`, `current_process_identity`, `pid_exists` (none of them sends `os.kill(pid, 0)` on Windows, where it terminates the target) |
+| Tools | `trusted_git_bin`, `trusted_system_bin`, `trusted_system_bin_quiet` (fixed system folders, never `PATH`) |
+| Threads | `blocking_pool`, `EnqueueOnlyThreadPoolExecutor` (`submit` never waits on a thread start) |
+| Git | `GitHookScanError`, `git_hook_disable_args_unsandboxed` and its `_async` form, `config_hook_disable_args`, `reap_stale_tmp_packs`, `TMP_PACK_MAX_AGE_S` |
+
+```python
+from kirocrew_client.host_local import kill_and_reap, trusted_git_bin
+```
+
+What needs the host's authority is not here. The Backend SDK's
+`git_hook_disable_args` lists the hook names inside the Gateway's OS sandbox, so a
+git call that runs in that sandbox keeps using it; `git_hook_disable_args_unsandboxed`
+is for a git the app's process runs itself, and `config_hook_disable_args` takes the
+caller's own runner. Each name copies the host's implementation, so a check the host
+tightens later reaches an app only through a new release of this package.
+
 ---
 
 ## Error Handling
