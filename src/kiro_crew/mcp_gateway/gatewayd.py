@@ -1546,7 +1546,7 @@ async def _acquire_backend(
 
                 accepted_temp_keys = ()
                 declared = gatewayd_fabric.copy_temp_refused(
-                    pool_key, refused, failure, declared, logger
+                    pool_key, refused, failure, declared, logger, redact
                 )
             elif refused:
                 accepted_temp_keys = ()
