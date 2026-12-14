@@ -1314,6 +1314,7 @@ async def api_app_token(request: web.Request) -> web.Response:
     """
     from kiro_crew import edition_locks
     from kiro_crew.apps.crew_api_grant import PREVIEW_NAME, install_digest
+    from kiro_crew.apps.manager import app_token_iat_floor
     from kiro_crew.dashboard import app_crew_api_token
     from kiro_crew.dashboard.token_auth import generate_token, validate_app_secret  # noqa: F811
     from kiro_crew.dashboard.token_auth_tokens import LINK_WINDOW_SECS
@@ -1367,7 +1368,7 @@ async def api_app_token(request: web.Request) -> web.Response:
             )
         # After the body read, the secret it proved must still be this App's, and the
         # App still on, when the App Kit token is minted. Off the loop: the check reads
-        # sealed records from disk, and nothing awaits between it and the mint.
+        # sealed records from disk, and only the cutoff read below awaits before the mint.
         if not await asyncio.to_thread(
             app_crew_api_token.still_this_install, app_name, presented_install
         ):
@@ -1382,7 +1383,10 @@ async def api_app_token(request: web.Request) -> web.Response:
                 {"error": "invalid secret", "code": "invalid_secret"}, status=403
             )
 
-    token = generate_token(app_name, app=app_name)
+    # ``iat`` just past the App's cutoff, which can be ahead of the clock. Off the loop: it
+    # reads the install record.
+    iat_floor = await asyncio.to_thread(app_token_iat_floor, app_name)
+    token = generate_token(app_name, app=app_name, iat_floor=iat_floor)
     sel().log_api_access(
         caller=app_name,
         operation="app_token_exchange",
