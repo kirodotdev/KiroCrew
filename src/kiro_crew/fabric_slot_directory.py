@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import logging
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 from kiro_crew import limits_off
@@ -38,6 +39,12 @@ def fresh_creator(state: Any) -> Callable[..., Any]:
             _FRESH.reset(token)
 
     return create
+
+
+def fresh_minter(state: Any) -> Any:
+    """*state* for a new-chat path's ``get_or_create_slot`` call: that attribute is
+    :func:`fresh_creator`'s callable, so the handler keeps main's call."""
+    return SimpleNamespace(get_or_create_slot=fresh_creator(state))
 
 
 def fresh_requested() -> bool:
