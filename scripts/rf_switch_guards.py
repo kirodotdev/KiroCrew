@@ -747,6 +747,17 @@ class Inexact(Exception):
     """A shape the fold cannot make exact (named in the message)."""
 
 
+def _decided(cond: ast.expr) -> bool | None:
+    """The truth of ``x and False`` / ``x or True`` once ``x`` ran; None otherwise."""
+    if isinstance(cond, ast.BoolOp) and isinstance(cond.values[-1], ast.Constant):
+        last = cond.values[-1].value
+        if isinstance(cond.op, ast.And) and last is False:
+            return False
+        if isinstance(cond.op, ast.Or) and last is True:
+            return True
+    return None
+
+
 def _surely_bool(node: ast.expr) -> bool:
     """An expression whose value is always a bool, so truthiness and value agree."""
     if isinstance(node, ast.Compare):
@@ -817,28 +828,23 @@ class _Fold:
         return node
 
     def boolop(self, node: ast.BoolOp, test: bool) -> ast.expr:
+        """Reduce around a folded switch, never dropping an operand that runs first:
+        ``x and False`` stays ``x and False`` (``x`` is still evaluated), and an ``if``
+        on it becomes the bare ``x`` (see :meth:`stmt`)."""
         values = [self.expr(v, test) for v in node.values]
         is_and = isinstance(node.op, ast.And)
         kept: list[ast.expr] = []
         for i, v in enumerate(values):
             if isinstance(v, ast.Constant) and (v.value is True or v.value is False):
                 decides = (v.value is False) if is_and else (v.value is True)
-                if decides and (not kept or test):
-                    return ast.Constant(v.value)  # short-circuit: exact
-                if not decides and (i < len(values) - 1 or test):
-                    continue  # ``False or x`` -> x, ``True and x`` -> x
-                if all(_surely_bool(k) for k in kept):
-                    # ``b and True`` -> b, ``b and False`` -> False when b is a bool.
-                    return (
-                        ast.Constant(v.value)
-                        if decides
-                        else (kept[0] if len(kept) == 1 else ast.BoolOp(node.op, kept))
-                    )
-                if not test:
-                    raise Inexact(
-                        f"switch value in a value-position {'and' if is_and else 'or'}: {ast.unparse(node)}"
-                    )
-                return ast.Constant(v.value)
+                if decides:
+                    # short-circuit: what follows never runs
+                    return ast.Constant(v.value) if not kept else ast.BoolOp(node.op, [*kept, v])
+                last = i == len(values) - 1
+                if not last or test or all(_surely_bool(k) for k in kept):
+                    continue  # ``True and x`` -> x; ``b and True`` -> b for a bool b
+                kept.append(v)  # ``x and True`` in a value position keeps its value
+                continue
             kept.append(v)
         if not kept:
             return ast.Constant(is_and)
@@ -865,6 +871,19 @@ class _Fold:
             cond = self.expr(node.test, test=True)
             if isinstance(cond, ast.Constant) and not (isinstance(node, ast.While) and cond.value):
                 return self.block(node.body if cond.value else node.orelse, keep_empty=True)
+            decided = _decided(cond)
+            if isinstance(node, ast.If) and decided is not None:
+                # ``if x and False:`` runs ``x`` for its effects, then the else branch.
+                ran = cond.values[0] if len(cond.values) == 2 else ast.BoolOp(cond.op, cond.values[:-1])  # type: ignore[attr-defined]
+                rest = self.block(node.body if decided else node.orelse, keep_empty=True)
+                # shortcut: an operand with no call, await or walrus has no effect to keep
+                # (a property read is taken as pure); one with a call stays as a statement.
+                if not any(
+                    isinstance(n, (ast.Call, ast.Await, ast.NamedExpr, ast.Yield, ast.YieldFrom))
+                    for n in ast.walk(ran)
+                ):
+                    return rest
+                return [ast.Expr(ran), *rest]
             node.test = cond
             node.body = self.block(node.body) or [ast.Pass()]
             node.orelse = self.block(node.orelse)
@@ -873,7 +892,10 @@ class _Fold:
             node.body = self.block(_drop_docstring(node.body)) or [ast.Pass()]
             node.decorator_list = [self.expr(d) for d in node.decorator_list]
             return [node]
-        return [self.generic(node)]  # type: ignore[list-item]
+        out = self.generic(node)
+        if isinstance(out, ast.Try) and not (out.handlers or out.orelse or out.finalbody):
+            return out.body  # ``try: X finally: <folded away>`` is X
+        return [out]  # type: ignore[list-item]
 
     def block(self, body: list[ast.stmt], keep_empty: bool = False) -> list[ast.stmt]:
         out: list[ast.stmt] = []
@@ -1001,8 +1023,8 @@ def _source_at(root: Path | None, rev: str | None, module: str) -> tuple[str, bo
 
 
 def main_projection(rev: str, module: str, qual: str, want: str = "") -> tuple[str, str] | None:
-    """Main's function as ``(module:qual, text)``: at the same module, else the one
-    module at *rev* that defines it (a byte-move took it away), preferring *want*."""
+    """Main's function as ``(module:qual, text)``: at the same module, else a module
+    at *rev* whose function of that name has the digest *want* (a byte-move)."""
     found = _source_at(None, rev, module)
     if found is not None:
         try:
@@ -1030,10 +1052,10 @@ def main_projection(rev: str, module: str, qual: str, want: str = "") -> tuple[s
         except (KeyError, SyntaxError):
             continue
         hits.append((f"{other}:{qual}", text))
+    # shortcut: elsewhere only an exact match counts; a changed function that also
+    # moved reads as new (the same name in another module is often unrelated).
     exact = [h for h in hits if digest_of(h[1]) == want]
-    if exact:
-        return exact[0]
-    return hits[0] if len(hits) == 1 else None
+    return exact[0] if exact else None
 
 
 def copy_seams(root: Path, data: ModuleType) -> set[tuple[str, str]]:

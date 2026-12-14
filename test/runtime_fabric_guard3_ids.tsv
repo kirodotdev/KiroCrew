@@ -322,3 +322,5 @@ test/test_workflows_agent_pool_unpooled_teardown.py::test_private_validate_rejec
 test/test_workflows_architecture.py::test_every_module_is_covered_by_the_contract	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
 test/test_workflows_architecture.py::test_layering_no_backward_or_unexpected_sibling_imports	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
 test/test_workflows_conformance.py::test_ctx_method_signature[agent]	MOVED-SEAM	L4	patched/imported name moved, or shape/inventory test
+test/test_config_api.py::TestSchemaApiEndpoint::test_unfiltered_returns_all_entries	MOVED-SEAM	L1	inventory: SCHEMA_REGISTRY is built at import and holds the fabric's 8 extra entries off (1015 vs main's 1007); main's count would need an import-time switch read (L1 check S5/S6)
+test/test_crew_config_unreadable.py::test_every_raw_config_reader_is_on_the_table	MOVED-SEAM	L1	inventory of raw config readers: a reader moved to the fabric's config modules (L1 check S5)
