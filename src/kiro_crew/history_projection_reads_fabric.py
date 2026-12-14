@@ -19,19 +19,16 @@ import fnmatch
 import os
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.history_rewrite import rewrite_metadata_line
+from kiro_crew.history_rewrite import _history_facade, rewrite_metadata_line
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
-    from kiro_crew.history_projection import SessionMetadataProjection
-    from kiro_crew.history_projection_reads import TranscriptReadProjection
+    from kiro_crew.history_projection import SessionMetadataProjection, TranscriptReadProjection
 
 _NAMES = "_tab_index_names"
 
 
 def _facade() -> Any:
-    from kiro_crew.history_projection_reads import _history_facade
-
     return _history_facade()
 
 
