@@ -26,18 +26,22 @@ SRC = Path(kiro_crew.__file__).resolve().parent
 #: Files allowed to name the constant: the table's own modules.
 _OWNERS = {"runtime_ownership.py"}
 
+#: Product files that read ``RUNTIME_OWNERSHIP`` for good: main's chat sharing
+#: preview, which runs only with the switch off, where ``table()`` is that
+#: constant. With the switch on these paths go to the fabric's modules.
+_OFF_ONLY = {
+    "providers/chat_share.py",  # main's bytes; on is chat_share_fabric
+    "session_lifecycle_parts/teardown.py",  # the ``elif holders is None`` off branch
+}
+
 #: Product files still reading ``RUNTIME_OWNERSHIP`` because their lane has not
 #: landed ``table()`` on this branch. This list may only shrink.
 _WAITING = {
-    # The sharing lane (L1b), running now: acquire/release/mark_started/close_to_joins.
-    "providers/chat_share.py",
-    "providers/acp_runtime_start.py",
-    "session_lifecycle_parts/teardown.py",
     # The chat lane (L9) handed over without it (rework-l6b-to-l9.md).
     "dashboard/chat_turn/eager_spawn.py",
-    # Done on rf/rw-l7b and rf/rw-l1; drop at integration.
-    "cron_service/service/run_kill.py",
-    "metrics/chat_runtime_share.py",
+    # Done on their lanes' branches; drop at integration.
+    "cron_service/service/run_kill.py",  # L7b (rf/rw-l7b)
+    "metrics/chat_runtime_share.py",  # L1 (rf/rw-l1)
 }
 
 
@@ -64,9 +68,11 @@ def _readers() -> set[str]:
 
 
 def test_no_product_module_reads_the_constant_but_the_waiting_list():
-    assert _readers() <= _WAITING
+    assert _readers() <= _OFF_ONLY | _WAITING, sorted(_readers() - _OFF_ONLY - _WAITING)
     # Shrink-only: a file that stopped reading it leaves the list.
     assert _WAITING <= _readers(), sorted(_WAITING - _readers())
+    # The off-only readers are main's lines: they still read main's table.
+    assert _OFF_ONLY <= _readers(), sorted(_OFF_ONLY - _readers())
 
 
 @pytest.fixture
