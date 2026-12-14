@@ -526,6 +526,10 @@ def windows_child_command(command: str, env: dict[str, str]) -> str | None:
     directory first, and so does ``CreateProcess``, so neither is given a bare
     name. ``PATHEXT`` still applies. A command with a directory part is used as
     given. ``None`` means nothing was found, and the caller must not start it.
+
+    A copy of ``kas_env_shim.windows_child_command``: this launcher runs as a file
+    with ``-I -S`` and imports nothing of the package, and main's shim must not
+    import this module. Change both together.
     """
     if os.path.dirname(command):
         return shutil.which(command) or command
