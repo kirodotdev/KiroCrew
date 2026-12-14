@@ -18053,6 +18053,48 @@ that adds a scope holds it for the owner on the App's page, and a set stored bef
 level approves none. The trust prompt, the catalog disclosure and the CLI install summary
 list the scopes.
 
+**Unattended turns (`turns.unattended`).** A `permissions.crewApi` entry
+`turns.unattended:<tool>` names one tool a turn of the App's grant runs without asking (the
+Crew API RFC, "Installed Apps", 10.3 item 2). The tool is spelled exactly as the App Kit
+allowlist spells it (`agent_turn_limits.parse_allowlist`): one of the built-ins the owner
+is told about in plain words (`crew_api_grant.UNATTENDED_BUILTINS`) or one `@server/tool`.
+A whole server, a wildcard, a spelling the allowlist would rewrite and any other built-in
+name (`run_command` and `execute_pwsh` are other names of the shell) declare nothing
+(`crew_api_grant.unattended_entries`, at most 64). Each entry is staged like
+a scope, so the trust prompt shows each tool and an update that adds one waits for the
+owner. `local_authorization_installed` gives the grant the entitlement `turns.unattended`
+while the owner approved at least one such entry; local authorization never offers it, so
+a grant of any other kind is refused it at consent. At each permission request of a grant's
+turn, once the hook gate (with `POLICY ∩ PROFILE`) has passed the call and its PreToolUse
+hooks have run, `dashboard/crew_api_unattended.py` approves the call only when: the grant is
+`installed`, active and its App on (`local_authorization._app_off`, which reads the preview
+too); the grant holds the entitlement; the call's host-read identity
+(`agent_turn_limits.call_names`) is one tool of the owner's approval read again now
+(`crew_api_grant.settled_scopes`); the approval-mode policy permits auto-approval
+(`yolo_policy_permits`); and no rule needs a person (a held Bot limit, an `ask` rule, a
+cloud command that cannot be undone, an operator confirm pattern) and the call is not a
+sub-agent's whose arguments the host did not see. A critical SEL row (`source`
+`crew_api`, `metadata.reason` `turns_unattended`, the App and the grant) is written before
+the approval; one that cannot be written leaves the call to the owner's card. After that
+row the rung reads the grant, the approval and the policy again, and the transport reads,
+under its write lock and from memory only (`withdraw_if`): a pause or revoke this process
+wrote to the grant record (`LocalAuthorization.stopped_in_memory`, set as the record is
+encoded), a write of the App's record since the last read (`crew_api_grant.record_writes`,
+counted when a writer takes the App's record lock and again after its write, and
+`record_writer_active` while a writer still holds that lock),
+the preview and the approval-mode policy. An approval withdrawn at either point is audited
+and left to the owner's card, so no call is approved after the gateway writes a stop. A stop
+another process writes (the CLI's own path when no gateway answers it) stops the next call,
+which reads the files again. With the preview on,
+the hook gate judges a turn of a grant that holds `turns.unattended` as unattended
+(`gate_fails_closed`), so a governance check that cannot be evaluated refuses the call
+instead of letting a listed call through unread; the rung approves only a call the gate
+judged that way. A turn of any other app grant meets the gate as before. Listing
+`use_subagent` lets a turn start a helper agent; each call that helper makes runs
+unasked only when its own tool is listed too. Every other
+call reaches the owner's approval card, which no app credential can answer. A pause or an
+App turned off stops a running turn's next call.
+
 **When the grant exists.** Only the owner's enable makes it (`enable_app`, both the
 first enable and the "already enabled" one): `crew_api_grant.after_enable` gives the App
 a grant of kind `installed` in the local authorization record

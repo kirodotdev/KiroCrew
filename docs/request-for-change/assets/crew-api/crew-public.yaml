@@ -269,7 +269,12 @@ paths:
         request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that
         ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it
         is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts
-        short reads `cancelled`; one that ends first keeps its own status.'
+        short reads `cancelled`; one that ends first keeps its own status. Installed Apps (the Crew API RFC, "Installed
+        Apps", 10.3 item 2, accepted by a maintainer on 2026-12-10, as recorded in #50485): a turn of a grant of
+        kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for
+        a tool call on that grant''s list, the tools the owner approved for the App. Such a call runs without asking.
+        Every other call waits for the owner as (2) says. The approval-mode policy and the owner''s security policy
+        still apply, and the app still never answers an approval.'
       requestBody:
         required: true
         content:
@@ -4349,6 +4354,10 @@ x-crew-entitlements:
   workflows.run: May request the scope workflows:run
   schedules.manage: May request the scope schedules:manage
   notifications.send: May request the scope notifications:send (push notifications)
+  turns.unattended: A turn of the grant runs a tool call on the grant's list without asking; every other call waits
+    for the owner. Issued only to a grant of kind installed, while the owner approved at least one tool for it in
+    the App's permissions.crewApi (the Crew API RFC, "Installed Apps", 10.3 item 2, accepted by a maintainer on
+    2026-12-10, as recorded in #50485)
   quota.elevated: The elevated tier, at most 500 credits a day (the manifest's requested_quota)
   bots.create: The bundle may have kind bot and create a Bot with private memory in the user's crew; also gates
     the scope bots:create (creating helper Bots at run time)
