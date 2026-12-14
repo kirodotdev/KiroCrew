@@ -215,7 +215,9 @@ async def test_a_start_that_cannot_confirm_its_daemon_terminates_it(
     monkeypatch.setattr(m, "_terminate_process", terminate)
 
     assert await m._spawn_and_confirm() is None
-    terminate.assert_awaited_once_with(grace_secs=mgr._SHUTDOWN_GRACE_SECS)
+    terminate.assert_awaited_once_with(
+        grace_secs=mgr._SHUTDOWN_GRACE_SECS + mgr.copy_scope_stops_secs()
+    )
     assert (waited.await_count, pinged.await_count) == (waits, pings)
 
 
@@ -428,6 +430,7 @@ async def test_a_spent_stand_down_budget_is_judged_by_one_last_lock_check(
     m = _manager(tmp_path)
     monkeypatch.setattr(m, "_control_roundtrip", AsyncMock(return_value={"type": "standing-down"}))
     monkeypatch.setattr(mgr, "_SHUTDOWN_GRACE_SECS", 0.0)
+    monkeypatch.setattr(mgr, "copy_scope_stops_secs", lambda: 0.0)
     checked = Mock(return_value=lock_free)
     monkeypatch.setattr(mgr.transport, "singleton_lock_free", checked)
 
