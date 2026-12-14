@@ -349,6 +349,84 @@ def _shared_spawn(mgr: Any) -> list[Any]:
     return ["spawn", got, seen]
 
 
+def _spawn_async_case(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The production spawn route: ``spawn_async`` on a manager with a task store,
+    which runs ``prepare_spawn`` before the row is written. Queued by the stagger, so
+    no run starts that would outlive the loop."""
+    from kiro_crew import platform_compat
+
+    harness = _TestSpawnAdmissionGateHarness()
+    mgr = harness._mgr()
+    mgr._is_yolo = lambda: True
+    mgr._last_spawn_ts = time.monotonic()
+    mgr._spawn_stagger_secs = 3600.0
+    monkeypatch.setattr(platform_compat, "memory_pressure_level", lambda: None)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+
+    async def go() -> list[Any]:
+        with (
+            patch("kiro_crew.subagent.KiroCrewConfig") as cfg,
+            patch("kiro_crew.subagent.sel") as sel,
+            patch("kiro_crew.subagent.check_memory_available", return_value=(True, 32.0)),
+        ):
+            cfg.load.return_value.agent.spawn_min_memory_gb = 4.0
+            cfg.load.return_value.agent.subagent_cost_gb = 0.5
+            sel.return_value.log_tool_invocation = MagicMock()
+            has_store = mgr._admission.taskq_store() is not None
+            info = await mgr.spawn_async("t", parent_session_key="sess-1")
+            row = None if info is None else [info.queued, info.queued_reason, info.error]
+        await mgr.cancel_all()
+        return [has_store, row]
+
+    got = asyncio.run(go())
+    return {"store": got[0], "info": got[1]}
+
+
+def _turn_seams_case() -> dict[str, Any]:
+    """The turn body's shared-slot check, dependency park and retry sleep."""
+    from kiro_crew.subagent_manager import turn_session
+
+    calls: list[Any] = []
+
+    class _Turn:
+        def __init__(self, taken: bool) -> None:
+            self.taken = taken
+
+        def _kas_shared_slot_taken(self, info: Any) -> bool:
+            calls.append(["taken", info])
+            return self.taken
+
+    class _Manager:
+        async def _yield_for_dependency(self, info: Any, signal: Any) -> str:
+            calls.append(["yield", info, signal])
+            return "parked"
+
+    async def _sleep(delay: float) -> None:
+        calls.append(["sleep", delay])
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        # Main has no such functions: its turn body (run_turn.py) inlined each answer.
+        if hasattr(turn_session, "may_take_shared_slot"):
+            out["shared"] = [
+                turn_session.may_take_shared_slot(_Turn(t), "info-1") for t in (False, True)
+            ]
+            out["park"] = await turn_session.park_for_dependency(
+                "subagent:a1", _Manager(), "info-1", "sig-429"
+            )
+            with patch("asyncio.sleep", _sleep):  # flake-ok: records the retry delay, no wait
+                await turn_session.sleep_before_retry("subagent:a1", 2.5)
+        else:
+            out["shared"] = [not _Turn(t)._kas_shared_slot_taken("info-1") for t in (False, True)]
+            out["park"] = await _Manager()._yield_for_dependency("info-1", "sig-429")
+            with patch("asyncio.sleep", _sleep):  # flake-ok: records the retry delay, no wait
+                await asyncio.sleep(2.5)
+        out["calls"] = calls
+        return out
+
+    return asyncio.run(go())
+
+
 def scenario_admission(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     cases = {
         "tree": _tree_case(),  # first: the gate cases below share the data home's store
@@ -361,6 +439,8 @@ def scenario_admission(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[s
         "pressure_nested": _gate_case(
             monkeypatch, free=(True, 8.0), busy=True, level=2, parent="subagent:busy"
         ),
+        "spawn_async_queued": _spawn_async_case(monkeypatch),
+        "turn_seams": _turn_seams_case(),
         "shared": _shared_case(tmp_path),
     }
     return _plain(cases)
@@ -537,6 +617,63 @@ async def _echo(prompt: str, opts: dict) -> str:
     return f"echo:{prompt}"
 
 
+class _WfAuthorSessions(_WfSessions):
+    async def get_or_create(self, key: str, **kw: Any) -> tuple[Any, bool, bool]:
+        self.calls.append(["get_or_create", key.split(":")[0], sorted(kw)])
+        raise ValueError("no session")  # not retryable: author re-raises at once
+
+
+async def _service_case(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """One ``WorkflowService`` run's executor and an author-in-run's start."""
+    import kiro_crew.workflows.agent_pool as agent_pool
+    from kiro_crew.workflows import service as service_mod
+
+    pools: list[Any] = []
+    real_pool = agent_pool.WorkerPool
+
+    def _pool(*a: Any, **kw: Any) -> Any:
+        made = real_pool(*a, **kw)
+        pools.append(made)
+        return made
+
+    monkeypatch.setattr(agent_pool, "WorkerPool", _pool)
+    admission = MagicMock()
+    svc = service_mod.WorkflowService(
+        sessions=_WfSessions(), persist=False, task_admission=admission, _load_persisted=False
+    )
+    out: dict[str, Any] = {}
+    try:
+        svc._runner("wf_s", session_key="dashboard:c")
+        # The lane the run's calls admit through: main's shared one takes no
+        # ``with_lane``; a width gives the run a lane of its own.
+        out["admission"] = [[c[0], [repr(x) for x in c[1]]] for c in admission.mock_calls]
+        # Main's pool has neither knob: nothing ahead, no spare.
+        out["pools"] = [
+            [p._max_workers, bool(getattr(p, "_prepare_ahead", False)), getattr(p, "_spare", 0)]
+            for p in pools
+        ]
+        for p in pools:
+            await p.shutdown()
+        author_sessions = _WfAuthorSessions()
+        svc._sessions = author_sessions
+        scope = MagicMock()
+        scope.run_id = "wf_a"
+        scope.prepare = AsyncMock()
+        try:
+            await svc.author("say hi", _memory_scope=scope)
+            out["author"] = "returned"
+        except Exception as exc:  # noqa: BLE001 -- the startup failure is the answer
+            out["author"] = [type(exc).__name__, str(exc)]
+        out["author_calls"] = author_sessions.calls
+    finally:
+        close = getattr(svc, "close", None)
+        if close is not None:
+            res = close()
+            if asyncio.iscoroutine(res):
+                await res
+    return out
+
+
 def scenario_workflow(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     import kiro_crew.dashboard.handlers.usage as usage_mod
     import kiro_crew.workflows.agent_exec as agent_exec
@@ -588,6 +725,7 @@ def scenario_workflow(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[st
                 if hasattr(runner, "run_width")
                 else [4, 3]
             ),
+            "service": await _service_case(monkeypatch),
         }
 
     return _plain(asyncio.run(run()))

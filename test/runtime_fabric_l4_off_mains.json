@@ -139,6 +139,14 @@
     ]
    ]
   },
+  "spawn_async_queued": {
+   "info": [
+    true,
+    "concurrency_limit",
+    ""
+   ],
+   "store": true
+  },
   "starts": {
    "done": true,
    "error": "RuntimeError: memory_unavailable: could not persist this run's memory binding",
@@ -184,6 +192,32 @@
     }
    ]
   ],
+  "turn_seams": {
+   "calls": [
+    [
+     "taken",
+     "info-1"
+    ],
+    [
+     "taken",
+     "info-1"
+    ],
+    [
+     "yield",
+     "info-1",
+     "sig-429"
+    ],
+    [
+     "sleep",
+     2.5
+    ]
+   ],
+   "park": "parked",
+   "shared": [
+    true,
+    false
+   ]
+  },
   "unmeasurable": {
    "done": false,
    "error": "",
@@ -711,6 +745,34 @@
     "run_finished"
    ]
   ],
+  "service": {
+   "admission": [],
+   "author": [
+    "ValueError",
+    "no session"
+   ],
+   "author_calls": [
+    [
+     "get_or_create",
+     "wf-author",
+     [
+      "agent",
+      "start_priority"
+     ]
+    ],
+    [
+     "destroy",
+     "wf-author"
+    ]
+   ],
+   "pools": [
+    [
+     4,
+     false,
+     0
+    ]
+   ]
+  },
   "width": [
    4,
    3
