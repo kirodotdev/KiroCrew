@@ -205,8 +205,9 @@ checks against the slot's live instance: request ids recur when a session's
 connection is replaced, and a stale card must not approve a newer command under the
 same id. Every other approval route (approve by id, an app's session grant, the
 bulk resolver) goes through `ApprovalCoordinator.resolve_on_slot`, which settles
-nothing when asked to approve an override card, so the card stays open. A later trust or YOLO sweep of pending cards never answers an override card:
-the sweep skips it, and any answer other than the two override decisions is read as
+nothing when asked to approve an override card, so the card stays open. A later trust sweep of pending cards never answers an override card, and a YOLO
+sweep answers only one drawn with `yolo_answers`, by Allow once, while the turn is
+still the owner's: the sweep skips every other one, and any answer other than the two override decisions is read as
 a rejection (`override_decision`). The turn's own grant does: on a chat the owner
 drives, on a turn the owner sent, a live YOLO that reaches the chat or the chat's
 own "Trust all tools" allows the call once with no card
