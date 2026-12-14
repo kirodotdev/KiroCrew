@@ -361,6 +361,14 @@ kernel's 40-link limit is logged and seals no file, since the Linux seal would r
 on it; its links stay guarded. One too long for `os.path.realpath` to follow is logged and adds
 nothing. None of these refuses a spawn.
 
+The kiro agents tree (`sandbox_tiers._resolved_kiro_agents_targets`) has the same gap and
+the same scan: kiro-cli and KAS both follow an agent spec that links out of the folder (a
+dotfiles repo, stow), so `_live_plan_host` runs `_linked_kiro_hook_files` over the specs
+directly in the agents tree too, with `is_scanned=agent_spec_format.is_agent_spec_name`
+(`*.json` and `*.md`, any case), and seals, pins and logs what it returns exactly as for a
+hook. The delegated-workspace guard still checks only the tree itself, not the files its
+links reach.
+
 The folders whose files a program OUTSIDE the sandbox runs later ride the same host
 field (`sandbox_run_later`), so a sandboxed command cannot leave behind something that
 starts with the person's full rights at the next login, session start or bus call. On
