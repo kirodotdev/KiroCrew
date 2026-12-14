@@ -435,37 +435,61 @@ test("a failed stop with no commit sends no release", async () => {
   assert.ok(!state.idleAsks().includes("idle:release"));
 });
 
-// Gateways the app may NOT stop, or has no reason to replace.
+// Gateways the app may NOT stop, or has no reason to replace. One from this
+// app's bundle keeps the stale warning it always had (askAboutExistingGateway),
+// which never asks the gateway whether it is idle; Continue stops nothing.
 
-test("an older gateway a service manager runs is reused with no dialog and no idle ask", async () => {
-  const state = olderHomeGateway({ owner: "service", command: BUNDLE_GATEWAY_COMMAND });
+// The stale warning's own button that keeps the gateway.
+const CONTINUE = "Continue with existing gateway";
+const answerContinue = (options) => options.buttons.indexOf(CONTINUE);
+
+test("an older gateway a service manager runs gets the stale warning and no idle ask", async () => {
+  const state = olderHomeGateway({ owner: "service", command: BUNDLE_GATEWAY_COMMAND, respond: answerContinue });
   assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
-  assert.strictEqual(state.dialogs.length, 0);
-  assert.deepStrictEqual(state.events, []);
+  assert.strictEqual(state.dialogs.length, 1);
+  assert.ok(state.dialogs[0].buttons.includes(CONTINUE));
+  assert.deepStrictEqual(state.events, ["dialog"]);
   assert.deepStrictEqual(state.ownership, ["reused-service"]);
 });
 
-test("an orphan whose owner reads as a service is reused with no dialog and no idle ask", async () => {
-  const state = olderHomeGateway({ owner: "service", orphan: true, command: BUNDLE_GATEWAY_COMMAND });
+test("an orphan whose owner reads as a service gets the stale warning and no idle ask", async () => {
+  const state = olderHomeGateway({
+    owner: "service", orphan: true, command: BUNDLE_GATEWAY_COMMAND, respond: answerContinue,
+  });
   assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
-  assert.strictEqual(state.dialogs.length, 0);
-  assert.deepStrictEqual(state.events, []);
+  assert.strictEqual(state.dialogs.length, 1);
+  assert.deepStrictEqual(state.events, ["dialog"]);
 });
 
-test("an older orphan from this app's bundle that does not hold this home's lock is reused untouched", async () => {
-  const state = olderHomeGateway({ orphan: true, lockHolder: 0, command: BUNDLE_GATEWAY_COMMAND });
+test("an older orphan from this app's bundle that does not hold this home's lock gets the stale warning only", async () => {
+  const state = olderHomeGateway({ orphan: true, lockHolder: 0, command: BUNDLE_GATEWAY_COMMAND, respond: answerContinue });
   assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
-  assert.strictEqual(state.dialogs.length, 0);
+  assert.strictEqual(state.dialogs.length, 1);
+  assert.ok(state.dialogs[0].buttons.includes(CONTINUE));
   assert.deepStrictEqual(state.idleAsks(), []);
   assert.deepStrictEqual(state.stops(), []);
 });
 
-test("an older gateway with no proof the app may stop it is reused with no dialog and no idle ask", async () => {
-  for (const command of [BUNDLE_GATEWAY_COMMAND, OLD_GATEWAY_COMMAND]) {
-    const state = olderHomeGateway({ lockHolder: 0, command });
+test("an older gateway with no proof the app may stop it is never asked whether it is idle", async () => {
+  // Only a gateway from this app's bundle was ever warned about.
+  for (const [command, warned] of [[BUNDLE_GATEWAY_COMMAND, 1], [OLD_GATEWAY_COMMAND, 0]]) {
+    const state = olderHomeGateway({ lockHolder: 0, command, respond: answerContinue });
     assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", command);
-    assert.strictEqual(state.dialogs.length, 0, command);
-    assert.deepStrictEqual(state.events, [], command);
+    assert.strictEqual(state.dialogs.length, warned, command);
+    assert.deepStrictEqual(state.idleAsks(), [], command);
+    assert.deepStrictEqual(state.stops(), [], command);
+  }
+});
+
+test("a held-off gateway from this app's bundle gets the stale warning; one from elsewhere is kept quietly", async () => {
+  for (const [command, warned] of [[BUNDLE_GATEWAY_COMMAND, 1], [OLD_GATEWAY_COMMAND, 0]]) {
+    const state = olderHomeGateway({
+      command, respond: answerContinue, idle: { plain: { state: "idle", heldOff: "cutover_in_progress" } },
+    });
+    assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", command);
+    assert.strictEqual(state.dialogs.length, warned, command);
+    if (warned) assert.ok(state.dialogs[0].buttons.includes(CONTINUE), command);
+    assert.deepStrictEqual(state.stops(), [], command);
   }
 });
 
@@ -492,6 +516,15 @@ test("an older gateway a supervisor may start again is never asked or stopped", 
     assert.strictEqual(state.dialogs.length, 0, JSON.stringify(group));
     assert.deepStrictEqual(state.events, [], JSON.stringify(group));
   }
+});
+
+test("a supervised older gateway from this app's bundle gets the stale warning, never an idle ask or a stop", async () => {
+  const state = olderHomeGateway({ group: "900 0", command: BUNDLE_GATEWAY_COMMAND, respond: answerContinue });
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
+  assert.strictEqual(state.dialogs.length, 1);
+  assert.deepStrictEqual(state.dialogs[0].buttons, [CONTINUE, "Quit"], "no stop is offered: it is no orphan");
+  assert.deepStrictEqual(state.idleAsks(), []);
+  assert.deepStrictEqual(state.stops(), []);
 });
 
 test("a gateway in a group of its own, with or without a terminal, or an orphan, is not taken for a supervised one", async () => {

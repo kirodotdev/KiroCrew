@@ -32,9 +32,13 @@ The app will:
    dialog. One that is running work, or cannot say or prove it,
    gets one dialog with two choices: stop the work and update, or keep using
    the old version. The app never stops a gateway that may be running work
-   without the user's choice. Service-managed older gateways and older gateways
-   that hold no lock for this data folder are reused as they are, with no
-   dialog. Remote tunnels, unknown owners, same or newer versions, and Windows
+   without the user's choice. An older gateway from the current bundled
+   backend path that it does not replace (service-managed, supervised, or
+   holding no lock for this data folder) keeps the warning it always had:
+   updated features may be unavailable, Continue or Quit, with instructions to
+   stop the old gateway before reopening the app, and Stop and restart for a
+   macOS orphan that nothing restarts. Any other older gateway it does not
+   replace is reused as it is, with no dialog. Remote tunnels, unknown owners, same or newer versions, and Windows
    are outside this replacement. Details: `docs/build/desktop-app.md`
 2. When nothing answers the first health check but the port is held by this
    app's own data-folder gateway (`gateway.lock` names its pid and that pid holds

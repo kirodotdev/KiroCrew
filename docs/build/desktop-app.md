@@ -942,10 +942,14 @@ group (the shape of a shell-script loop's or a runit-style supervisor's child,
 the group half of the gateway's own restart-in-place check) is not replaced
 either, and nor is one whose group `ps` cannot read; an orphan whose parent is
 PID 1 is not taken for one. A loop typed at an interactive prompt gives each
-run a job group of its own, so it is not seen. An older gateway from this app's bundle or
-the previous version's folder that does not hold this home's lock is reused as
-it is, with no dialog, and so is any other older gateway the shell may not
-replace. For one it may replace, the shell first asks the gateway
+run a job group of its own, so it is not seen. An older gateway from this app's
+bundle or the previous version's folder that the shell does not replace (a
+service or a supervisor runs it, or it does not hold this home's lock) gets the
+warning it always had: the gateway is still running an older version, Continue
+or Quit, with the `kirocrew stop` command and, for a service, the note about
+the service that restarts it; an orphan is also offered Stop and restart. Any
+other older gateway the shell may not replace is reused as it is, with no
+dialog. For one it may replace, the shell first asks the gateway
 itself, `POST
 /api/restart/when-idle`, with the secret the gateway published for the dialed
 loopback listener (sent in `X-Internal-Secret`, never the home-wide
@@ -958,13 +962,18 @@ finishes a
 commit whose caller hung up and would take the hold after the shell stopped
 waiting. An answer, plain or `commit`, idle or busy, that carries `held_off`
 (the gateway reports a worktree removal or a cutover's writes in progress)
-stops nothing and shows no dialog: the shell sends `release` under the rule
-described below, keeps using the old gateway, and the next launch decides
-again. The gateway's idle answer does not count a cron run that is claimed
+stops nothing: the shell sends `release` under the rule described below and
+keeps using the old gateway, after the warning above when it is one from this
+app's bundle, and the next launch decides again. The gateway's idle answer does not count a cron run that is claimed
 (one waiting out its start jitter included) or a cron fire still under way, and
 a stop cuts such a run with nothing to rerun it. So a committed idle answer
 must also prove that no cron run would be cut. A gateway that sends
-`cron_claims` on its `commit` answer proves it with 0; a count above 0 is
+`cron_claims` on its `commit` answer proves it with 0: from before it counts,
+and for as long as the hold stands, it claims no new cron run (the timer claims
+none and a manual run is refused). A one-shot or interval job that falls due
+meanwhile stays due and runs once the hold ends or on the next gateway; a
+cron-expression minute that passes meanwhile is caught up when the hold ends,
+and is missed when the gateway stops first, as at any restart; a count above 0 is
 running work and gets the dialog with that count as background jobs. A gateway
 that sends no such count (every release before it) cannot prove it: its job
 list (`GET /api/crons`) leaves out the goal check-ins and the stale-wake job its

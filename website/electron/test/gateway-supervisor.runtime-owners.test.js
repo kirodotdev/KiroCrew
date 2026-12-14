@@ -514,13 +514,19 @@ function staleWarningHarness({ response = 0, parentPid = 99 } = {}) {
   return { ...instance, requests, dialogs };
 }
 
-// The app has no proof it may stop this older bundled gateway (no orphan, not
-// this home's lock holder), so it is reused as it is: no dialog, no stop.
-test("a stale bundled gateway the app may not stop is reused without a dialog or a restart request", async () => {
+// The app does not replace this older bundled gateway by itself (no orphan,
+// not this home's lock holder), so it keeps the warning it always had.
+test("a stale bundled gateway warns and continues without requesting a restart", async () => {
   const state = staleWarningHarness();
   assert.equal(await state.supervisor.start(), true);
   assert.equal(state.spawnCalls.length, 0);
-  assert.equal(state.dialogs.length, 0);
+  assert.equal(state.dialogs.length, 1);
+  assert.equal(state.dialogs[0].message, "The gateway is still running an older version.");
+  assert.match(state.dialogs[0].detail, /app is version 0\.7\.1/);
+  assert.match(state.dialogs[0].detail, /gateway is still running version 0\.7\.0/);
+  assert.match(state.dialogs[0].detail, /Run this command in Terminal:\nkirocrew stop --port 5476/);
+  assert.doesNotMatch(state.dialogs[0].detail, /[“”]/);
+  assert.deepEqual(state.dialogs[0].buttons, ["Continue with existing gateway", "Quit"]);
   assert.deepEqual(state.requests, [
     "http://localhost:5476/api/live",
     "http://localhost:5476/api/health",
@@ -528,11 +534,18 @@ test("a stale bundled gateway the app may not stop is reused without a dialog or
   ]);
 });
 
-test("a service-owned stale bundle is reused without a dialog", async () => {
+test("a stale bundled gateway warning honors Quit", async () => {
+  const state = staleWarningHarness({ response: 1 });
+  assert.equal(await state.supervisor.start(), false);
+  assert.equal(state.spawnCalls.length, 0);
+  assert.equal(state.dialogs.length, 1);
+});
+
+test("a service-owned stale bundle adds conditional service recovery guidance", async () => {
   const state = staleWarningHarness({ parentPid: 1 });
   assert.equal(await state.supervisor.start(), true);
-  assert.equal(state.spawnCalls.length, 0);
-  assert.equal(state.dialogs.length, 0);
+  assert.match(state.dialogs[0].detail, /If the gateway starts again automatically/);
+  assert.match(state.dialogs[0].detail, /stop or update the service that restarts it/);
 });
 
 // A managed install keeps each version in its own folder. After an update the
@@ -542,6 +555,8 @@ test("a service-owned stale bundle is reused without a dialog", async () => {
 const MANAGED_RESOURCES = "/X/0.11.0.3/KiroCrew.app/Contents/Resources";
 const PREVIOUS_MANAGED_GATEWAY =
   "/X/0.10.0.3/KiroCrew.app/Contents/Resources/backend-dist/kirocrew-backend-arm64/bin/python3.12 -s -P -m kiro_crew gateway --no-open --port 5476";
+// The stale warning, for an older gateway the app does not replace by itself.
+const STALE_MESSAGE = "The gateway is still running an older version.";
 // The older-gateway dialog names both versions in its message.
 const isOlderGatewayDialog = (dialog) => /0\.11\.0\.3/.test(dialog.message) && /0\.10\.0\.3/.test(dialog.message);
 
@@ -696,18 +711,24 @@ test("no answer of the older-gateway dialog aborts the launch", async () => {
   }
 });
 
-test("a previous-version gateway launchd runs as a job is reused with no dialog and no stop", async () => {
-  const state = managedStaleHarness({ launchdJobs: [310, 123], choose: "stop" });
+test("a previous-version gateway launchd runs as a job keeps the service guidance and no stop", async () => {
+  const state = managedStaleHarness({ launchdJobs: [310, 123], choose: "Continue with existing gateway" });
   assert.equal(await state.supervisor.start(), true);
-  assert.equal(state.dialogs.length, 0);
+  assert.equal(state.dialogs.length, 1);
+  assert.equal(state.dialogs[0].message, STALE_MESSAGE);
+  assert.deepStrictEqual(state.dialogs[0].buttons, ["Continue with existing gateway", "Quit"]);
+  assert.match(state.dialogs[0].detail, /If the gateway starts again automatically/);
   assert.equal(state.stops.length, 0);
   assert.equal(state.spawnCalls.length, 0);
 });
 
-test("an unreadable launchd job list is reused with no dialog and no stop (fail closed)", async () => {
-  const state = managedStaleHarness({ launchdFails: true, choose: "stop" });
+test("an unreadable launchd job list keeps the service note and offers no stop (fail closed)", async () => {
+  const state = managedStaleHarness({ launchdFails: true, choose: "Continue with existing gateway" });
   assert.equal(await state.supervisor.start(), true);
-  assert.equal(state.dialogs.length, 0);
+  assert.equal(state.dialogs.length, 1);
+  assert.equal(state.dialogs[0].message, STALE_MESSAGE);
+  assert.deepStrictEqual(state.dialogs[0].buttons, ["Continue with existing gateway", "Quit"]);
+  assert.match(state.dialogs[0].detail, /If the gateway starts again automatically/);
   assert.equal(state.stops.length, 0);
   assert.equal(state.spawnCalls.length, 0);
 });
@@ -760,12 +781,26 @@ test("no stale warning when the gateway's version does not name the sibling fold
   }
 });
 
-test("a previous-version orphan that does not hold this home's lock is reused with no dialog and no stop", async () => {
-  const state = managedStaleHarness({ holdsLock: false, choose: "stop" });
+test("a previous-version orphan that does not hold this home's lock gets the stale warning with Stop and restart", async () => {
+  const state = managedStaleHarness({ holdsLock: false });
   assert.equal(await state.supervisor.start(), true);
-  assert.equal(state.dialogs.length, 0);
-  assert.equal(state.stops.length, 0);
+  assert.equal(state.spawnCalls.length, 0, "Continue reuses it; nothing is spawned over it");
+  assert.equal(state.stops.length, 0, "Continue stops nothing");
+  assert.equal(state.dialogs.length, 1);
+  assert.equal(state.dialogs[0].message, STALE_MESSAGE);
+  assert.deepStrictEqual(state.dialogs[0].buttons, ["Stop and restart", "Continue with existing gateway", "Quit"]);
+  assert.equal(state.dialogs[0].cancelId, 1, "Escape continues; it never stops the gateway");
+  assert.match(state.dialogs[0].detail, /Stop and restart stops that gateway with kirocrew stop --port 5476 and starts this version's gateway\./);
+  assert.doesNotMatch(state.dialogs[0].detail, /If the gateway starts again automatically/,
+    "an orphan has no service restarting it");
+});
+
+test("Quit on the stale warning for a previous-version gateway aborts the launch", async () => {
+  const state = managedStaleHarness({ holdsLock: false, choose: "Quit" });
+  assert.equal(await state.supervisor.start(), false);
   assert.equal(state.spawnCalls.length, 0);
+  assert.equal(state.stops.length, 0);
+  assert.equal(state.dialogs.length, 1);
 });
 
 test("no stale warning for a newer gateway in a sibling folder", async () => {

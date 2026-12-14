@@ -161,7 +161,7 @@ const IDENTITY_SITES = [
     times: 1,
   },
   {
-    what: "stuck-gateway dialog: a service manager needs the extra recovery step",
+    what: "existing-gateway dialog: a service manager needs the extra recovery step",
     code: 'const serviceNote = localOwner === "service"',
     times: 1,
   },
