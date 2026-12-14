@@ -110,13 +110,15 @@ def test_a_slot_diff_2_tab_is_served_slot_diff_1_off(monkeypatch, fabric) -> Non
     assert ws.get(ws_hub.SLOT_DIFF_ADDS_WS_FLAG, False) is fabric
 
 
-def test_off_a_long_last_pass_still_broadcasts_inline() -> None:
+def test_off_a_long_last_pass_still_broadcasts_inline(monkeypatch) -> None:
     """Main has no sliced pass: every push builds and sends the list in one step."""
     import sys
 
     from kiro_crew.dashboard.state_parts import slots_push
 
-    sys.modules.pop("kiro_crew.dashboard.state_parts.slots_push_fabric", None)
+    monkeypatch.delitem(
+        sys.modules, "kiro_crew.dashboard.state_parts.slots_push_fabric", raising=False
+    )
     loop = asyncio.new_event_loop()
     try:
         fake = SimpleNamespace(
