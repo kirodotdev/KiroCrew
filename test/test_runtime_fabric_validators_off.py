@@ -154,14 +154,14 @@ def test_accept_eval_refuses_settle_off_at_the_work_servers_entry(fabric):
 
 
 def test_work_grant_mcp_is_an_unknown_tool_off(fabric):
-    from kiro_crew.mcp_dashboard import _table
+    from kiro_crew.mcp_dashboard import TABLE
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 
     routes = {"POST /api/work-ledger/grant-mcp": {"ok": True, "servers_added": []}}
     ctx = ToolContext(InMemoryDashboardClient(routes), Caller.strict("dashboard:chat-1-100"))
     # The table the server dispatches through: main's off, the fabric's on.
-    table = _table()
+    table = TABLE
     out = table.call("work_grant_mcp", {"item_id": "it_00000000", "servers": ["x"]}, ctx)
     assert (out == "Error: unknown tool 'work_grant_mcp'") is not fabric
     # Main has no schema for the name, so even arguments its schema would refuse

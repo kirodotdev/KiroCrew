@@ -19,9 +19,10 @@ _GOOD = {"item_id": "it_0123abcd", "servers": ["slack"]}
 
 
 def _table():
-    from kiro_crew.mcp_dashboard import _table
+    from kiro_crew.fabric_fields import table_served
+    from kiro_crew.mcp_dashboard import TABLE
 
-    return _table()
+    return table_served(TABLE) or TABLE
 
 
 def test_off_the_row_is_not_listed_and_its_arguments_pass_as_main(monkeypatch):

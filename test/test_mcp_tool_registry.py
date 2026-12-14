@@ -246,7 +246,9 @@ def test_the_dashboard_advertises_its_rows_in_order(monkeypatch, runtime_fabric_
     # Held off, the default: `crew_list` is then the one row not listed.
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
 
-    table = mcp_dashboard._table()  # held on: the fabric's table, with work_grant_mcp
+    from kiro_crew.fabric_fields import table_served
+
+    table = table_served(mcp_dashboard.TABLE)  # held on: the fabric's, with work_grant_mcp
     names = [n for n in table.names() if n != "crew_list"]
     assert [t["name"] for t in mcp_dashboard._list_tools()] == names
     assert all("title" not in d for d in mcp_dashboard._tool_definitions())

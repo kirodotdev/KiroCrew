@@ -52,9 +52,10 @@ def _refused_create() -> tuple[str, list]:
 
 def test_off_the_table_create_and_cleanup_are_mains(monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    from kiro_crew import fabric_fields
     from kiro_crew import mcp_dashboard as md
 
-    assert md._table() is md.TABLE
+    assert fabric_fields.table_served(md.TABLE) is None
     assert "work_grant_mcp" not in md.TABLE.names()
     assert "POST /api/work-ledger/dispatch" not in md.TABLE._by_name["work_dispatch"].routes
     _out, creates = _refused_create()
@@ -64,10 +65,16 @@ def test_off_the_table_create_and_cleanup_are_mains(monkeypatch) -> None:
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_the_table_adds_the_grant_row_and_the_batch_route() -> None:
+    from kiro_crew import fabric_fields
     from kiro_crew import mcp_dashboard as md
 
-    on = md._table()
+    on = fabric_fields.table_served(md.TABLE)
     assert set(on.names()) - set(md.TABLE.names()) == {"work_grant_mcp"}
+    assert fabric_fields.table_served(on) is None  # the fabric's table serves itself
+    # main's TABLE validates every one of the fabric table's tools against the same schema
+    for name in on.names():
+        main = md.TABLE._validators.get(name) or fabric_fields.schema_of(name)
+        assert main is (on._validators.get(name) or fabric_fields.schema_of(name)), name
     assert "work_grant_mcp" in on.names("strict")
     assert "POST /api/work-ledger/dispatch" in on._by_name["work_dispatch"].routes
 
