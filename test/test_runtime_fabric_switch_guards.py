@@ -332,6 +332,24 @@ def test_failed_ids_reads_junit_with_classes_and_dirs(tmp_path: Path) -> None:
     }
 
 
+def test_main_tests_skips_source_paths_and_files_main_does_not_have() -> None:
+    keep, skipped = g.runnable_main_tests(
+        [
+            "src/kiro_crew/cli.py",
+            "test/conftest.py",
+            "test/test_runtime_fabric_switch_guards.py",
+            "test/test_cli.py",
+        ],
+        DATA.MAIN_BASE,
+    )
+    assert keep == ["test/test_cli.py"]
+    assert [why.split(":")[0] for _, why in skipped] == [
+        "not a test/**/test_*.py file",
+        "not a test/**/test_*.py file",
+        "not on main at 41b3bb88f3c",
+    ]
+
+
 def test_judge_main_tests_sorts_ids_against_the_reviewed_list() -> None:
     known = (
         ("test/t.py::a", "OFF-BEHAVIOUR", "L1", "x"),
@@ -404,4 +422,152 @@ def test_a_switch_off_start_loads_no_fabric_module(tmp_path: Path) -> None:
     home.mkdir()
     loaded = g.off_start_modules(g.SRC, DATA.OFF_START_ENTRIES, home)
     found = g.judge_off_start(loaded, g.fabric_predicate(DATA))
+    assert not found, "\n".join(map(str, found))
+
+
+# ── Guard 4: the off projection ──────────────────────────────────────────────────
+
+SEAM_SRC = '''
+from kiro_crew.edition_locks import runtime_fabric_on
+
+
+def f(a):
+    """Doc."""
+    if runtime_fabric_on():
+        from kiro_crew.fab import f_on
+
+        return f_on(a)
+    return a + 1
+'''
+MAIN_SRC = 'def f(a):\n    """Main\'s doc."""\n    return a + 1\n'
+G4 = SimpleNamespace(SWITCH_COPIES={})
+
+
+def _tree(tmp_path: Path, source: str, name: str = "main_mod") -> Path:
+    pkg = tmp_path / "src" / "kiro_crew"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / f"{name}.py").write_text(textwrap.dedent(source))
+    return tmp_path
+
+
+def _pinned(tmp_path: Path, source: str = SEAM_SRC, kind: str = "main", reason: str = "") -> dict:
+    digest = g.digest_of(g.project(textwrap.dedent(source), "kiro_crew.main_mod", "f"))
+    return {
+        ("kiro_crew.main_mod", "f"): g.Row(
+            "kiro_crew.main_mod", "f", digest, kind, "LX", reason, ""
+        )
+    }
+
+
+def _g4(tmp_path: Path, source: str, rows: dict) -> list[tuple[str, str]]:
+    found = g.check_projection({("kiro_crew.main_mod", "f")}, rows, G4, _tree(tmp_path, source))
+    return [(f.rule, f.detail.split(":", 2)[1].strip()) for f in found]
+
+
+def test_the_off_projection_of_a_seam_equals_mains_function() -> None:
+    head = g.project(textwrap.dedent(SEAM_SRC), "kiro_crew.main_mod", "f")
+    assert head == g.project(MAIN_SRC, "kiro_crew.main_mod", "f") == "def f(a):\n    return a + 1"
+
+
+def test_a_pinned_seam_with_its_digest_passes(tmp_path: Path) -> None:
+    assert _g4(tmp_path, SEAM_SRC, _pinned(tmp_path)) == []
+
+
+def test_the_switch_read_forced_true_is_drift(tmp_path: Path) -> None:
+    forced = SEAM_SRC.replace("if runtime_fabric_on():", "if True:")
+    assert [r for r, _ in _g4(tmp_path, forced, _pinned(tmp_path))] == ["G4-drift"]
+
+
+def test_the_switch_read_removed_is_drift(tmp_path: Path) -> None:
+    removed = SEAM_SRC.replace("if runtime_fabric_on():", "if a:")
+    assert [r for r, _ in _g4(tmp_path, removed, _pinned(tmp_path))] == ["G4-drift"]
+
+
+def test_a_line_added_outside_the_on_branch_is_drift(tmp_path: Path) -> None:
+    added = SEAM_SRC.replace("    return a + 1", "    a = a * 2\n    return a + 1")
+    assert [r for r, _ in _g4(tmp_path, added, _pinned(tmp_path))] == ["G4-drift"]
+
+
+def test_a_change_inside_the_on_branch_is_not_drift(tmp_path: Path) -> None:
+    changed = SEAM_SRC.replace("return f_on(a)", "x = f_on(a, rank=2)\n        return x")
+    assert _g4(tmp_path, changed, _pinned(tmp_path)) == []
+
+
+def test_a_renamed_function_is_stale_and_a_seam_with_no_row_is_unpinned(tmp_path: Path) -> None:
+    renamed = SEAM_SRC.replace("def f(a):", "def g(a):")
+    assert [r for r, _ in _g4(tmp_path, renamed, _pinned(tmp_path))] == ["G4-stale"]
+    assert [r for r, _ in _g4(tmp_path / "b", SEAM_SRC, {})] == ["G4-unpinned"]
+
+
+def test_a_shaped_row_needs_a_reason(tmp_path: Path) -> None:
+    rows = _pinned(tmp_path, kind="shaped", reason=g.TODO_REASON)
+    assert [r for r, _ in _g4(tmp_path, SEAM_SRC, rows)] == ["G4-no-reason"]
+
+
+def test_local_aliases_and_stored_copies_fold_off() -> None:
+    src = """
+    from kiro_crew.edition_locks import runtime_fabric_on
+    class Pool:
+        def __init__(self):
+            self._fabric = runtime_fabric_on()
+            self.n = 1
+        def run(self, a):
+            fabric = runtime_fabric_on()
+            if fabric or self._fabric:
+                return None
+            return a if not self._fabric else 0
+    """
+    copies = frozenset({"self._fabric"})
+    assert (
+        g.project(textwrap.dedent(src), "kiro_crew.m", "Pool.run", copies)
+        == "def run(self, a):\n    return a"
+    )
+    assert (
+        g.project(textwrap.dedent(src), "kiro_crew.m", "Pool.__init__", copies)
+        == "def __init__(self):\n    self.n = 1"
+    )
+
+
+def test_a_switch_value_the_fold_cannot_make_exact_is_named() -> None:
+    src = "from kiro_crew.edition_locks import runtime_fabric_on\ndef f(x):\n    return x and runtime_fabric_on()\n"
+    with pytest.raises(g.Inexact, match="value-position and"):
+        g.project(src, "kiro_crew.m", "f")
+
+
+def test_pin_keeps_a_shaped_reason_and_prints_a_main_row_that_stopped_being_main(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = _tree(tmp_path, SEAM_SRC)
+    main_now = {"text": MAIN_SRC}
+
+    def fake_main(rev, module, qual, want=""):
+        return f"{module}:{qual}", g.project(main_now["text"], module, qual)
+
+    monkeypatch.setattr(g, "main_projection", fake_main)
+    seams = {("kiro_crew.main_mod", "f")}
+    rows, log = g.pin(seams, {}, G4, "m1", root)
+    assert rows[("kiro_crew.main_mod", "f")].kind == "main" and log[0].startswith("new main")
+    main_now["text"] = MAIN_SRC.replace("a + 1", "a + 2")
+    rows, log = g.pin(seams, rows, G4, "m2", root)
+    assert rows[("kiro_crew.main_mod", "f")].kind == "shaped"
+    assert log == ["main -> shaped kiro_crew.main_mod:f: no longer main's at m2"]
+    rows[("kiro_crew.main_mod", "f")].reason = "a ruled reason"
+    main_now["text"] = MAIN_SRC
+    rows, log = g.pin(seams, rows, G4, "m3", root)
+    assert rows[("kiro_crew.main_mod", "f")].reason == "a ruled reason"
+    assert rows[("kiro_crew.main_mod", "f")].kind == "shaped" and log[0].startswith(
+        "shaped -> main?"
+    )
+
+
+def test_rows_round_trip_through_the_tsv(tmp_path: Path) -> None:
+    rows = _pinned(tmp_path, kind="shaped", reason="why")
+    g.write_rows(rows, tmp_path / "rows.tsv")
+    assert g.read_rows(tmp_path / "rows.tsv") == rows
+
+
+@_DRAFT
+def test_every_seam_keeps_its_pinned_off_projection() -> None:
+    seams = g.guard4_seams(REPO, DATA)
+    found = g.check_projection(seams, g.read_rows(), DATA, REPO, DATA.MAIN_BASE)
     assert not found, "\n".join(map(str, found))

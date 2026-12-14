@@ -267,15 +267,12 @@ test/test_session_control_crew.py::test_switch_on_adds_crew_to_the_five_tools_on
 test/test_session_handle_bindings.py::test_each_owner_names_the_fields_it_writes_and_reads[kiro_crew.acp.session_handle_kas]	MOVED-SEAM	L6b	patched/imported name moved, or shape/inventory test
 test/test_session_handle_bindings.py::test_no_owner_keeps_an_unbound_self_function[kiro_crew.acp.session_handle_kas]	MOVED-SEAM	L6b	patched/imported name moved, or shape/inventory test
 test/test_session_handle_bindings.py::test_the_member_set_is_the_frozen_inventory	MOVED-SEAM	L6b	patched/imported name moved, or shape/inventory test
-test/test_session_handoff.py::test_a_handoff_moves_the_target_under_the_new_manager_in_the_tree	MOVED-SEAM	L8b	patched/imported name moved, or shape/inventory test
 test/test_session_shared_runtimes.py::TestOpenTaskSession::test_a_kas_run_runtime_below_the_sharing_floor_takes_the_dedicated_path[relay-below-floor]	UNKNOWN	L6b	shared runtime provider identity
 test/test_slack_channel_agent_link.py::TestAdmissionJudgesTheSourceChannel::test_dashboard_and_dm_turns_are_not_judged_by_a_channel	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
 test/test_slack_channel_agent_link.py::TestAdmissionJudgesTheSourceChannel::test_stamped_channel_wins_over_the_current_link	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
 test/test_slack_channel_agent_link.py::TestQueuedReplyKeptWhenTheDefaultChanges::test_admission_runs_a_reply_whose_record_is_the_channels	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
 test/test_slack_channel_agent_link.py::TestQueuedReplySurvivesARestartAsARestriction::test_a_restored_turn_without_the_origin_flag_is_still_judged	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
 test/test_slack_channel_agent_link.py::TestSourceChannelHoldsPastAdmission::test_switching_onto_the_channel_agent_is_not_refused_here	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
-test/test_slack_handler_composition_contract_golden.py::test_golden_transcript[hook_deny_and_flag]	MOVED-SEAM	L8b	patched/imported name moved, or shape/inventory test
-test/test_slack_handler_composition_contract_golden.py::test_golden_transcript[turn_with_history]	MOVED-SEAM	L8b	patched/imported name moved, or shape/inventory test
 test/test_slot_running_readers.py::test_running_and_turn_running_slot_readers_are_enumerated	MOVED-SEAM	L9	reader inventory
 test/test_spawn_schema_hints.py::test_a_core_tool_lists_exactly_the_fields_it_serves[spawn_continue]	OFF-BEHAVIOUR	L2	spawn tool schemas have extra fields
 test/test_spawn_schema_hints.py::test_a_core_tool_lists_exactly_the_fields_it_serves[spawn_run]	OFF-BEHAVIOUR	L2	spawn tool schemas have extra fields
@@ -303,7 +300,7 @@ test/test_typed_words_readers.py::test_every_reader_of_the_persons_typed_words_i
 test/test_validation_parts_facade.py::test_every_base_name_resolves_as_the_object_its_one_owner_defines	MOVED-SEAM	L2	patched/imported name moved, or shape/inventory test
 test/test_wait_elapsed_records.py::test_a_long_unbounded_admission_wait_logs_one_debug_line	UNKNOWN	L7a	no records
 test/test_windows_kill_probe_audit.py::test_no_ungated_signal_zero_probe	MOVED-SEAM	L5b-2	patched/imported name moved, or shape/inventory test
-test/test_work_ledger.py::test_only_the_phase_2_seams_import_the_module	MOVED-SEAM	L8a	new module imports ledger store
+test/test_work_ledger.py::test_only_the_phase_2_seams_import_the_module	MOVED-SEAM	L8a	new module imports ledger store; also L8b: session_create_fabric imports the ledger store (row on the branch _PERMITTED_STORE_IMPORTERS)
 test/test_work_ledger_depth_config.py::test_the_setting_round_trips_through_to_dict	OFF-BEHAVIOUR	L1	work ledger config has new keys (auto_resume...)
 test/test_work_ledger_handler_facade.py::test_every_route_the_deferred_binder_names_is_served_by_an_owner	MOVED-SEAM	L8a	patched/imported name moved, or shape/inventory test
 test/test_work_ledger_handler_facade.py::test_the_audit_row_is_held_by_every_owner_that_writes_one	MOVED-SEAM	L8a	patched/imported name moved, or shape/inventory test
