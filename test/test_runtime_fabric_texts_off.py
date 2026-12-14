@@ -277,9 +277,10 @@ def test_every_skill_line_naming_a_gated_name_carries_the_on_condition(tree, mai
 @pytest.mark.asyncio
 @pytest.mark.parametrize("armed_on", [False, True], ids=["armed-off", "armed-on"])
 async def test_a_stored_patrol_survives_a_switch_flip(fabric, armed_on, tmp_path):
-    """A patrol armed under one state and reloaded under the other keeps firing: both
-    texts are shipped texts (main keeps every earlier text the same way across an
-    upgrade), so the fire-time check (``is_fixed_patrol_payload``) admits either."""
+    """A patrol reloaded after a switch flip: with the fabric on both texts are shipped
+    texts, so the fire-time check (``is_fixed_patrol_payload``) admits either. Off the
+    shipped set is main's, so a row holding the on text is not the fixed patrol, as
+    main answers for any text it never shipped."""
     from kiro_crew import conductor_patrol
     from kiro_crew.autonudge import AutoNudgeService
 
@@ -304,7 +305,10 @@ async def test_a_stored_patrol_survives_a_switch_flip(fabric, armed_on, tmp_path
         reloaded._load()
         stored = reloaded.get_by_slot("dashboard:chat-patrol-1")
         assert stored is not None and stored.message == message
-        assert conductor_patrol.is_fixed_patrol_payload(stored)
+        if armed_on and not fabric:
+            assert not conductor_patrol.is_fixed_patrol_payload(stored)
+        else:
+            assert conductor_patrol.is_fixed_patrol_payload(stored)
     finally:
         reloaded.stop()
 
