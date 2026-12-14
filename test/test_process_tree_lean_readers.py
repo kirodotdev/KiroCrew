@@ -31,10 +31,13 @@ from kiro_crew import platform_compat_identity as identity
 from kiro_crew import platform_compat_proctable as proctable
 from kiro_crew.acp import client as client_facade
 from kiro_crew.acp import runtime_process_tree as rpt
+from kiro_crew.acp import runtime_process_tree_fabric as lean_mod
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="the lean readers answer on Linux only"
-)
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason="the lean readers answer on Linux only"),
+    # The lean readers are Runtime Fabric behaviour (row 4.84); off, main's readers run.
+    pytest.mark.usefixtures("runtime_fabric_on"),
+]
 
 PID = 100
 
@@ -70,7 +73,7 @@ def _route_stock(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setattr(client_facade, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(client_facade.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
-    monkeypatch.setattr(rpt, "_PROC_ROOT", str(root))
+    monkeypatch.setattr(lean_mod, "_PROC_ROOT", str(root))
 
 
 def _outcome(read, *args):
@@ -154,7 +157,7 @@ START_ID_CASES: dict[str, dict[str, bytes | None]] = {
 def test_children_lean_equals_stock(case, tmp_path, monkeypatch):
     _build(tmp_path, CHILDREN_CASES[case])
     _route_stock(monkeypatch, tmp_path)
-    lean = _outcome(rpt._lean_task_children, PID)
+    lean = _outcome(lean_mod._lean_task_children, PID)
     assert lean == _outcome(rpt._direct_children, PID), case
 
 
@@ -162,23 +165,23 @@ def test_children_lean_equals_stock(case, tmp_path, monkeypatch):
 def test_basename_lean_equals_stock(case, tmp_path, monkeypatch):
     _build(tmp_path, BASENAME_CASES[case])
     _route_stock(monkeypatch, tmp_path)
-    lean = _outcome(rpt._lean_basename, PID)
+    lean = _outcome(lean_mod._lean_basename, PID)
     assert lean == _outcome(rpt._read_basename, PID), case
 
 
 @pytest.mark.parametrize("case", sorted(START_ID_CASES))
 def test_start_id_lean_equals_stock(case, tmp_path, monkeypatch):
     _build(tmp_path, START_ID_CASES[case])
-    monkeypatch.setattr(rpt, "_PROC_ROOT", str(tmp_path))
-    lean = _outcome(rpt._lean_start_id, PID)
+    monkeypatch.setattr(lean_mod, "_PROC_ROOT", str(tmp_path))
+    lean = _outcome(lean_mod._lean_start_id, PID)
     assert lean == _outcome(_stock_start_id, tmp_path, PID), case
 
 
 @pytest.mark.parametrize("pid", [0, -1])
 def test_start_id_of_a_non_positive_pid_is_none_like_stock(pid, tmp_path, monkeypatch):
     _build(tmp_path, {f"{pid}/stat": _stat()})
-    monkeypatch.setattr(rpt, "_PROC_ROOT", str(tmp_path))
-    assert rpt._lean_start_id(pid) is None
+    monkeypatch.setattr(lean_mod, "_PROC_ROOT", str(tmp_path))
+    assert lean_mod._lean_start_id(pid) is None
     assert _stock_start_id(tmp_path, pid) is None
 
 
@@ -197,11 +200,17 @@ def test_permission_refused_reads_like_stock(reader, files, refused, tmp_path, m
     _refuse(tmp_path, refused)
     try:
         if reader == "children":
-            pair = (_outcome(rpt._lean_task_children, PID), _outcome(rpt._direct_children, PID))
+            pair = (
+                _outcome(lean_mod._lean_task_children, PID),
+                _outcome(rpt._direct_children, PID),
+            )
         elif reader == "basename":
-            pair = (_outcome(rpt._lean_basename, PID), _outcome(rpt._read_basename, PID))
+            pair = (_outcome(lean_mod._lean_basename, PID), _outcome(rpt._read_basename, PID))
         else:
-            pair = (_outcome(rpt._lean_start_id, PID), _outcome(_stock_start_id, tmp_path, PID))
+            pair = (
+                _outcome(lean_mod._lean_start_id, PID),
+                _outcome(_stock_start_id, tmp_path, PID),
+            )
     finally:
         (tmp_path / refused).chmod(0o755)
     assert pair[0] == pair[1]
@@ -211,16 +220,16 @@ def test_the_odd_inputs_are_not_all_one_answer(tmp_path, monkeypatch):
     """The class lists reach both answers of each reader, so an equal pair means something."""
     values = {}
     for name, cases, read in (
-        ("children", CHILDREN_CASES, rpt._lean_task_children),
-        ("basename", BASENAME_CASES, rpt._lean_basename),
-        ("start", START_ID_CASES, rpt._lean_start_id),
+        ("children", CHILDREN_CASES, lean_mod._lean_task_children),
+        ("basename", BASENAME_CASES, lean_mod._lean_basename),
+        ("start", START_ID_CASES, lean_mod._lean_start_id),
     ):
         seen = set()
         for case, files in cases.items():
             root = tmp_path / name / str(len(seen)) / case.replace(" ", "_")
             root.mkdir(parents=True)
             _build(root, files)
-            monkeypatch.setattr(rpt, "_PROC_ROOT", str(root))
+            monkeypatch.setattr(lean_mod, "_PROC_ROOT", str(root))
             outcome = _outcome(read, PID)
             seen.add(repr(outcome))
         values[name] = seen
@@ -249,8 +258,8 @@ def test_files_longer_than_one_read_give_the_same_answer(tmp_path, monkeypatch):
     )
     _route_stock(monkeypatch, tmp_path)
     assert (tmp_path / f"{PID}/task/{PID}/children").stat().st_size > 3 * 4096
-    assert rpt._lean_task_children(PID) == rpt._direct_children(PID) == pids
-    assert rpt._lean_basename(PID) == rpt._read_basename(PID) == b"long-name"
+    assert lean_mod._lean_task_children(PID) == rpt._direct_children(PID) == pids
+    assert lean_mod._lean_basename(PID) == rpt._read_basename(PID) == b"long-name"
 
 
 def test_a_task_set_changed_between_listings_reads_the_same(tmp_path, monkeypatch):
@@ -273,10 +282,10 @@ def test_a_task_set_changed_between_listings_reads_the_same(tmp_path, monkeypatc
 
     _route_stock(monkeypatch, stock_root)
     monkeypatch.setattr(client_facade, "Path", lambda text: _Listed(stock_root, text[6:]))
-    monkeypatch.setattr(rpt, "_PROC_ROOT", str(lean_root))
+    monkeypatch.setattr(lean_mod, "_PROC_ROOT", str(lean_root))
     lean_os = SimpleNamespace(listdir=lambda path: listed(lean_root, os.listdir(path)))
-    monkeypatch.setattr(rpt, "_kernel_os", lean_os)
-    assert rpt._lean_task_children(PID) == rpt._direct_children(PID) == [200, 300]
+    monkeypatch.setattr(lean_mod, "_kernel_os", lean_os)
+    assert lean_mod._lean_task_children(PID) == rpt._direct_children(PID) == [200, 300]
     assert listings.count(stock_root) == listings.count(lean_root) == 2
 
 
@@ -292,7 +301,7 @@ def test_off_linux_the_basename_takes_ps_even_with_the_real_path(monkeypatch):
     monkeypatch.setattr(client_facade.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(client_facade.platform_compat, "trusted_system_bin", "/bin/{}".format)
     lean = MagicMock(side_effect=AssertionError("lean basename"))
-    monkeypatch.setattr(rpt, "_lean_basename", lean)
+    monkeypatch.setattr(lean_mod, "_lean_basename", lean)
     assert client_facade.Path is pathlib.Path
     assert rpt._read_basename(PID) == b"zsh"
     assert spawns.check_output.call_args[0][0][:3] == ["/bin/ps", "-o", "comm="]
@@ -304,8 +313,8 @@ def test_a_routed_facade_path_reaches_the_stock_walk_and_basename(tmp_path, monk
     _route_stock(monkeypatch, tmp_path)
     lean_children = MagicMock(side_effect=AssertionError("lean walk"))
     lean_basename = MagicMock(side_effect=AssertionError("lean basename"))
-    monkeypatch.setattr(rpt, "_lean_task_children", lean_children)
-    monkeypatch.setattr(rpt, "_lean_basename", lean_basename)
+    monkeypatch.setattr(lean_mod, "_lean_task_children", lean_children)
+    monkeypatch.setattr(lean_mod, "_lean_basename", lean_basename)
     assert rpt._direct_children(PID) == [200]
     assert rpt._read_basename(PID) == b"sh"
 
@@ -313,7 +322,7 @@ def test_a_routed_facade_path_reaches_the_stock_walk_and_basename(tmp_path, monk
 def test_the_real_facade_path_takes_the_lean_walk_and_basename(tmp_path, monkeypatch):
     _build(tmp_path, {f"{PID}/task/{PID}/children": b"200", f"{PID}/cmdline": b"/bin/sh\x00"})
     monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
-    monkeypatch.setattr(rpt, "_PROC_ROOT", str(tmp_path))
+    monkeypatch.setattr(lean_mod, "_PROC_ROOT", str(tmp_path))
     assert client_facade.Path is pathlib.Path
     assert rpt._direct_children(PID) == [200]
     assert rpt._read_basename(PID) == b"sh"
@@ -332,7 +341,7 @@ def test_the_real_facade_path_takes_the_lean_walk_and_basename(tmp_path, monkeyp
 )
 def test_any_replaced_start_id_binding_keeps_the_stock_reader(swap, monkeypatch):
     lean = MagicMock(side_effect=AssertionError("lean start id"))
-    monkeypatch.setattr(rpt, "_lean_start_id", lean)
+    monkeypatch.setattr(lean_mod, "_lean_start_id", lean)
     stock = MagicMock(return_value="7")
     if swap == "facade get_process_start_id":
         monkeypatch.setattr(client_facade.platform_compat, "get_process_start_id", stock)
@@ -347,16 +356,16 @@ def test_any_replaced_start_id_binding_keeps_the_stock_reader(swap, monkeypatch)
         value = {"identity sys": SimpleNamespace(platform="darwin"), "proctable IS_LINUX": False}
         monkeypatch.setattr(*replacement, value.get(swap, MagicMock()))
         monkeypatch.setattr(client_facade.platform_compat, "get_process_start_id", stock)
-        monkeypatch.setattr(rpt, "_STOCK_START_ID", (stock, *rpt._STOCK_START_ID[1:]))
+        monkeypatch.setattr(lean_mod, "_STOCK_START_ID", (stock, *lean_mod._STOCK_START_ID[1:]))
     monkeypatch.setattr(rpt, "_read_basename", lambda _pid: b"sh")
     assert rpt._capture_child_records([PID]) == {PID: ("7", b"sh")}
     lean.assert_not_called()
 
 
 def test_the_stock_start_id_chain_takes_the_lean_reader(monkeypatch):
-    assert rpt._stock_linux_start_id(platform_compat.get_process_start_id)
+    assert lean_mod._stock_linux_start_id(platform_compat.get_process_start_id)
     lean = MagicMock(return_value="7")
-    monkeypatch.setattr(rpt, "_lean_start_id", lean)
+    monkeypatch.setattr(lean_mod, "_lean_start_id", lean)
     monkeypatch.setattr(rpt, "_read_basename", lambda _pid: b"sh")
     assert rpt._capture_child_records([PID]) == {PID: ("7", b"sh")}
     lean.assert_called_once_with(PID)
@@ -431,13 +440,13 @@ def test_real_processes_read_the_same_both_ways(monkeypatch):
         with open(f"/proc/{zombie.pid}/stat", "rb") as stat:
             assert b") Z " in stat.read()
         for pid in (named.pid, zombie.pid, gone.pid, os.getpid()):
-            assert rpt._lean_start_id(pid) == platform_compat.get_process_start_id(pid)
-            assert rpt._lean_basename(pid) == _stock_basename(monkeypatch, pid)
-            assert rpt._lean_task_children(pid) == _stock_children(monkeypatch, pid)
+            assert lean_mod._lean_start_id(pid) == platform_compat.get_process_start_id(pid)
+            assert lean_mod._lean_basename(pid) == _stock_basename(monkeypatch, pid)
+            assert lean_mod._lean_task_children(pid) == _stock_children(monkeypatch, pid)
         assert platform_compat.get_process_start_id(zombie.pid) is not None
-        assert rpt._lean_start_id(gone.pid) is None
-        assert rpt._lean_basename(zombie.pid) is None
-        assert {named.pid, zombie.pid} <= set(rpt._lean_task_children(os.getpid()))
+        assert lean_mod._lean_start_id(gone.pid) is None
+        assert lean_mod._lean_basename(zombie.pid) is None
+        assert {named.pid, zombie.pid} <= set(lean_mod._lean_task_children(os.getpid()))
     finally:
         for started in children:
             for pipe in (started.stdin, started.stdout):
@@ -489,14 +498,14 @@ async def _one_pass(root: Path, *, lean: bool, monkeypatch: pytest.MonkeyPatch):
     _tree(root)
     with monkeypatch.context() as m:
         m.setattr(rpt, "_CHILDREN_INTERFACE", True)
-        m.setattr(rpt, "_PROC_ROOT", str(root))
+        m.setattr(lean_mod, "_PROC_ROOT", str(root))
         m.setattr(client_facade.platform_compat, "IS_WINDOWS", False)
         spies = {
-            name: MagicMock(wraps=getattr(rpt, name))
+            name: MagicMock(wraps=getattr(lean_mod, name))
             for name in ("_lean_task_children", "_lean_basename", "_lean_start_id")
         }
         for name, spy in spies.items():
-            m.setattr(rpt, name, spy)
+            m.setattr(lean_mod, name, spy)
         if not lean:
             _route_stock(m, root)
             m.setattr(
@@ -558,3 +567,17 @@ async def test_a_whole_pass_records_the_same_both_ways(tmp_path, monkeypatch):
         NESTED: ("3", b"nested"),
         EXECS: (str(EXECS), b"after-exec"),
     }
+
+
+def test_off_every_reader_and_the_pass_are_mains(monkeypatch):
+    """Off, the walk, the basename, the capture and the pass never reach the fabric's
+    lean readers (row 4.84), even with the real ``Path`` and ``/proc``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    for name in ("_lean_task_children", "_lean_basename", "_lean_start_id"):
+        monkeypatch.setattr(lean_mod, name, MagicMock(side_effect=AssertionError(name)))
+    monkeypatch.setattr(lean_mod, "guarded_tree_pass_on", MagicMock(side_effect=AssertionError))
+    assert client_facade.Path is pathlib.Path
+    me = os.getpid()
+    rpt._direct_children(me)
+    assert rpt._read_basename(me)
+    assert rpt._capture_child_records([me])[me][0] == platform_compat.get_process_start_id(me)
