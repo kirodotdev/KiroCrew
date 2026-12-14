@@ -260,6 +260,9 @@ class Ask:
         #: allowed the call: run then, with no await before the allow, it re-checks
         #: what the grant rests on and keeps a session scope; False refuses the call.
         self.deny_commit: Callable[[], bool] | None = None
+        #: Set by a pass that only waives a rule the chat already allows for this
+        #: session: the call then goes on through the ladder, as the chat's own does.
+        self.deny_ladder_goes_on = False
 
     @property
     def request_id(self) -> Any:
@@ -484,7 +487,13 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     # worker, not the event loop. A call no worker ran is refused unjudged.
     verdict = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if isinstance(verdict, Refusal):
-        return await _deny_rule_pass(ask, policy, verdict) or await _refuse(ask, policy, verdict)
+        passed = await _deny_rule_pass(ask, policy, verdict)
+        if passed is None:
+            return await _refuse(ask, policy, verdict)
+        if isinstance(passed, Settled):
+            return passed
+        # A session override: the second judgement's verdict goes on through the ladder.
+        verdict = passed.verdict
     low = _low_fidelity(ask, policy)
     held: Hit | None = None
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
@@ -543,7 +552,17 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     return await _refuse(ask, policy, policy.otherwise)
 
 
-async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled | None:
+@dataclass(frozen=True)
+class _LadderGoesOn:
+    """:func:`_deny_rule_pass`'s answer for a session override: the second
+    judgement's *verdict*, which the rest of :func:`settle` then decides."""
+
+    verdict: Hit | None
+
+
+async def _deny_rule_pass(
+    ask: Ask, policy: Policy, refusal: Refusal
+) -> Settled | _LadderGoesOn | None:
     """Allow *ask* once past the unlocked deny rule *refusal* names: under a live
     YOLO, or on a person's override card (``Ask.deny_waived_by_person``).
 
@@ -573,6 +592,8 @@ async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled
         return await _refuse(ask, policy, again)
     if ask.deny_commit is not None and not ask.deny_commit():
         return await _refuse(ask, policy, refusal)
+    if ask.deny_ladder_goes_on:
+        return _LadderGoesOn(again)
     if ask.deny_waived_by_person:
         return await _allow(ask, policy, "deny_override", "approved", "person")
     from kiro_crew.security import soft_confirm

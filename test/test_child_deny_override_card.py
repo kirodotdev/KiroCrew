@@ -70,6 +70,18 @@ async def test_a_plain_approve_never_allows_an_override_card(state):
 
 
 @pytest.mark.asyncio
+async def test_the_cards_display_fields_are_redacted_on_the_record(state):
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    secret = github_classic()
+    card = dict(_CARD, deny_override_command=f"chmod 777 ./x # {secret}")
+    task, _ = await _card(state, "a1", card)
+    assert secret not in state._pending_approvals["a1"]["deny_override_command"]
+    state.resolve_state_approval("a1", False)
+    assert await asyncio.wait_for(task, 5) is False
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("action", "scope"), [("deny_override_once", "once"), ("deny_override_session", "session")]
 )
@@ -177,21 +189,35 @@ async def test_the_decide_route_refuses_an_override_for_a_plain_card(state, monk
 
 
 @pytest.mark.asyncio
-async def test_turning_yolo_on_leaves_an_open_override_card_to_its_owner(state):
-    """The all-slots sweep skips the card (``apply_approval_mode`` runs on the chat
-    handlers' globals, so its import is a local one) and the mode change succeeds."""
+@pytest.mark.parametrize("others_wrote", [False, True])
+async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
+    state, monkeypatch, others_wrote
+):
+    """The decision on cards YOLO would not have drawn: turning YOLO on answers Allow once, by YOLO, a card
+    a live YOLO would have drawn no card for; a chat other work reached keeps it
+    open. (``apply_approval_mode`` runs on the chat handlers' globals, so its
+    imports are local ones.)"""
+    from kiro_crew.dashboard import child_deny_override as cdo
     from kiro_crew.dashboard.chat_handlers import api_chat_mode
 
-    task, _ = await _card(state, "a1", dict(_CARD))
+    monkeypatch.setattr(cdo, "deny_override_enabled", lambda: True)
+    monkeypatch.setattr(cdo, "slot_is_owners", lambda _slot: True)
+    state.get_slot(SLOT)._others_wrote = others_wrote
+    card = dict(_CARD)
+    task, _ = await _card(state, "a1", card)
     app = web.Application(middlewares=[_as(BOB)])
     app["state"] = state
     app.router.add_post("/api/chat/mode", api_chat_mode)
     async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/chat/mode", json={"mode": "yolo", "slot": SLOT})
         assert resp.status == 200
-    assert not task.done()
-    state.resolve_state_approval("a1", False)
-    assert await asyncio.wait_for(task, 5) is False
+    if others_wrote:
+        assert not task.done()
+        state.resolve_state_approval("a1", False)
+        assert await asyncio.wait_for(task, 5) is False
+        return
+    assert await asyncio.wait_for(task, 5) is True
+    assert (card["scope"], card["by"]) == ("once", "yolo")
 
 
 # -- the sub-agent's side: child_deny_override.spawned_child_override --------------
@@ -213,6 +239,7 @@ class _State:
         self.cards.append(dict(card, slot=kwargs["slot"]))
         approved, scope = self.answer
         card["scope"] = scope if approved else ""
+        card["by"] = "person" if approved else ""
         return approved
 
 
@@ -227,7 +254,9 @@ def _setup(monkeypatch, answer: tuple[bool, str], *, others_wrote=False, waivers
         request_id=7,
         event=SimpleNamespace(title="chmod", tool_input='{"command": "chmod 777 ./b"}'),
         deny_waived_by_person=False,
+        deny_waiver_scope="once",
         deny_commit=None,
+        deny_ladder_goes_on=False,
     )
     return fake, slot, ask
 
@@ -314,11 +343,21 @@ async def test_a_rejected_card_keeps_the_refusal(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_rule_the_chat_allows_for_the_session_needs_no_card(monkeypatch):
+    """No card, and the call goes on through the run's ladder, as the chat's own
+    call does: under Normal its ordinary prompt still asks."""
     fake, _slot, ask = _setup(monkeypatch, (False, ""), waivers={"rule-1"})
     assert await _override(ask) == {"rule-1"}
-    assert ask.deny_waived_by_person is True
+    assert ask.deny_ladder_goes_on is True
+    assert ask.deny_waived_by_person is False
     assert fake.cards == []
     assert ask.deny_commit() is True
+
+
+@pytest.mark.asyncio
+async def test_the_chats_other_session_overrides_are_waived_with_the_cards(monkeypatch):
+    fake, _slot, ask = _setup(monkeypatch, (True, "once"), waivers={"rule-2"})
+    assert await _override(ask) == {"rule-1", "rule-2"}
+    assert len(fake.cards) == 1
 
 
 @pytest.mark.asyncio

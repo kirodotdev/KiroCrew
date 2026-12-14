@@ -5,16 +5,19 @@ tree started from (``deny_override.spawned_child_deny_pass``). Under a live YOLO
 unlocked deny rule is passed with no card. Under Normal or Trust the chat shows the
 override card it shows for its own calls (Allow once, Allow for this session,
 Reject) as a coordinator approval: the same rule checks, the same card fields, and
-the same owner-only click (``live_turn._refuse_override_answer``). Only that click
+the same owner-only click (``live_turn._refuse_override_answer``). That click, or
+turning YOLO on when a live YOLO would have drawn no card (:func:`yolo_would_pass`),
 allows it (``ApprovalCoordinator.resolve_state_override``): a plain approve, a trust
-or YOLO sweep, a Slack button or a pinned card settles nothing. An allow is judged
-again by the gate and the transport floor with only that rule waived, and writes
-the person's audit row (``tool_permission._deny_rule_pass``).
+sweep, a Slack button or a pinned card settles nothing. An allow is judged
+again by the gate and the transport floor with that rule and the chat's session
+overrides waived, and writes its audit row as the person's or YOLO's
+(``tool_permission._deny_rule_pass``).
 
 "Allow for this session" adds the key to the chat's ``_deny_waivers``, the set the
 chat's own override card writes, only after the second judgement allowed the
-call (``Ask.deny_commit``), so later calls in that chat and its sub-agents skip
-the card until the chat ends or the gateway restarts.
+call (``Ask.deny_commit``). Later calls in that chat and its sub-agents skip the
+card until the chat ends or the gateway restarts, and go on through the run's
+own ladder, as the chat's own calls do.
 """
 
 from __future__ import annotations
@@ -31,7 +34,6 @@ from kiro_crew.dashboard.deny_override import (
     slot_is_owners,
     unlocked_deny_key,
 )
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.deny_waiver import deny_key_description
 from kiro_crew.trust_patterns import extract_bash_command
 
@@ -66,12 +68,6 @@ def _offered_key(tier: str, reason: str) -> str | None:
     return key
 
 
-def _shown(text: str) -> str:
-    shown, _ = redact_exfiltration_urls(text)
-    shown, _ = redact_credentials(shown)
-    return shown
-
-
 async def spawned_child_override(
     root_session_key: str,
     ask: Any,
@@ -81,15 +77,18 @@ async def spawned_child_override(
     watch: Any = None,
     state: Any = None,
 ) -> frozenset[str]:
-    """The deny-rule key the owner allows for a spawned child's refused *ask*, or none.
+    """The deny-rule keys a spawned child's refused *ask* is judged again with, or none.
 
-    A key the chat already allows for this session answers with no card;
-    otherwise the chat shows the override card and waits for the owner's answer,
-    inside the run's approval *watch* (``ApprovalWatch``: the wait flag and the
-    crew-log pair). On an allow it sets ``ask.deny_waived_by_person``, the scope,
-    and ``ask.deny_commit``, which ``tool_permission._deny_rule_pass`` runs once
-    the second judgement allowed the call: it reads the chat again and keeps a
-    session scope only then.
+    A key the chat already allows for this session is waived with no card, and
+    the call then goes on through the run's own ladder (``Ask.deny_ladder_goes_on``),
+    as the chat's own call does: under Normal its ordinary prompt still asks.
+    Otherwise the chat shows the override card and waits, inside the run's
+    approval *watch* (``ApprovalWatch``: the wait flag and the crew-log pair); the
+    owner's allow, or turning YOLO on (:func:`yolo_would_pass`), answers the call.
+    Either way every key the chat allows for this session is waived with it, and
+    ``ask.deny_commit``, run by ``tool_permission._deny_rule_pass`` once the second
+    judgement allowed the call, reads the chat again and only then keeps a
+    session scope.
     """
     state, slot = _root_chat(root_session_key, state)
     if slot is None:
@@ -97,12 +96,14 @@ async def spawned_child_override(
     key = await asyncio.to_thread(_offered_key, tier, reason)
     if key is None:
         return frozenset()
-    scope = "session"
+    scope, by = "session", ""
     if key not in getattr(slot, "_deny_waivers", ()):
-        scope = await _ask_owner(state, slot, ask, key, reason, watch)
+        scope, by = await _ask_owner(state, slot, ask, key, reason, watch)
         if scope not in ("once", "session") or not await asyncio.to_thread(deny_override_enabled):
             # Rejected, expired, or the switch went off while the card showed.
             return frozenset()
+    else:
+        ask.deny_ladder_goes_on = True
 
     def _commit() -> bool:
         # The chat ended or other work reached it since: the allow grants nothing.
@@ -112,25 +113,45 @@ async def spawned_child_override(
             slot._deny_waivers.add(key)
         return True
 
-    ask.deny_waived_by_person = True
-    ask.deny_waiver_scope = scope
+    if by:
+        ask.deny_waived_by_person = by == "person"
+        ask.deny_waiver_scope = scope
     ask.deny_commit = _commit
-    return frozenset({key})
+    return frozenset(getattr(slot, "_deny_waivers", ())) | {key}
 
 
-async def _ask_owner(state: Any, slot: Any, ask: Any, key: str, reason: str, watch: Any) -> str:
-    """Show the override card in *slot* and return the owner's scope, or ``""``."""
+def yolo_would_pass(state: Any, record: Any) -> bool:
+    """Whether a live YOLO would have drawn no card for the coordinator override *record*.
+
+    The card's chat is one a person created and drives from the dashboard, no
+    other work reached it, and a live YOLO reaches it: the conditions of the
+    spawned child's YOLO pass (``deny_override.spawned_child_yolo_waivers``).
+    Blocking: it reads config.
+    """
+    get_slot = getattr(state, "get_slot", None)
+    key = str((record or {}).get("slot") or "")
+    slot = get_slot(key) if callable(get_slot) and key else None
+    if slot is None or not slot_is_owners(slot) or getattr(slot, "_others_wrote", False) is True:
+        return False
+    if not (state.is_yolo_active() and state.yolo_reaches(slot)):
+        return False
+    return deny_override_enabled()
+
+
+async def _ask_owner(
+    state: Any, slot: Any, ask: Any, key: str, reason: str, watch: Any
+) -> tuple[str, str]:
+    """Show the override card in *slot*; ``(scope, answered by)``, or ``("", "")``."""
     # Imported here: the chat turn package imports this module's siblings.
     from kiro_crew.dashboard.chat_turn.tool_approval import _deny_override_card_meta
 
     card: dict[str, str] = {}
     _deny_override_card_meta(
         card,
-        DenyOverrideOffer(
-            key=key, reason=_shown(reason or "blocked"), detail=deny_key_description(key)
-        ),
+        DenyOverrideOffer(key=key, reason=reason or "blocked", detail=deny_key_description(key)),
     )
-    command = _shown(extract_bash_command(getattr(ask.event, "tool_input", "") or "") or "")
+    # Every display field is redacted where the coordinator records the card.
+    command = extract_bash_command(getattr(ask.event, "tool_input", "") or "") or ""
     if command:
         card["deny_override_command"] = command
     # A request id is counted per connection, so it recurs across runs.
@@ -150,11 +171,14 @@ async def _ask_owner(state: Any, slot: Any, ask: Any, key: str, reason: str, wat
             on_host_decision=expired.append,
             deny_override=card,
         )
-        if approved or not expired:
+        answered_by = card.get("by", "") if approved else ""
+        if approved and answered_by == "yolo":
+            decision = "approved"
+        elif approved or not expired:
             decision, by = ("approved" if approved else "rejected"), ""
         else:
             cause = expired[0]
-        return card.get("scope", "") if approved else ""
+        return (card.get("scope", ""), answered_by) if approved else ("", "")
     finally:
         if watch is not None:
             watch.closed(token, decision, by, cause)

@@ -91,6 +91,32 @@ async def test_a_pass_a_person_allowed_on_the_card_settles_as_the_persons(monkey
     assert "answered_by" not in row["metadata"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [True, False])
+async def test_a_session_override_goes_on_through_the_ladder(monkeypatch, answer):
+    """A rule the chat already allows for this session is waived, and the call then
+    meets the surface's own prompt, as the chat's own call does under Normal."""
+    from kiro_crew import mate_held_rules
+
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
+    log: list = []
+
+    async def _session(ask: Ask, refusal: Refusal) -> frozenset[str]:
+        ask.deny_ladder_goes_on = True
+        return frozenset({"rule-1"})
+
+    policy = _policy(
+        log,
+        gate=_WaivableGate(log),
+        deny_pass=_session,
+        responders=(Scripted(log, "callback", answer),),
+    )
+    settled = await settle(Ask(_event(), RecordingWire(log), "k"), policy)
+    assert settled.approved is answer
+    assert settled.rung != "deny_override"
+    assert any(e[0] == "ask" for e in log)
+
+
 class _TwoRuleGate:
     """A gate refusing on rule-1, and on rule-2 whatever is waived."""
 
