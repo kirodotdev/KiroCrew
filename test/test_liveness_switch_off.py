@@ -62,7 +62,8 @@ def test_on_an_oracle_shares_readings(tmp_path):
     ]
 
 
-def test_off_fresh_and_a_subclass_keep_mains_class():
+def test_off_fresh_and_a_subclass_keep_mains_class(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     oracle = LivenessOracle()
     assert type(oracle) is LivenessOracle and type(oracle.fresh()) is LivenessOracle
 
