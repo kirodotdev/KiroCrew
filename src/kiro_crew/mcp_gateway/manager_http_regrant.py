@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.edition_locks import runtime_fabric_on
 
@@ -67,6 +67,8 @@ async def replay_bindings_when_ready(self: GatewayManager) -> None:
 
 
 async def _replay_on(self: GatewayManager) -> None:
+    if not runtime_fabric_on():  # the caller read it on; a flip since reads off
+        return
     # Deferred: this module is imported by ``manager`` (the cycle), and the tests patch
     # ``claim``, ``http_session`` and ``manager`` module attributes these read.
     from kiro_crew.mcp_gateway import claim as _claim
@@ -122,9 +124,9 @@ def spawn_args(socket_path: str) -> "tuple[list[str], tuple[int, ...]]":
     return http_listener.spawn_args(socket_path)
 
 
-def note_spawned(socket_path: str, pid: int) -> None:
-    """Record which daemon holds the front's socket; nothing off."""
+def note_spawned(socket_path: str, process: Any) -> None:
+    """Record which daemon (*process*'s pid) holds the front's socket; nothing off."""
     if runtime_fabric_on():
         from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
 
-        http_listener.note_spawned(socket_path, pid)
+        http_listener.note_spawned(socket_path, process.pid)

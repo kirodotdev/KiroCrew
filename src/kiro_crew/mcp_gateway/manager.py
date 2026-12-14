@@ -1034,7 +1034,7 @@ class GatewayManager:
                 start_new_session=True,
                 pass_fds=http_fds,
             )
-            _regrant.note_spawned(str(self._spec.socket_path), self._process.pid)
+            _regrant.note_spawned(str(self._spec.socket_path), self._process)
         finally:
             # Subprocess inherits its own copy of the fd, so closing our
             # parent handle is correct on both success and failure paths.

@@ -915,8 +915,8 @@ async def run_gatewayd(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter, virtual: Any = None
     ) -> None:
         task = asyncio.current_task()
-        if task is not None:
-            connections.add(task)
+        if task is not None and virtual is not None:
+            connections.add(task)  # the HTTP front's own connection (``gatewayd_fabric``)
         try:
             await _handle_connection(
                 reader,
