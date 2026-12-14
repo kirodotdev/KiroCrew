@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.lesson_validation import authored_lesson_applies
+from kiro_crew.memory_history_stamps import is_history_stamp
 from kiro_crew.project_scope import scope_is_admissible
 from kiro_crew.user_json import strip_utf8_bom
 
@@ -169,10 +170,15 @@ def history_paragraphs(
         # read wholly and validly is SKIPPED, rather than imported into the
         # vector store with replacement characters standing in for its text.
         content = files.read_entry(md_file).content
-        # Split on timestamp-like paragraphs
-        paragraphs = re.split(r"\n(?=\[[\d-]+)", content)
+        # Split on timestamp-like paragraphs: the legacy ``[YYYY-MM-DD`` lines and the
+        # ``#### HH:MM`` stamps ``append_history`` writes today.
+        paragraphs = re.split(r"\n(?=\[[\d-]+|#### )", content)
         for para in paragraphs:
             text = para.strip()
+            if text.startswith("#### "):
+                head, _, body = text.partition("\n")
+                # A bare stamp names no work; a titled heading is part of the entry.
+                text = body.strip() if is_history_stamp(head) else text[len("#### ") :]
             # Skip markdown headers, HTML comments, short text
             if not text or text.startswith("#") or text.startswith("<!--"):
                 continue
