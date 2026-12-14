@@ -27,6 +27,13 @@ _SHELL_KEYS: Final = frozenset({"tool", "command", "match"})
 _TOOL_KEYS: Final = frozenset({"tool", "arg", "value", "match"})
 #: Characters the lexer groups into punctuation tokens.
 _PUNCTUATION: Final = ";&|<>\n"
+#: By quote state (none, single, double), the characters that leave the simple grammar
+#: :func:`_lex` reads; a command holding one is read by :func:`_raw_tokens`, pattern too.
+_LEAVES: Final[dict[int, frozenset[str]]] = {
+    0: frozenset("\\$`()#<>\r"),
+    1: frozenset(),
+    2: frozenset("\\$`"),
+}
 #: Tokens that end one shell command and start the next, for ``prefix`` matching.
 _SEPARATORS: Final = frozenset({"&&", "||", "|", ";", "&", "|&"})
 
@@ -132,6 +139,43 @@ def _is_separator(tok: str) -> bool:
     return "\n" in tok and all(c in _PUNCTUATION for c in tok)
 
 
+def _lex(command: str) -> list[str]:
+    """Words and punctuation runs of *command*, with a quote opening anywhere in a word.
+
+    Only for the simple grammar the matcher reads as the shell does: words, single-quoted
+    text, double-quoted text with no ``$``, backtick or backslash, spaces and tabs, and the
+    ``;``, ``&``, ``|`` and newline separators. Quoting comes from the shell checks' quote
+    walker. Raises ValueError on any other character, on an unclosed quote, or on a quoted
+    word that :func:`_words` reads otherwise than the shell.
+    """
+    from kiro_crew.security import _iter_shell_chars
+
+    out: list[str] = []
+    tok: list[str] = []
+    state, in_run = 0, False  # *in_run*: *tok* is a punctuation run, not a word
+    for step in _iter_shell_chars(command):
+        state = step.state
+        if step.text[0] in _LEAVES[state]:
+            raise ValueError("outside the simple grammar")
+        blank = step.active and step.char in " \t"
+        punct = step.active and step.char in _PUNCTUATION
+        if tok and (blank or punct != in_run):
+            out.append("".join(tok))
+            tok = []
+        if not blank:
+            tok.append(step.text)
+            in_run = punct
+    if state:
+        raise ValueError("unclosed quote")
+    if tok:
+        out.append("".join(tok))
+    # The normalizer resolves some quoted text the shell leaves alone (``$'``, ``$HOME``, a
+    # leading ``~``, a pair of quote marks inside quotes), so such a word leaves the grammar.
+    if any(("'" in t or '"' in t) and _words(t) != shlex.split(t) for t in out):
+        raise ValueError("a quoted word the normalizer reads otherwise")
+    return out
+
+
 def _raw_tokens(command: str) -> list[str]:
     """Words and punctuation of *command*, lexed whole so quotes hold across lines."""
     # Non-posix lexing keeps quotes, so only an unquoted separator or newline splits.
@@ -149,39 +193,37 @@ def _raw_tokens(command: str) -> list[str]:
         return out
 
 
-def _tokens(command: str) -> list[tuple[str, bool]]:
-    """``(token, is_separator)`` for *command*; a quoted ``;`` or newline is an argument."""
+def _words(tok: str) -> list[str]:
     from kiro_crew.security.shell_normalizer import normalize_shell_command
 
-    out: list[tuple[str, bool]] = []
-    for tok in _raw_tokens(command):
-        if _is_separator(tok):
-            out.append((tok, True))
-            continue
-        try:
-            words = normalize_shell_command(tok) or [tok]
-        except Exception:  # noqa: BLE001 - an unreadable token matches as written
-            words = [tok]
-        out.extend((w, False) for w in words)
-    return out
+    try:
+        return normalize_shell_command(tok) or [tok]
+    except Exception:  # noqa: BLE001 - an unreadable token matches as written
+        return [tok]
 
 
-def _command_segments(command: str) -> list[list[str]]:
+def _command_segments(tokens: list[str]) -> list[list[str]]:
+    """Each command in *tokens* as its words; a quoted ``;`` or newline is an argument."""
     segments: list[list[str]] = [[]]
-    for tok, is_sep in _tokens(command):
-        if is_sep:
+    for tok in tokens:
+        if _is_separator(tok):
             segments.append([])
         else:
-            segments[-1].append(tok)
+            segments[-1].extend(_words(tok))
     return [s for s in segments if s]
 
 
 def _prefix_match(text: str, pattern: str) -> bool:
-    # The pattern is read the way the command is, so ``~`` expands on both sides.
-    want = [t for t, is_sep in _tokens(pattern) if not is_sep]
+    # The pattern is read the way the command is, so ``~`` expands on both sides: as the
+    # shell reads them when both fit the simple grammar, else both by ``_raw_tokens``.
+    try:
+        tokens, want_tokens = _lex(text), _lex(pattern)
+    except ValueError:  # outside the simple grammar, or an unclosed quote
+        tokens, want_tokens = _raw_tokens(text), _raw_tokens(pattern)
+    want = [w for seg in _command_segments(want_tokens) for w in seg]
     if not want:
         return False
-    return any(seg[: len(want)] == want for seg in _command_segments(text))
+    return any(seg[: len(want)] == want for seg in _command_segments(tokens))
 
 
 def _text_match(kind: str, text: str, pattern: str) -> bool:
