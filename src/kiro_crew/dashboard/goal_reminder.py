@@ -882,7 +882,9 @@ async def fire(state: Any, job: Any) -> str:
         )
     # No tab opened this turn, so only the configured language is known; it
     # replaces the preamble's language sentence (mate_welcome.with_language).
-    language = await asyncio.to_thread(hidden_turn_language)
+    language = await asyncio.to_thread(
+        hidden_turn_language, "", getattr(slot, "reply_language", "")
+    )
     if gateway_stopping():
         return STOPPING_SKIP
     again, skip = _idle_thread(state, slot_key, member)
