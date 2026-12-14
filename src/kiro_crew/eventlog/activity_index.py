@@ -73,3 +73,31 @@ class ActivityIndex:
 def session_recorded(index: ActivityIndex, session: str, member: str) -> bool:
     """Whether *index* holds *session* for *member*."""
     return (session, member) in index.pairs
+
+
+def recorded_in(svc: Any, slug: str, session: str, member: str) -> bool:
+    """Whether *slug*'s log in service *svc* holds a participation entry for *session*
+    by *member*.
+
+    The answer a scan of the whole log for an ``activity/record`` entry whose
+    ``session`` and ``member`` both match would give, from the slug's
+    :class:`ActivityIndex` (kept in ``svc._activity``): brought up to date from the
+    events past its floor, or rebuilt from the whole log when the log was reloaded
+    since it was built. Holds the slug's lock for the events read, which after the
+    first call is the entries appended since the last one.
+    """
+    with svc._slug_lock(slug):
+        log = svc._get_log(slug)
+        if log is None:
+            return False
+        index = svc._activity.get(slug)
+        if index is None or not index.holds_for(log):
+            # The read the whole-log scan made. It can load the log, so the
+            # generation is read after it: the one the events came from.
+            events = log.history(None, None)
+            index = ActivityIndex(log, log.load_generation)
+            index.add(events)
+            svc._activity[slug] = index
+        else:
+            index.add(log.iter_held_events_after(index.floor))
+        return session_recorded(index, session, member)

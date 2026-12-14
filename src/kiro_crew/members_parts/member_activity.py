@@ -123,7 +123,9 @@ def record_activity(
             if runtime_fabric_on():
                 # The service answers from its index of the log's entries
                 # (``eventlog.activity_index``), the same answer as the scan.
-                if svc.session_recorded(slug, session_key, member):
+                from kiro_crew.eventlog.activity_index import recorded_in
+
+                if recorded_in(svc, slug, session_key, member):
                     return False
             else:
                 recent = svc.history(slug, before=None, limit=None)

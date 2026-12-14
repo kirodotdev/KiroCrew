@@ -612,7 +612,8 @@ class MemberEventLogService:
         # Slugs whose legacy fold has completed under this process. See
         # :meth:`_migrate_legacy` for why the memo is per process and not a file.
         self._legacy_folded: set[str] = set()
-        # Per slug, built on the first ``session_recorded`` call for it.
+        # Per slug, built on the first ``activity_index.recorded_in`` call for it
+        # (runtime fabric only; empty with it off).
         self._activity: dict[str, ActivityIndex] = {}
 
     # Wiring
@@ -1455,35 +1456,6 @@ class MemberEventLogService:
             if log is None:
                 return []
             return log.history(before, limit)
-
-    def session_recorded(self, slug: str, session: str, member: str) -> bool:
-        """Whether *slug*'s log holds a participation entry for *session* by *member*.
-
-        The answer a scan of the whole log for an ``activity/record`` entry whose
-        ``session`` and ``member`` both match would give, from the slug's
-        :class:`~kiro_crew.eventlog.activity_index.ActivityIndex`: brought up to date
-        from the events past its floor, or rebuilt from the whole log when the log
-        was reloaded since it was built. Holds the slug's lock for the events read,
-        which after the first call is the entries appended since the last one.
-        """
-        from kiro_crew.eventlog.activity_index import ActivityIndex, session_recorded
-
-        lock = self._slug_lock(slug)
-        with lock:
-            log = self._get_log(slug)
-            if log is None:
-                return False
-            index = self._activity.get(slug)
-            if index is None or not index.holds_for(log):
-                # The read the whole-log scan made. It can load the log, so the
-                # generation is read after it: the one the events came from.
-                events = log.history(None, None)
-                index = ActivityIndex(log, log.load_generation)
-                index.add(events)
-                self._activity[slug] = index
-            else:
-                index.add(log.iter_held_events_after(index.floor))
-            return session_recorded(index, session, member)
 
     def last_seq(self, slug: str) -> int:
         lock = self._slug_lock(slug)
