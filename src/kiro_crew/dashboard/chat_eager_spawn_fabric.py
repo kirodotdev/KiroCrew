@@ -11,9 +11,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, cast
 
 from kiro_crew.runtime_ownership import table
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
+
+if TYPE_CHECKING:
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 #: The fabric's permits, built at its first use: a start that founds a process waits
 #: here at its start priority instead of being skipped. One per process, as main's.
@@ -58,7 +62,7 @@ async def _start_place(priority: StartPriority) -> bool:
     caller releases. A person's message does not wait here: their turn starts the
     session itself, and this start then stands down.
     """
-    ownership = table()
+    ownership = cast("FabricRuntimeOwnership", table())
     sem = place_sem()
     if ownership.join_place_free():
         return True

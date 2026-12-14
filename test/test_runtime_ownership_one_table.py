@@ -36,13 +36,7 @@ _OFF_ONLY = {
 
 #: Product files still reading ``RUNTIME_OWNERSHIP`` because their lane has not
 #: landed ``table()`` on this branch. This list may only shrink.
-_WAITING = {
-    # The chat lane (L9) handed over without it (rework-l6b-to-l9.md).
-    "dashboard/chat_turn/eager_spawn.py",
-    # Done on their lanes' branches; drop at integration.
-    "cron_service/service/run_kill.py",  # L7b (rf/rw-l7b)
-    "metrics/chat_runtime_share.py",  # L1 (rf/rw-l1)
-}
+_WAITING: set[str] = set()
 
 
 def _readers() -> set[str]:
