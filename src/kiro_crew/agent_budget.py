@@ -123,7 +123,7 @@ import threading
 import time
 import weakref
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew import _facade_mirror
 from kiro_crew.agent_budget_price import (
@@ -1520,6 +1520,31 @@ def _is_agent(priority: int) -> bool:
 
 #: The gateway's one budget.
 AGENT_BUDGET = AgentBudget()
+
+
+@contextlib.asynccontextmanager
+async def hold(
+    key: str,
+    *,
+    parent: str = "",
+    priority: int = PRIORITY_CHILD,
+    lean: "bool | Callable[[], Awaitable[bool]]" = False,
+    own_engine: "OwnEngine" = False,
+) -> AsyncIterator[None]:
+    """Hold *key*'s slot for the block, as *parent*'s child when one is named; *lean*
+    may be an async callable, awaited only while the budget runs. Disabled: yields at
+    once and calls nothing. Fabric-only: main's path reads the switch first."""
+    if not AGENT_BUDGET.enabled:
+        yield
+        return
+    if parent:
+        AGENT_BUDGET.note_parent(key, parent)
+    lean = lean if isinstance(lean, bool) else await lean()
+    await AGENT_BUDGET.acquire(key, priority=priority, lean=lean, own_engine=own_engine)
+    try:
+        yield
+    finally:
+        AGENT_BUDGET.release(key)
 
 
 def workflow_run_key(run_id: str) -> str:
