@@ -4,7 +4,7 @@
 ``_declared_agents``; with the switch on it reads them through
 :func:`remembered_declared_agents` instead, which keeps an answer while every file it
 was read from stats the same. The files are those ``_declared_agents`` notes through
-``manager_lookup._note_read`` while :data:`manager_lookup._READS` is set, which only
+``manager_lookup._note_read`` while ``manager_lookup._READS`` is set, which only
 this module sets.
 """
 
@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.apps import manager_lookup
+# The facade, not its owner: only the manager family imports an owner module.
+from kiro_crew.apps import manager
 
 #: ``str(entry)`` -> (the stamps of every file ``_declared_agents`` read for it,
 #: its answer). Each chat start asks who owns its agent, and reading every app's
@@ -49,7 +50,7 @@ def remembered_declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] 
     from kiro_crew import platform_compat
 
     if platform_compat.IS_WINDOWS:
-        return manager_lookup._declared_agents(entry)
+        return manager._declared_agents(entry)
     key = str(entry)
     held = _DECLARED_MEMO.get(key)
     if held is not None:
@@ -64,11 +65,11 @@ def remembered_declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] 
     # answer; compare against a stamp taken from the filesystem if that ever matters.
     started_ns = time.time_ns()
     read: list[Path | None] = []
-    token = manager_lookup._READS.set(read)
+    token = manager._READS.set(read)
     try:
-        value = manager_lookup._declared_agents(entry)
+        value = manager._declared_agents(entry)
     finally:
-        manager_lookup._READS.reset(token)
+        manager._READS.reset(token)
     stamped = _stamps(read)
     if stamped and all(row[4] < started_ns - _RACY_WINDOW_NS for row in stamped):
         if len(_DECLARED_MEMO) >= _DECLARED_MEMO_MAX:

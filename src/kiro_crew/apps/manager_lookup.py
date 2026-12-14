@@ -386,7 +386,7 @@ def owning_app_for_agent(
 
 
 #: The files :func:`_declared_agents` reads, collected for the Runtime Fabric's memo
-#: (``manager_lookup_fabric.remembered_declared_agents``); unset (``None``) otherwise.
+#: (``declared_agents_fabric.remembered_declared_agents``); unset (``None``) otherwise.
 _READS: contextvars.ContextVar[list[Path | None] | None] = contextvars.ContextVar(
     "app_declared_agent_reads", default=None
 )
@@ -402,7 +402,7 @@ def _note_read(path: Path, data: object) -> None:
 def _declared_reader() -> Callable[[Path], tuple[str, bool, frozenset[str]] | None]:
     """:func:`_declared_agents`, or with the Runtime Fabric on its memo over it."""
     if runtime_fabric_on():
-        from kiro_crew.apps.manager_lookup_fabric import (  # noqa: PLC0415 -- on only
+        from kiro_crew.apps.declared_agents_fabric import (  # noqa: PLC0415 -- on only
             remembered_declared_agents,
         )
 
