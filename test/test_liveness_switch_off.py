@@ -2,8 +2,8 @@
 
 Main builds a plain :class:`~kiro_crew.acp.liveness.LivenessOracle` that walks every
 subtree for itself, and its consult guard tracks the executor future itself. The
-fabric's shared readings (``liveness_fabric``, ``liveness_proc_fabric``,
-``liveness_owner``) and its rerun loop (``liveness_consult_fabric``) load only on.
+fabric's shared readings (``fabric_liveness``, ``fabric_liveness_proc``,
+``fabric_liveness_owner``) and its rerun loop (``fabric_liveness_consult``) load only on.
 """
 
 from __future__ import annotations
@@ -21,10 +21,10 @@ from kiro_crew.acp import liveness
 from kiro_crew.acp.liveness import VERDICT_WORKING, LivenessOracle
 
 _FABRIC_MODULES = (
-    "kiro_crew.acp.liveness_consult_fabric",
-    "kiro_crew.acp.liveness_fabric",
-    "kiro_crew.acp.liveness_owner",
-    "kiro_crew.acp.liveness_proc_fabric",
+    "kiro_crew.acp.fabric_liveness_consult",
+    "kiro_crew.acp.fabric_liveness",
+    "kiro_crew.acp.fabric_liveness_owner",
+    "kiro_crew.acp.fabric_liveness_proc",
 )
 
 
@@ -56,9 +56,9 @@ def test_off_an_oracle_is_mains_class_and_loads_no_fabric_module(tmp_path):
 def test_on_an_oracle_shares_readings(tmp_path):
     assert _loaded_after_oracle("1", tmp_path) == [
         "SharingLivenessOracle",
-        "kiro_crew.acp.liveness_fabric",
-        "kiro_crew.acp.liveness_owner",
-        "kiro_crew.acp.liveness_proc_fabric",
+        "kiro_crew.acp.fabric_liveness",
+        "kiro_crew.acp.fabric_liveness_owner",
+        "kiro_crew.acp.fabric_liveness_proc",
     ]
 
 

@@ -14,7 +14,7 @@ import pytest
 from test_acp_liveness import FakeProc, _Clock, _needs_tick_rate
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import liveness_proc_fabric
+from kiro_crew.acp import fabric_liveness_proc
 from kiro_crew.acp.liveness import (
     CHILD_EXIT_GRACE_SECS,
     VERDICT_DEAD,
@@ -35,12 +35,12 @@ SHELL = f"bash -c {COMMAND}"
 
 @pytest.fixture(autouse=True)
 def _no_reading_left_on_the_thread():
-    """A shell scan leaves its reading's owners on its thread (``liveness_proc_fabric._waited``)
+    """A shell scan leaves its reading's owners on its thread (``fabric_liveness_proc._waited``)
     until the next scan, and a darwin check runs none, so an earlier test's reading of
     the same pids would answer its owner reads."""
-    liveness_proc_fabric._waited.owners = None
+    fabric_liveness_proc._waited.owners = None
     yield
-    liveness_proc_fabric._waited.owners = None
+    fabric_liveness_proc._waited.owners = None
 
 
 def _env(fake: FakeProc, pid: int, sid: str | None) -> None:

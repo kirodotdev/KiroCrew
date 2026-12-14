@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Callable
 
 from kiro_crew import platform_compat
-from kiro_crew.acp.liveness_proc import DarwinProcessBackend, LibprocBackend, ProcessRow
+from kiro_crew.acp.liveness import DarwinProcessBackend, LibprocBackend, ProcessRow
 from kiro_crew.session_memory_guard import shell_tool_session_id
 
 

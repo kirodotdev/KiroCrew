@@ -336,7 +336,7 @@ class LivenessOracle(_ShellCleanupMixin):
     def __new__(cls, *args: Any, **kwargs: Any) -> LivenessOracle:
         # With the runtime fabric on, every oracle built as this class shares readings.
         if cls is LivenessOracle and runtime_fabric_on():
-            from kiro_crew.acp.liveness_fabric import SharingLivenessOracle  # noqa: PLC0415
+            from kiro_crew.acp.fabric_liveness import SharingLivenessOracle  # noqa: PLC0415
 
             return super().__new__(SharingLivenessOracle)
         return super().__new__(cls)
@@ -1578,7 +1578,7 @@ async def consult_offloaded(
     seam its tests patch.
     """
     if runtime_fabric_on():
-        from kiro_crew.acp.liveness_consult_fabric import consult_on_liveness_pool  # noqa: PLC0415
+        from kiro_crew.acp.fabric_liveness_consult import consult_on_liveness_pool  # noqa: PLC0415
 
         return await consult_on_liveness_pool(holder, call, args, log_label=log_label)
     prior = holder._consult_future

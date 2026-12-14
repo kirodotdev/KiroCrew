@@ -519,8 +519,8 @@ class AcpSessionHandle:
         # own servers, whose heartbeat is their proof of activity.
         self.keepalive_routed: bool = False
         if runtime_fabric_on():
-            # The dispatch loop's oracle shares readings (``liveness_fabric``).
-            from kiro_crew.acp.liveness_fabric import DispatchLoopOracle  # noqa: PLC0415
+            # The dispatch loop's oracle shares readings (``fabric_liveness``).
+            from kiro_crew.acp.fabric_liveness import DispatchLoopOracle  # noqa: PLC0415
 
             self._oracle: LivenessOracle = DispatchLoopOracle(
                 sample_min_secs=self._watchdog.wellness_sample_secs,

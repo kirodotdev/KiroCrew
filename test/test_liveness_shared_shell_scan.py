@@ -3,7 +3,7 @@
 Each session's shell check on a shared runtime read every process under the runtime
 (its children, then each one's ``stat`` and ``cmdline``) for itself. At 1000 live
 workers on 7 engines those reads held the gateway's interpreter lock 38-68 % of the
-time. ``liveness_proc_fabric.shared_shell_scan`` hands the checks that ask at
+time. ``fabric_liveness_proc.shared_shell_scan`` hands the checks that ask at
 once one scan's rows, and only a scan that started reading after each of them asked,
 so every verdict is the one its own reading would have given.
 """
@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.acp import liveness, liveness_fabric, liveness_proc_fabric
+from kiro_crew.acp import fabric_liveness, fabric_liveness_proc, liveness
+from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import LivenessOracle, ToolCallState, consult_offloaded
-from kiro_crew.acp.liveness_fabric import DispatchLoopOracle
 from kiro_crew.executors import LIVENESS_THREAD_PREFIX
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -140,7 +140,7 @@ def test_every_recorded_tree_gives_the_verdict_its_own_reading_gave(tmp_path, mo
 
     shared_tool = _tool(command, clock)
     shared = _oracle(root, clock).check_tool(_RUNTIME, shared_tool)
-    monkeypatch.setattr(liveness_fabric, "shared_shell_scan", _direct_scan)
+    monkeypatch.setattr(fabric_liveness, "shared_shell_scan", _direct_scan)
     own_tool = _tool(command, clock)
     own = _oracle(root, clock).check_tool(_RUNTIME, own_tool)
 
@@ -173,13 +173,13 @@ def held_scan(monkeypatch):
         return real(proc_root, pid)
 
     monkeypatch.setattr(liveness, "iter_descendants", held)
-    real_init = liveness_proc_fabric.WalkInFlight.__init__
+    real_init = fabric_liveness_proc.WalkInFlight.__init__
 
     def counted(self, done, *, joinable):
         deferred.append(done)
         real_init(self, done, joinable=joinable)
 
-    monkeypatch.setattr(liveness_proc_fabric.WalkInFlight, "__init__", counted)
+    monkeypatch.setattr(fabric_liveness_proc.WalkInFlight, "__init__", counted)
     return reads, deferred, release
 
 
@@ -222,20 +222,20 @@ def test_checks_that_ask_at_once_share_two_readings_and_keep_their_verdicts(tmp_
     alone = _oracle(root, clock).check_tool(_RUNTIME, _tool(command, clock))
     assert verdicts == [alone] * 5
     assert len(reads) == 2 + 1  # the shared two, then the check alone above
-    assert liveness_proc_fabric._running_scans == {}
+    assert fabric_liveness_proc._running_scans == {}
 
 
 @pytest.fixture
 def scan_waiters(monkeypatch) -> list[object]:
     """Every wait on a running scan, recorded as it starts."""
     waits: list[object] = []
-    real = liveness_proc_fabric.WalkDone.wait
+    real = fabric_liveness_proc.WalkDone.wait
 
     def counted(self) -> None:
         waits.append(self)
         real(self)
 
-    monkeypatch.setattr(liveness_proc_fabric.WalkDone, "wait", counted)
+    monkeypatch.setattr(fabric_liveness_proc.WalkDone, "wait", counted)
     return waits
 
 
@@ -262,7 +262,7 @@ def test_a_scan_that_raises_leaves_nothing_and_its_waiters_share_the_next_readin
 
     def first() -> None:
         try:
-            liveness_proc_fabric.shared_shell_scan("/proc", 4242, broken)
+            fabric_liveness_proc.shared_shell_scan("/proc", 4242, broken)
         except RuntimeError as exc:
             raised.append(exc)
 
@@ -273,7 +273,7 @@ def test_a_scan_that_raises_leaves_nothing_and_its_waiters_share_the_next_readin
     waiters = [
         threading.Thread(
             target=lambda: answers.append(
-                liveness_proc_fabric.shared_shell_scan("/proc", 4242, good)
+                fabric_liveness_proc.shared_shell_scan("/proc", 4242, good)
             )
         )
         for _ in range(3)
@@ -287,7 +287,7 @@ def test_a_scan_that_raises_leaves_nothing_and_its_waiters_share_the_next_readin
     assert len(raised) == 1
     assert answers == [[1, 2]] * 3
     assert scans == ["broken", "good"]
-    assert liveness_proc_fabric._running_scans == {}
+    assert fabric_liveness_proc._running_scans == {}
 
 
 def test_a_scan_already_reading_when_a_check_asks_does_not_answer_it(scan_waiters):
@@ -302,13 +302,13 @@ def test_a_scan_already_reading_when_a_check_asks_does_not_answer_it(scan_waiter
         assert release.wait(FALLBACK_TIMEOUT_SECS)
         return ["old"]
 
-    first = threading.Thread(target=liveness_proc_fabric.shared_shell_scan, args=("/x", 7, slow))
+    first = threading.Thread(target=fabric_liveness_proc.shared_shell_scan, args=("/x", 7, slow))
     first.start()
     assert started.wait(FALLBACK_TIMEOUT_SECS)
     answer: list[list[str]] = []
     second = threading.Thread(
         target=lambda: answer.append(
-            liveness_proc_fabric.shared_shell_scan(
+            fabric_liveness_proc.shared_shell_scan(
                 "/x", 7, lambda: order.append("second") or ["new"]
             )
         )
@@ -329,25 +329,25 @@ _KEY = ("/x", 7)
 @pytest.fixture
 def waited():
     """The rerun's thread-local walks, cleared after each test."""
-    yield liveness_proc_fabric._waited
-    liveness_proc_fabric._waited.walk = None
-    liveness_proc_fabric._waited.too_early = None
+    yield fabric_liveness_proc._waited
+    fabric_liveness_proc._waited.walk = None
+    fabric_liveness_proc._waited.too_early = None
 
 
 def test_a_rerun_after_a_tree_walk_is_not_answered_with_its_counters(waited):
-    tree = liveness_proc_fabric.WalkDone(_KEY, 0.0)
+    tree = fabric_liveness_proc.WalkDone(_KEY, 0.0)
     tree.set((1, True, 2))
     waited.walk = tree
 
-    assert liveness_proc_fabric.shared_shell_scan(*_KEY, lambda: ["rows"]) == ["rows"]
+    assert fabric_liveness_proc.shared_shell_scan(*_KEY, lambda: ["rows"]) == ["rows"]
 
 
 def test_a_rerun_after_a_scan_is_not_answered_with_its_rows(waited):
-    scan = liveness_proc_fabric.WalkDone(_KEY, 0.0, kind="scan")
+    scan = fabric_liveness_proc.WalkDone(_KEY, 0.0, kind="scan")
     scan.set(["rows"])
     waited.walk = scan
 
-    _started, sample = liveness_proc_fabric.shared_tree_sample(
+    _started, sample = fabric_liveness_proc.shared_tree_sample(
         *_KEY, lambda: (5, True, 6), now=lambda: 100.0, may_defer=False
     )
     assert sample == (5, True, 6)
@@ -355,28 +355,28 @@ def test_a_rerun_after_a_scan_is_not_answered_with_its_rows(waited):
 
 def test_a_tree_walk_that_ended_early_does_not_make_an_older_scan_joinable(waited):
     """Only a too-early SCAN's end moves the arrival back."""
-    tree = liveness_proc_fabric.WalkDone(_KEY, 0.0)
+    tree = fabric_liveness_proc.WalkDone(_KEY, 0.0)
     tree.ended_at = 0.5
     waited.too_early = tree
-    running = liveness_proc_fabric.WalkDone(_KEY, 1.0, kind="scan")
-    liveness_proc_fabric._running_scans[_KEY] = running
-    raised: list[liveness_proc_fabric.WalkInFlight] = []
+    running = fabric_liveness_proc.WalkDone(_KEY, 1.0, kind="scan")
+    fabric_liveness_proc._running_scans[_KEY] = running
+    raised: list[fabric_liveness_proc.WalkInFlight] = []
 
     def ask() -> None:
-        liveness_proc_fabric._waited.too_early = tree
+        fabric_liveness_proc._waited.too_early = tree
         try:
-            liveness_proc_fabric.shared_shell_scan(*_KEY, lambda: ["rows"], now=lambda: 5.0)
-        except liveness_proc_fabric.WalkInFlight as exc:
+            fabric_liveness_proc.shared_shell_scan(*_KEY, lambda: ["rows"], now=lambda: 5.0)
+        except fabric_liveness_proc.WalkInFlight as exc:
             raised.append(exc)
         finally:
-            liveness_proc_fabric._waited.too_early = None
+            fabric_liveness_proc._waited.too_early = None
 
     try:
         thread = threading.Thread(target=ask, name=f"{LIVENESS_THREAD_PREFIX}_kind")
         thread.start()
         thread.join(FALLBACK_TIMEOUT_SECS)
     finally:
-        liveness_proc_fabric._running_scans.pop(_KEY, None)
+        fabric_liveness_proc._running_scans.pop(_KEY, None)
 
     assert len(raised) == 1 and raised[0].joinable is False
 
@@ -436,7 +436,7 @@ def _alone(root: Path, command: str, monkeypatch) -> tuple[str, str]:
     tool = _tool(command, clock)
     clock.t = _ASKED
     with monkeypatch.context() as m:
-        m.setattr(liveness_fabric, "shared_shell_scan", _direct_scan)
+        m.setattr(fabric_liveness, "shared_shell_scan", _direct_scan)
         return _sharing(root, clock).check_tool(_RUNTIME, tool)
 
 
@@ -446,7 +446,7 @@ def test_many_unmatched_checks_in_one_window_read_the_runtime_once(
     root, command = _two_runtimes(tmp_path / "proc", "unrelated fresh child")
     clock = _Clock(_ASKED)
     verdicts = _asks(root, command, clock, 50)
-    clock.t = _ASKED + liveness_proc_fabric.SHELL_SCAN_SHARE_SECS
+    clock.t = _ASKED + fabric_liveness_proc.SHELL_SCAN_SHARE_SECS
     verdicts += _asks(root, command, clock, 50)
 
     assert runtime_reads == [_RUNTIME]
@@ -467,8 +467,8 @@ def test_two_runtimes_never_answer_each_other(tmp_path, runtime_reads):
     ("asked_after", "reads"),
     [
         (0.0, 1),
-        (liveness_proc_fabric.SHELL_SCAN_SHARE_SECS, 1),
-        (liveness_proc_fabric.SHELL_SCAN_SHARE_SECS + 0.001, 2),
+        (fabric_liveness_proc.SHELL_SCAN_SHARE_SECS, 1),
+        (fabric_liveness_proc.SHELL_SCAN_SHARE_SECS + 0.001, 2),
     ],
 )
 def test_a_reading_older_than_the_window_is_never_used(tmp_path, runtime_reads, asked_after, reads):
@@ -523,7 +523,7 @@ def test_a_shared_reading_that_matches_or_finds_nothing_is_read_again(
     second = _sharing(root, clock).check_tool(_RUNTIME, tool)
     own_tool = _tool(command, dispatch)
     with monkeypatch.context() as m:
-        m.setattr(liveness_fabric, "shared_shell_scan", _direct_scan)
+        m.setattr(fabric_liveness, "shared_shell_scan", _direct_scan)
         own = _sharing(root, _Clock(clock_t)).check_tool(_RUNTIME, own_tool)
 
     assert len(runtime_reads) == 3
@@ -557,7 +557,7 @@ def test_a_lookalike_that_exits_after_the_reading_is_seen_within_the_window(
     (root / "200" / "stat").write_text((root / "200" / "stat").read_text().replace(" S ", " Z ", 1))
     clock.t = _ASKED + 1.0
     within = _asks(root, command, clock, 1)
-    clock.t = _ASKED + liveness_proc_fabric.SHELL_SCAN_SHARE_SECS + 1.0
+    clock.t = _ASKED + fabric_liveness_proc.SHELL_SCAN_SHARE_SECS + 1.0
     after = _asks(root, command, clock, 1)
 
     assert within[0][1] == liveness.EVIDENCE_SHELL_CHILD_UNMATCHED
@@ -571,20 +571,20 @@ def test_a_scan_that_raises_is_kept_for_no_one():
         raise RuntimeError("engine gone")
 
     with pytest.raises(RuntimeError):
-        liveness_proc_fabric.shared_shell_scan(*_KEY, broken, since=_DISPATCHED, clock=clock)
-    assert liveness_proc_fabric._last_scans == {} and liveness_proc_fabric._running_scans == {}
-    assert liveness_proc_fabric.shared_shell_scan(
+        fabric_liveness_proc.shared_shell_scan(*_KEY, broken, since=_DISPATCHED, clock=clock)
+    assert fabric_liveness_proc._last_scans == {} and fabric_liveness_proc._running_scans == {}
+    assert fabric_liveness_proc.shared_shell_scan(
         *_KEY, lambda: ["new"], since=_DISPATCHED, clock=clock
     ) == ["new"]
 
 
 def test_a_reading_of_a_runtime_gone_a_minute_is_dropped():
     clock = _Clock(_ASKED)
-    liveness_proc_fabric.shared_shell_scan("/x", 1, lambda: ["a"], since=_DISPATCHED, clock=clock)
-    clock.t += liveness_proc_fabric._TREE_SAMPLE_KEEP_SECS + 1.0
-    liveness_proc_fabric.shared_shell_scan("/x", 2, lambda: ["b"], since=_DISPATCHED, clock=clock)
+    fabric_liveness_proc.shared_shell_scan("/x", 1, lambda: ["a"], since=_DISPATCHED, clock=clock)
+    clock.t += fabric_liveness_proc._TREE_SAMPLE_KEEP_SECS + 1.0
+    fabric_liveness_proc.shared_shell_scan("/x", 2, lambda: ["b"], since=_DISPATCHED, clock=clock)
 
-    assert list(liveness_proc_fabric._last_scans) == [("/x", 2)]
+    assert list(fabric_liveness_proc._last_scans) == [("/x", 2)]
 
 
 def test_a_scan_ending_on_another_thread_is_never_read_before_its_rows(monkeypatch):
@@ -592,7 +592,7 @@ def test_a_scan_ending_on_another_thread_is_never_read_before_its_rows(monkeypat
     thread must not take it: it reads for itself instead."""
     clock = _Clock(_ASKED)
     entered, release = threading.Event(), threading.Event()
-    real = liveness_proc_fabric.WalkDone.set
+    real = fabric_liveness_proc.WalkDone.set
     calls: list[object] = []
 
     def held_back(self, sample=None):
@@ -602,16 +602,16 @@ def test_a_scan_ending_on_another_thread_is_never_read_before_its_rows(monkeypat
             assert release.wait(FALLBACK_TIMEOUT_SECS)
         real(self, sample)
 
-    monkeypatch.setattr(liveness_proc_fabric.WalkDone, "set", held_back)
+    monkeypatch.setattr(fabric_liveness_proc.WalkDone, "set", held_back)
     first = threading.Thread(
-        target=liveness_proc_fabric.shared_shell_scan,
+        target=fabric_liveness_proc.shared_shell_scan,
         args=(*_KEY, lambda: ["old"]),
         kwargs={"since": _DISPATCHED, "clock": clock},
     )
     first.start()
     try:
         assert entered.wait(FALLBACK_TIMEOUT_SECS)
-        rows = liveness_proc_fabric.shared_shell_scan(
+        rows = fabric_liveness_proc.shared_shell_scan(
             *_KEY, lambda: ["new"], since=_DISPATCHED, clock=clock, trusted=lambda r: r
         )
     finally:
@@ -699,7 +699,7 @@ def test_a_new_reading_starts_with_no_answers(tmp_path, environ_reads):
     root, pids = _lookalike_tree(tmp_path / "proc")
     clock = _Clock()
     _check(root, clock, "sess-a", _ASKED)
-    _check(root, clock, "sess-b", _ASKED + liveness_proc_fabric.SHELL_SCAN_SHARE_SECS + 1.0)
+    _check(root, clock, "sess-b", _ASKED + fabric_liveness_proc.SHELL_SCAN_SHARE_SECS + 1.0)
 
     assert sorted(environ_reads) == sorted(pids * 2)
 
@@ -716,7 +716,7 @@ def test_a_pid_taken_by_a_new_process_inside_the_window_keeps_the_readings_answe
     (root / "200" / "environ").write_bytes(b"KIRO_SESSION_ID=sess-b\0")  # pid 200 reused
     within = _check(root, clock, "sess-b", _ASKED + 1.0)
     reads_within = sorted(environ_reads)
-    after = _check(root, clock, "sess-b", _ASKED + liveness_proc_fabric.SHELL_SCAN_SHARE_SECS + 1.0)
+    after = _check(root, clock, "sess-b", _ASKED + fabric_liveness_proc.SHELL_SCAN_SHARE_SECS + 1.0)
 
     assert reads_within == pids and within[1] == liveness.EVIDENCE_SHELL_CHILD_UNMATCHED
     assert after == (liveness.VERDICT_WORKING, "shell child 200 matched command")
@@ -729,14 +729,14 @@ def test_the_answers_die_with_their_reading(tmp_path):
     root, _pids = _lookalike_tree(tmp_path / "proc")
     clock = _Clock()
     _check(root, clock, "sess-a", _ASKED)
-    owners = liveness_proc_fabric._last_scans[(str(root), _RUNTIME)].owners
+    owners = fabric_liveness_proc._last_scans[(str(root), _RUNTIME)].owners
     assert owners  # filled by the check that read it
-    clock.t = _ASKED + liveness_proc_fabric._TREE_SAMPLE_KEEP_SECS + 1.0
-    liveness_proc_fabric.shared_shell_scan("/x", 1, lambda: [], since=_DISPATCHED, clock=clock)
+    clock.t = _ASKED + fabric_liveness_proc._TREE_SAMPLE_KEEP_SECS + 1.0
+    fabric_liveness_proc.shared_shell_scan("/x", 1, lambda: [], since=_DISPATCHED, clock=clock)
     gc.collect()
 
     holders = [r for r in gc.get_referrers(owners) if not inspect.isframe(r)]
-    assert holders == [] and (str(root), _RUNTIME) not in liveness_proc_fabric._last_scans
+    assert holders == [] and (str(root), _RUNTIME) not in fabric_liveness_proc._last_scans
 
 
 def test_a_check_that_reads_for_itself_reads_every_owner_as_before(tmp_path, environ_reads):
@@ -803,7 +803,7 @@ def test_a_check_not_going_through_the_shared_scan_takes_no_earlier_answer(tmp_p
     clock = _Clock(_ASKED)
     _asks(root, command, clock, 2)  # the second takes a shared "unmatched" answer
     absent = _proc(tmp_path / "proc-empty", {_RUNTIME: {"children": [], "cmdline": "kiro-cli acp"}})
-    monkeypatch.setattr(liveness_fabric, "shared_shell_scan", _direct_scan)
+    monkeypatch.setattr(fabric_liveness, "shared_shell_scan", _direct_scan)
     own = _asks(absent, command, clock, 1)[0]
 
     assert own[1].startswith(liveness.EVIDENCE_SHELL_CHILD_ABSENT)

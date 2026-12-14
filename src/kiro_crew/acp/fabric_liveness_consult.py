@@ -2,8 +2,8 @@
 
 Loaded only with the runtime fabric on, from :func:`kiro_crew.acp.liveness.consult_offloaded`.
 Main's guard runs one consult on one worker. Here a consult that finds the shared
-walk it needs (:mod:`kiro_crew.acp.liveness_proc_fabric`) running on another thread
-raises :class:`~kiro_crew.acp.liveness_proc_fabric.WalkInFlight` instead of holding
+walk it needs (:mod:`kiro_crew.acp.fabric_liveness_proc`) running on another thread
+raises :class:`~kiro_crew.acp.fabric_liveness_proc.WalkInFlight` instead of holding
 its worker; the walk's end is awaited on the loop and the consult runs again.
 """
 
@@ -14,8 +14,8 @@ from concurrent.futures import Executor
 from typing import Any, Callable
 
 from kiro_crew.acp import liveness
-from kiro_crew.acp.liveness_evidence import VERDICT_UNKNOWN
-from kiro_crew.acp.liveness_proc_fabric import WalkInFlight, after_walk_since
+from kiro_crew.acp.fabric_liveness_proc import WalkInFlight, after_walk_since
+from kiro_crew.acp.liveness import VERDICT_UNKNOWN
 
 
 async def _rerun_after_walks(
@@ -29,7 +29,7 @@ async def _rerun_after_walks(
     wait for that walk here on the event loop, holding no worker, then run it again.
 
     A walk that started after the consult's ``newer_than`` (``joinable``) answers the
-    rerun with its own sample, whatever its age (``liveness_proc_fabric.after_walk``),
+    rerun with its own sample, whatever its age (``fabric_liveness_proc.after_walk``),
     so a subtree is walked once however many consults asked for it. One that started
     too early is only waited for: the rerun then starts or joins a newer walk. So a
     consult defers at most twice while its ``newer_than`` is before it first ran

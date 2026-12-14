@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.acp import liveness, liveness_proc_fabric
+from kiro_crew.acp import fabric_liveness_proc, liveness
 from kiro_crew.acp.liveness import (
     VERDICT_DEAD,
     VERDICT_STUCK_INPUT,
@@ -111,9 +111,9 @@ def walk_targets(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _fresh_samples(_floor_monkeypatch):
-    _floor_monkeypatch.setattr(liveness_proc_fabric, "_tree_samples", {})
-    _floor_monkeypatch.setattr(liveness_proc_fabric, "_tree_walk_locks", {})
-    _floor_monkeypatch.setattr(liveness_proc_fabric, "_running_walks", {}, raising=False)
+    _floor_monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", {})
+    _floor_monkeypatch.setattr(fabric_liveness_proc, "_tree_walk_locks", {})
+    _floor_monkeypatch.setattr(fabric_liveness_proc, "_running_walks", {}, raising=False)
 
 
 def _handle(pid: int, *, tool: ToolCallState | None = None) -> AcpSessionHandle:
@@ -296,7 +296,7 @@ def test_a_walk_in_flight_hands_back_only_a_liveness_pool_thread():
         return (1, True, 1)
 
     walker = threading.Thread(
-        target=liveness_proc_fabric.shared_tree_sample,
+        target=fabric_liveness_proc.shared_tree_sample,
         args=("/proc", 4242, slow_walk),
         kwargs={"now": clock},
     )
@@ -307,15 +307,15 @@ def test_a_walk_in_flight_hands_back_only_a_liveness_pool_thread():
     def ask() -> None:
         try:
             outcome.append(
-                liveness_proc_fabric.shared_tree_sample("/proc", 4242, slow_walk, now=clock)
+                fabric_liveness_proc.shared_tree_sample("/proc", 4242, slow_walk, now=clock)
             )
-        except liveness_proc_fabric.WalkInFlight as exc:
+        except fabric_liveness_proc.WalkInFlight as exc:
             outcome.append(exc)
 
     pool_thread = threading.Thread(target=ask, name=f"{LIVENESS_THREAD_PREFIX}_9")
     pool_thread.start()
     pool_thread.join(30)
-    assert isinstance(outcome[0], liveness_proc_fabric.WalkInFlight)
+    assert isinstance(outcome[0], fabric_liveness_proc.WalkInFlight)
     ended: list[int] = []
     outcome[0].done.add_callback(lambda: ended.append(1))  # type: ignore[attr-defined]
     other = threading.Thread(target=ask, name="mc-subproc_9")
@@ -330,6 +330,6 @@ def test_a_walk_in_flight_hands_back_only_a_liveness_pool_thread():
     other.join(30)
     # The waiting caller is answered by the walk it waited for, not by a walk of its own.
     assert ended == [1]
-    assert not isinstance(outcome[1], liveness_proc_fabric.WalkInFlight)
+    assert not isinstance(outcome[1], fabric_liveness_proc.WalkInFlight)
     assert outcome[1][1] == (1, True, 1)  # type: ignore[index]
     assert not walking_again.is_set()

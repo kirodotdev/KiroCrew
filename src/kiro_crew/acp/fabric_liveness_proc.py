@@ -1,6 +1,6 @@
 """Shared /proc walks for the runtime fabric's liveness oracle.
 
-Loaded only with the runtime fabric on (:mod:`kiro_crew.acp.liveness_fabric`). Main's
+Loaded only with the runtime fabric on (:mod:`kiro_crew.acp.fabric_liveness`). Main's
 oracle walks every subtree for itself (:mod:`kiro_crew.acp.liveness_proc`); here the
 oracles that ask for the same runtime's subtree at once share one walk: the movement
 counters (:func:`shared_tree_sample`) and the shell-child scan
@@ -14,8 +14,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from kiro_crew.acp.liveness_evidence import _DISPATCH_START_TOLERANCE_SECS
-from kiro_crew.acp.liveness_proc import _read_text
+from kiro_crew.acp.liveness import _DISPATCH_START_TOLERANCE_SECS, _read_text
 
 
 def read_ppid(proc_root: str, pid: int) -> int | None:

@@ -6,10 +6,10 @@ session handle builds a :class:`DispatchLoopOracle`. With the switch off every o
 main's. What changes here:
 
 - the unmatched shell check and the movement sample share one walk per runtime
-  subtree (:mod:`kiro_crew.acp.liveness_proc_fabric`), and a tracked child's ancestry
+  subtree (:mod:`kiro_crew.acp.fabric_liveness_proc`), and a tracked child's ancestry
   is read upward (``descends_from``);
 - a matched shell child another session's ``KIRO_SESSION_ID`` names is never this
-  call's (:mod:`kiro_crew.acp.liveness_owner`);
+  call's (:mod:`kiro_crew.acp.fabric_liveness_owner`);
 - a check records whether the tracked child's subtree has no input reader
   (``_input_reader_free``), which the dispatch loop reads to ask less often.
 
@@ -25,6 +25,13 @@ from copy import copy
 from typing import Any, Callable, Iterable
 
 from kiro_crew.acp import liveness as _lv
+from kiro_crew.acp.fabric_liveness_owner import own_candidates, read_shell_session_id
+from kiro_crew.acp.fabric_liveness_proc import (
+    WalkDone,
+    descends_from,
+    shared_shell_scan,
+    shared_tree_sample,
+)
 from kiro_crew.acp.liveness import (
     _STUCK_INPUT_WCHANS,
     EVIDENCE_PLATFORM_LIMITED,
@@ -35,13 +42,6 @@ from kiro_crew.acp.liveness import (
     LivenessOracle,
     ProcessRow,
     ToolCallState,
-)
-from kiro_crew.acp.liveness_owner import own_candidates, read_shell_session_id
-from kiro_crew.acp.liveness_proc_fabric import (
-    WalkDone,
-    descends_from,
-    shared_shell_scan,
-    shared_tree_sample,
 )
 
 
@@ -57,7 +57,7 @@ class SharingLivenessOracle(LivenessOracle):
         # Whether this check found the tracked child's subtree free of input readers.
         self._input_reader_free = False
         # The ACP id of the session this oracle judges, which its shell tool writes
-        # into every command's environment (:mod:`liveness_owner`). It lets a scan
+        # into every command's environment (:mod:`fabric_liveness_owner`). It lets a scan
         # skip another session's same-text child. ``None`` reads no environment and
         # matches by cmdline alone.
         self._session_id = session_id
@@ -157,7 +157,7 @@ class SharingLivenessOracle(LivenessOracle):
         still track that first match for liveness, but either sibling can be
         another session's, so the call loses cleanup authority for good: a
         sibling exiting later cannot restore it. A match another session's
-        ``KIRO_SESSION_ID`` names is never the tracked one (:mod:`liveness_owner`).
+        ``KIRO_SESSION_ID`` names is never the tracked one (:mod:`fabric_liveness_owner`).
         ``possibly_running`` is True
         when something that could be this command is running unrecognized; it
         vetoes the absent-child claim.

@@ -25,8 +25,8 @@ from test_acp_liveness import FakeProc, _needs_tick_rate
 from test_acp_liveness_darwin import FakeBackend
 
 from kiro_crew.acp import session_handle
+from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import VERDICT_UNKNOWN, VERDICT_WORKING, LivenessOracle, ToolCallState
-from kiro_crew.acp.liveness_fabric import DispatchLoopOracle
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
 from kiro_crew.acp.session_handle_dispatch import QUEUE_POLL_SECS
 from kiro_crew.acp.types import METHOD_SUBAGENT_LIST_UPDATE, STOP_REASON_TOOL_STALL, JsonRpcMessage
