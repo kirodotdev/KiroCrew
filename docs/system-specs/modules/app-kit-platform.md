@@ -6563,9 +6563,9 @@ click-driven point on the shared frame contract (§18b); the RFC is
   `composerActionGrant { actions, staged }`, and the dashboard renders only
   `actions`.
 - **Hosts.** Only the main chat composer passes `composerActions`
-  (`ComposerDockView`). On a touch host whose "+" is a bare file picker (`directFilePicker`)
-  the rows are items of the touch overflow menu instead (`composer-more-trigger`,
-  `ComposerActionMenuItems`). A failed or stopped action is shown through
+  (`ComposerDockView`). The rows are in its "+" menu on every device; a host with no
+  "+" (no `onUploadFiles`) would show them as items of the ⋯ overflow menu instead
+  (`composer-more-trigger`, `ComposerActionMenuItems`). A failed or stopped action is shown through
   `ErrorNotice` with no agent hand-off, because the draft below it is unsaved; the
   popover's window Escape listener closes it when the local Crew is hidden.
 
