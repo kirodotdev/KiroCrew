@@ -60,6 +60,11 @@ if TYPE_CHECKING:
         _app_allocation_kwargs,
         _slot_backend_allocation_kwargs,
     )
+    from kiro_crew.dashboard.chat_turn.prewarm_allowance import (
+        _admission_allowance,
+        _pressure_hold_blocks_prewarm,
+        _prewarm_allowance,
+    )
     from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset
     from kiro_crew.dashboard.chat_turn.turn_context import _require_session_memory_assignment
 
@@ -318,51 +323,6 @@ def _entry_arm_generation(value: object) -> float:
     return value if isinstance(value, (int, float)) else 0
 
 
-def _prewarm_allowance() -> int:
-    """Host-derived cap on idle pre-warmed sessions (see ``resource_status``).
-
-    Reads ``/proc/meminfo`` (or the platform equivalent), so callers on the
-    loop run it via ``asyncio.to_thread``. One seam for tests to pin a host
-    shape without making the population tests host-dependent.
-    """
-    return resource_status.prewarm_allowance()
-
-
-def _prewarm_start_allowance() -> int:
-    """The allowance the host would have once one more pre-warm is up.
-
-    The same reading as :func:`_prewarm_allowance` less
-    ``resource_status.PREWARM_START_COST_GB``. Admission spawns only when this is
-    at least one: the re-probe after registration reads memory with the new
-    runtime in it, and a start that takes the host into the critical band is
-    ended by that re-probe moments after it began. Off the loop, like the other.
-    """
-    return resource_status.prewarm_allowance(start_cost_gb=resource_status.PREWARM_START_COST_GB)
-
-
-async def _admission_allowance(state: "DashboardState", slot_key: str) -> int | None:
-    allowance = await asyncio.to_thread(_prewarm_allowance)
-    if allowance <= 0:
-        return allowance
-    fit = await asyncio.to_thread(_prewarm_start_allowance)
-    hold = getattr(state, "prewarm_hold", None)
-    held_cap = hold.cap() if hold is not None else None
-    if fit <= 0 or held_cap == 0:
-        # The start itself would take the host critical, or a
-        # pre-warm was just ended at the critical band and memory has
-        # not stayed ample since. No new runtime; the idle ones live
-        # are left to the bands and the pressure sample.
-        logger.info(
-            "Eager spawn: no room for another pre-warmed session "
-            "(after-start allowance %d, held cap %s); leaving slot %s to first turn",
-            fit,
-            held_cap,
-            slot_key,
-        )
-        return None
-    return min(allowance, fit, allowance if held_cap is None else held_cap)
-
-
 def prewarms_beyond(allowance: int) -> bool:
     """Whether more registered pre-warms are live than *allowance* admits."""
     return len([v for v in _armed_prefetches.values() if v is not _RESERVED]) > allowance
@@ -379,26 +339,6 @@ async def trim_prefetches_for_pressure(sessions: Any, allowance: int) -> int:
     ended: list[str] = []
     await _evict_prefetches_beyond(sessions, max(0, allowance), ended=ended)
     return len(ended)
-
-
-def _pressure_hold_blocks_prewarm(state: "DashboardState") -> bool:
-    """Whether the subagent gate's macOS kernel memory-pressure hold applies now.
-
-    Read at a pre-warm's ADMISSION only, never on the re-probe after one
-    registered: a speculative runtime must not take the memory held user starts
-    wait for, but one that already finished its handshake is not evicted for a
-    level that crossed WARN meanwhile. On the loop: the manager's state is
-    loop-owned, and the read is a sysctl (plus a cached config read only while
-    the level is held).
-    """
-    subagents = getattr(state, "subagents", None)
-    if subagents is None:
-        return False
-    try:
-        return subagents.memory_pressure_hold_active() is True
-    except Exception:
-        logger.debug("Eager spawn: pressure-hold read failed", exc_info=True)
-        return False
 
 
 async def _evict_prefetches_beyond(
