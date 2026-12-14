@@ -171,8 +171,10 @@ WAL coordination files without changing learning records. See the
 
 `cli.py` is the shared dispatcher for every subcommand — including the
 long-lived MCP stdio servers (for example `kirocrew mcp-core` / `mcp-cron` /
-`mcp-computer`; `mcp-dashboard`, `mcp-work`, `mcp-crew-log`, `mcp-debug`, `mcp-panel` and
-`mcp-guide` are dispatched the same way), which hold its module-scope imports resident for their whole
+`mcp-computer`; `mcp-dashboard`, `mcp-work`, `mcp-crew-log`, `mcp-debug`, `mcp-panel`,
+`mcp-guide`, `mcp-mate` (a Bot changing its own record: `update_self` and the
+card-backed asks) and `mcp-secrets` (the opt-in mediated-secret request tool for
+an agent granted `@kirocrew-secrets`) are dispatched the same way), which hold its module-scope imports resident for their whole
 lifetime. Its module scope therefore stays light: `cli_commands`,
 `cli_server` (which pulls `slack.gateway`) and `dashboard.state` (which pulls
 `vector_memory` → `numpy`) are imported inside the one `main()` dispatch
