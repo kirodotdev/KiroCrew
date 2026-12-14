@@ -646,12 +646,13 @@ def _cgroup_limits_from_config(
 
 def _background_cpu_weight(cpu_weight: int, rl: ResourceLimitsConfig | None) -> int:
     """The ``CPUWeight`` of a background agent scope: ``resource_limits.background_cpu_weight``,
-    or :data:`_CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT` when unset; at least 1 and never
-    above *cpu_weight*. Read only with the runtime fabric on (``background_scope_argv``)."""
+    or :data:`_CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT` when unset; ``0`` is the off
+    switch (the scope gets *cpu_weight*, as every scope did). Never above *cpu_weight*.
+    Read only with the runtime fabric on (``background_scope_argv``)."""
     weight = _CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT
     if rl is not None and rl.background_cpu_weight is not None:
         weight = rl.background_cpu_weight
-    return min(max(1, weight), cpu_weight)
+    return cpu_weight if weight <= 0 else min(weight, cpu_weight)
 
 
 def _scope_memory_high_mb(max_mem_mb: int, rl: ResourceLimitsConfig | None) -> int | None:

@@ -71,13 +71,13 @@ def test_a_background_scope_takes_the_background_weight_and_nothing_else_changes
 @pytest.mark.parametrize(
     "raw, want",
     [
-        ({"background_cpu_weight": 0}, 1),  # no off switch: at least 1
+        ({"background_cpu_weight": 0}, 50),  # a stored 0 keeps the agent weight
         ({"background_cpu_weight": 10}, 10),
         ({"background_cpu_weight": 500}, 50),  # never above the agent weight
-        ({"cpu_weight": 200, "background_cpu_weight": 0}, 1),
+        ({"cpu_weight": 200, "background_cpu_weight": 0}, 200),
     ],
 )
-def test_the_setting_picks_the_weight_and_zero_is_not_an_off_switch(raw, want):
+def test_the_setting_picks_the_weight_and_a_stored_zero_keeps_the_agent_weight(raw, want):
     assert _weight(_scope(raw)) == want
 
 
