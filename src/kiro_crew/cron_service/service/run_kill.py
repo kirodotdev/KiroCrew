@@ -22,6 +22,7 @@ from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.cron_service.claims import _RunClaim
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.process_identity import (
     ProcessHandle,
     add_handle,
@@ -384,15 +385,18 @@ async def _reset_and_kill_once(
     else:
         targets, missing = kill_set(handles, popped, seen=seen)
         # Off the loop: the scan walks every recorded child.
-        # A process another session still leases is a shared one this reset left on
-        # purpose: it outlives this run's session, and is no kill failure. The run's
-        # own lease (a teardown still before its shutdown) spares nothing.
-        survivors = [
-            handle
-            for handle in targets
-            if not _leased_by_another_tenant(handle, session_key)
-            and await process_survived_async(handle)
-        ]
+        if runtime_fabric_on():
+            # A process another session still leases is a shared one this reset left
+            # on purpose: it outlives this run's session, and is no kill failure. The
+            # run's own lease (a teardown still before its shutdown) spares nothing.
+            survivors = [
+                handle
+                for handle in targets
+                if not _leased_by_another_tenant(handle, session_key)
+                and await process_survived_async(handle)
+            ]
+        else:
+            survivors = [handle for handle in targets if await process_survived_async(handle)]
         if survivors:
             logger.warning(
                 "%s: process survived the reset for cron %s, attempting SIGKILL", who, job_id
@@ -404,10 +408,10 @@ async def _reset_and_kill_once(
 
 def _leased_by_another_tenant(handle: ProcessHandle, session_key: str) -> bool:
     """Whether *handle*'s process is a shared runtime a session other than *session_key* leases."""
-    from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+    from kiro_crew.runtime_ownership import table
 
     pid = getattr(handle, "pid", None)
-    return isinstance(pid, int) and bool(RUNTIME_OWNERSHIP.lease_keys_on_pid(pid) - {session_key})
+    return isinstance(pid, int) and bool(table().lease_keys_on_pid(pid) - {session_key})
 
 
 async def _sigkill_sessions(

@@ -76,7 +76,7 @@ async def test_the_runs_own_lease_does_not_spare_its_survivor() -> None:
 
 
 @pytest.mark.asyncio
-async def test_another_sessions_lease_still_spares_the_shared_process() -> None:
+async def test_another_sessions_lease_still_spares_the_shared_process(runtime_fabric_on) -> None:
     (pid,) = unallocatable_pids(1)
     handle = ProcessHandle(pid=pid, start_id=None, pgid=None, child_pids={})
     await asyncio.to_thread(_leased, "dashboard:chat-1-1", _Runtime(pid))
@@ -84,3 +84,17 @@ async def test_another_sessions_lease_still_spares_the_shared_process() -> None:
     kill = await _cancel_reset(handle)
 
     kill.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_off_another_sessions_lease_spares_nothing(monkeypatch) -> None:
+    """With the runtime fabric off a survivor is killed whoever leases it, as on main."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    (pid,) = unallocatable_pids(1)
+    handle = ProcessHandle(pid=pid, start_id=None, pgid=None, child_pids={})
+    await asyncio.to_thread(_leased, "dashboard:chat-1-1", _Runtime(pid))
+
+    kill = await _cancel_reset(handle)
+
+    kill.assert_awaited_once()
+    assert kill.await_args.args[1] == [handle]
