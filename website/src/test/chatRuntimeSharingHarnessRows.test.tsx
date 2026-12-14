@@ -1,6 +1,6 @@
 /**
- * The per-harness sharing switches: shown only under the Runtime Fabric preview's own
- * switch while it is on, each reading and writing
+ * The per-harness sharing switches: shown under main's ACP runtime sharing row while
+ * that preview or Runtime Fabric is on, each reading and writing
  * `agent.chat_runtime_sharing_harnesses.<name>`, KAS on when nothing is stored.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -11,7 +11,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { api } from '../api/client'
 import { __resetPreviewFlagServerSyncForTests } from '../hooks/usePreviewFlagServerSync'
 import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection'
-import { PREVIEW_RUNTIME_FABRIC, setPreviewFlag } from '../utils/previewFlags'
+import { PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_RUNTIME_FABRIC, setPreviewFlag } from '../utils/previewFlags'
 
 function renderSection() {
   return render(
@@ -59,6 +59,22 @@ describe('Runtime Fabric row', () => {
     const ids = (row.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean)
     const shown = ids.map(id => document.getElementById(id)?.textContent?.trim() ?? '')
     expect(shown).toEqual(['Takes effect after a restart.'])
+  })
+})
+
+describe('ACP runtime sharing row (main)', () => {
+  it('is shown beside the Runtime Fabric row', async () => {
+    mockConfig()
+    renderSection()
+    await waitFor(() => expect(screen.getByRole('switch', { name: /ACP runtime sharing/i })).toBeTruthy())
+    expect(screen.getByRole('switch', { name: /Runtime Fabric/i })).toBeTruthy()
+  })
+
+  it('shows the per-harness switches while it is on', async () => {
+    mockConfig()
+    act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
+    renderSection()
+    await waitFor(() => expect(kasSwitch().getAttribute('aria-checked')).toBe('true'))
   })
 })
 

@@ -204,6 +204,7 @@ export function FeaturePreviewsSection() {
   const dashboardStaleFields = usePreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS)
   const dashboardStaleWake = usePreviewFlag(PREVIEW_DASHBOARD_STALE_WAKE)
   const bridgeApprovals = usePreviewFlag(PREVIEW_BRIDGE_APPROVALS)
+  const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
   const runtimeFabric = usePreviewFlag(PREVIEW_RUNTIME_FABRIC)
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
@@ -560,22 +561,34 @@ export function FeaturePreviewsSection() {
             onChange={value => setPreviewFlag(PREVIEW_SESSION_ENVIRONMENTS, value)}
           />
         )}
-        {/* Runtime Fabric (`runtime_fabric`): a gateway switch read once at start
-            (`edition_locks.freeze_runtime_fabric`), so it applies after a restart.
-            Chat runtime sharing follows it and has no switch of its own. NO ingress
-            button: there is no new page, only fewer processes. The per-harness
-            sharing switches show only while it is on, inside the same row. */}
+        {/* Chat runtime sharing (`chat_runtime_sharing`): a gateway switch read at
+            each session start (`acp.chat_runtime_sharing.chat_runtime_sharing_enabled`).
+            NO ingress button: there is no new page, only fewer processes. Its
+            per-harness switches show only while it is on, inside the same row;
+            the gateway checks both. */}
         {!previewsOff && (
           <div>
             <SettingsToggle
-              label={i18nT('pages.developer.featurePreviewsTab.runtime_fabric')}
-              description={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc_summary')}
-              hint={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc')}
-              checked={runtimeFabric}
-              onChange={v => setPreviewFlag(PREVIEW_RUNTIME_FABRIC, v)}
+              label={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')}
+              hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc')}
+              checked={chatRuntimeSharing}
+              onChange={v => setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, v)}
             />
-            {runtimeFabric && <ChatRuntimeSharingHarnessRows />}
+            {(chatRuntimeSharing || runtimeFabric) && <ChatRuntimeSharingHarnessRows />}
           </div>
+        )}
+        {/* Runtime Fabric (`runtime_fabric`): a gateway switch read once at start
+            (`edition_locks.freeze_runtime_fabric`), so it applies after a restart.
+            With it on, chat runtime sharing follows it, and the per-harness sharing
+            switches above show while either preview is on. */}
+        {!previewsOff && (
+          <SettingsToggle
+            label={i18nT('pages.developer.featurePreviewsTab.runtime_fabric')}
+            description={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc_summary')}
+            hint={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc')}
+            checked={runtimeFabric}
+            onChange={v => setPreviewFlag(PREVIEW_RUNTIME_FABRIC, v)}
+          />
         )}
         {/* KAS sub-agents (`kas_subagents`): a gateway switch read at each KAS
             session start (`acp/kas_engine_subagents.kas_subagents_preview_on`). A
