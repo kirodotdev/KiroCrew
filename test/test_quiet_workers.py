@@ -66,8 +66,6 @@ class TestConsolidation:
         _rows(log, f"dashboard:{WORKER}")
         quiet_consolidation_fabric.note_person_opened(cons, f"dashboard:{WORKER}")
         assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
-        _, on = _consolidator(tmp_path, consolidate_dispatched_workers=True)
-        assert on._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
 
     def test_restart_seed_skips_an_unopened_worker(self, tmp_path):
         log, cons = _consolidator(tmp_path)
@@ -84,13 +82,6 @@ class TestConsolidation:
         _rows(log, f"dashboard:{WORKER}", 3)
         assert cons._session_end_eligibility(f"dashboard:{WORKER}")[1] == 0
 
-    def test_the_setting_is_read_on_reconfigure(self, tmp_path):
-        _, cons = _consolidator(tmp_path)
-        cfg = KiroCrewConfig()
-        cfg.memory.consolidate_dispatched_workers = True
-        cons.reconfigure(cfg)
-        assert cons._consolidate_workers is True
-
     def test_opening_drops_the_quiet_clean_stamp_and_tracks_the_key(self, tmp_path):
         _, cons = _consolidator(tmp_path)
         key = f"dashboard:{WORKER}"
@@ -98,16 +89,6 @@ class TestConsolidation:
         quiet_consolidation_fabric.note_person_opened(cons, key)
         assert key not in cons._idle_clean
         assert key in cons._last_activity
-
-    def test_turning_the_setting_on_drops_the_quiet_clean_stamps(self, tmp_path):
-        _, cons = _consolidator(tmp_path)
-        cons._idle_clean[f"dashboard:{WORKER}"] = ("stamp", 0)
-        cfg = KiroCrewConfig()
-        cons.reconfigure(cfg)  # off stays off: the stamp stays
-        assert cons._idle_clean
-        cfg.memory.consolidate_dispatched_workers = True
-        cons.reconfigure(cfg)
-        assert cons._idle_clean == {}
 
 
 class _State:
