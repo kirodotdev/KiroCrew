@@ -104,6 +104,8 @@
     "",
     "**Your reports reach your Bot as data, so say where you are before you stop.** {report_wakes} Your Bot also reads your reply when a turn of yours ends, but only what you report reaches its ledger. {park_progress}",
     "",
+    "{reply_ends_turn}",
+    "",
     "{done_is_claim}",
     "",
     "{summary} Write it in the reply language your `[RESPONSE PREFERENCES]` names when one is set.",
