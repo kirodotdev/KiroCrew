@@ -89,7 +89,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         compact = True
     summary = False
     if runtime_fabric_on():
-        from kiro_crew.dashboard.handlers import work_ledger_read_fabric as fabric
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
 
         summary = fabric.summary_asked(options) and not published_only
         compact = compact or summary
@@ -122,7 +122,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
                 lambda: {item.item_id: _tail_events(key, item.item_id, tail) for item in shown}
             )
         if runtime_fabric_on() and summary:
-            from kiro_crew.dashboard.handlers import work_ledger_read_fabric as fabric
+            from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
 
             event_tails = await asyncio.to_thread(fabric.open_tails, key, shown)
     assert record is not None
@@ -222,7 +222,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         # ``goal_version`` still say whether it changed since that read.
         conductor["goal"] = _goal_line(record.goal)
     if runtime_fabric_on() and summary:
-        from kiro_crew.dashboard.handlers import work_ledger_read_fabric as fabric
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
 
         page = fabric.summary_page(state, key, record, items, shown, rows, event_tails, options)
         return web.json_response({"conductor": conductor, **page})
@@ -514,7 +514,7 @@ def _read_options(
     as if it were the narrowed one.
     """
     if runtime_fabric_on():
-        from kiro_crew.dashboard.handlers import work_ledger_read_fabric as fabric
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
 
         return fabric.read_options(request)
     raw: dict[str, Any] = {}

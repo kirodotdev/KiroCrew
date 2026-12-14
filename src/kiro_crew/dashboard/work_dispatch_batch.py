@@ -525,7 +525,7 @@ async def _start_one(
             )[:2000],
         }
 
-    from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
     from kiro_crew.dashboard.session_control_parts.session_create_fabric import (
         release_ledger_exempt,
     )
@@ -778,7 +778,7 @@ async def restart_unstarted(state: Any) -> int:
     from kiro_crew import session_ledger
     from kiro_crew.dashboard import worker_recovery
     from kiro_crew.dashboard.chat_utils import effective_session_key
-    from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
     started = 0
     seen: set[str] = set()

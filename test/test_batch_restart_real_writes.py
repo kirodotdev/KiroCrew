@@ -26,8 +26,8 @@ from kiro_crew.crew_log import eager as crew_log_eager
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
 
 #: The agent budget and the start pass are the runtime fabric's (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")

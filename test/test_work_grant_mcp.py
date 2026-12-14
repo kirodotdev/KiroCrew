@@ -531,15 +531,15 @@ async def test_a_revive_under_the_dashboard_spelling_keeps_an_open_items_grant(r
 
 
 async def test_the_open_item_check_is_reached_and_patched_on_its_owner(records, monkeypatch):
-    from kiro_crew.dashboard.handlers import work_ledger_grant
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant
 
-    real = work_ledger_grant.holds_open_item
+    real = fabric_work_ledger_grant.holds_open_item
     _plant(records)
     with monkeypatch.context() as patched:
-        patched.setattr(work_ledger_grant, "holds_open_item", lambda slot_key: True)
+        patched.setattr(fabric_work_ledger_grant, "holds_open_item", lambda slot_key: True)
         assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is False
         assert _granted(records) == ("slack",)
-    assert work_ledger_grant.holds_open_item is real
+    assert fabric_work_ledger_grant.holds_open_item is real
     assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is True
 
 
@@ -971,7 +971,7 @@ async def test_a_remote_bind_and_close_keep_a_local_namesake_workers_grant(
         assert resp.status == 200, resp.text
         assert _granted(records) == ("slack",), action
     assert delivered == []
-    from kiro_crew.dashboard.handlers import work_ledger_grant
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant
 
-    assert work_ledger_grant.holds_open_item(WORKER_KEY)
+    assert fabric_work_ledger_grant.holds_open_item(WORKER_KEY)
     assert wl.read_binding(WORKER_KEY) == (CONDUCTOR, own_item)

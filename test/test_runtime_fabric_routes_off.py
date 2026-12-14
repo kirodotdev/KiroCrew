@@ -21,8 +21,8 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures regist
     two_by_two,
 )
 
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Main's answer to a ``close`` carrying ``close_worker``.

@@ -36,7 +36,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
 from kiro_crew import worker_mcp_selection as sel
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
-from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
 from kiro_crew.execution_context import (
     ExecutionContext,

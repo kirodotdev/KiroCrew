@@ -35,8 +35,8 @@ from kiro_crew.dashboard import create_rate_limit
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
 from kiro_crew.dashboard.session_control_parts import code_channel_exemption as cce
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.slack import handler as slack_handler

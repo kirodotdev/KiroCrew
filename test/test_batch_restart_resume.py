@@ -23,8 +23,8 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
 from kiro_crew.dashboard.session_control_parts import session_create_fabric
 from kiro_crew.testing.wait import async_wait_until, await_until
 

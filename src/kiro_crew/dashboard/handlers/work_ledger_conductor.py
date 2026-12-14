@@ -452,7 +452,7 @@ async def _record_conductor_write(
                 item.item_id,
             )
         if runtime_fabric_on():
-            from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
+            from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
             await fabric.drop_item_grants(state, action, item)
         if action == "goal":
@@ -479,7 +479,7 @@ async def _record_conductor_write(
         crew_store = _crew_store(key) if action == "bind" and not remote else ""
         worker_slot = getattr(item, "worker_session_key", "") or ""
         if runtime_fabric_on():
-            from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
+            from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
             fabric.note_bind(state, action, worker_slot, remote)
         if item is not None and crew_store and worker_slot:
@@ -588,7 +588,7 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     dispatch = DISPATCH_FIELD in body
     close_worker = False
     if runtime_fabric_on():
-        from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
         body, close_worker = fabric.pop_close_worker(body)
     # A dispatch's worker guidance and the agent it will open, which the create
@@ -683,7 +683,7 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     elif resp.status == 200 and cleaned.get("item_id"):
         await _close_remote_item(state, key, str(cleaned["item_id"]), request)
         if runtime_fabric_on() and close_worker and action == "close":
-            from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
+            from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
             resp = await fabric._close_worker_chat(state, key, str(cleaned["item_id"]), resp)
     if action == "goal" and resp.status == 200 and not _code_channel_caller(request):
@@ -699,7 +699,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     it answers as a path the router does not hold.
     """
     if runtime_fabric_on():
-        from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as fabric
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
         return await fabric.api_work_dispatch_batch(request)
     raise web.HTTPNotFound()

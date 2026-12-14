@@ -58,9 +58,6 @@ _THIS_FILE = Path(__file__).resolve()
 #: The ``work_ledger_*.py`` sibling that is NOT an owner: the Crew page's masked read of
 #: the same store, which imports the facade's gates and liveness helpers by name.
 _NOT_AN_OWNER = "work_ledger_board"
-#: Siblings only the runtime fabric loads: never an owner, so the facade loads none off
-#: (``work_grant_mcp`` imports this one; ``*_fabric`` modules are the fabric's own).
-_FABRIC_ONLY = frozenset({"work_ledger_grant"})
 
 #: Names the test trees are known to patch through the facade, one of each seam the
 #: routes have: the audit row every owner writes, the gates the caller owner reads from
@@ -105,8 +102,6 @@ def _owner_paths() -> dict[str, Path]:
         f"{PACKAGE}.{path.stem}": path
         for path in sorted(HANDLERS_DIR.glob("work_ledger_*.py"))
         if path.stem != _NOT_AN_OWNER
-        and path.stem not in _FABRIC_ONLY
-        and not path.stem.endswith("_fabric")
     }
 
 

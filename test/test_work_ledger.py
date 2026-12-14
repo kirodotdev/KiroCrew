@@ -1606,7 +1606,7 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # session key owns a ledger or holds a binding. Read only; no request
         # reaches it and the key is never a caller's value.
         "turn_class.py",
-        "dashboard/handlers/work_ledger_grant.py",
+        "dashboard/handlers/fabric_work_ledger_grant.py",
         "dashboard/handlers/work_ledger_handback.py",
         "dashboard/handlers/work_ledger_read.py",
         "dashboard/handlers/work_ledger_recording.py",

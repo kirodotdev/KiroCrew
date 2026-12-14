@@ -47,8 +47,8 @@ from aiohttp import web
 
 # The work-ledger routes' facade, never one of its owners or the store: the caller
 # gate, the refusals and the item read and decide all come through it.
+from kiro_crew.dashboard.handlers import fabric_work_ledger_grant as grant_routes
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_ledger_grant as grant_routes
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 

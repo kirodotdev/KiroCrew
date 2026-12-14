@@ -28,8 +28,8 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures ride a
 from kiro_crew import ledger_wake, mcp_work, mcp_work_eval, work_board_summary
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
 from kiro_crew.testing.wait import default_timeout
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
