@@ -38,8 +38,6 @@ import secrets
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.edition_locks import runtime_fabric_on
-
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
 
@@ -200,6 +198,8 @@ def turn_block(
     *project* is the turn's, read only with the Runtime Fabric on
     (:mod:`kiro_crew.fabric_worker_mcp`, its block).
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     if runtime_fabric_on():
         from kiro_crew.fabric_worker_mcp import turn_block_on  # noqa: PLC0415
 
