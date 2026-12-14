@@ -65,21 +65,22 @@ def _store(tmp_path: Path, document: dict) -> None:
 
 
 def test_off_a_chat_turns_throttle_reaches_no_budget(monkeypatch):
-    """Main reports a throttle to the adaptive controller only; no budget hears it."""
-    heard: list[Any] = []
-    monkeypatch.setattr(AGENT_BUDGET, "note_throttle", lambda **kw: heard.append(kw))
-    signal = SimpleNamespace(retry_at=None, dependency_scope="scope")
-    recovery._report_throttle(RuntimeError("429"), signal, slot_key="chat-1", account="")
-    assert heard == [] and not AGENT_BUDGET.enabled
+    """Main reports a throttle to the adaptive controller only; no budget hears it,
+    and the fabric's half of the retry is never loaded."""
+    import sys
 
-
-def test_off_a_throttle_after_output_reports_nothing(monkeypatch):
     from kiro_crew.taskq import dependency
 
-    asked: list[Any] = []
-    monkeypatch.setattr(dependency, "classify_exception", lambda exc: asked.append(exc))
-    recovery._report_throttle_after_output(RuntimeError("429"), slot_key="chat-1", account="")
-    assert asked == []
+    heard: list[Any] = []
+    monkeypatch.setattr(AGENT_BUDGET, "note_throttle", lambda **kw: heard.append(kw))
+    signal = SimpleNamespace(
+        retry_at=None, dependency_scope="scope", terminal=False, kind=dependency.KIND_RATE_LIMITED
+    )
+    monkeypatch.setattr(dependency, "classify_exception", lambda exc: signal)
+    monkeypatch.delitem(sys.modules, "kiro_crew.dashboard.chat_recovery_fabric", raising=False)
+    recovery._shared_dependency_delay(RuntimeError("429"), 1.0, slot_key="chat-1")
+    assert heard == [] and not AGENT_BUDGET.enabled
+    assert "kiro_crew.dashboard.chat_recovery_fabric" not in sys.modules
 
 
 def test_off_every_message_build_reads_resources_fresh(monkeypatch):

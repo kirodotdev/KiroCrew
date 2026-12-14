@@ -1,0 +1,156 @@
+"""The runtime fabric's half of a chat turn's retry and throttle handling
+(:mod:`kiro_crew.dashboard.chat_turn.recovery` and ``.acp_recovery``), loaded only
+with the switch on. It lives outside ``chat_turn``: that package imports each of its
+modules when the runner composes.
+
+The agent budget and the learned throttle cap hear every throttle a chat turn
+surfaces, and a dispatched worker waits out its backoff outside the turn; with the
+switch off main's ``_shared_dependency_delay`` reports to the adaptive controller
+only and the turn sleeps.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+logger = logging.getLogger("kiro_crew.dashboard.chat_turn.recovery")
+
+
+def turn_account(turn: Any) -> str:
+    """The sign-in the turn's process loaded, for the learned throttle cap; ``""`` unknown."""
+    from kiro_crew.learned_throttle_cap import account_of
+
+    try:
+        return account_of(turn.state.sessions.get_provider(turn.slot.key))
+    except Exception:  # noqa: BLE001 - an unreadable stamp is the gateway's own sign-in
+        return ""
+
+
+def shared_dependency_delay(
+    exc: BaseException, local_delay: float, *, slot_key: str, account: str = ""
+) -> float:
+    """The delay a transient provider error should wait: the LOCAL backoff, floored
+    by the dependency coordinator's shared schedule for the error's scope.
+
+    The main chat holds no task row, so it never joins the coordinator's
+    schedule (that would persist wait events for a row that does not exist);
+    it reads the scope's ``retry_at`` so five sessions throttled by one
+    provider wait out ONE cooldown instead of five. A typed throttle is also
+    reported to the adaptive controller (``record_provider_throttle``): a
+    provider 429 is a per-provider signal there, never a host signal.
+
+    The agent budget hears every throttle (:meth:`AgentBudget.note_throttle`): a
+    per-account rate throttle (``AcpError.user_rate_limit``, no retry-after) teaches
+    its learned cap; any other throttle holds new agent turns, for the server's
+    retry-after when one came. *account* names the sign-in the turn ran under.
+    *slot_key* is the turn's session key (``effective_session_key``), the key the
+    budget recorded its claim under, never the bare slot key.
+    """
+    from kiro_crew.taskq.dependency import (
+        KIND_CONCURRENCY_EXCEEDED,
+        KIND_RATE_LIMITED,
+        classify_exception,
+        shared_retry_at,
+    )
+
+    try:
+        signal = classify_exception(exc)
+    except Exception:
+        return local_delay
+    if signal is None or signal.terminal:
+        return local_delay
+    from kiro_crew.agent_budget import AGENT_BUDGET, PERSON_THROTTLE_DELAY_SECS
+
+    throttled = signal.kind in (KIND_RATE_LIMITED, KIND_CONCURRENCY_EXCEEDED)
+    if throttled:
+        report_throttle(exc, signal, slot_key=slot_key, account=account)
+    if throttled and AGENT_BUDGET.is_person(slot_key):
+        return min(max(0.0, float(local_delay)), PERSON_THROTTLE_DELAY_SECS)
+    delay = float(local_delay)
+    if signal.retry_at is not None:
+        delay = max(delay, float(signal.retry_at) - time.time())
+    shared = shared_retry_at(signal.dependency_scope)
+    if shared is not None:
+        delay = max(delay, shared - time.time())
+    return max(0.0, delay)
+
+
+def report_throttle(exc: BaseException, signal: Any, *, slot_key: str, account: str) -> None:
+    """Tell the agent budget and the adaptive controller that *slot_key*'s turn was
+    throttled (*signal*: its ``taskq.dependency`` signal, a rate or concurrency kind).
+
+    A per-account rate throttle teaches the budget's learned cap; any other holds new
+    agent turns, for the server's retry-after when one came. The retry arm and the
+    after-output continue arm both call it, so every throttle a chat turn surfaces
+    reaches the budget, whichever way the turn resumes.
+    """
+    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.learned_throttle_cap import teach_from_throttle
+
+    # New agent turns wait while the account is throttled; a person goes first.
+    if not teach_from_throttle(exc, key=slot_key, account=account, signal=signal):
+        AGENT_BUDGET.note_throttle(
+            retry_after=(None if signal.retry_at is None else float(signal.retry_at) - time.time()),
+        )
+    try:
+        from kiro_crew.adaptive.controller import current as _current_controller
+
+        controller = _current_controller()
+        if controller is not None:
+            controller.record_provider_throttle(signal.dependency_scope)
+    except Exception:
+        logger.debug("provider throttle report failed for slot %s", slot_key, exc_info=True)
+
+
+def report_throttle_after_output(exc: BaseException, *, slot_key: str, account: str) -> None:
+    """:func:`report_throttle` for a turn that already streamed output: the continue
+    arm waits its own short backoff, so only the report is wanted. Never raises."""
+    from kiro_crew.taskq.dependency import (
+        KIND_CONCURRENCY_EXCEEDED,
+        KIND_RATE_LIMITED,
+        classify_exception,
+    )
+
+    try:
+        signal = classify_exception(exc)
+        if signal is None or signal.terminal:
+            return
+        if signal.kind in (KIND_RATE_LIMITED, KIND_CONCURRENCY_EXCEEDED):
+            report_throttle(exc, signal, slot_key=slot_key, account=account)
+    except Exception:  # noqa: BLE001 - a report never fails the turn's recovery
+        logger.debug("throttle report after output failed for slot %s", slot_key, exc_info=True)
+
+
+async def hold_retry(turn: Any, delay: float, throttled: bool) -> bool:
+    """Hold the retry queued after this turn for *delay*, outside the turn: the turn ends
+    now, handing back its session lease and agent-budget place
+    (``dashboard/worker_recovery.py``). False when this turn is not one to hold; the
+    caller then sleeps in the turn, as main."""
+    from kiro_crew.dashboard import chat_runner, worker_recovery
+
+    slot = turn.slot
+
+    def _stopped_while_held(stopped: bool) -> bool:
+        if not (
+            stopped or chat_runner._should_suppress_requeue(slot) or chat_runner._stop_pressed(turn)
+        ):
+            return False
+        end_dropped_transient_replay(slot, throttled)
+        return True
+
+    return await worker_recovery.hold_instead_of_sleep(turn, delay, on_stop=_stopped_while_held)
+
+
+def end_dropped_transient_replay(slot: Any, throttled: bool) -> None:
+    """A Stop dropped a held retry's re-send: the ladder's last row and the per-turn
+    budget refresh, as the in-turn Stop arm of ``_on_acp_transient_retry`` writes them."""
+    from kiro_crew.dashboard import chat_runner
+
+    chat_runner._append_transient_give_up(slot, throttled)
+    slot._transient_5xx_retries = 0
+    slot._turn_retries = {}
+    slot._infra_retries = 0
+    slot._fallback_candidate_idx = 0
+    slot._fallback_walked = []
