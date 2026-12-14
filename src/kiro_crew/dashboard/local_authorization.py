@@ -1242,9 +1242,12 @@ class LocalAuthorization:
 
         Returns the grant as :meth:`grants` lists it, or ``None`` when no grant works
         now under that id. An active grant is answered as it is, with nothing written
-        or audited. A revoked or expired grant is never made active again."""
+        or audited. A revoked or expired grant is never made active again. A resumed
+        grant that lists chats has its instance stream marked lost, so its next read is
+        ``410 resync_required``: the chat events of the pause were not written to it."""
         _require_subject(caller)
         now = self._clock()
+        resumed = False
         with self._revocations(announce=False), _LOCK:
             state = self._load()
             grant = state["grants"].get(grant_id)
@@ -1268,6 +1271,11 @@ class LocalAuthorization:
                     critical=True,
                 )
                 self._write(serialized)
+                resumed = True
+        events = self._instance_events
+        if resumed and events is not None and _lists_chats(grant):
+            # Without _LOCK, as every stream write here is (_remove_streams).
+            events.lost(grant_id)
         # The view reads the App's live approval, so it is built with the lock let go.
         return _grant_view(grant_id, grant)
 

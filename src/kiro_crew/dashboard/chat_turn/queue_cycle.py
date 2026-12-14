@@ -985,6 +985,7 @@ async def _end_turn_tail(
         # Queued here, in turn order, and written off the loop: turn N's event is
         # on the Crew API's streams before turn N+1's, and nothing here can stop
         # the hand-off below.
+        # It first opens a chat the list events have not opened yet.
         from kiro_crew.dashboard import crew_api_chat_turn_events
 
         crew_api_chat_turn_events.publish_chat_turn_end(state, slot, turn_exit.turn_no, result)
