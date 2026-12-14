@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -30,7 +31,7 @@ from kiro_crew.sandbox_plan import (
     SandboxRequest,
     plan_confinement,
 )
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
 # One xdist worker runs the whole module, so its real-kernel launches never cold-start
 # interpreters side by side (``tests-are-deterministic``).
@@ -524,10 +525,10 @@ def test_the_global_git_config_follows_the_start_file_switch(
     (home / ".kiro" / "crew").mkdir(parents=True)
     (home / ".gitconfig").write_text("[user]\n\tname = probe\n", encoding="utf-8")
     project = (tmp_path / "project").resolve()
-    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    subprocess.run(["git", "init", "-q", str(project)], check=True, timeout=FALLBACK_TIMEOUT_SECS)
     marker = tmp_path / "marker"
     script = tmp_path / "fsmonitor.sh"
-    script.write_text(f"#!/bin/sh\necho ran >> {marker}\n", encoding="utf-8")
+    script.write_text(f"#!/bin/sh\necho ran >> {shlex.quote(str(marker))}\n", encoding="utf-8")
     script.chmod(0o755)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(sandbox_run_later, "_DEFAULT_RUN_LATER_HOME", home)
@@ -563,7 +564,12 @@ def test_the_global_git_config_follows_the_start_file_switch(
     assert report["local"] == 0, report
     # The person's own git, outside the sandbox, runs what was planted only when unsealed.
     (project / "f").write_text("x", encoding="utf-8")
-    subprocess.run(["git", "status", "--porcelain"], cwd=project, capture_output=True)
+    subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=project,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     assert marker.exists() is not sealed
 
 
