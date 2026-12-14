@@ -1,0 +1,68 @@
+"""The reasoning effort a turn in a Bot's thread runs at, by who started it.
+
+A Bot's thread is ONE session, and a session's effort is resolved once, when it
+is allocated (``KiroCrewConfig.resolve_session_effort``). Its turns are not one
+kind, though: a person's message is rare, while worker reports, work-ledger wakes,
+heartbeats and patrols arrive all day. Without this, every one of them runs at
+the Bot's (or the global) effort. Here a turn no person sent runs at
+``agent.role_efforts.background`` when that is set, and the next person's turn
+goes back to the session's own level. With the role effort unset nothing is
+pushed, so the thread behaves as before.
+
+The push is live only (``AcpProvider.apply_turn_effort``): the effort picker, a
+respawn and a reset still see the Bot's level.
+
+shortcut: a person's message steered into a running background turn finishes at
+the background level; it gets its own level only on a turn it opens. Upgrade if
+steered human messages turn out to need the Bot's level.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from kiro_crew.dashboard.slot_ownership import is_member_thread
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.chat_runner import KiroCrewConfig, logger
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+
+
+def _background_effort() -> str:
+    """``agent.role_efforts.background``, or ``""`` when unset or unreadable."""
+    try:
+        return KiroCrewConfig.load().agent.resolve_effort("background")
+    except Exception:
+        logger.warning("turn effort: could not read agent.role_efforts", exc_info=True)
+        return ""
+
+
+async def apply_turn_kind_effort(turn: _ChatTurn) -> None:
+    """Put a Bot thread's session on the level this turn's kind runs at, before its prompt.
+
+    Only a top-level turn that sends a prompt: a slash command, a turn the agent
+    started and an observed KAS turn send none, and a nested ``/prompts get`` turn
+    shares its outer turn's session. Never fails the turn: a push that cannot run
+    leaves the session on the level it holds.
+    """
+    if (
+        turn.is_slash
+        or turn._agent_started
+        or turn._kas_observe
+        or turn._prompt_depth != 0
+        or not is_member_thread(turn.slot)
+    ):
+        return
+    apply = getattr(turn.client, "apply_turn_effort", None)
+    if apply is None:
+        return
+    level = "" if turn._directive_user_origin else _background_effort()
+    try:
+        await apply(level)
+    except Exception:
+        logger.warning(
+            "turn effort: could not apply %r on %s",
+            level or "the session's own",
+            turn.session_key,
+            exc_info=True,
+        )

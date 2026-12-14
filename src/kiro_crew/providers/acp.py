@@ -333,6 +333,8 @@ class AcpProvider(LLMProvider):
         # carried only for a harness that clears effort live (the factory's
         # ``inherited_effort``): such a clear must land where a cold start does.
         self._inherited_effort: str = inherited_effort or ""
+        # The process ``apply_turn_effort`` last pushed a turn-kind level to.
+        self._turn_effort_client: Any = None
         self._effort_defaults = effort_defaults
         # The spelling the factory keyed ``effort_per_model`` under.
         self._configured_model: str = model or ""
@@ -1624,6 +1626,7 @@ class AcpProvider(LLMProvider):
     _set_effort_config_option = _acp_model_effort._set_effort_config_option
     change_effort = _acp_model_effort.change_effort
     reapply_live_effort = _acp_model_effort.reapply_live_effort
+    apply_turn_effort = _acp_model_effort.apply_turn_effort
     set_model = _acp_model_effort.set_model
     clear_effort = _acp_model_effort.clear_effort
     forget_effort = _acp_model_effort.forget_effort

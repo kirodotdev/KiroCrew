@@ -76,13 +76,14 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_context import _detach_appended_context
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
+    from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _prompt_hooks_ran
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _crew_fires_agent_spawn, _fire
 
 
 async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
-    """Load a person's recovery context, expand the input's skill mentions and settle the replay before the prompt is built."""
+    """Load a person's recovery context, expand the input's skill mentions, settle the replay and set the turn kind's effort before the prompt is built."""
     slot_ctx_blocks: dict[str, int]
     slot_ctx_omitted: dict[str, dict[str, Any]]
     slot_ctx_receipts: dict[str, dict[str, Any]]
@@ -299,6 +300,9 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         if getattr(getattr(client, "client", None), "resumed", None) is True:
             _provider_has_history = True
             turn._provider_has_history = _provider_has_history
+    # The session's effort for this turn's kind, while the session is idle: a
+    # Bot's thread runs a turn no person sent at the background role effort.
+    await apply_turn_kind_effort(turn)
 
 
 async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:

@@ -10,9 +10,9 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_effort_per_model``, ``_picker_probe_at``,
-``_unbound_effort``, ``_unbound_effort_drop_logged``.
+``_turn_effort_client``, ``_unbound_effort``, ``_unbound_effort_drop_logged``.
 
-Instance fields read: ``_client``, ``_effort_defaults``, ``_effort_overlay_too_large``.
+Instance fields read: ``_client``, ``_effort_defaults``, ``_effort_overlay_too_large``, ``_inherited_effort``.
 """
 
 from __future__ import annotations
@@ -728,6 +728,49 @@ async def reapply_live_effort(self: AcpProvider, level: str) -> bool:
     # No override: re-resolve so a workspace default reaches the new model. A
     # False here only means there was no default to push, so nothing is stale.
     await self.clear_effort()
+    return True
+
+
+async def apply_turn_effort(self: AcpProvider, level: str) -> bool:
+    """Run the next turn at *level* live and store nothing; ``""`` puts the session's own level back.
+
+    For one session whose turns differ in kind: a Bot's thread runs a turn no
+    person sent at ``agent.role_efforts.background`` and a person's turn at the
+    level the session resolves (``chat_turn.turn_kind_effort``). Neither the slot
+    override nor the overlay is written, so a respawn, a reset and the effort
+    picker all keep the session's own level, and the push is undone by the next
+    ``""``. Only the config-option channel takes it (KAS and the adapter
+    harnesses), where a level holds until the next write. False when the push
+    cannot run here, or the session's own level has no name to put back; the
+    turn then runs at whatever level the session holds.
+    """
+    client = self._client
+    backend = client.backend
+    if (
+        backend in ACP_BACKENDS_EFFORT_AT_LAUNCH
+        or not self.capabilities.effort_via_config_option
+        or not self.supports_effort()
+        or not client.supports_config_option(effort_config_option_id(backend))
+    ):
+        return False
+    if not level:
+        if self._turn_effort_client is not client:
+            # Nothing was pushed to this process: a respawn already started on
+            # the session's own level.
+            return True
+        own = self._resolve_effort() or self._inherited_effort
+        if not own:
+            found = _engine_default_effort(client)
+            own = found[0] if found is not None else ""
+        if not own or not await self._set_effort_config_option(own):
+            return False
+        self._turn_effort_client = None
+        logger.info("ACP turn effort restored: backend=%s effort=%s", backend, own)
+        return True
+    if not self.accepts_effort_level(level) or not await self._set_effort_config_option(level):
+        return False
+    self._turn_effort_client = client
+    logger.info("ACP turn effort applied: backend=%s effort=%s", backend, level)
     return True
 
 
