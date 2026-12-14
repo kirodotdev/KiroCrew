@@ -380,7 +380,7 @@ def listed(tools: list[dict[str, Any]], *, server: str = "") -> list[dict[str, A
         name = tool["name"]
         schema = tool.get("inputSchema")
         props = schema.get("properties") if isinstance(schema, dict) else None
-        if name in _ADDED_PROPERTIES and isinstance(props, dict):
+        if name in _ADDED_PROPERTIES and isinstance(schema, dict) and isinstance(props, dict):
             schema["properties"] = props = _with_properties(props, _ADDED_PROPERTIES[name])
         if name in _ADDED_SENTENCES:
             tool["description"] += _ADDED_SENTENCES[name]
