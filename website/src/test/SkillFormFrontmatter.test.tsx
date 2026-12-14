@@ -1105,3 +1105,72 @@ describe('a frontmatter block the parser rejects is edited raw', () => {
     expect(parseFrontmatter(raw).body).toBe('# Body')
   })
 })
+
+/**
+ * A CRLF SKILL.md (Windows editor, `core.autocrlf`, an imported skill) reaches the
+ * form with its `\r` intact. The fences are found with the file's own line ending,
+ * so the block carries no leading LF and no trailing CR, and a structured save
+ * writes CRLF throughout instead of mixing endings.
+ */
+describe('a CRLF skill file', () => {
+  const crlf = (lines: string[]) => lines.join('\r\n')
+  const lfOnlyBreaks = (text: string) => (text.match(/(?<!\r)\n/g) ?? []).length
+
+  it('opens in the structured form when the last key is managed', () => {
+    const raw = crlf(['---', 'name: demo', 'description: old text', '---', '', '# Demo', '', 'Step one.', ''])
+    const lf = raw.replace(/\r\n/g, '\n')
+    expect(canEditStructured(raw)).toBe(true)
+    const data = parseSkillContent(raw, 'demo')
+    expect(data.raw).toBeUndefined()
+    expect(data.description).toBe('old text')
+    expect(data.frontmatter).toBe('name: demo\r\ndescription: old text')
+    const lfData = parseSkillContent(lf, 'demo')
+    expect({ ...data, frontmatter: undefined, body: undefined, eol: undefined })
+      .toEqual({ ...lfData, frontmatter: undefined, body: undefined })
+  })
+
+  it('opens in the structured form when `always` is the last key', () => {
+    const raw = crlf(['---', 'name: demo', 'description: old text', 'always: true', '---', '', '# Demo', ''])
+    expect(canEditStructured(raw)).toBe(true)
+    const data = parseSkillContent(raw, 'demo')
+    expect(data.raw).toBeUndefined()
+    expect(data.always).toBe(true)
+  })
+
+  it('saves an edited field with CRLF throughout and no added blank line', () => {
+    const raw = crlf(['---', 'name: demo', 'description: old text', 'version: 1', '---', '', '# Demo', '', 'Step one.', ''])
+    const out = assembleSkillContent({ ...parseSkillContent(raw, 'demo'), description: 'new text' })
+    expect(out).toBe('---\r\nname: demo\r\ndescription: new text\r\nversion: 1\r\n---\r\n\r\n# Demo\r\n\r\nStep one.')
+    expect(lfOnlyBreaks(out)).toBe(0)
+  })
+
+  it('round-trips an untouched CRLF skill without changing its line endings', () => {
+    const raw = crlf(['---', 'name: demo', 'description: old text', 'version: 1', '---', '', '# Demo'])
+    expect(assembleSkillContent(parseSkillContent(raw, 'demo'))).toBe(raw)
+  })
+
+  it('writes an added field and a multiline value with CRLF', () => {
+    const raw = crlf(['---', 'name: demo', 'description: old text', '---', '', '# Demo'])
+    const out = assembleSkillContent({
+      ...parseSkillContent(raw, 'demo'),
+      description: 'line one\nline two',
+      triggers: 'deploy, ship',
+    })
+    expect(lfOnlyBreaks(out)).toBe(0)
+    const meta = parseFrontmatter(out).meta
+    expect(meta.description).toBe('line one\nline two')
+    expect(meta.triggers).toBe('deploy, ship')
+  })
+
+  it('keeps a blank line the author left before the closing fence', () => {
+    const raw = crlf(['---', 'name: demo', 'description: old text', '', '---', '', '# Demo'])
+    const data = parseSkillContent(raw, 'demo')
+    expect(data.frontmatter).toBe('name: demo\r\ndescription: old text\r\n')
+    expect(assembleSkillContent(data)).toBe(raw)
+  })
+
+  it('reads the meta strip without a trailing CR', () => {
+    const raw = crlf(['---', 'name: demo', 'description: old text', '---', '', '# Demo'])
+    expect(parseFrontmatter(raw).meta.description).toBe('old text')
+  })
+})

@@ -16,6 +16,10 @@ export interface SkillFormData {
    *  replaces the source range of each field the form owns, and copies every
    *  other byte through — see `assembleSkillContent`. */
   frontmatter?: string
+  /** The line ending the ORIGINAL file uses, `'\r\n'` for a CRLF file. A save
+   *  writes the fences and every line the form renders with it, so a CRLF skill
+   *  keeps CRLF throughout. Absent means LF. */
+  eol?: '\r\n'
   /** Raw markdown content (frontmatter + body). Used in raw editing mode. */
   raw?: string
 }
@@ -39,14 +43,30 @@ const MANAGED_KEYS = new Set(['name', 'description', 'always', 'triggers', 'tags
 const MANAGED_ORDER = ['name', 'description', 'always', 'triggers', 'tags'] as const
 
 /** Locate the frontmatter block. The `---` fences are markdown, not YAML, so
- *  finding them is not the parser's job. `block` runs up to the newline that
+ *  finding them is not the parser's job. `block` runs up to the line break that
  *  opens the closing fence, so it carries a trailing newline exactly when the
- *  author left a blank line there — which is preserved rather than trimmed. */
-function splitBlock(raw: string): { block: string; body: string } | null {
+ *  author left a blank line there — which is preserved rather than trimmed.
+ *
+ *  A CRLF file (Windows editor, `core.autocrlf`, an imported skill) is read with
+ *  its own line ending: the opener's `\r\n` is skipped and the `\r` before the
+ *  closing fence's `\n` is left out of `block`, so the block has no leading LF
+ *  and no trailing CR, and the parser and `backendReadsValue` agree on the last
+ *  key's value. `eol` reports which ending the opener used. */
+function splitBlock(raw: string): { block: string; body: string; eol: '\n' | '\r\n' } | null {
   if (!raw.startsWith('---')) return null
+  const eol = raw.startsWith('---\r\n') ? '\r\n' : '\n'
+  const start = 3 + eol.length
   const end = raw.indexOf('\n---', 3)
   if (end === -1) return null
-  return { block: raw.slice(4, end), body: raw.slice(end + 4).trim() }
+  const blockEnd = eol === '\r\n' && end >= start && raw[end - 1] === '\r' ? end - 1 : end
+  return { block: raw.slice(start, Math.max(start, blockEnd)), body: raw.slice(end + 4).trim(), eol }
+}
+
+/** Rewrite the LF line breaks of text the form RENDERED to the file's ending.
+ *  Only rendered text goes through here: bytes copied from the original block
+ *  already carry the file's own endings. */
+function withEol(text: string, eol: string): string {
+  return eol === '\n' ? text : text.replace(/\r?\n/g, eol)
 }
 
 /** Parse a block for READING. Deliberately tolerant: a file with a duplicate key
@@ -690,6 +710,7 @@ function renderManaged(key: string, data: SkillFormData): string | null {
  *  the recorded invariant forbids. A managed field whose value the user did not
  *  change is copied too, so its original style, quoting and spacing survive. */
 function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData): string {
+  const eol = data.eol ?? '\n'
   const original = metaOf(doc, block)
   const items = isMap(doc.contents) ? (doc.contents.items as Pair<unknown, unknown>[]) : []
   const written = new Set<string>()
@@ -752,7 +773,7 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
       cursor = newline === -1 ? block.length : newline + 1
       continue
     }
-    out += rendered
+    out += withEol(rendered, eol)
     // A trailing comment lives OUTSIDE the replaced range, so it is copied
     // through. A bare key's null value ends flush against that comment
     // (`triggers: # none yet` replaces `triggers: `, space included), which would
@@ -769,6 +790,7 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
     .filter(key => !written.has(key))
     .map(key => renderManaged(key, data))
     .filter((line): line is string => line !== null)
+    .map(line => withEol(line, eol))
   if (!added.length) return out
   // Insert BEFORE the gap that precedes the closing fence rather than trimming it:
   // a blank line the author left there is theirs. The gap is the newline-led
@@ -777,8 +799,8 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
   const gap = /(?:\r?\n[ \t]*)*$/.exec(block.slice(lastFieldEnd))?.[0] ?? ''
   const trailing = gap && out.endsWith(gap) ? gap : ''
   const head = out.slice(0, out.length - trailing.length)
-  const joined = added.join('\n')
-  return head ? `${head}\n${joined}${trailing}` : `${joined}${trailing}`
+  const joined = added.join(eol)
+  return head ? `${head}${eol}${joined}${trailing}` : `${joined}${trailing}`
 }
 
 /** Assemble YAML frontmatter + body from structured fields */
@@ -786,6 +808,7 @@ export function assembleSkillContent(data: SkillFormData): string {
   // If raw mode was used, return raw content directly
   if (data.raw !== undefined) return data.raw
 
+  const eol = data.eol ?? '\n'
   const block = data.frontmatter
   const doc = block === undefined ? null : readBlock(block)
   const front = block !== undefined && isRewritable(block, doc)
@@ -793,11 +816,13 @@ export function assembleSkillContent(data: SkillFormData): string {
     : MANAGED_ORDER
       .map(key => renderManaged(key, data))
       .filter((line): line is string => line !== null)
-      .join('\n')
+      .map(line => withEol(line, eol))
+      .join(eol)
 
   // Joined rather than interpolated so the fence and the blank line separating
-  // frontmatter from body stay structural literals, not translatable copy.
-  return ['---', front, '---', '', data.body || `# ${data.name}\n`].join('\n')
+  // frontmatter from body stay structural literals, not translatable copy. The
+  // join uses the file's own ending, so a CRLF skill is saved CRLF throughout.
+  return ['---', front, '---', '', data.body || `# ${data.name}${eol}`].join(eol)
 }
 
 /** The parser's own complaint about a frontmatter block, or null when it has
@@ -877,6 +902,7 @@ export function parseSkillContent(raw: string, key: string): SkillFormData {
     // activates. See `managedUnchanged`, which inverts this exact test.
     always: (meta.always ?? '').trim().toLowerCase() === 'true',
     body: split.body,
+    ...(split.eol === '\r\n' ? { eol: '\r\n' as const } : {}),
   }
 
   if (!split.block.trim()) return parsed
