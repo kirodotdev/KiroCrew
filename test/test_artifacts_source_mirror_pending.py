@@ -208,15 +208,17 @@ def test_a_refusal_on_the_retry_still_demotes(linked, holder, monkeypatch) -> No
 def test_a_retry_on_a_file_past_the_size_cap_demotes_instead_of_raising(
     linked, holder, monkeypatch
 ) -> None:
-    from kiro_crew import artifacts_source_link
-
     store, src = linked
     holder.held = True
     store.update("doc", content="# edited while held\n")
     holder.held = False
+
+    def too_large(raw, *args, max_bytes=None, **kwargs):
+        raise hooks.FileTooLargeError("over the cap", size=max_bytes)
+
     # The retry reads the file under the cap; past it the read raises
     # FileTooLargeError, which must read as a refusal, not escape get/update.
-    monkeypatch.setattr(artifacts_source_link, "MAX_CONTENT_BYTES", 4)
+    monkeypatch.setattr(hooks, "safe_read_file_bytes_nolink", too_large)
     art = store.get("doc")
     assert art.source_copy_only is True
     assert art.source_mirror_pending == ""
