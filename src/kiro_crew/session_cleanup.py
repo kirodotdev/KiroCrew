@@ -1309,12 +1309,13 @@ class SessionCleanup:
                 limit = hib.limit_for(self, key, scanned, full)
                 seen = hib.recheck_activity(scanned, limit, scan_stamps.get(key), cotenant_ended)
                 active = key in self._idle_exempt_keys() or self._deps.monotonic() - seen <= limit
+                held = not is_orphan and active
             else:
-                active = (
+                held = not is_orphan and (
                     key in self._idle_exempt_keys()
                     or self._deps.monotonic() - _last_activity(scanned, limit) <= limit
                 )
-            if not is_orphan and active:
+            if held:
                 self._deps.logger.info(
                     "Idle sweep: %s became active mid-sweep - left running",
                     key,
