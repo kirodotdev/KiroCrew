@@ -672,12 +672,21 @@ describe('Decisions preview card', () => {
     // How many skills a turn may inject is not a Jev setting at all — it decides
     // whether `skills.select` is ever reached — so the panel names where it lives
     // instead of pretending the card is the whole story.
+    // It is a hint behind the info glyph, not body copy: the tip text sits on the
+    // glyph's `title` while the tip is closed.
     stubGateway({ enabled: true })
     renderSection()
+    const tip = () =>
+      screen
+        .getByTestId('decisions-skills-pointer')
+        .querySelector('button')
+        ?.getAttribute('title') ?? ''
     await waitFor(() => {
-      expect(screen.getByRole('tabpanel').textContent).toContain('skills.max_triggered')
+      expect(tip()).toContain('skills.max_triggered')
     })
-    expect(screen.getByRole('tabpanel').textContent).toContain('~/.kiro/crew/config.json')
+    expect(tip()).toContain('config.json (in ~/.kiro/crew by default)')
+    // The visible label says the setting is not on this card; only the path is in the tip.
+    expect(screen.getByTestId('decisions-skills-pointer').textContent).toBe('Set outside this card')
   })
 
   it('offers model.route its three tier pickers, defaulting to inherit', async () => {
@@ -998,6 +1007,17 @@ describe('Decisions preview card', () => {
         expect(ceiling).toHaveBeenCalledWith(0)
       })
     })
+
+    it('keeps the ceiling and consent facts visible and puts the config path in a tip', async () => {
+      stubGateway({ enabled: true, history_budget_chars: 4000 })
+      await openShared()
+      const line = screen.getByTestId('decisions-history-pointer')
+      expect(line.textContent).toContain('saved together with your agreement')
+      expect(line.textContent).not.toContain('history_budget_chars')
+      expect(line.querySelector('button')?.getAttribute('title')).toContain(
+        'decisions.history_budget_chars',
+      )
+    })
   })
 
   describe('the credential never reads a failed read as "no key"', () => {
@@ -1272,6 +1292,13 @@ describe('Decisions preview card', () => {
       renderSection()
       await waitFor(() => expect(read).toHaveBeenCalled())
       await waitFor(() => expect(sentTo()).toBe(`Sent to ${ADDRESS}`))
+      // Where that address is changed is a hint on the same line, not body copy.
+      const glyph = screen.getByTestId('decisions-sent-to').querySelector('button')
+      expect(glyph?.getAttribute('title')).toContain('decisions.provider.endpoint')
+      // The lock fact stays body copy.
+      expect(screen.getByTestId('decisions-endpoint-read-only').textContent).toBe(
+        'The dashboard shows this address and does not change it.',
+      )
     })
 
     it('does not borrow the label of an entry with another id', async () => {

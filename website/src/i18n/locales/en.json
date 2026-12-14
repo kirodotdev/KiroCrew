@@ -7034,7 +7034,7 @@
         "add_custom": "Add Custom",
         "add_server": "Add Server",
         "apply": "Apply",
-        "apply_commits_to_kirocrew_mcp_json_provider_glob": "— Apply commits to mcp.json (in ~/.kiro/crew by default) + provider globals as opted-in.",
+        "apply_commits_to_kirocrew_mcp_json_provider_glob": "Apply commits to mcp.json (in ~/.kiro/crew by default) + provider globals as opted-in.",
         "applying": "Applying…",
         "clear_search": "Clear search",
         "discard": "Discard",

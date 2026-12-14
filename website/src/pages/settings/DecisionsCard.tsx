@@ -37,6 +37,7 @@ import {
   stillSendingSentence,
 } from './decisionsProviderQuery'
 import { i18nT } from '../../i18n/t'
+import InfoTip from '../../components/InfoTip'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 
 /**
@@ -504,6 +505,16 @@ export function DecisionsCard() {
   // The label of the edition entry the config names, for the "Sent to" line; `null`
   // for every other address.
   const sentToEntry = sentToEntryLabel(providerQ.data, view.configuredEndpoint)
+  // Where an address set by hand is changed, as a hint on the line that shows it.
+  // `PATCH /api/config/kirocrew` excludes `decisions.provider.*`, so no generic field
+  // here can choose where a decision point's state is sent. The picker below names
+  // hosted Jev and the local presets; an address that is neither is the one case it
+  // cannot name, so only then (or while the provider read has not answered, when the
+  // picker says nothing) does the hint say where the address lives.
+  const endpointPointer =
+    view.supported &&
+    !!view.configuredEndpoint &&
+    (providerQ.data === undefined || providerQ.data.active === 'custom')
 
   // Controls once drawn stay MOUNTED, hidden, while governance withholds them, so what
   // the reader typed into them (the hosted API key, a SageMaker endpoint, a budget)
@@ -604,26 +615,26 @@ export function DecisionsCard() {
           own line there says where it sends. With no such entry listed (the read has
           not answered, or nothing registers that id) the stored address stands. */}
       {view.supported && view.configuredEndpoint && (!noModel || configuredRefused) && (
-        <p className="text-[12px] text-muted" data-testid="decisions-sent-to">
-          {i18nT('pages.developer.featurePreviewsTab.decisions_sent_to')}{' '}
-          {sentToEntry !== null ? (
-            <span className="break-words">{sentToEntry}</span>
-          ) : (
-            <span className="font-mono break-all">{view.configuredEndpoint}</span>
+        <p className="text-[12px] text-muted flex flex-wrap items-center gap-x-1.5" data-testid="decisions-sent-to">
+          <span>
+            {i18nT('pages.developer.featurePreviewsTab.decisions_sent_to')}{' '}
+            {sentToEntry !== null ? (
+              <span className="break-words">{sentToEntry}</span>
+            ) : (
+              <span className="font-mono break-all">{view.configuredEndpoint}</span>
+            )}
+          </span>
+          {endpointPointer && (
+            <InfoTip
+              text={i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_pointer')}
+              placement="top"
+            />
           )}
         </p>
       )}
-      {/* Where an address set by hand is changed. `PATCH /api/config/kirocrew`
-          excludes `decisions.provider.*`, so no generic field here can choose where
-          the state a decision point collects is sent. The picker below switches
-          between hosted Jev and a local preset through its own owner-only route,
-          which takes a preset id and a port and builds the address itself; an
-          address that is neither is the one case it cannot name, so only then does
-          this pointer say where it lives. Shown too while the provider read has not
-          answered, since that is the state in which the picker says nothing. */}
-      {view.supported && view.configuredEndpoint && (providerQ.data === undefined || providerQ.data.active === 'custom') && (
-        <p className="text-[12px] text-muted">
-          {i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_pointer')}
+      {endpointPointer && (
+        <p className="text-[12px] text-muted" data-testid="decisions-endpoint-read-only">
+          {i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_read_only')}
         </p>
       )}
       {/* A hand-written loopback address is sent no Jev key; a tunnel to hosted Jev
@@ -778,8 +789,12 @@ export function DecisionsCard() {
                 {i18nT('pages.developer.featurePreviewsTab.decisions_history_off')}
               </p>
             )}
-            <p className="text-[12px] text-muted">
-              {i18nT('pages.developer.featurePreviewsTab.decisions_history_pointer')}
+            <p className="text-[12px] text-muted flex flex-wrap items-center gap-x-1.5" data-testid="decisions-history-pointer">
+              <span>{i18nT('pages.developer.featurePreviewsTab.decisions_history_pointer')}</span>
+              <InfoTip
+                text={i18nT('pages.developer.featurePreviewsTab.decisions_history_config_hint')}
+                placement="top"
+              />
             </p>
           </div>
         </details>

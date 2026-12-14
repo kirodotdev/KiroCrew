@@ -9,6 +9,7 @@ import {
   type DecisionPointRow,
 } from './decisionsPreview'
 import { i18nT } from '../../i18n/t'
+import InfoTip from '../../components/InfoTip'
 
 /**
  * One decision point's own settings — the DETAIL half of the Decisions card.
@@ -229,17 +230,22 @@ export function DecisionsPointPanel({
         </>
       )}
       {/* The one setting this card does NOT offer a control for, on the one point that
-          has one. A reader must not have to assume the card is the whole story, and the
-          sentence names the `config.json` path they would grep for.
+          has one. A reader must not have to assume the card is the whole story: a short
+          visible label says the setting lives outside the card, and its info tip names
+          the `config.json` path they would grep for.
 
           A literal on this point rather than a per-row registry: one entry threaded
-          through the payload, the reader and a props map to print one line is machinery
+          through the payload, the reader and a props map to show one hint is machinery
           the single case does not pay for. A second point needing one is when a map
           earns its place. */}
       {row.id === 'skills.select' && (
-        <p className="text-[12px] text-muted m-0">
-          {i18nT('pages.developer.featurePreviewsTab.decisions_pointer_skills_max_triggered')}
-        </p>
+        <div className="flex items-center gap-1.5 text-[12px] text-muted" data-testid="decisions-skills-pointer">
+          <span>{i18nT('pages.developer.featurePreviewsTab.decisions_pointer_skills_label')}</span>
+          <InfoTip
+            text={i18nT('pages.developer.featurePreviewsTab.decisions_pointer_skills_max_triggered')}
+            placement="top"
+          />
+        </div>
       )}
     </>
   )

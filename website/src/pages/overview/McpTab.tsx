@@ -948,7 +948,11 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
         <div className="mb-3 p-3 rounded border border-[var(--warn)] bg-warn/20 flex items-center justify-between">
           <div className="text-[13px] text-[var(--warn)]">
             <AlertTriangle className="lucide-inline" /> {i18nT('pages.overview.mcpTab.pending_change', { count: pendingCount })}
-            <span className="ml-2 text-muted">{i18nT('pages.overview.mcpTab.apply_commits_to_kirocrew_mcp_json_provider_glob')}</span>
+            {/* Where Apply writes is a hint, not banner copy: the count and the two
+                actions are what the reader acts on. */}
+            <span className="ml-2 inline-flex align-middle">
+              <InfoTip text={i18nT('pages.overview.mcpTab.apply_commits_to_kirocrew_mcp_json_provider_glob')} placement="top" />
+            </span>
           </div>
           {/* The stock Btn is transparent, so on the warn tint it has no edge until hovered. */}
           <div className="flex gap-2">
