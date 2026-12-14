@@ -14,8 +14,11 @@ on a worker thread) refreshes on read once the published value is older than
 
 ``TZ`` in the process environment wins over the system setting, as it does for
 every other program: a gateway started with ``TZ=UTC`` stays on UTC. A ``TZ`` that
-does not load as an IANA zone (a POSIX rule such as ``CET-1CEST``) is skipped with
-a warning, and the system setting is read as if ``TZ`` were unset.
+names a zone file (``TZ=:/usr/share/zoneinfo/Asia/Tokyo``) is the zone named after the last
+``zoneinfo/`` in the path the file resolves to, if that zone's first file on ``zoneinfo.TZPATH``
+holds the same bytes, and one naming ``/etc/localtime`` is the system setting. Any other
+``TZ`` that does not load as an IANA zone (a POSIX rule such as ``CET-1CEST``) is skipped:
+the system setting is read as if ``TZ`` were unset, with a warning when it names a zone.
 """
 
 from __future__ import annotations
@@ -23,8 +26,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import stat
 import threading
 import time
+import zoneinfo
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -90,21 +95,35 @@ def detect_host_timezone() -> str:
     the laptop switched to.
     """
     raw_tz = os.environ.get("TZ", "")
-    tz_env = raw_tz.lstrip(":")
-    if not tz_env or tz_env.startswith("/"):
+    # The C library strips one leading colon, so "::/path" names no file to it.
+    tz_env = raw_tz[1:] if raw_tz.startswith(":") else raw_tz
+    if not tz_env:
         return _detect_system_zone()
-    if _loadable(tz_env):
-        return tz_env
+    if not tz_env.startswith("/"):
+        named = tz_env if _loadable(tz_env) else ""
+        why = "is not an IANA time zone name"
+    elif platform_compat.IS_WINDOWS or os.path.realpath(tz_env) == os.path.realpath(_LOCALTIME):
+        # The Windows C runtime reads no zone file, and TZ=:/etc/localtime is the system zone.
+        return _detect_system_zone()
+    else:
+        named = _zone_of_tz_file(tz_env)
+        why = "names no zone file whose path gives an IANA time zone installed with its bytes"
+    if named:
+        return named
     # A POSIX rule such as CET-1CEST: skipped like an empty TZ, so the system zone still counts.
     system = _detect_system_zone()
     if system and _UNLOADABLE_TZ_WARNED[0] != raw_tz:
         _UNLOADABLE_TZ_WARNED[0] = raw_tz
-        logger.warning(
-            "TZ=%r is not an IANA time zone name; using the system time zone %s instead",
-            raw_tz,
-            system,
-        )
+        logger.warning("TZ=%r %s; using the system time zone %s instead", raw_tz, why, system)
     return system
+
+
+def _zone_of_tz_file(path: str) -> str:
+    """The zone named after the last ``zoneinfo/`` in the path *path* resolves to, or ``""``."""
+    target = os.path.realpath(path)
+    name = target.rsplit("zoneinfo/", 1)[1] if "zoneinfo/" in target else ""
+    # The C library reads the bytes, so the name counts only if that zone's file holds them.
+    return name if _holds(name, _zone_file_bytes(target)) and _loadable(name) else ""
 
 
 def _detect_system_zone() -> str:
@@ -140,6 +159,25 @@ def _detect_system_zone() -> str:
             # rather than crash the setup wizard.
             pass
     return ""
+
+
+def _zone_file_bytes(path: str | Path, size: int | None = None) -> bytes:
+    """The regular file *path*'s bytes if *size* long (64 KiB at most if no size), else ``b""``."""
+    try:
+        info = os.stat(path)
+        # A FIFO or a device would block the read or never end it; no zone file nears 64 KiB.
+        fits = info.st_size <= 64 * 1024 if size is None else info.st_size == size
+        return Path(path).read_bytes() if stat.S_ISREG(info.st_mode) and fits else b""
+    except (OSError, ValueError):  # ValueError: a NUL byte in the path
+        return b""
+
+
+def _holds(name: str, data: bytes) -> bool:
+    """Whether the file ``ZoneInfo(name)`` reads, its first on ``zoneinfo.TZPATH``, holds *data*."""
+    # A file without the TZif magic is no zone to the C library, which then runs on UTC.
+    roots = zoneinfo.TZPATH if name and data.startswith(b"TZif") else ()
+    first = next((p for p in (os.path.join(r, name) for r in roots) if os.path.isfile(p)), "")
+    return bool(first) and _zone_file_bytes(first, len(data)) == data
 
 
 def _loadable(name: str) -> bool:
