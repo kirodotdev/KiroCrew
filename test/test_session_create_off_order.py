@@ -212,3 +212,26 @@ def test_on_a_failed_fork_birth_logs_no_withdrawal(tmp_path, monkeypatch, caplog
         with pytest.raises(Exception):
             asyncio.run(sc.fork_session(state, caller_session_key=_key(caller), source=caller.key))
     assert _withdrawn_logs(caplog) == []
+
+
+def test_the_fabric_birth_refusals_copy_mains_check_lines():
+    """``session_create_fabric.birth_refusals`` copies the first two checks of main's
+    ``create_session._persist_birth``; both sides are read live, so a change to one
+    that the other does not follow goes red here."""
+    import ast
+    import inspect
+    import textwrap
+
+    from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(session_create.create_session)))
+    persist = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_persist_birth"
+    )
+    main = "\n".join(ast.unparse(s) for s in [s for s in persist.body if isinstance(s, ast.If)][:2])
+    copy = ast.parse(textwrap.dedent(inspect.getsource(fab.birth_refusals))).body[0]
+    body = "\n".join(ast.unparse(s) for s in copy.body if isinstance(s, ast.If))
+    body = body.replace("sc.read_session_execution", "read_session_execution").replace(
+        "caller_history_key", "caller_memory_identity[0]"
+    )
+    assert main and body == main
