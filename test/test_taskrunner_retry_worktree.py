@@ -72,6 +72,11 @@ async def _worktrees(run: TaskRun) -> str:
     return await git_coord._git(run.repo_root, "worktree", "list", "--porcelain")
 
 
+def _as_listed(path: str) -> str:
+    """``path`` as ``git worktree list`` prints it: forward slashes on every OS."""
+    return Path(path).as_posix()
+
+
 @requires_git
 @pytest.mark.parametrize("outcome", [StepStatus.PASSED, StepStatus.FAILED])
 @pytest.mark.asyncio
@@ -79,7 +84,7 @@ async def test_a_retried_run_removes_its_worktree_and_consolidates_history(
     tmp_path: Path, outcome: StepStatus
 ) -> None:
     runner, run = await _failed_run_in_a_worktree(tmp_path)
-    assert run.worktree_path in await _worktrees(run)
+    assert _as_listed(run.worktree_path) in await _worktrees(run)
 
     async def _end(self: TaskRunner, run: TaskRun, _key: str) -> None:
         run.tasks[0].status = outcome
@@ -90,7 +95,7 @@ async def test_a_retried_run_removes_its_worktree_and_consolidates_history(
 
     assert run.status == ("completed" if outcome is StepStatus.PASSED else "failed")
     assert not Path(run.worktree_path).exists()
-    assert run.worktree_path not in await _worktrees(run)
+    assert _as_listed(run.worktree_path) not in await _worktrees(run)
     # The branch stays: a later retry re-creates the worktree from it.
     assert run.branch_name in await git_coord._git(run.repo_root, "branch", "--list")
     runner._consolidator.maybe_consolidate.assert_called_once()
