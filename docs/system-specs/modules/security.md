@@ -1915,6 +1915,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     escaped `$(` or backtick opener unescaped and, as in a body, the text a `cat` prints
     from a quoted heredoc cut, and a backtick body with those backslashes removed, which
     only adds refusals.
+    Bash reads two single-quoted spans that touch as one word (`'a''b'` is `ab`), but the
+    tokenizer's `$'…'` decoding takes a `$` that ends the first span, with the seam, for
+    an empty `$''` and drops it, so `'echo $''(…)'` hands a nested shell a `$(` the
+    payload readers never see. After every other reading, `_reaches_self_over_ssh` reads
+    the line again with each seam after such a `$` removed (found by the shared quote
+    walk, with here-document text blanked), which only adds refusals. That one more
+    reading resolves same-line assignments again, so such a line spends more of the gate
+    call's substitution budget.
     Known residuals fail closed: a body is refused when the floor already refuses it as a
     plain line, though bash runs no ssh, for a glued `;echo`, a `#` comment, the text
     a `cat` prints from an unquoted-tag heredoc, and an escaped `\;`; and the ssh
