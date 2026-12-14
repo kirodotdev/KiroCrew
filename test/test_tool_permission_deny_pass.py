@@ -146,12 +146,16 @@ async def test_a_pass_adds_its_key_to_the_session_overrides(monkeypatch):
         _policy(log, gate=_Gate(), deny_pass=_deny_pass(log, frozenset({"rule-1"}))),
         session_waivers=_session,
     )
-    settled = await settle(Ask(_event(), RecordingWire(log), "k"), policy)
+    ask = Ask(_event(), RecordingWire(log), "k")
+    settled = await settle(ask, policy)
     assert settled == Settled("auto_approved", "deny_override", "rule")
     assert [e for e in log if e[0] == "gate"] == [
         ("gate", ("rule-2",)),
         ("gate", ("rule-1", "rule-2")),
     ]
+    # The audit row names only the key this answer waived, not the session's.
+    row = SubagentRows("sub-1").approval(ask, settled)
+    assert row["metadata"]["rule"] == "rule-1"
 
 
 class _TwoRuleGate:
@@ -233,6 +237,7 @@ async def test_acp_wire_carries_a_passed_key_to_the_transport_floor():
 
 def test_a_deny_pass_approval_row_names_yolo():
     ask = Ask(_event(), None, "subagent:a1")
+    ask.deny_pass_keys = frozenset({"rule-1"})
     ask.deny_waivers = frozenset({"rule-1"})
     row = SubagentRows("a1").approval(ask, Settled("auto_approved", "deny_override", "rule"))
     assert row["outcome"] == "auto_approved"

@@ -251,6 +251,9 @@ class Ask:
         #: The deny-rule keys a deny pass waived for this call (:attr:`Policy.deny_pass`):
         #: the gate's second judgement and the wire's approval carry them.
         self.deny_waivers: frozenset[str] = frozenset()
+        #: The keys this call's own pass waived, without the session overrides the
+        #: first judgement carried: the audit row names only what this answer waived.
+        self.deny_pass_keys: frozenset[str] = frozenset()
         #: Whether a person allowed that pass on an override card, set by the
         #: pass; False for a live YOLO's, which no person answered.
         self.deny_waived_by_person = False
@@ -574,6 +577,7 @@ async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled
     if not keys:
         return None
     # Added to the session overrides the first judgement already carried.
+    ask.deny_pass_keys = keys
     ask.deny_waivers = ask.deny_waivers | keys
     again = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if isinstance(again, Refusal):
@@ -1090,7 +1094,7 @@ class SubagentRows:
         if settled.rung == "deny_override":
             # The fields the chat's own card records: ``answered_by`` only for a
             # live YOLO's pass (``grant_override``), none for the owner's click.
-            metadata.update(scope=ask.deny_waiver_scope, rule=" ".join(sorted(ask.deny_waivers)))
+            metadata.update(scope=ask.deny_waiver_scope, rule=" ".join(sorted(ask.deny_pass_keys)))
             if settled.by != "person":
                 metadata["answered_by"] = "yolo"
         if child_grant:
