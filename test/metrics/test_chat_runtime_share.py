@@ -135,6 +135,7 @@ def test_turn_labels_come_from_the_shared_classifiers():
     assert harness_for_backend("") == "kiro"
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 @pytest.mark.parametrize(
     ("fn", "values"),
     [
@@ -173,6 +174,7 @@ def test_every_bucket_answers_inside_its_own_set(fn, values):
         assert fn(raw) in (*values, crs.OTHER)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 def test_bucket_edges_are_inclusive():
     assert crs.delay_bucket(1.0) == "le_1s"
     assert crs.delay_bucket(1.01) == "le_2s"
@@ -251,6 +253,7 @@ def _fabric_cfg(on: bool):
     return cfg
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 def test_a_flip_of_the_stored_runtime_fabric_preview_counts_once_each_way(rec):
     """The stored switch changed, though sharing follows it only from the next gateway
     start: each flip counts once, and an unchanged value counts nothing."""
