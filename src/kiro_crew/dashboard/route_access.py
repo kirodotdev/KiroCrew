@@ -445,6 +445,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/bots/{bot_id}/reports"): RouteAccess(
         "crew_api.bots.reports.resolve", PREVIEW
     ),
+    # Wake one of those Bots with a ref alone (crew_api_bot_wake): a verified app
+    # credential that holds bots:wake wakes a Bot in its grant's range, the machine
+    # owner any Bot. Starts a turn. Contract test: test_crew_api_bot_wake.py.
+    ("POST", "/v1/crew/bots/{bot_id}/wake"): RouteAccess("crew_api.bots.wake", PREVIEW),
     # Owner dashboard only (handlers/project_mcp_approve.py); the mcp.project_server
     # card's Apply. Records the approval and restarts open chats.
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(

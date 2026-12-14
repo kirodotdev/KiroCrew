@@ -6,17 +6,19 @@ conversation made or deleted, a grant revoked, a turn ended in a dashboard chat.
 kept as one stream per reader, each numbered from 1 on its own, in the files of a
 conversation's stream (``crew_api_event_records``): ``instance/<reader>.jsonl`` under
 the ``crew-api-events`` member records, which no sandbox can read or write. A reader
-is the machine owner (:data:`OWNER_STREAM`), who sees every instance event, or a grant
-(its ``grt_`` id), who sees only the events written to it. A grant's stream holds
-``chat.turn.completed`` alone so far, for the chats its chat list shows
-(``crew_api_chat_turn_events``); the other events are written to the owner's stream
-only. Writing an event to each stream that may see it, each with its own ``seq``, is
+is the machine owner (:data:`OWNER_STREAM`), who sees every instance event but a grant's
+wake ends, or a grant (its ``grt_`` id), who sees only the events written to it. A grant's stream holds
+``chat.turn.completed``, for the chats its chat list shows
+(``crew_api_chat_turn_events``), and ``bot.turn.completed``, for the turns its own
+wakes ran (``crew_api_bot_wake``); the owner's stream holds the owner's wakes' ends,
+and the other events are written to the owner's stream only. Writing an event to each stream that may see it, each with its own ``seq``, is
 what keeps a grant from learning from its numbers or its lines that another grant,
 another grant's conversation or a chat it may not list exists.
 
-An event holds ids only: a conversation's id, a grant's id, or a chat's ``chat_`` id
-with its turn number and result word. No title, metadata, model or app name, so no
-text a person or an app wrote reaches the stream.
+An event holds ids only: a conversation's id, a grant's id, a chat's ``chat_`` id
+with its turn number and result word, or a Bot's name with the ref the waking app
+sent and a result word. No title, metadata, model or app name, so no text a person
+wrote reaches the stream, and no app text but its own ref reaches its own stream.
 
 An instance event reports a change another record holds (a conversation record, the
 local authorization record). The change is written first, and the event after it,
@@ -126,10 +128,20 @@ CONVERSATION_DELETED: Final = "conversation.deleted"
 GRANT_REVOKED: Final = "grant.revoked"
 #: ``turn_end_event.CHAT_TURN_COMPLETED``, written by ``crew_api_chat_turn_events``.
 CHAT_TURN_COMPLETED: Final = "chat.turn.completed"
+#: The end of a turn a wake started, written by ``crew_api_bot_wake`` to the waker's stream.
+BOT_TURN_COMPLETED: Final = "bot.turn.completed"
 #: The event types the instance stream holds so far.
-TYPES: Final = (CONVERSATION_CREATED, CONVERSATION_DELETED, GRANT_REVOKED, CHAT_TURN_COMPLETED)
+TYPES: Final = (
+    CONVERSATION_CREATED,
+    CONVERSATION_DELETED,
+    GRANT_REVOKED,
+    CHAT_TURN_COMPLETED,
+    BOT_TURN_COMPLETED,
+)
 #: The ``data`` keys of a chat's turn event.
 _CHAT_TURN_DATA: Final = frozenset({"chat", "turn", "result"})
+#: The ``data`` keys of a wake's turn event.
+_BOT_TURN_DATA: Final = frozenset({"bot", "wake_ref", "result"})
 
 #: A grant's id as local authorization makes it: ``grt_`` and ``token_urlsafe(12)``.
 _GRANT_ID: Final = re.compile(r"grt_[A-Za-z0-9_-]{16}")
@@ -166,6 +178,7 @@ def _checked(raw: Any, after: int) -> dict[str, Any]:
         and _is_int(raw["created_at"])
         and isinstance(data, dict)
         and (raw["type"] != CHAT_TURN_COMPLETED or _chat_turn_data(conversation, data))
+        and (raw["type"] != BOT_TURN_COMPLETED or _bot_turn_data(conversation, data))
     ):
         raise ValueError("event has a wrong value")
     return raw
@@ -181,6 +194,16 @@ def _chat_turn_data(conversation: Any, data: dict[str, Any]) -> bool:
         and data["chat"].startswith("chat_")
         and _is_int(data["turn"])
         and isinstance(data["result"], str)
+    )
+
+
+def _bot_turn_data(conversation: Any, data: dict[str, Any]) -> bool:
+    """Whether a ``bot.turn.completed`` line holds what it may: no conversation, and
+    the Bot's name, the wake's ref and a result word, each a string."""
+    return (
+        conversation is None
+        and set(data) == _BOT_TURN_DATA
+        and all(isinstance(data[key], str) for key in _BOT_TURN_DATA)
     )
 
 
@@ -280,6 +303,11 @@ class InstanceLog(EventLog):
                         key,
                         type(exc).__name__,
                     )
+
+    def prepared(self, key: str) -> bool:
+        """Whether this process holds *key*'s open marker on disk (:meth:`prepare`)."""
+        with RETENTION_LOCK:
+            return key in self._promised
 
     def prepare_if_open(self, keys: tuple[str, ...] = (OWNER_STREAM,)) -> None:
         """Prepare chat streams unless shutdown closed the log, under its lock."""
@@ -381,6 +409,7 @@ def gateway_instance_log() -> InstanceLog:
 
 
 __all__ = [
+    "BOT_TURN_COMPLETED",
     "CHAT_TURN_COMPLETED",
     "CONVERSATION_CREATED",
     "CONVERSATION_DELETED",

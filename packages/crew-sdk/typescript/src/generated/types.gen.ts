@@ -240,6 +240,52 @@ export type BotRosterRow = {
     [key: string]: unknown;
 };
 
+export type BotWake = {
+    bot: string;
+    id: string;
+    object: 'bot.wake';
+    /**
+     * This wake's ref. After a merge, the Bot sees the latest ref when it wakes.
+     */
+    ref: string;
+    /**
+     * started: the Bot was idle and the turn is already running; queued: a new turn was queued and waits for the Bot's current turn to end; coalesced: merged into a turn already queued; deferred: the Bot is not online and runs it when it is back. started and queued mean the same as in the App SDK's wake.
+     */
+    status: 'started' | 'queued' | 'coalesced' | 'deferred';
+    usage: BotWakeUsage;
+};
+
+/**
+ * Only ref. There is no text field: the gateway writes the reminder.
+ */
+export type BotWakeRequest = {
+    /**
+     * The number of that message in the app's own ledger: 1 to 64 letters, digits, _, ., : or -, the same as the App SDK's wake. This character set cannot hold a sentence.
+     */
+    ref: string;
+};
+
+/**
+ * Usage at the time of the wake, without this turn itself (that arrives with bot.turn.completed). Phase 1 has no grant quota, so credits_used_today and daily_credits are null.
+ */
+export type BotWakeUsage = {
+    /**
+     * 20 by default (a proposal); the user can lower it.
+     */
+    bot_wake_limit_per_hour: number;
+    /**
+     * How many times this grant woke this Bot in this hour, including this one.
+     */
+    bot_wakes_this_hour: number;
+    credits_used_today?: number | null;
+    daily_credits?: number | null;
+    /**
+     * 120 by default (a proposal); the user can lower it.
+     */
+    grant_wake_limit_per_hour: number;
+    grant_wakes_this_hour: number;
+};
+
 /**
  * Filtered by the caller's permissions; a delegated credential sees only the agents it can use.
  */
@@ -2710,6 +2756,74 @@ export type ListBotReportsResponses = {
 };
 
 export type ListBotReportsResponse = ListBotReportsResponses[keyof ListBotReportsResponses];
+
+export type CreateBotWakeData = {
+    body: BotWakeRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * Bot id; must be in the grant's Bot range.
+         */
+        bot_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/bots/{bot_id}/wake';
+};
+
+export type CreateBotWakeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateBotWakeError = CreateBotWakeErrors[keyof CreateBotWakeErrors];
+
+export type CreateBotWakeResponses = {
+    /**
+     * Accepted. status says whether the turn already started, a new turn was queued, the wake was merged into a turn already queued, or it waits until the Bot is back
+     */
+    202: BotWake;
+};
+
+export type CreateBotWakeResponse = CreateBotWakeResponses[keyof CreateBotWakeResponses];
 
 export type GetCapabilitiesData = {
     body?: never;
