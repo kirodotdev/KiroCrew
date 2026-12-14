@@ -251,6 +251,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     settle_drained_subagent_notices,
     subagents_hold_user_messages,
 )
+from kiro_crew.dashboard.chat_turn.queue_hold import turn_end_starts  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
     MIRROR_ECHO_OWED_META_KEY,
     _authorize_recipient,

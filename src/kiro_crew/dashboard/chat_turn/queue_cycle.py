@@ -922,6 +922,7 @@ async def _end_turn_tail(
         slot._wait_state = None
         slot._end_wait_request = None
         slot._wait_contested = False
+        slot._wait_queue_seen = frozenset()
         # Record this turn's auth outcome so the orchestrator _stage_loop, which
         # runs stages as separate _run_chat calls, can mirror this same "hold
         # the queue for post-login resume" guard on its end-of-plan handoff.
