@@ -22,6 +22,7 @@ from kiro_crew.tool_call_title_shell_parse import (
     ENV_ASSIGN_RE,
     ToolAction,
     _at,
+    _split_value_bundles,
     awk_data_file_operand,
     cd_target,
     find_mutates,
@@ -645,6 +646,8 @@ def summarize_segment(segment: list[str], single: bool) -> ToolAction:
         # ``--pre <cmd>`` runs a command over every file; the search title would hide it.
         if rg_has_preprocessor(tail):
             return unknown(tokens)
+        # ``-nC 3`` reads as ``-n -C 3``, and ``-ne PATTERN`` as ``-n -e PATTERN``.
+        tail = _split_value_bundles(tail, _RG_VALUE_FLAGS)
         has_files = "--files" in tail
         non_flags = [
             a for a in skip_flag_values(tail, list(_RG_VALUE_FLAGS)) if not a.startswith("-")
