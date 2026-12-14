@@ -446,3 +446,33 @@ def test_cpu_delegation_is_reread_with_the_session(fake_manager):
     assert sb._probe_cgroup_scope() == (True, "ok")
     assert sb._cpu_controller_delegated() is False
     assert not any(a.startswith("CPUWeight=") for a in sb.cgroup_scope_argv(["true"]))
+
+
+#: Each kind of name a group's path can hold. The kernel prints the path raw, so
+#: a newline, which would end the line, is left out.
+_GROUP_NAMES = {
+    "plain": b"ab",
+    "space": b"a b",
+    "tab": b"a\tb",
+    "backslash": b"a\\b",
+    "carriage return": b"a\rb",
+    "vertical tab": b"a\x0bb",
+    "form feed": b"a\x0cb",
+    "next line": "a\u0085b".encode(),
+    "no-break space": "a\u00a0b".encode(),
+    "line separator": "a\u2028b".encode(),
+    "not UTF-8": b"a\xffb",
+}
+
+
+@pytest.mark.parametrize("kind", list(_GROUP_NAMES))
+def test_a_group_path_holding_each_kind_of_byte_is_read(fake_manager, tmp_path, kind):
+    """The process's own group may be named in any bytes; the probe still answers."""
+    (tmp_path / "proc-self-cgroup").write_bytes(
+        b"0::/user.slice/" + _GROUP_NAMES[kind] + b"/session-1.scope\n"
+    )
+    try:
+        answer = sb._probe_cgroup_scope()
+    except UnicodeError as exc:
+        pytest.fail(f"the probe raised {exc!r} instead of answering")
+    assert answer == (True, "ok")

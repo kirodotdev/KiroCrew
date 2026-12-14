@@ -502,9 +502,10 @@ def _compute_cgroup_scope_probe() -> tuple[bool, str]:
         return (False, bus_reason)
     # Pure cgroup v2 unified hierarchy.
     try:
-        with open("/proc/self/cgroup", encoding="utf-8") as fh:
+        # Bytes: the kernel prints a group's path raw, and a line ends only at LF.
+        with open("/proc/self/cgroup", "rb") as fh:
             # v2 is a single line beginning "0::".
-            if not any(line.startswith("0::") for line in fh):
+            if not any(line.startswith(b"0::") for line in fh):
                 return (False, "not a cgroup v2 unified hierarchy")
     except OSError as exc:
         return (False, f"cannot read /proc/self/cgroup: {exc}")
