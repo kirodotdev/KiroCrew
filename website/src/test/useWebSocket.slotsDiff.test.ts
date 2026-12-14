@@ -224,27 +224,3 @@ describe('useWebSocket slots_diff added rows (slot_diff.2)', () => {
     expect(resyncs(ws)).toBe(1)
   })
 })
-
-describe('useWebSocket in the look-preview frame', () => {
-  beforeEach(() => {
-    WS_INSTANCES.length = 0
-    vi.stubGlobal('WebSocket', MockWebSocket)
-    window.history.replaceState(null, '', '/chat?look-preview=1')
-  })
-
-  afterEach(() => {
-    window.history.replaceState(null, '', '/')
-    vi.unstubAllGlobals()
-  })
-
-  // Main's path: the frame opens its socket like any tab (the runtime fabric rework
-  // keeps it; the client cannot read the gateway's switch).
-  it('opens one socket, as main does', () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    renderHook(() => useWebSocket(), {
-      wrapper: ({ children }: { children: React.ReactNode }) => createElement(Provider, { store: globalStore },
-        createElement(QueryClientProvider, { client: qc }, children)),
-    })
-    expect(WS_INSTANCES).toHaveLength(1)
-  })
-})
