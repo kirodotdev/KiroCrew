@@ -21094,6 +21094,7 @@
       "profile_worker_cap": "Workers ao mesmo tempo",
       "profile_worker_cap_hint": "Quantas sessões {{name}} pode manter abertas ao mesmo tempo: seus workers e cada sessão aberta abaixo deles. Uma sessão conta até ser fechada, mesmo depois de terminar o trabalho, e no limite uma nova é recusada até que outra feche. Seus próprios chats com {{name}} e as execuções de subagentes não contam. Só você pode mudar isso, não {{name}}.",
       "profile_worker_cap_none": "Sem limite",
+      "profile_worker_cap_conducting": "{{limit}} (\"Os workers podem orquestrar\" ligado)",
       "schedule_up_next": "A seguir",
       "schedule_in": "Executa em {{time}}",
       "schedule_none": "Nada acorda este Bot sozinho ainda.",

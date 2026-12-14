@@ -15614,6 +15614,7 @@
       "profile_worker_auto": "Otomatik (daha ucuz model)",
       "profile_worker_auto_hint": "Çalışanlar, otomatik seçilen ve genellikle {{model}} modelinden daha ucuz olan bir modelde çalışır.",
       "profile_worker_cap": "Eşzamanlı çalışan",
+      "profile_worker_cap_conducting": "{{limit}} (“Çalışanlar şeflik yapabilir” açık)",
       "profile_worker_cap_hint": "{{name}} adlı botun aynı anda açık tutabileceği oturum sayısı: çalışanları ve onların altında açılan her oturum. Bir oturum, işi bitmiş olsa bile kapatılana kadar sayılır; sınıra ulaşıldığında biri kapanana kadar yenisi reddedilir. {{name}} ile kendi sohbetleriniz ve alt ajan çalıştırmaları sayılmaz. Bunu yalnızca siz değiştirebilirsiniz, {{name}} değiştiremez.",
       "profile_worker_cap_none": "Sınır yok",
       "profile_worker_conducts": "Çalışanlar şeflik yapabilir",
