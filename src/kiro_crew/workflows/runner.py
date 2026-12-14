@@ -41,7 +41,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
-from kiro_crew.agent_budget import AGENT_BUDGET, workflow_run_key
 from kiro_crew.feature_days import record_feature
 from kiro_crew.metrics.events import WORKFLOW_RUNS, emit_counter
 from kiro_crew.strict_json import json_plain
@@ -115,18 +114,17 @@ def run_width(concurrency: Optional[int]) -> int:
     A set ``concurrency`` is its own. Unset, with the runtime fabric off, main's warm
     pool of four (the run itself is unbounded); with it on, :func:`default_width` under
     the agent budget's limit, the pool lazy (a worker starts only for a call waiting
-    on one), and with no budget (``KIROCREW_NO_LIMITS``) nothing bounds it.
+    on one).
     """
-    from kiro_crew import limits_off
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if concurrency and concurrency > 0:
         return concurrency
     if not runtime_fabric_on():
         return 4
-    if AGENT_BUDGET.enabled:
-        return max(1, min(default_width(), int(AGENT_BUDGET.limit())))
-    return limits_off.UNLIMITED
+    from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
+
+    return max(1, min(default_width(), int(AGENT_BUDGET.limit())))
 
 
 def _refuse_oversized_fanout(kind: str, count: int) -> None:
@@ -636,7 +634,7 @@ class _RunContext:
             opts["backend"] = backend
         # The MCP servers the step carries (``automated_mcp_scope``): only an
         # asking call names them.
-        if mcp_servers is not None:
+        if runtime_fabric_on() and mcp_servers is not None:
             from kiro_crew.worker_mcp_selection import parse
 
             # A string is refused invalid_field_type, never read as its letters.
@@ -1133,7 +1131,7 @@ class WorkflowRunner:
         While tracing is on the run is one trace (``tracing/workflows.py``): its root
         is opened here, around everything the run does, and records how it ended.
 
-        Before anything else the run takes one slot in the gateway's agent budget
+        With the runtime fabric on, before anything else the run takes one slot in the gateway's agent budget
         (``kiro_crew.agent_budget``), and each step past the first takes its own,
         in line as the run's child: a person's work ahead of it, background work
         behind. The run is the child of the session that launched it, so a turn
@@ -1142,6 +1140,14 @@ class WorkflowRunner:
         step, since taking its whole width at start would keep people's chats
         waiting on slots no step uses.
         """
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if not runtime_fabric_on():  # main has no agent budget
+            return await self._run_traced(
+                source, run_id=run_id, session_key=session_key, on_event=on_event, **kwargs
+            )
+        from kiro_crew.agent_budget import AGENT_BUDGET, workflow_run_key  # noqa: PLC0415
+
         run_key = workflow_run_key(run_id)
         if session_key:
             AGENT_BUDGET.note_parent(run_key, session_key)

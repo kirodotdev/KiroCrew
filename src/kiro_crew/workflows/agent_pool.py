@@ -38,9 +38,9 @@ from contextvars import ContextVar
 from typing import Any, Callable, Optional
 
 from kiro_crew.acp.worker_pool import WorkerPool
-from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_CHILD, workflow_run_key
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 from kiro_crew.llm_helpers_parts.backend_errors import wide_fanout_transient_retries
 from kiro_crew.messaging.identity import publish_turn_identity
@@ -196,10 +196,14 @@ class _WorkflowSessionWorker:
         budget_parent: str = "",
         parent_session_key: str = "",
         app: str = "",
-        fabric: bool = True,
+        fabric: Optional[bool] = None,
     ) -> None:
         self._sessions = sessions
         #: The runtime fabric's pool (``build_pooled_agent_fn``): off, main's reset.
+        if fabric is None:  # a worker built outside a pool follows the switch
+            from kiro_crew.edition_locks import runtime_fabric_on
+
+            fabric = runtime_fabric_on()
         self._fabric = fabric
         # The app a run an app started belongs to (``ExecutionContext.app``): its
         # session runs under that app's governance and its calls are judged under it.
@@ -237,9 +241,12 @@ class _WorkflowSessionWorker:
     async def start(self) -> None:
         """Cold-start THIS worker's session once (the only cold start it pays)."""
         if self._memory_scope is not None:
-            await self._memory_scope.prepare(
-                self._context_builder, self._key, step_agent=self._agent or ""
-            )
+            if self._fabric:
+                await self._memory_scope.prepare(
+                    self._context_builder, self._key, step_agent=self._agent or ""
+                )
+            else:
+                await self._memory_scope.prepare(self._context_builder, self._key)
         # Read before the session is acquired: a start cancelled in an await after
         # the acquisition would leave the session held with no worker to release it.
         delete_delay = await self._configured_delete_delay()
@@ -256,7 +263,7 @@ class _WorkflowSessionWorker:
             **shared_nodes.owning_app_kwargs(self._app),
         )
         self._provider = provider
-        self._holds_slot = True
+        self._holds_slot = self._fabric  # the fabric's agent budget: main has none
         provider.set_delete_delay(delete_delay)
 
     async def _configured_delete_delay(self) -> int:
@@ -271,6 +278,8 @@ class _WorkflowSessionWorker:
 
         def _configured() -> int:
             try:
+                if not self._fabric:
+                    return KiroCrewConfig.load().session.kas_delete_delay_secs
                 # The watcher's snapshot (``live.adopted``): parsing config.json from
                 # disk again for every step was a cost each of 1000 steps paid.
                 from kiro_crew.config import live
@@ -285,14 +294,12 @@ class _WorkflowSessionWorker:
     async def send_message(self, prompt: str, timeout: float = 1800.0) -> str:
         if self._provider is None:
             await self.start()
+        if not self._fabric:  # main has no agent budget
+            return await self._send(prompt, timeout)
         if not self._holds_slot:
-            if self._budget_parent:
-                # Giving the slot back dropped the link; the turn borrows from the run.
-                AGENT_BUDGET.note_parent(self._key, self._budget_parent)
-            from kiro_crew.turn_class import engine_price
+            from kiro_crew.workflow_memory_fabric import claim_turn
 
-            own = engine_price(self._key, None, False)  # asked when it is granted
-            await AGENT_BUDGET.acquire(self._key, priority=PRIORITY_CHILD, own_engine=own)
+            await claim_turn(self._key, self._budget_parent)
             self._holds_slot = True
         try:
             return await self._send(prompt, timeout)
@@ -309,8 +316,10 @@ class _WorkflowSessionWorker:
         (:meth:`AgentBudget.give_back`).
         """
         if self._holds_slot:
+            from kiro_crew.workflow_memory_fabric import give_back
+
             self._holds_slot = False
-            AGENT_BUDGET.give_back(self._key)
+            give_back(self._key)
 
     async def _send(self, prompt: str, timeout: float) -> str:
         # Publish this turn's session identity so managed MCP tools resolve
@@ -397,9 +406,12 @@ class _WorkflowSessionWorker:
                 await self.start()
                 return
         if self._memory_scope is not None:
-            await self._memory_scope.prepare(
-                self._context_builder, self._key, step_agent=self._agent or ""
-            )
+            if self._fabric:
+                await self._memory_scope.prepare(
+                    self._context_builder, self._key, step_agent=self._agent or ""
+                )
+            else:
+                await self._memory_scope.prepare(self._context_builder, self._key)
         delete_delay = await self._configured_delete_delay()
         # Lifecycle only; EssentialDelivery owns successful delivery evidence.
         self._is_new = True
@@ -636,12 +648,16 @@ def build_pooled_agent_fn(
     ) -> WorkerPool:
         def _factory() -> _WorkflowSessionWorker:
             wid = next(worker_ids)
-            # A worker runs on a slot the run reserved (``agent_budget.workflow_run_key``).
-            AGENT_BUDGET.note_parent(f"wf-pool:{run_id}:{wid}", workflow_run_key(run_id))
+            budget_parent = ""
+            if fabric:  # a worker runs on a slot the run reserved
+                from kiro_crew.workflow_memory_fabric import note_run_child, run_parent
+
+                note_run_child(f"wf-pool:{run_id}:{wid}", run_id)
+                budget_parent = run_parent(run_id)
             return _WorkflowSessionWorker(
                 sessions,
                 key=f"wf-pool:{run_id}:{wid}",
-                budget_parent=workflow_run_key(run_id),
+                budget_parent=budget_parent,
                 fabric=fabric,
                 agent=agent,
                 model=model,
@@ -708,15 +724,18 @@ def build_pooled_agent_fn(
         if memory_scope is not None:
             if named is not None:
                 key = memory_scope.worker_key(f"named:{named}")
-            await memory_scope.prepare(
-                context_builder,
-                key,
-                step_agent=opts.get("agent") or default_agent or "",
-                mcp_servers=opts.get("mcp_servers"),
-                backend=backend_kwargs.get("backend_override"),
-                session=named,
-            )
-        AGENT_BUDGET.note_parent(key, workflow_run_key(run_id))
+            if fabric:
+                from kiro_crew.workflow_memory_fabric import prepare_step
+
+                await prepare_step(
+                    memory_scope, context_builder, key, opts, default_agent, backend_kwargs, named
+                )
+            else:
+                await memory_scope.prepare(context_builder, key)
+        if fabric:
+            from kiro_crew.workflow_memory_fabric import note_run_child
+
+            note_run_child(key, run_id)
         effort_kwargs = step_effort_kwargs(opts)
         provider, is_new, _resumed = await sessions.get_or_create(
             key,

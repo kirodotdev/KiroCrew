@@ -251,61 +251,6 @@ def read_binding(run_id: str, *, required: bool = False, record=None) -> dict[st
     }
 
 
-def _bind_step(
-    key: str,
-    execution: ExecutionContext,
-    step_agent: str | None,
-    mcp_servers: list[str] | None,
-    backend: str | None,
-    session: str | None = None,
-) -> None:
-    """:meth:`WorkflowScope.prepare`'s bind. Blocking.
-
-    A named *session* keeps the record its first call bound: a later call that names
-    no servers reuses it, and one whose servers differ is refused
-    (``mcp_servers_fixed``), since a session's servers are set on its first call.
-    """
-    from kiro_crew import automated_mcp_scope
-    from kiro_crew.execution_context import read_session_execution
-    from kiro_crew.worker_mcp_selection import FIXED_CODE, SelectionRefused
-
-    if step_agent is not None:
-        first = None
-        if session is not None:
-            try:
-                first = read_session_execution(key)
-            except (OSError, ValueError):
-                first = None
-            if first is not None and first.store != execution.store:
-                first = None
-            if first is not None and mcp_servers is None:
-                return
-        execution = automated_mcp_scope.step_execution(
-            execution, mcp_servers, agent=step_agent, backend=backend
-        )
-        if first is not None:
-            if first == execution:
-                return
-            raise SelectionRefused(
-                f"workflow session {session!r} already has its MCP servers: they are set "
-                f"on its first call. Leave mcp_servers out on its later calls, or use "
-                f"another session",
-                FIXED_CODE,
-            )
-    else:
-        # The turn's own re-bind (no *step_agent*) after a step's prepare: a session
-        # that already holds a record of this run's store keeps it, whatever it is,
-        # so the run's wider record never replaces a step's. Another store still
-        # raises in the bind below.
-        try:
-            current = read_session_execution(key)
-        except (OSError, ValueError):
-            current = None
-        if current is not None and current.store == execution.store:
-            return
-    bind_session_execution(key, execution)
-
-
 def capture_execution(*session_keys: str) -> ExecutionContext:
     """Capture routing before an asynchronous operation can change its parent."""
     from kiro_crew.execution_context import capture_session_execution
@@ -465,7 +410,7 @@ class WorkflowScope:
         """Bind the run's record to *key*.
 
         *session* is the ``session=`` name a step's call gave, whose servers are
-        fixed at its first call (:func:`_bind_step`).
+        fixed at its first call (``workflow_memory_fabric.bind_step``).
 
         A step (*step_agent* given, ``""`` for the run's template) binds the record
         its MCP servers make (``automated_mcp_scope.step_execution``: what the call
@@ -478,9 +423,16 @@ class WorkflowScope:
             raise WorkflowMemoryError("Workflow execution context is unavailable")
         # Runtime session records carry this same immutable snapshot. The run
         # record remains the authority on restart; no workflow anchor is stored.
-        await asyncio.to_thread(
-            _bind_step, key, execution, step_agent, mcp_servers, backend, session
-        )
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():  # a step's own MCP scope is the fabric's
+            from kiro_crew.workflow_memory_fabric import bind_step  # noqa: PLC0415
+
+            await asyncio.to_thread(
+                bind_step, key, execution, step_agent, mcp_servers, backend, session
+            )
+        else:
+            await asyncio.to_thread(bind_session_execution, key, execution)
         modes = getattr(context, "_session_memory_modes", None)
         if isinstance(modes, dict):
             modes[key] = stricter_memory_mode(execution.memory_mode, modes.get(key, "persistent"))
