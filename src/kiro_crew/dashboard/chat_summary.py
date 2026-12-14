@@ -23,12 +23,12 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew.acp.types import STOP_REASON_END_TURN
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
-from kiro_crew.dashboard import quiet_workers
 from kiro_crew.dashboard.chat_utils import (
     apply_pending_slot_memory_mode,
     effective_session_key,
     slot_history_key,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history import (
     TranscriptBusy,
     TranscriptWithheld,
@@ -321,11 +321,14 @@ async def generate_session_summary(
         return False
     # A dispatched worker nobody has opened waits until a person does
     # (``quiet_workers``); the open runs this pass then.
-    if not force and await quiet_workers.unopened_worker(state, slot):
-        logger.debug("Session summary skipped for %s: unopened worker", key)
-        return False
-    if slot._summary_in_flight:  # another pass started during that read
-        return False
+    if runtime_fabric_on() and not force:
+        from kiro_crew.dashboard import quiet_workers  # noqa: PLC0415 -- on only
+
+        if await quiet_workers.unopened_worker(state, slot):
+            logger.debug("Session summary skipped for %s: unopened worker", key)
+            return False
+        if slot._summary_in_flight:  # another pass started during that read
+            return False
 
     # Take the in-flight guard HERE -- immediately after the gate that reads it,
     # and before every remaining await. On-demand generation is a concurrent,

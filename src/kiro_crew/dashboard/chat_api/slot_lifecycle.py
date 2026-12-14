@@ -854,9 +854,12 @@ async def _close_slot(
             _sync_dashboard_slots(state)
             state.push_slots_update()
             raise
-    from kiro_crew.dashboard import transient_resume
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-    transient_resume.close(state, slot)  # past every refusal, before the archive saves
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import transient_resume  # noqa: PLC0415 -- on only
+
+        transient_resume.close(state, slot)  # past every refusal, before the archive saves
     # ── Teardown takeover watch ─────────────────────────────────────────
     # Opened BEFORE the pop, because the pop is what frees the key for a
     # same-name recreate: every await in the teardown below (the task-cancel

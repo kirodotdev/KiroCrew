@@ -467,6 +467,7 @@ from kiro_crew.dashboard.token_auth import (  # noqa: F401
 )
 from kiro_crew.deploy import _register_core_skills as _register_deploy_skills
 from kiro_crew.deploy.handlers import register_routes as _register_deploy_routes
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import static_asset_executor  # noqa: F401
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.hooks import ScriptHookStore, set_global_hook_store
@@ -1781,11 +1782,12 @@ async def start_dashboard(
     state._background_tasks.add(_crew_task)
     _crew_task.add_done_callback(state._background_tasks.discard)
     # Dispatched workers the stop cut short go on by themselves (worker_recovery).
-    from kiro_crew.dashboard.worker_recovery import resume_after_start
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.worker_recovery import resume_after_start  # noqa: PLC0415
 
-    _recover_task = asyncio.create_task(resume_after_start(state))
-    state._background_tasks.add(_recover_task)
-    _recover_task.add_done_callback(state._background_tasks.discard)
+        _recover_task = asyncio.create_task(resume_after_start(state))
+        state._background_tasks.add(_recover_task)
+        _recover_task.add_done_callback(state._background_tasks.discard)
 
     # A crewmate the migration above moved tells its user once, in its own
     # thread; a thread not open yet is offered it at its next turn end.
