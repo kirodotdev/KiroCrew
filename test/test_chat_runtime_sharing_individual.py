@@ -17,6 +17,7 @@ import pytest
 from sharing_isolated import _people_isolated  # noqa: F401
 
 from kiro_crew.acp import chat_runtime_sharing as sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.shared_crew import identity
 from kiro_crew.shared_crew.admission_gate import AUTOMATION_PRINCIPAL
 from kiro_crew.shared_crew.attribution import (
@@ -35,6 +36,10 @@ from kiro_crew.shared_crew.contracts import (
     SessionAttribution,
     Transport,
 )
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 def _human(pid: str, provenance: Provenance) -> Principal:
@@ -94,9 +99,9 @@ def gateway_reader():
     from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
 
     state = SimpleNamespace(_slots={})
-    sharing.set_share_principal_reader(lambda key: _share_principal(state, key))
+    sharing_fabric.set_share_principal_reader(lambda key: _share_principal(state, key))
     yield state._slots
-    sharing.set_share_principal_reader(None)
+    sharing_fabric.set_share_principal_reader(None)
 
 
 @pytest.mark.parametrize("name", sorted(set(_NOT_ONE_PERSON) - {"not_a_principal"}))
@@ -106,8 +111,8 @@ def test_two_slots_one_non_person_created_never_share(gateway_reader, name):
     creator = _NOT_ONE_PERSON[name]
     gateway_reader["chat-alice"] = _slot("chat-alice", creator)
     gateway_reader["chat-bob"] = _slot("chat-bob", creator)
-    alice = sharing.share_principal_of("dashboard:chat-alice")
-    bob = sharing.share_principal_of("dashboard:chat-bob")
+    alice = sharing_fabric.share_principal_of("dashboard:chat-alice")
+    bob = sharing_fabric.share_principal_of("dashboard:chat-bob")
     assert alice == "dashboard:chat-alice" and bob == "dashboard:chat-bob"
 
 
@@ -117,7 +122,7 @@ def test_two_people_never_share_and_one_person_does(gateway_reader):
     gateway_reader["chat-1"] = _slot("chat-1", alice)
     gateway_reader["chat-2"] = _slot("chat-2", alice)
     gateway_reader["chat-3"] = _slot("chat-3", bob)
-    one, two, three = (sharing.share_principal_of(f"dashboard:chat-{n}") for n in (1, 2, 3))
+    one, two, three = (sharing_fabric.share_principal_of(f"dashboard:chat-{n}") for n in (1, 2, 3))
     assert one == two == alice.id
     assert three == bob.id
 
@@ -128,7 +133,7 @@ def test_an_agent_edited_creator_record_cannot_join_another_person_s_process(gat
     or swaps the slot's attribution in place, must not land on Alice's process."""
     alice = identity.local_operator_principal("alice-token")
     gateway_reader["chat-alice"] = _slot("chat-alice", alice)
-    assert sharing.share_principal_of("dashboard:chat-alice") == alice.id
+    assert sharing_fabric.share_principal_of("dashboard:chat-alice") == alice.id
 
     forged = {
         SESSION_ATTRIBUTION_META_KEY: SessionAttribution(
@@ -139,7 +144,7 @@ def test_an_agent_edited_creator_record_cannot_join_another_person_s_process(gat
     restore_from_metadata(restored, forged)
     assert restored._attribution is not None and restored._attribution.creator.id == alice.id
     gateway_reader["chat-mallory"] = restored
-    assert sharing.share_principal_of("dashboard:chat-mallory") == "dashboard:chat-mallory"
+    assert sharing_fabric.share_principal_of("dashboard:chat-mallory") == "dashboard:chat-mallory"
 
     # A live slot whose attribution is replaced after its stamp does not match the stamp.
     bob = identity.local_operator_principal("bob-token")
@@ -150,4 +155,4 @@ def test_an_agent_edited_creator_record_cannot_join_another_person_s_process(gat
         SessionAttribution(creator=alice, availability=AttributionAvailability.RECORDED),
     )
     gateway_reader["chat-bob"] = swapped
-    assert sharing.share_principal_of("dashboard:chat-bob") == "dashboard:chat-bob"
+    assert sharing_fabric.share_principal_of("dashboard:chat-bob") == "dashboard:chat-bob"

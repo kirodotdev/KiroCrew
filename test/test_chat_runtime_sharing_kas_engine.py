@@ -20,11 +20,17 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew.acp.chat_runtime_sharing import (
-    KAS_CHAT_SHARING_MIN_ENGINE,
     engine_shares_chats,
     kas_chat_sharing_ready,
     relay_engine_version,
 )
+from kiro_crew.acp.chat_runtime_sharing_fabric import KAS_CHAT_SHARING_MIN_ENGINE
+from kiro_crew.acp.chat_runtime_sharing_fabric import engine_shares_chats as fabric_shares
+from kiro_crew.acp.chat_runtime_sharing_fabric import kas_chat_sharing_ready as fabric_ready
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 @pytest.fixture
@@ -113,8 +119,7 @@ def test_the_floor_is_the_engine_verified_end_to_end():
 def test_bundle_route_reads_the_installed_bundle(
     request, route, bundle_engine, fabric, engine, ready
 ):
-    if fabric:
-        request.getfixturevalue("runtime_fabric_on")
+    request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
     route(bundle=True)
     bundle_engine(engine)
     assert kas_chat_sharing_ready() is ready
@@ -240,20 +245,21 @@ def test_the_session_pin_decides_the_route_the_gate_reads(monkeypatch, bundle_en
 
 @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
 def test_native_sub_agents_share_only_from_the_measured_engine(request, fabric):
-    from kiro_crew.acp.chat_runtime_sharing import KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE as floor
+    from kiro_crew.acp.chat_runtime_sharing_fabric import (
+        KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE as floor,
+    )
 
-    if fabric:
-        request.getfixturevalue("runtime_fabric_on")
+    request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
     assert floor == (0, 66, 117)  # flake-ok: the measured engine floor, pinned on purpose
     # The native floor is 0.66.117 in both switch positions.
-    assert engine_shares_chats("0.66.117", floor)
-    assert not engine_shares_chats("0.66.116", floor)
+    assert fabric_shares("0.66.117", floor)
+    assert not fabric_shares("0.66.116", floor)
     # With sharing on by default the chat floor is the same verified engine; off, main's.
     assert engine_shares_chats("0.66.116") is not fabric
     assert engine_shares_chats("0.66.104") is not fabric
     assert not engine_shares_chats("0.66.103")
     assert engine_shares_chats("0.66.117")
-    assert not engine_shares_chats(None, floor)
+    assert not fabric_shares(None, floor)
 
 
 @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
@@ -262,11 +268,12 @@ def test_the_native_floor_holds_on_the_bundle_route_with_the_switch_off(
 ):
     """Only the default chat floor follows the switch: a caller that asks for the
     native floor reads 0.66.117 off as on."""
-    if fabric:
-        request.getfixturevalue("runtime_fabric_on")
-    from kiro_crew.acp.chat_runtime_sharing import KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE as floor
+    request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
+    from kiro_crew.acp.chat_runtime_sharing_fabric import (
+        KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE as floor,
+    )
 
     route(bundle=True)
     bundle_engine("0.66.110")
-    assert kas_chat_sharing_ready("", floor) is False
+    assert fabric_ready("", floor) is False
     assert kas_chat_sharing_ready() is not fabric

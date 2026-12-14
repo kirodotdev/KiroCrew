@@ -11,10 +11,15 @@ from sharing_isolated import _people_isolated  # noqa: F401
 
 from kiro_crew import runtime_ownership as ro
 from kiro_crew.acp import chat_runtime_sharing as sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp import person_background as pb
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.runtime_ownership import RuntimeOwnership
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 OWNER = "dashboard:chat-1-1790000000"
 ALICE = "p_alice"
@@ -47,7 +52,7 @@ def _scenario(runtime, *, owner_person=ALICE, key_person=ALICE, closed=False):
     async def run():
         table = RuntimeOwnership()
         pb.RUNTIME_OWNERSHIP = table
-        sharing.set_share_principal_reader(lambda key: _person(owner_person))
+        sharing_fabric.set_share_principal_reader(lambda key: _person(owner_person))
         try:
             key = SimpleNamespace(trust_scope=(key_person, "", ""))
 
@@ -60,7 +65,7 @@ def _scenario(runtime, *, owner_person=ALICE, key_person=ALICE, closed=False):
             session = await pb.open_person_background(OWNER, agent="kirocrew-lite")
             return table, placed, session
         finally:
-            sharing.set_share_principal_reader(None)
+            sharing_fabric.set_share_principal_reader(None)
             pb.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
 
     return asyncio.run(run())
@@ -121,7 +126,7 @@ def test_the_last_holder_s_task_ends_the_process():
     async def run():
         table = RuntimeOwnership()
         pb.RUNTIME_OWNERSHIP = table
-        sharing.set_share_principal_reader(lambda key: _person(ALICE))
+        sharing_fabric.set_share_principal_reader(lambda key: _person(ALICE))
         try:
             key = SimpleNamespace(trust_scope=(ALICE, "", ""))
 
@@ -134,7 +139,7 @@ def test_the_last_holder_s_task_ends_the_process():
             runtime.kill.assert_not_awaited()
             await session.destroy()
         finally:
-            sharing.set_share_principal_reader(None)
+            sharing_fabric.set_share_principal_reader(None)
             pb.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
 
     asyncio.run(run())

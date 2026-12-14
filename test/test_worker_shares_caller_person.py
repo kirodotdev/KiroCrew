@@ -15,6 +15,7 @@ from sharing_isolated import _people_isolated  # noqa: F401
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
 
 from kiro_crew.acp import chat_runtime_sharing as sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.shared_crew import identity
 from kiro_crew.shared_crew.attribution import live_slot_creator, stamp_creator
 from kiro_crew.shared_crew.contracts import ActorContext, Transport
@@ -28,9 +29,9 @@ def reader(crewmate):  # noqa: F811
     from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
 
     state = crewmate[0]
-    sharing.set_share_principal_reader(lambda key: _share_principal(state, key))
+    sharing_fabric.set_share_principal_reader(lambda key: _share_principal(state, key))
     yield
-    sharing.set_share_principal_reader(None)
+    sharing_fabric.set_share_principal_reader(None)
 
 
 def test_a_worker_takes_its_caller_s_live_creator(crewmate, reader):  # noqa: F811
@@ -39,8 +40,8 @@ def test_a_worker_takes_its_caller_s_live_creator(crewmate, reader):  # noqa: F8
     stamp_creator(caller, ActorContext(principal=alice, request_id="r", transport=Transport.HTTP))
     worker = state.get_slot(_create(state, caller)["target"])
     assert live_slot_creator(worker).id == alice.id
-    assert sharing.share_principal_of(f"dashboard:{worker.key}") == alice.id
-    assert sharing.share_principal_of(f"dashboard:{caller.key}") == alice.id
+    assert sharing_fabric.share_principal_of(f"dashboard:{worker.key}") == alice.id
+    assert sharing_fabric.share_principal_of(f"dashboard:{caller.key}") == alice.id
 
 
 def test_a_caller_with_no_live_creator_passes_on_nobody(crewmate, reader):  # noqa: F811
@@ -48,4 +49,4 @@ def test_a_caller_with_no_live_creator_passes_on_nobody(crewmate, reader):  # no
     worker = state.get_slot(_create(state, caller)["target"])
     assert live_slot_creator(worker).is_unknown
     key = f"dashboard:{worker.key}"
-    assert sharing.share_principal_of(key) == key
+    assert sharing_fabric.share_principal_of(key) == key

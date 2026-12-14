@@ -131,11 +131,12 @@ def test_a_kas_engine_that_cannot_share_keeps_64(monkeypatch, tmp_path):
     docs/system-specs/modules/subagent.md ("Memory, not a count cap, bounds
     concurrency": "A KAS gateway whose chats cannot share by structure ... keeps 64")."""
     from kiro_crew.acp import chat_runtime_sharing as crs
+    from kiro_crew.acp import chat_runtime_sharing_fabric as crs_fabric
 
     monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 174.7)
-    monkeypatch.setattr(crs, "_LAST_KAS_READY", {})
+    monkeypatch.setattr(crs_fabric, "_LAST_KAS_READY", {})
     cfg = _load(monkeypatch, tmp_path, SHARED, True)
-    crs.note_kas_ready("", False)
+    crs_fabric.note_kas_ready("", False)
     assert limits_off.shares_processes() is False
     assert compute_max_subagents(cfg) == 64
     assert subagent_count_ceiling(cfg) == 64

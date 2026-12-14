@@ -700,15 +700,17 @@ class TestBootWiredGlobalsGoBack:
     def _values() -> list[object]:
         from kiro_crew import subagent
         from kiro_crew.acp import chat_runtime_sharing
+        from kiro_crew.acp import chat_runtime_sharing_fabric as chat_runtime_sharing_fabric
         from kiro_crew.decisions import impl_llm
 
         return [
-            chat_runtime_sharing._principal_reader,
+            chat_runtime_sharing_fabric._principal_reader,
             chat_runtime_sharing._tree_placement_reader,
             subagent._parent_project_resolver,
             impl_llm._runner_factory,
         ]
 
+    @pytest.mark.usefixtures("runtime_fabric_on")  # the principal reader is wired only on
     def test_a_state_built_in_the_cycle_leaves_the_inherited_values(
         self, tmp_path, monkeypatch
     ) -> None:
@@ -718,10 +720,11 @@ class TestBootWiredGlobalsGoBack:
 
         from kiro_crew import subagent
         from kiro_crew.acp import chat_runtime_sharing
+        from kiro_crew.acp import chat_runtime_sharing_fabric as chat_runtime_sharing_fabric
         from kiro_crew.decisions import impl_llm
 
         inherited = object()
-        monkeypatch.setattr(chat_runtime_sharing, "_principal_reader", inherited)
+        monkeypatch.setattr(chat_runtime_sharing_fabric, "_principal_reader", inherited)
         monkeypatch.setattr(chat_runtime_sharing, "_tree_placement_reader", inherited)
         monkeypatch.setattr(subagent, "_parent_project_resolver", inherited)
         monkeypatch.setattr(impl_llm, "_runner_factory", inherited)

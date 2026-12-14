@@ -19,7 +19,7 @@ from chat_runtime_sharing_helpers import confirming, make_placement
 from sharing_isolated import _people_isolated  # noqa: F401
 
 import kiro_crew.runtime_ownership as ro
-from kiro_crew.acp.chat_runtime_sharing import (
+from kiro_crew.acp.chat_runtime_sharing_fabric import (
     ChatRuntimeKey,
     chat_runtime_cap,
     chat_sharing_ineligible_reason,
@@ -35,6 +35,10 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_SESSION_SHARING,
 )
 from kiro_crew.runtime_ownership import RuntimeOwnership, authorize_runtime_kill
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 #: The arguments that make a start shareable on the backend axis: KAS with its own
 #: switch on, on an engine ``kas_chat_sharing_ready`` accepts.
@@ -655,19 +659,26 @@ class TestTheCapIsGovernedByTheSwitch:
 
     @pytest.mark.parametrize("fabric", ["1", "0"])
     @pytest.mark.parametrize(
-        "previews",
+        "previews, stored",
+        # B=41b3bb88f3c value: chat_runtime_sharing.chat_runtime_sharing_enabled(cfg) per row
         [
-            {},
-            {"chat_runtime_sharing": False},
-            {"chat_runtime_sharing": "true"},
-            {"chat_runtime_sharing": 1},
-            {"chat_runtime_sharing": True},
-            None,
+            ({}, False),
+            ({"chat_runtime_sharing": False}, False),
+            ({"chat_runtime_sharing": "true"}, False),
+            ({"chat_runtime_sharing": 1}, False),
+            ({"chat_runtime_sharing": True}, True),
+            (None, False),
         ],
     )
-    def test_sharing_follows_the_fabric_not_the_preview(self, monkeypatch, previews, fabric):
+    def test_sharing_follows_the_fabric_not_the_preview(
+        self, monkeypatch, previews, stored, fabric
+    ):
+        """On, sharing follows the fabric and no preview moves the route; off, main's
+        stored preview decides both, as on main."""
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
-        on, by_hand = fabric == "1", False
+        on = fabric == "1"
+        by_hand = False if on else stored
+        on = on or stored
         from types import SimpleNamespace
 
         from kiro_crew.acp.chat_runtime_sharing import (
@@ -1228,8 +1239,9 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
 
         async def scenario():
             import kiro_crew.providers.chat_share as share_mod
+            from kiro_crew.providers import chat_share_fabric as share_fabric
 
-            share_mod.RUNTIME_OWNERSHIP = RuntimeOwnership()
+            share_mod.RUNTIME_OWNERSHIP = share_fabric.RUNTIME_OWNERSHIP = RuntimeOwnership()
             try:
                 # Two CHATS of one tree, so the second one joins: two starts of ONE
                 # chat go on separate processes (``_Entry.admits``), and two trees
@@ -1242,7 +1254,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
                     p._read_confirmation = confirming(("gen-1", "acct-A", "auto", False, True))
                     await p.place(spawn)
             finally:
-                share_mod.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+                share_mod.RUNTIME_OWNERSHIP = share_fabric.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
 
         with self._caplog_at_warning() as records:
             asyncio.run(scenario())
@@ -1287,6 +1299,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
 
         import kiro_crew.providers.acp_runtime_start as start_mod
         import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         start_src = Path(start_mod.__file__).read_text(encoding="utf-8")
         # BOTH placements go through the one confirming body: the cold start and
@@ -1357,8 +1370,9 @@ class TestNoPlacementReadsWhenIneligible:
         import inspect
 
         import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
-        return inspect.getsource(share_mod.resolve_chat_share)
+        return inspect.getsource(share_fabric.resolve_chat_share)
 
     def test_the_placement_reads_sit_after_the_eligibility_gate(self):
         src = self._start_source()
