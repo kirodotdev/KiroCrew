@@ -103,6 +103,7 @@ _CLOSING_LINE = re.compile(r"^\s*[)\]}]+[:,]?\s*(#.*)?$")
 #: when a site is fixed, and a file not listed is held to zero.
 _BASELINE: dict[str, int] = {}
 
+
 def _call_name(call: ast.Call) -> str:
     func = call.func
     if isinstance(func, ast.Attribute):
@@ -314,8 +315,7 @@ def _git_helpers(scopes: list[_Facts], lines: list[str]) -> frozenset[str]:
             scope = _Scope(facts, helpers)
             node = facts.node
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
-                r.value is not None and scope.git_text(r.value, r.lineno + 1)
-                for r in facts.returns
+                r.value is not None and scope.git_text(r.value, r.lineno + 1) for r in facts.returns
             ):
                 found.add(node.name)
         if found == helpers:
