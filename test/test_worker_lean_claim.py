@@ -248,7 +248,7 @@ def test_what_rules_lean_out_takes_no_hop(monkeypatch, case):
 
 def test_the_budget_claim_passes_lean_and_a_conductor_is_never_lean(monkeypatch):
     from kiro_crew.agent_budget import AGENT_BUDGET
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims_fabric
     from kiro_crew.start_priority import StartPriority
 
     seen = []
@@ -267,7 +267,7 @@ def test_the_budget_claim_passes_lean_and_a_conductor_is_never_lean(monkeypatch)
 
     async def run():
         for _ in range(2):
-            async with claims._budget_claim(KEY, StartPriority.BACKGROUND, "kas"):
+            async with claims_fabric._budget_claim(KEY, StartPriority.BACKGROUND, "kas"):
                 pass
 
     asyncio.run(run())
@@ -653,7 +653,7 @@ def test_a_scope_of_one_under_isolation_weighs_an_engine(world, monkeypatch):
 
 def test_the_budget_claim_passes_the_own_engine_price(monkeypatch):
     from kiro_crew.agent_budget import AGENT_BUDGET
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims_fabric
     from kiro_crew.start_priority import StartPriority
 
     seen = []
@@ -669,7 +669,7 @@ def test_the_budget_claim_passes_the_own_engine_price(monkeypatch):
     monkeypatch.setattr(turn_class, "classify_claim", classify_claim)
 
     async def run():
-        async with claims._budget_claim(KEY, StartPriority.BACKGROUND, "kas"):
+        async with claims_fabric._budget_claim(KEY, StartPriority.BACKGROUND, "kas"):
             pass
 
     asyncio.run(run())
@@ -1063,11 +1063,11 @@ def test_the_budget_claim_prices_an_unbound_pooled_key_at_grant(kas_gateway, mon
     """``_budget_claim`` itself: below the floor an unbound workflow step weighs an
     engine, and one slot once the note says the engine shares."""
     from kiro_crew.agent_budget import OWN_ENGINE_WEIGHT
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims_fabric
     from kiro_crew.start_priority import StartPriority
 
     budget = _budget()
-    monkeypatch.setattr(claims, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, None))
     crs.note_kas_ready("", False)
     turn_class.forget()
@@ -1075,7 +1075,7 @@ def test_the_budget_claim_prices_an_unbound_pooled_key_at_grant(kas_gateway, mon
 
     async def run() -> list[float]:
         weights = []
-        async with claims._budget_claim(key, StartPriority.BACKGROUND):
+        async with claims_fabric._budget_claim(key, StartPriority.BACKGROUND):
             weights.append(budget._held[key].weight)
             crs.note_kas_ready("", True)
             budget._wake()
@@ -1092,17 +1092,17 @@ def test_the_budget_claim_prices_a_bound_default_worker_below_the_floor_an_engin
     """``_budget_claim`` itself: a bound worker on the default template with an empty
     selection weighs an engine while the engine does not share, whatever its record says."""
     from kiro_crew.agent_budget import OWN_ENGINE_COST_MB, OWN_ENGINE_WEIGHT, SESSION_COST_MB
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims_fabric
     from kiro_crew.start_priority import StartPriority
 
     budget = _budget()
-    monkeypatch.setattr(claims, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, "chat-1-1"))
     crs.note_kas_ready("", False)
     turn_class.forget()
 
     async def run() -> float:
-        async with claims._budget_claim(KEY, StartPriority.BACKGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.BACKGROUND):
             weight = budget._held[KEY].weight
         budget.release(KEY)
         return weight
@@ -1170,7 +1170,7 @@ def test_a_bots_own_worker_weighs_what_a_plain_worker_weighs(
     takes is ``()``, the no-list row)."""
     from kiro_crew import crewmate_harness
     from kiro_crew.agent_budget import LEAN_WEIGHT
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims_fabric
     from kiro_crew.start_priority import StartPriority
 
     pin = "bot-pin" if bot else ""
@@ -1188,12 +1188,12 @@ def test_a_bots_own_worker_weighs_what_a_plain_worker_weighs(
     crs.note_kas_ready("", True)
     crs.note_kas_ready(pin, state != "pin unread")
     budget = _budget()
-    monkeypatch.setattr(claims, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, "chat-1-1"))
     turn_class.forget()
 
     async def run() -> float:
-        async with claims._budget_claim(KEY, StartPriority.BACKGROUND):
+        async with claims_fabric._budget_claim(KEY, StartPriority.BACKGROUND):
             held = budget._held[KEY].weight
         budget.release(KEY)
         return held
@@ -1226,14 +1226,14 @@ def test_debt_a_bots_engine_is_not_priced(kas_gateway, monkeypatch, price, weigh
     passage must change with it."""
     from kiro_crew import crewmate_harness, members
     from kiro_crew.agent_budget import LEAN_WEIGHT
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims_fabric
 
     monkeypatch.setattr(crewmate_harness, "route_pin", lambda cfg, key, override: "")
     monkeypatch.setattr(sel, "runs_on", lambda cfg, key: cfg.agent.acp_backend)
     crs.note_kas_ready("", True)
     turn_class.forget()
     budget = _budget()
-    monkeypatch.setattr(claims, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
     plain = "dashboard:chat-999-1"
     firsts = [f"dashboard:chat-{900 + n}-1" for n in range(30)]
     for n, key in enumerate(firsts):
