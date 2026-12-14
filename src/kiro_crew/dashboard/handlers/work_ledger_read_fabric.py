@@ -14,11 +14,14 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import work_board_summary, work_ledger
+from kiro_crew import work_board_summary
 from kiro_crew.dashboard import work_dispatch_batch
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.validation import WORK_LEDGER_READ_SCHEMA, ValidationError, validate_tool_args
+
+#: The store, read through the facade: only the two phase-2 seams import it.
+work_ledger = routes.work_ledger
 
 
 def summary_asked(options: dict[str, Any]) -> bool:

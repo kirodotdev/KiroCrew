@@ -20,13 +20,16 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import conductor_patrol, session_ledger, work_ledger
+from kiro_crew import conductor_patrol, session_ledger
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.validation import ValidationError
-from kiro_crew.work_ledger import WorkLedgerError
+
+#: The store, read through the facade: only the two phase-2 seams import it.
+work_ledger = routes.work_ledger
+WorkLedgerError = routes.WorkLedgerError
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 

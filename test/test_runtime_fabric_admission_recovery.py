@@ -722,10 +722,10 @@ def _tool(reply: Any) -> str:
 def test_off_the_tool_relays_the_gateways_refusal_and_nothing_is_created():
     from kiro_crew.mcp_tools.dashboard_client import DashboardError
 
-    body = json.loads(_dispatch_route({"items": [{"name": "a"}]}).text)
-    out = _tool(DashboardError(body))
+    # Off the gateway holds no batch route (main has none), so its answer is a not found.
+    out = _tool(DashboardError({"error": "Not Found", "code": "not_found"}))
     assert out.startswith("Error: work_dispatch (batch) refused code=not_found")
-    assert "Runtime Fabric feature preview, which is off" in out and "Nothing was created" in out
+    assert "Nothing was created" in out
 
 
 def test_on_a_gateway_the_tools_own_process_reading_off_still_dispatches(monkeypatch):
