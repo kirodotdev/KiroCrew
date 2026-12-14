@@ -163,16 +163,25 @@ def isolates_people() -> bool:
 _isolate_warned = False
 
 
+def _chat_floor() -> tuple[int, int, int]:
+    """The default chat floor: :data:`KAS_CHAT_SHARING_MIN_ENGINE` with the runtime
+    fabric on, main's 0.66.104 with it off."""
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    return KAS_CHAT_SHARING_MIN_ENGINE if runtime_fabric_on() else (0, 66, 104)
+
+
 def engine_shares_chats(version: str | None, floor: tuple[int, int, int] | None = None) -> bool:
     """Pure gate: may a KAS engine at *version* host several chat sessions?
 
-    True only for a readable version at or above *floor* (the chat floor,
-    :data:`KAS_CHAT_SHARING_MIN_ENGINE`, or :data:`KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE`
-    for a chat that starts native sub-agents). An unknown version is False: absence of evidence keeps one process per chat.
+    True only for a readable version at or above *floor* (the default chat floor,
+    :func:`_chat_floor`, or :data:`KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE` for a chat
+    that starts native sub-agents, which holds in both switch positions). An unknown
+    version is False: absence of evidence keeps one process per chat.
     """
     from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
 
-    floor = floor or KAS_CHAT_SHARING_MIN_ENGINE
+    floor = floor or _chat_floor()
     parsed = parse_kiro_cli_version(version) if version else None
     return parsed is not None and parsed >= floor
 
@@ -202,7 +211,7 @@ def kas_chat_sharing_ready(pin: str = "", floor: tuple[int, int, int] | None = N
     """Whether the next KAS spawn runs an engine that may host several chats.
 
     True only when the engine that route will run is at or above *floor*
-    (:data:`KAS_CHAT_SHARING_MIN_ENGINE` by default): on the bundle route the installed
+    (:func:`_chat_floor` by default): on the bundle route the installed
     pinned bundle (:func:`_bundle_engine_version`), on the relay the engine
     kiro-cli unpacked (:func:`relay_engine_version`). A kiro-cli version alone
     is not enough: kiro-cli 3.1.0 through 3.2.1 ship engines that queue chats.
@@ -217,7 +226,7 @@ def kas_chat_sharing_ready(pin: str = "", floor: tuple[int, int, int] | None = N
     logged with its cause. Blocking (reads config and files, may run
     ``kiro-cli --version`` once); call it off the event loop.
     """
-    floor = floor or KAS_CHAT_SHARING_MIN_ENGINE
+    floor = floor or _chat_floor()
     try:
         from kiro_crew.acp.kas_route import resolve_kas_route
         from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
