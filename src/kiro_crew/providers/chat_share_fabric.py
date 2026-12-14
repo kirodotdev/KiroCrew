@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import turn_timing
+from kiro_crew import runtime_ownership, turn_timing
 from kiro_crew.acp.chat_runtime_sharing import (
     agent_pins_tool_surface,
     agent_spawns_native_subagents,
@@ -46,7 +46,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
     trust_scope_for,
 )
 from kiro_crew.acp.mcp_session_report import sanitize_sink_text
-from kiro_crew.acp.runtime import AcpRequestTimeout
+from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.metrics.chat_runtime_share import record_placed, record_refused
 from kiro_crew.providers import chat_share as main
@@ -55,11 +55,11 @@ from kiro_crew.providers.chat_share import (
     _UNIQUE_GENERATION_PREFIXES,
     _kas_telemetry_for,
     _kill_stranded,
+    _names_owner,
     _seeds_auto_permission_mode,
     _self_signed_era,
-    _settle_release,
 )
-from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, RUNTIME_OWNERSHIP, Acquisition
+from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, Acquisition
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -67,6 +67,22 @@ if TYPE_CHECKING:
 
 #: The head logged these lines under main's module name; they keep it.
 logger = logging.getLogger("kiro_crew.providers.chat_share")
+
+
+async def _settle_release(lease: str) -> AcpRuntime | None:
+    """Release *lease* and return the runtime the release hands back, through any cancellation.
+
+    The release runs as one task this frame waits on in a shield loop, so a
+    second cancellation cannot strand the lease the first one was unwinding. The
+    caller re-raises its own exception afterwards.
+    """
+    task = asyncio.ensure_future(runtime_ownership.table().release(lease))
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+    return cast("AcpRuntime | None", task.result())
 
 
 class ChatSharePlacement(main.ChatSharePlacement):
@@ -239,7 +255,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
     async def _place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
         """Take a lease on a compatible runtime (or found one), then confirm the placement."""
         for _ in range(_PLACEMENT_ATTEMPTS):
-            placed = await RUNTIME_OWNERSHIP.acquire(
+            placed = await runtime_ownership.table().acquire(
                 self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
             )
             turn_timing.lap("place", "acquire")
@@ -350,7 +366,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
         self.joinable = False
         self.key = self._build_key()
         logger.warning("chat runtime sharing: %s; this session takes its own process", why)
-        placed = await RUNTIME_OWNERSHIP.acquire(
+        placed = await runtime_ownership.table().acquire(
             self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
         )
         return self._accept(placed)
@@ -417,6 +433,102 @@ class ChatSharePlacement(main.ChatSharePlacement):
                     await _settle_release(lease), "failed session setup cleanup (last holder)"
                 )
 
+    async def _admit_joiner(self, placed: Acquisition) -> None:
+        """Run the fork-governance admission a founder ran inside ``spawn()``.
+
+        A joiner lands on a live runtime without spawning, so it never passed
+        that gate. A fork whose refresh failed leaves the spec bytes (and so the
+        key) unchanged, which is exactly when a joiner matches. Refused or
+        cancelled, the joiner's lease is released before the error propagates.
+        """
+        from kiro_crew.agent import ForkGovernanceUnresolved, require_fork_governance
+
+        try:
+            await asyncio.to_thread(require_fork_governance, self._agent, self._work_dir)
+        except ForkGovernanceUnresolved as exc:
+            await _kill_stranded(
+                await _settle_release(placed.lease), "chat runtime sharing: join refused"
+            )
+            raise AcpRuntimeError(str(exc)) from exc
+        except BaseException:
+            await _kill_stranded(
+                await _settle_release(placed.lease), "chat runtime sharing: join cancelled"
+            )
+            raise
+
+    async def _keep_unmounted_scratch(
+        self,
+        recorded: Path | None,
+        runtime: AcpRuntime,
+        spawn: Callable[[], Awaitable[AcpRuntime]],
+    ) -> AcpRuntime:
+        """Keep a joiner's recorded scratch directory alive as long as the tree's process.
+
+        A JOINER runs in the process's own directory, so the one it recorded
+        before (a resumed chat's old tree) is not mounted and its record
+        moves to the process's directory. Left alone, that old directory's
+        owner is a process that has exited, and the sweep reclaims it an hour
+        later. The shared process is added as its owner instead
+        (:func:`~kiro_crew.agent_scratch.adopt_owner`), so it lives exactly as
+        long as the tree's process and is then swept by the ordinary rules.
+
+        Runs right after the placement, before any session setup, so the hold
+        :meth:`place` took on the directory covers the gap. The join stands only
+        once the marker is read back naming the shared process. Any other answer
+        -- no marker to join (``"recorded"`` on an unowned tree), a write that
+        failed (``"unwritable"``, ``"stale"``), a planted link (``"refused"``) or
+        a marker this module did not write (``"garbled"``) -- gives up the join,
+        and this session founds its own process, which mounts its directory.
+        """
+        live = getattr(runtime, "work_scratch_dir", None)
+        pid = runtime.pid
+        if not self.joined or not isinstance(recorded, Path) or not isinstance(live, Path):
+            return runtime
+        if pid is None or recorded == live or not await asyncio.to_thread(recorded.is_dir):
+            return runtime
+        from kiro_crew import agent_scratch
+
+        outcome = await asyncio.to_thread(agent_scratch.adopt_owner, recorded, pid)
+        if outcome != "recorded" or not await asyncio.to_thread(_names_owner, recorded, pid):
+            lease, self.lease = self.lease, None
+            if lease is not None:
+                await _kill_stranded(
+                    await _settle_release(lease),
+                    "chat runtime sharing: recorded scratch could not be kept",
+                )
+            return await self._place_alone(
+                spawn,
+                f"session {self.session_key} could not keep its scratch directory "
+                f"{recorded.name!r} on a shared runtime (owner update: {outcome})",
+            )
+        logger.warning(
+            "chat runtime sharing: session %s joined runtime=%s; its earlier scratch "
+            "directory %r is not mounted and stays on disk while that runtime runs "
+            "(owner update: %s)",
+            self.session_key,
+            runtime.pid,
+            recorded.name,
+            outcome,
+        )
+        return runtime
+
+    async def replace_dead(
+        self,
+        spawn: Callable[[], Awaitable[AcpRuntime]],
+        recorded_scratch: Path | None = None,
+    ) -> AcpRuntime:
+        """Place again after the runtime died during a resume.
+
+        The lease on the corpse is released first, so the table forgets the dead
+        entry, and the key is rebuilt. Through the same confirmed placement as the
+        cold start.
+        """
+        if self.lease is not None:
+            lease, self.lease = self.lease, None
+            await _settle_release(lease)
+        self.key = self._build_key()
+        return await self.place(spawn, recorded_scratch)
+
 
 #: Refusals that say only that the start's harness does not share. Sharing is on
 #: by default, so every chat on such a harness meets one: INFO, unless the preview
@@ -480,7 +592,7 @@ def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None
         return
     pid = getattr(runtime, "pid", None)
     try:
-        if isinstance(pid, int) and RUNTIME_OWNERSHIP.close_to_joins(pid):
+        if isinstance(pid, int) and runtime_ownership.table().close_to_joins(pid):
             logger.warning(
                 "chat runtime sharing: closed PID %s to joins after %s",
                 pid,
@@ -505,7 +617,7 @@ def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) 
         names = [f.name for f in dataclasses.fields(key)]
         candidates = [
             other
-            for other in RUNTIME_OWNERSHIP.live_keys(exclude=runtime)
+            for other in runtime_ownership.table().live_keys(exclude=runtime)
             if isinstance(other, ChatRuntimeKey) and other.trust_scope == key.trust_scope
         ]
         if not candidates:
