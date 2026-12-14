@@ -35,12 +35,25 @@ CONSOLIDATE_KEYS: Final[tuple[str, ...]] = ("_consolidate",) + tuple(
 _GATE: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore, list[str]] | None = None
 
 
+def keys() -> tuple[str, ...]:
+    """The session keys consolidation turns run on: every lane's with the runtime
+    fabric on, and main's one key, ``("_consolidate",)``, with it off.
+
+    Read per call, so it follows the frozen switch. Every reader of a consolidation
+    key (the stateless set, the telemetry label, the audit source, the unattended
+    governance check) asks this, never :data:`CONSOLIDATE_KEYS` or a prefix.
+    """
+    if runtime_fabric_on():
+        return CONSOLIDATE_KEYS
+    return CONSOLIDATE_KEYS[:1]
+
+
 def _gate_state() -> tuple[asyncio.Semaphore, list[str]]:
     global _GATE
     loop = asyncio.get_running_loop()
     if _GATE is None or _GATE[0] is not loop:
-        lanes = CONSOLIDATION_LANES if runtime_fabric_on() else 1
-        _GATE = (loop, asyncio.Semaphore(lanes), list(CONSOLIDATE_KEYS[:lanes]))
+        lanes = keys()
+        _GATE = (loop, asyncio.Semaphore(len(lanes)), list(lanes))
     return _GATE[1], _GATE[2]
 
 
