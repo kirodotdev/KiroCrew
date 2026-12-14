@@ -764,9 +764,6 @@ class DashboardState:
         # connection (``slot_retention.note_foreground``). The idle sweep never
         # archives a slot someone is looking at.
         self._foreground_slots: dict[int, str] = {}
-        # Focused slots, and slots bound to a work item (``quiet_workers``; fabric on).
-        self._person_opened_slots: set[str] = set()
-        self._work_bound_slots: set[str] = set()
         # The slot an owner dashboard last reported focused, and the other slots
         # reported alongside it, kept across a blur or a closed socket so the
         # shutdown flush still records what the person was looking at.
@@ -1116,6 +1113,9 @@ class DashboardState:
             from kiro_crew.dashboard.chat_share_readers import _share_principal
 
             set_share_principal_reader(_while_alive(self, _share_principal, lambda _key: None))
+            # Focused slots, and slots bound to a work item (``quiet_workers``).
+            self._person_opened_slots: set[str] = set()
+            self._work_bound_slots: set[str] = set()
         set_share_tree_placement_reader(
             _while_alive(self, _share_tree_placement, lambda _key: ("", False))
         )
