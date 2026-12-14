@@ -351,6 +351,12 @@ def test_an_unreadable_identity_of_a_live_root_keeps_it(monkeypatch):
     assert spt.live_agent_roots() == {70: "start-70"}
 
 
+#: The real-process Windows tests run one after another on one worker, so their
+#: interpreter starts never overlap each other.
+_REAL_WINDOWS = pytest.mark.xdist_group(name="real_windows_owner_processes")
+
+
+@_REAL_WINDOWS
 @pytest.mark.skipif(
     sys.platform != "win32",
     reason="runs the real Toolhelp walk and access-token SID read; the Windows shard runs it",
@@ -393,6 +399,63 @@ def test_windows_real_process_tree_refuses_under_an_agent_and_admits_beside_it(m
             proc.wait(timeout=30)
 
 
+@_REAL_WINDOWS
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="runs real nested Job objects; the Windows shard runs it",
+)
+def test_windows_real_gateway_inside_a_job_still_contains_every_agent(monkeypatch):
+    """A gateway that itself runs in a Job (a pod) adds two agents to its agent job.
+
+    The stand-in gateway is put in a Job first, then creates its own agent job and
+    adds two suspended children, each followed by a resource-ceiling job that
+    nests inside it, as ``finish_suspended_spawn`` does. Windows only accepts a
+    process into a job that is empty or nested below its current one, so this
+    is the case that would fail if the order were wrong.
+    """
+    from conftest_resets_agent_roots import REAL_JOIN
+
+    from kiro_crew import windows_agent_job
+
+    gateway_program = (
+        "import subprocess, sys\n"
+        "from kiro_crew import platform_compat as pc, windows_agent_job as job\n"
+        "results = []\n"
+        "for _ in range(2):\n"
+        "    child = subprocess.Popen([sys.executable, '-c', 'pass'],"
+        " creationflags=pc.CREATE_SUSPENDED)\n"
+        "    joined = job.join(child.pid)\n"
+        "    ceiling = pc.apply_job_limits(child.pid, max_procs=64,"
+        " max_memory_bytes=512 * 1024 * 1024)\n"
+        "    member = job.contains(child.pid)\n"
+        "    pc.resume_process_main_thread(child.pid)\n"
+        "    child.wait(timeout=60)\n"
+        "    results.append((joined, ceiling, member))\n"
+        "print(results, flush=True)\n"
+    )
+    gateway = subprocess.Popen(
+        [sys.executable, "-c", gateway_program],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        creationflags=pc.CREATE_SUSPENDED,
+    )
+    try:
+        # The test's own agent job stands in for the pod's job around the gateway.
+        monkeypatch.setattr(windows_agent_job, "join", REAL_JOIN[0])
+        assert windows_agent_job.join(gateway.pid) is True
+        assert pc.resume_process_main_thread(gateway.pid)
+        out, err = gateway.communicate(timeout=120)
+    finally:
+        if gateway.poll() is None:
+            gateway.kill()
+            gateway.wait(timeout=30)
+    assert gateway.returncode == 0, err
+    assert out.strip() == "[(True, True, True), (True, True, True)]", (out, err)
+
+
+@_REAL_WINDOWS
 @pytest.mark.skipif(
     sys.platform != "win32",
     reason="runs the real Job object and session process list; the Windows shard runs it",

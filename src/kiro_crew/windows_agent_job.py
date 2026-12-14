@@ -147,7 +147,8 @@ def _session_process_sids() -> dict[int, str]:
     # The enumeration takes an explicit session id; this process's own.
     session = wintypes.DWORD(0)
     if not kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(session)):
-        raise OSError(ctypes.get_last_error(), "ProcessIdToSessionId failed")
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+        raise OSError(error, "ProcessIdToSessionId failed")
     level = wintypes.DWORD(_WTS_TYPE_PROCESS_INFO_LEVEL_1)
     buffer = ctypes.c_void_p()
     count = wintypes.DWORD(0)
@@ -158,7 +159,8 @@ def _session_process_sids() -> dict[int, str]:
         ctypes.byref(buffer),
         ctypes.byref(count),
     ):
-        raise OSError(ctypes.get_last_error(), "WTSEnumerateProcessesExW failed")
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+        raise OSError(error, "WTSEnumerateProcessesExW failed")
     sids: dict[int, str] = {}
     try:
         rows = ctypes.cast(buffer, ctypes.POINTER(_ProcessInfoEx * count.value)).contents
@@ -167,6 +169,8 @@ def _session_process_sids() -> dict[int, str]:
                 continue
             text = ctypes.c_void_p()
             if not advapi32.ConvertSidToStringSidW(row.pUserSid, ctypes.byref(text)):
+                continue
+            if not text.value:
                 continue
             try:
                 sid = ctypes.wstring_at(text.value)

@@ -816,9 +816,14 @@ def finish_suspended_spawn(
     gated, because ``ResumeThread`` on a thread that is not suspended is a
     documented no-op (its suspend count is already 0) — and leaving our own child
     frozen would hang the session forever on the handshake with no diagnosis.
-    That asymmetry is deliberate: an unconfirmed pid loses only its ceiling,
-    which already fails soft by contract, while nothing can wedge or die by
-    mistake.
+
+    The agent job (``windows_agent_job``) is the exception to failing soft: the
+    owner-token check tells an agent's process apart by it, so a runtime that is
+    not in it must not run. When the join fails, or ownership cannot be
+    confirmed so the join cannot be attempted, the child is killed through
+    *process* (the handle this spawn created, which can only reach this child)
+    before it is resumed, and an :class:`AcpError` is raised; an unconfirmed
+    ownership read is transient, so the next spawn tries again.
 
     *background* is the runtime's background role, handed to the ceiling so
     ``agent.windows_background_qos`` can mark the tree as background work while
@@ -832,7 +837,7 @@ def finish_suspended_spawn(
     reach this child and needs no ownership check.
     """
     owned = not platform_compat.IS_WINDOWS or platform_compat.get_ppid(pid) == os.getpid()
-    contained = True
+    contained = owned
     try:
         if owned and platform_compat.IS_WINDOWS:
             # Before the ceiling job, so that job nests inside the agent job.
@@ -854,13 +859,17 @@ def finish_suspended_spawn(
             # The owner-token check tells an agent's process apart by this job;
             # a runtime outside it must not run.
             logger.error(
-                "Could not add suspended %s (PID %d) to the agent job; killing it unresumed",
+                "Could not add suspended %s (PID %d) to the agent job%s; killing it unresumed",
                 label,
                 pid,
+                "" if owned else " (its parent could not be confirmed)",
             )
             with contextlib.suppress(OSError, ProcessLookupError):
                 process.kill()
-            raise AcpError(f"failed to add {label} (PID {pid}) to the Windows agent job")
+            raise AcpError(
+                f"failed to add {label} (PID {pid}) to the Windows agent job",
+                transient=not owned,
+            )
         if platform_compat.IS_WINDOWS and before_resume is not None and not before_resume():
             logger.warning(
                 "agent-scratch: the shared scratch directory of suspended %s (PID %d) was "
