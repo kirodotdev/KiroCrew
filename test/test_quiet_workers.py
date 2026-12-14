@@ -195,7 +195,7 @@ def test_opening_tells_the_consolidator(tmp_path):
     state.consolidator = cons
     state._slots[PERSON] = _ChatSlot(PERSON)
     quiet_workers.note_person_opened(state, PERSON)
-    assert f"dashboard:{PERSON}" in cons._person_opened
+    assert f"dashboard:{PERSON}" in cons._fabric_person_opened
 
 
 def test_a_focus_before_the_restore_built_the_slot_still_reaches_the_consolidator(tmp_path):
@@ -203,7 +203,7 @@ def test_a_focus_before_the_restore_built_the_slot_still_reaches_the_consolidato
     state = _State(ConversationLog(base_dir=tmp_path / "s2"))
     state.consolidator = cons
     quiet_workers.note_person_opened(state, WORKER)  # the restore has not built it yet
-    assert f"dashboard:{WORKER}" in cons._person_opened
+    assert f"dashboard:{WORKER}" in cons._fabric_person_opened
     assert WORKER not in state._person_opened_slots
     state._slots[WORKER] = _ChatSlot(WORKER)
     quiet_workers.note_person_opened(state, WORKER)
