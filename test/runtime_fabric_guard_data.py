@@ -149,8 +149,32 @@ SEAM_STUBS: dict[str, str] = {
 
 #: Guard 2, the ONE allowlist: modules a switch-off start may load that main's own
 #: start does not. Everything else new in ``sys.modules`` off is a red.
+#: Main modules a real switch-off gateway boot loads that main's boot does not
+#: (``int-3-check.md`` S1), each with the line that loads it. None is fabric-only, and
+#: no import at module scope loads any of them, in this tree or in main's.
+OFF_BOOT_EXCEPTIONS: dict[str, str] = {
+    "kiro_crew.dashboard.chat_api.resume_redact": (
+        "a line-cap split of main's resume.py; the chat_handlers facade imports it at module"
+        " scope (chat_handlers.py:107, :265), as it does every owner"
+    ),
+    "kiro_crew.dashboard.stop_report_hold": (
+        "imported only inside main's own functions (chat_turn/queue_cycle.py:115, :246, :363,"
+        " and 14 more files, the same files as on main)"
+    ),
+    "kiro_crew.memory_self_repair": (
+        "imported only inside main's own functions (memory_lifecycle.py:467,"
+        " vector_memory_inventory.py:182)"
+    ),
+    "kiro_crew.notifications.web_push": (
+        "imported only inside main's own functions (dashboard_services.py:941, :976)"
+    ),
+}
+
 OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
-    {"kiro_crew.edition_locks", "kiro_crew.config.live"} | set(SEAM_STUBS) | set(BYTE_MOVE)
+    {"kiro_crew.edition_locks", "kiro_crew.config.live"}
+    | set(SEAM_STUBS)
+    | set(BYTE_MOVE)
+    | set(OFF_BOOT_EXCEPTIONS)
 )
 
 #: Guard 1, the seam table: (module, function) pairs that may read the switch.
@@ -195,6 +219,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.context_assembly.turn", "rail_parts"),
         ("kiro_crew.fabric_fields", "granted"),
         ("kiro_crew.fabric_fields", "schema_of"),
+        ("kiro_crew.fabric_fields", "table_served"),
+        # Main's ToolTable.call with the seam at its top, pinned so a change to it is seen.
+        ("kiro_crew.mcp_tools.table", "ToolTable.call"),
         ("kiro_crew.fabric_texts", "_on_text"),
         ("kiro_crew.fabric_texts", "rules_block"),
         ("kiro_crew.hook_runtime.gate_tiers", "_rule_sensitive_path"),
@@ -546,7 +573,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.ledger_wake", "note_wake"),
         ("kiro_crew.ledger_wake", "_write_rate"),
         ("kiro_crew.ledger_wake", "repeats_wait"),
-        ("kiro_crew.mcp_dashboard", "_table"),
         ("kiro_crew.mcp_dashboard_session_runs", "_create_session"),
         ("kiro_crew.mcp_dashboard_session_runs", "_dispatch_cleanup"),
         ("kiro_crew.mcp_dashboard_session_runs", "_dispatch_create_fields"),

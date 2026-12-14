@@ -661,6 +661,11 @@ def failed_ids(junit: Path, root: Path = REPO) -> set[str]:
     return {original_id(i) for i in out}
 
 
+#: The Guard 3 class of an id that is red only as main's renamed copy and green with
+#: main's bytes under the real name (a name-keyed conftest list, a file census).
+RUN_ARTIFACT = "RUN-ARTIFACT"
+
+
 def judge_main_tests(
     failing: set[str],
     ran_files: set[str],
@@ -669,11 +674,20 @@ def judge_main_tests(
 ) -> dict[str, list[str]]:
     """Sort the failing ids of the files that ran against the reviewed list."""
     by_id = {k[0]: k for k in known}
-    out: dict[str, list[str]] = {"must_be_zero": [], "new": [], "allowed": [], "now_pass": []}
+    out: dict[str, list[str]] = {
+        "must_be_zero": [],
+        "new": [],
+        "allowed": [],
+        "now_pass": [],
+        "artifact": [],
+    }
     for tid in sorted(failing):
         row = by_id.get(tid)
         if row is None:
             out["new"].append(tid)
+        elif row[1] == RUN_ARTIFACT:
+            # Red only because main's copy runs under another file name: counted, not listed.
+            out["artifact"].append(tid)
         elif row[1] in must_be_zero:
             out["must_be_zero"].append(f"{tid} [{row[2]} {row[1]}]")
         else:

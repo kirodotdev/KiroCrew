@@ -434,9 +434,10 @@ def test_judge_main_tests_sorts_ids_against_the_reviewed_list() -> None:
         ("test/t.py::b", "MOVED-SEAM", "L1", "patch target moved"),
         ("test/t.py::c", "UNKNOWN", "L2", "y"),
         ("test/other.py::d", "UNKNOWN", "L2", "not run"),
+        ("test/t.py::e", "RUN-ARTIFACT", "L10", "renamed copy"),
     )
     out = g.judge_main_tests(
-        {"test/t.py::a", "test/t.py::b", "test/t.py::new"},
+        {"test/t.py::a", "test/t.py::b", "test/t.py::new", "test/t.py::e"},
         {"test/t.py"},
         known,
         frozenset({"OFF-BEHAVIOUR", "UNKNOWN"}),
@@ -446,11 +447,12 @@ def test_judge_main_tests_sorts_ids_against_the_reviewed_list() -> None:
         "new": ["test/t.py::new"],
         "allowed": ["test/t.py::b [L1 MOVED-SEAM: patch target moved]"],
         "now_pass": ["test/t.py::c [L2]"],
+        "artifact": ["test/t.py::e"],
     }
 
 
 def test_the_reviewed_list_gives_every_id_a_class_and_a_lane() -> None:
-    classes = {"OFF-BEHAVIOUR", "UNKNOWN", "MOVED-SEAM", "HELPER"}
+    classes = {"OFF-BEHAVIOUR", "UNKNOWN", "MOVED-SEAM", "HELPER", "RULED", "RUN-ARTIFACT"}
     assert DATA.MUST_BE_ZERO < classes
     for tid, cls, lane, why in DATA.GUARD3_KNOWN:
         assert "::" in tid and cls in classes and lane.startswith("L") and why, tid
