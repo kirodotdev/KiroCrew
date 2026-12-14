@@ -266,6 +266,48 @@ def test_off_an_embed_call_adds_no_steps_to_a_timed_turn(monkeypatch):
     assert result == 7 and "steps" not in rec
 
 
+_ADAPTIVE = {
+    "enabled": True,
+    "mode": "aimd",
+    "effective_exec_cap": 4,
+    "exec_ceiling": 8,
+    "spawn_gate_capacity": 2,
+    "gate_ceiling": 4,
+}
+
+
+def test_off_the_adaptive_state_is_the_controllers_own():
+    """Main returns the controller's state as it is. Red with the seam's switch read
+    forced on: a ``learned_throttle_cap`` block and its summary line were added."""
+    from kiro_crew import resource_status
+
+    with patch("kiro_crew.adaptive.controller.current_state", lambda: dict(_ADAPTIVE)):
+        state = resource_status.adaptive_state()
+        lines = resource_status.adaptive_summary_lines()
+    # B=41b3bb88f3c values, for this controller state
+    assert state == _ADAPTIVE
+    assert lines == [
+        "Adaptive concurrency (enforced beneath the user cap):",
+        "  Mode: aimd   Execution cap: 4/8   MCP spawn gate: 2/4 (active)",
+    ]
+
+
+def test_off_windows_does_not_warn_about_the_background_weight(monkeypatch, caplog):
+    """Main has no ``background_cpu_weight``, so a stored one is not named. Red with the
+    seam's switch read forced on: the inert-keys warning named it."""
+    from kiro_crew import sandbox_slice
+
+    monkeypatch.setattr(sandbox_slice, "_WINDOWS_INERT_LIMITS_WARNED", False)
+    raw = {"resource_limits": {"background_cpu_weight": 10}}
+    with (
+        patch("kiro_crew.config.loader._raw_config", return_value=raw),
+        caplog.at_level("DEBUG"),
+    ):
+        sandbox_slice._warn_windows_inert_resource_limits_once()
+    # B=41b3bb88f3c value: no warning is logged
+    assert [r for r in caplog.records if "not enforced on Windows" in r.getMessage()] == []
+
+
 @pytest.mark.parametrize(
     ("module", "names"),
     [
