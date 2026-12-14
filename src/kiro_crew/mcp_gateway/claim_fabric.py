@@ -11,7 +11,7 @@ from collections import OrderedDict
 from typing import Any, Callable
 
 from kiro_crew import platform_compat
-from kiro_crew.mcp_gateway.claim import MAX_SESSION_BINDINGS
+from kiro_crew.mcp_gateway import claim
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.claim")
 
@@ -27,19 +27,19 @@ def _drop_dead_over_cap(
     A pass that leaves *table* over the cap is not rerun until it doubles; logged once.
     One that ends at or under the cap forgets that mark and logs nothing.
     """
-    if len(table) <= MAX_SESSION_BINDINGS:
+    if len(table) <= claim.MAX_SESSION_BINDINGS:
         _NEXT_PASS.pop(name, None)
         return []
     if len(table) <= _NEXT_PASS.get(name, 0):
         return []
     dropped: list[str] = []
     for token, kept in list(table.items()):
-        if len(table) <= MAX_SESSION_BINDINGS:
+        if len(table) <= claim.MAX_SESSION_BINDINGS:
             break
         if not platform_compat.pid_exists(pid_of(kept)):
             table.pop(token, None)
             dropped.append(token)
-    if len(table) <= MAX_SESSION_BINDINGS:  # the overflow ended: no mark, no line
+    if len(table) <= claim.MAX_SESSION_BINDINGS:  # the overflow ended: no mark, no line
         _NEXT_PASS.pop(name, None)
         return dropped
     if name not in _NEXT_PASS:
@@ -47,7 +47,7 @@ def _drop_dead_over_cap(
             "%s cache holds %d live sessions, over the %d backstop; " "not evicting a live session",
             name,
             len(table),
-            MAX_SESSION_BINDINGS,
+            claim.MAX_SESSION_BINDINGS,
         )
     _NEXT_PASS[name] = 2 * len(table)
     return dropped
