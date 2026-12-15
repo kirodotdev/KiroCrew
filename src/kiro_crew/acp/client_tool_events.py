@@ -917,7 +917,11 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     )
     # The result may come in an update before an outputless terminal one: it is
     # learned from every update, and only a terminal status ends the call.
-    if update.get("status") in TERMINAL_TOOL_STATUSES:
+    if _is_native_child_frame(self, params, update):
+        # A call the adapter first sent here with no stamp is a native child's from
+        # the frame that names it so (``client_native_children._late_child_mark``).
+        batch_guard.note_child_call(getattr(self, "_batch_window", None), tool_use_id)
+    elif update.get("status") in TERMINAL_TOOL_STATUSES:
         batch_guard.note_settled(
             getattr(self, "_batch_window", None), tool_use_id, batch_guard.update_text(update)
         )

@@ -623,15 +623,15 @@ class AgentConfig:
     sweep_agents_backups: bool = field(
         default=False,
         metadata=_meta(
-            "Sweep foreign agent backups",
-            "When true, the agents-directory janitor also deletes aged backup "
-            "files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) "
-            "from the shared kiro agents directory. OFF by default: Kiro Crew "
-            "does not author those backups, so every one it would delete belongs "
-            "to another tool whose retention policy is not ours to decide. The "
-            "orphaned atomic-write TEMP sweep (24h) always runs and reclaims most "
-            "of the growth at near-zero risk; enable this only if you also want "
-            "foreign backups in that directory reaped.",
+            "Sweep agent backups",
+            "When true, the agents-directory janitor also deletes aged backup files "
+            "(*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro "
+            "agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, "
+            "not a symlink) aged from the delete, or from its last edit if the delete could not "
+            "reset its timestamp. OFF by default: every other such backup belongs to another tool "
+            "whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep "
+            "(24h) always runs and reclaims most of the growth at near-zero risk; enable this only "
+            "if you also want the backups in that directory reaped.",
         ),
     )
     sandbox: str = field(

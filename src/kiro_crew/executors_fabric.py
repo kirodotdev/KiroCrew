@@ -11,10 +11,13 @@ runtime fabric off main's pools and admissions run (``asyncio.Semaphore``, one
 from __future__ import annotations
 
 import asyncio
+import functools
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, TypeVar
 
 from kiro_crew import cpu_lane
+from kiro_crew.embed_admission_wait import Admission, acquire
 from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
 from kiro_crew.executors import (
     _ADMISSION_BUSY,
@@ -37,13 +40,21 @@ def configure_default_executor_on() -> None:
     loop.set_default_executor(pool)
 
 
+class PriorityAdmission(cpu_lane.PriorityCountingSemaphore, Admission):
+    """Main's per-loop :class:`~kiro_crew.embed_admission_wait.Admission` (``workers``,
+    ``waiting``, ``holders``, ``give_back``) served person first, its releases counted
+    (:class:`cpu_lane.PriorityCountingSemaphore`'s ``acquire`` and ``release``)."""
+
+
 class AdmissionSlot(_AdmissionSlot):
     """Main's slot, plus the background place taken before it (``cpu_lane``), given
     back with it, and the person gates' hold lifted while the reserving task holds it
     (``cpu_lane.hold_unheld``): a person's build may be waiting for it."""
 
-    def __init__(self, sem: asyncio.Semaphore, leave: Callable[[], None] = lambda: None) -> None:
-        super().__init__(sem)
+    def __init__(
+        self, sem: Admission, token: object, leave: Callable[[], None] = lambda: None
+    ) -> None:
+        super().__init__(sem, token)
         self._leave = leave
         self._unheld: Any = cpu_lane.hold_unheld()
 
@@ -58,7 +69,7 @@ class AdmissionSlot(_AdmissionSlot):
     def release(self) -> None:
         if not self._released:
             self._released = True
-            self._sem.release()
+            self._sem.give_back(self._token)
             self._leave()
         if not self._handed_off:
             self._end_unheld()
@@ -98,7 +109,10 @@ async def acquire_embed_admission_on(timeout: float) -> _AdmissionSlot:
             done, _pending = await asyncio.wait({acquiring}, timeout=timeout)
             if done:
                 acquiring.result()
-                return AdmissionSlot(sem, leave)
+                # The holder recorded as main's ``acquire`` records it.
+                token = object()
+                sem.holders[token] = (time.monotonic(), "a reserved prompt build")
+                return AdmissionSlot(sem, token, leave)
             now = getattr(sem, "releases", None)
             if seen is None or now == seen:
                 raise EmbedAdmissionTimeout(_ADMISSION_BUSY)
@@ -154,23 +168,19 @@ async def run_admitted_on(
         # the priority it runs at.
         leave_background = await context.run(_background_place_task)
         admission = _loop_admission(loop, admission_key, workers)
+        holder = getattr(call, "func", call)
         try:
-            if timeout is None:
-                from kiro_crew.embed_admission_wait import (  # lazy: MCP listing budget
-                    acquire_unbounded,
+            try:
+                token = await acquire(
+                    admission, getattr(holder, "__qualname__", type(holder).__name__), timeout
                 )
-
-                await acquire_unbounded(admission, workers)
-            else:
-                try:
-                    await asyncio.wait_for(admission.acquire(), timeout=timeout)
-                except asyncio.TimeoutError as exc:
-                    raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+            except asyncio.TimeoutError as exc:
+                raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
         except BaseException:
             leave_background()
             raise
         # An unreserved call releases the per-loop semaphore it just acquired.
-        release = admission.release
+        release: Callable[[], None] = functools.partial(admission.give_back, token)
     else:
         # A pre-reserved slot already holds the semaphore and the place it took
         # before it (acquire_embed_admission); both are released once through the

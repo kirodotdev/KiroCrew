@@ -846,6 +846,11 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
             # handover exists to prevent.
             index = loader._search_index
             loader._catalog_building = True
+        # An edition root replaced since the last walk retires this generation, so
+        # this walk has nothing to publish: queue this scope over the new roots.
+        if loader._refresh_edition_paths():
+            loader._request_catalog_refresh(project_key)
+            return
         # Both captured BEFORE the walk. The epoch is the cross-process half of
         # the generation check: `store_catalog` refuses a write whose epoch has
         # moved. The scope is captured because `skills.extra_paths` can be

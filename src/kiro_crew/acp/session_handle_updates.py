@@ -45,6 +45,7 @@ from kiro_crew.acp.liveness import (
     classify_interactive_command,
     steady_now,
 )
+from kiro_crew.acp.native_child_stamp import parent_tool_use
 from kiro_crew.acp.session_handle_native_children import closed_child_sid
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -319,6 +320,21 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     ):
         # A call KAS approved on its own reached no Crew gate: record it.
         kas_approve_for_me.audit_classifier_approved(self, update)
+    frame_sid = str(params.get("sessionId") or "")
+    # A claude child's tool frame, on its own session or stamped with its Agent
+    # call, is no call of this turn's batch (``client_tool_events``'s rule).
+    child_frame = (
+        update.get("sessionUpdate") in ("tool_call", "tool_call_update")
+        and bool(
+            (frame_sid and self._session_id and frame_sid != self._session_id)
+            or parent_tool_use(update)
+        )
+        and self._claude_children_declared()
+    )
+    if child_frame and update.get("sessionUpdate") == "tool_call_update":
+        # A call the adapter first sent here with no stamp is a native child's from
+        # the frame that names it so (``client_native_children._late_child_mark``).
+        batch_guard.note_child_call(getattr(self, "_batch_window", None), update.get("toolCallId"))
 
     # A frame the runtime routed here for a backend-internal subagent
     # carries the CHILD's sessionId. Its tool_call/refinement updates are
@@ -330,7 +346,6 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # re-tagged as subagent activity (crew monitor), NOT emitted as this
     # session's own transcript events — a child's text chunks and tool
     # cards must not render as parent output.
-    frame_sid = str(params.get("sessionId") or "")
     if (
         self._runtime.acp_backend == ACP_BACKEND_CODEX
         and isinstance(update.get("sessionUpdate"), str)
@@ -701,7 +716,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 liveness_key(ev.tool_call_id or ""), inflight_tool, interactive
             )
             self._retire_liveness_state()
-            batch_guard.note_dispatched(getattr(self, "_batch_window", None), ev)
+            if not child_frame:
+                batch_guard.note_dispatched(getattr(self, "_batch_window", None), ev)
             # The model just ran: its wait in this call starts now.
             _note_park(self, restart=True)
         elif ev.kind == EVENT_TOOL_CALL_UPDATE and ev.is_shell:

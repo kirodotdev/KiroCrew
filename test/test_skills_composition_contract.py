@@ -131,7 +131,8 @@ _LOADER_MEMBERS = {
         _read_global_skill_text
         _read_pending_meta _readable_frontmatter _recency_boost _record_use _redact_deep
         _redact_file_in_place
-        _redact_validation_report _request_catalog_refresh _resolve_path
+        _redact_validation_report _refresh_edition_paths _request_catalog_refresh
+        _resolve_path
         _resolve_path_and_root _resolve_snapshot_version _run_catalog_build
         _scoped_entries _served_key_by_realpath _snapshot_admitted_roots
         _trusted_project_key _usage_fields _user_first _validate_and_redact_candidate
@@ -226,6 +227,7 @@ _LOADER_SIGNATURES = {
     "_redact_file_in_place": "(self, fp: 'Path') -> 'bool'",
     "_redact_text": "(text: 'object') -> 'str'",
     "_redact_validation_report": "(self, report: 'dict') -> 'dict'",
+    "_refresh_edition_paths": "(self) -> 'bool'",
     "_repo_scope_satisfied": "(relpath: 'str', project_dir: 'str | Path | None') -> 'bool'",
     "_request_catalog_refresh": "(self, project_key: 'str') -> 'threading.Event | None'",
     "_resolve_path": "(self, name: 'str', project_dir: 'str | Path | None' = None) -> 'Path | None'",
