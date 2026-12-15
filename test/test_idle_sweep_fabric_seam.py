@@ -37,8 +37,32 @@ _SEAM = (
     "\n"
     "            return await expire_idle(self, timeout_secs, tally)\n"
 )
-# B=41b3bb88f3c value: sha256 of inspect.getsource(SessionCleanup._expire_idle) on main
+# main a0c32180523 value: sha256 of inspect.getsource(SessionCleanup._expire_idle) on main
 _MAIN_SHA256 = "c6f722524af7f960246f21ca65aca7d3624d7d0071e7347c9a042063d1fc3a2a"
+
+
+def _mains_sha256() -> str:
+    """The pin; in CI's merge into main, main's method at that first parent, cut from
+    its file the way ``inspect.getsource`` cuts it."""
+    import ast
+
+    from runtime_fabric_main_parent import main_file, main_parent
+
+    rev = main_parent()
+    if rev is None:
+        return _MAIN_SHA256
+    text = main_file(rev, "src/kiro_crew/session_cleanup.py").decode("utf-8")
+    cls = next(
+        c
+        for c in ast.walk(ast.parse(text))
+        if isinstance(c, ast.ClassDef) and c.name == "SessionCleanup"
+    )
+    node = next(
+        n for n in cls.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_expire_idle"
+    )
+    first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+    lines = text.splitlines(keepends=True)[first - 1 : node.end_lineno]
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
 
 
 def test_the_sweep_off_is_main_s_function() -> None:
@@ -47,8 +71,8 @@ def test_the_sweep_off_is_main_s_function() -> None:
     source = inspect.getsource(SessionCleanup._expire_idle)
     assert source.count(_SEAM) == 1, "the seam at the top of _expire_idle changed"
     main = source.replace(_SEAM, "", 1)
-    assert hashlib.sha256(main.encode("utf-8")).hexdigest() == _MAIN_SHA256, (
-        "SessionCleanup._expire_idle is no longer main's sweep (41b3bb88f3c). Carry "
+    assert hashlib.sha256(main.encode("utf-8")).hexdigest() == _mains_sha256(), (
+        "SessionCleanup._expire_idle is no longer main's sweep (a0c32180523). Carry "
         "main's change into idle_sweep_fabric.expire_idle (the sweep with the runtime "
         "fabric on), then pin the new hash here."
     )

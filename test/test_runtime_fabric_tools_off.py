@@ -17,7 +17,6 @@ from typing import Any
 import pytest
 
 from kiro_crew import mcp_core_tool_list, mcp_dashboard_tool_list, mcp_work_tool_list
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _tools(module: Any) -> dict[str, dict[str, Any]]:
@@ -171,29 +170,26 @@ for name, text in texts.items():
 """
 
 
+def _list_shas(tmp_path, src) -> dict[str, str]:
+    from runtime_fabric_main_parent import run_python
+
+    out = run_python(src, tmp_path, _LIST_SHAS_SCRIPT)
+    return dict(line.split() for line in out.splitlines())
+
+
 def test_an_off_list_is_mains_byte_for_byte(tmp_path):
-    import os
-    import subprocess
-    import sys
+    """In CI's merge into main, against main's lists at that first parent, taken the
+    same way; elsewhere against the pin."""
     from pathlib import Path
+
+    from runtime_fabric_main_parent import main_parent, main_src
 
     import kiro_crew
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
-    for name in ("KIRO_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
-        env.pop(name, None)
-    home = tmp_path / "person"
-    home.mkdir()
-    env["HOME"] = env["USERPROFILE"] = str(home)
-    env["KIROCREW_HOME"] = str(tmp_path / "crew")
-    env["PYTHONPATH"] = str(Path(kiro_crew.__file__).parent.parent)
-    out = subprocess.run(
-        [sys.executable, "-c", _LIST_SHAS_SCRIPT],
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=FALLBACK_TIMEOUT_SECS,
-        check=True,
-    ).stdout
-    assert dict(line.split() for line in out.splitlines()) == MAINS_LIST_SHAS
+    ours = _list_shas(tmp_path / "ours", Path(kiro_crew.__file__).parent.parent)
+    rev = main_parent()
+    if rev is None:
+        assert ours == MAINS_LIST_SHAS
+        return
+    src = main_src(rev, tmp_path / "main_tree")
+    assert ours == _list_shas(tmp_path / "main", src), rev

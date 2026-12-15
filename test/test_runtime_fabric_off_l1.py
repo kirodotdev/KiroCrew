@@ -258,8 +258,18 @@ def test_the_gateway_drops_an_inherited_value_before_its_own_freeze(tmp_path, st
 _FABRIC_PATHS = [f"{s}.{k}" for s, k in _FABRIC_KEYS]
 
 
-def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monkeypatch):
+_MAINS_SETTINGS_SCRIPT = """
+import hashlib, json
+from kiro_crew.config import schema
+paths = [e.path for e in schema.SCHEMA_REGISTRY]
+print(len(paths), hashlib.sha256(json.dumps(paths).encode()).hexdigest())
+"""
+
+
+def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monkeypatch, tmp_path):
     import hashlib
+
+    from runtime_fabric_main_parent import main_value
 
     from kiro_crew.config import schema
     from kiro_crew.dashboard.handlers import config_all_settings as all_settings
@@ -268,13 +278,11 @@ def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monke
     paths = [e.path for e in schema.served_entries()]
     # The switch's own preview row is served off: it is how the fabric is turned on.
     mains = [p for p in paths if p != "dashboard.feature_previews.runtime_fabric"]
-    # main ff2251e2cd2 value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1018
+    # main a0c32180523 value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1018
     # paths
     digest = hashlib.sha256(json.dumps(mains).encode()).hexdigest()
-    assert (len(mains), digest) == (
-        1018,
-        "ec089d25a9789066fb95cfdcc32ec5f29f54f2d1f507f4e1ea897e780f707be8",
-    )
+    pin = "1018 ec089d25a9789066fb95cfdcc32ec5f29f54f2d1f507f4e1ea897e780f707be8"
+    assert f"{len(mains)} {digest}" == main_value(tmp_path, _MAINS_SETTINGS_SCRIPT, pin)
     by_path = {e.path: e for e in schema.SCHEMA_REGISTRY}
     for path in _FABRIC_PATHS:
         assert all_settings.descriptor(by_path[path]) is None, path

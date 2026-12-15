@@ -10,13 +10,13 @@ import inspect
 
 from kiro_crew import mcp_shared_dispatch
 
-#: sha256 of main's ``_service_deferred`` (41b3bb88f3c) without its docstring, its
-#: blank and comment lines, and the fabric's one ``if fabric is not None:`` seam.
+#: sha256 of main a0c32180523's ``_service_deferred`` without its docstring, its
+#: blank and comment lines, and the fabric's one ``if fabric is not None:`` seam. In CI's
+#: merge into main, main's function at that first parent is projected instead.
 _MAINS_SERVICE_DEFERRED = "aa4aff859a3a74dcd4e322cbfa7120635f6071643fcb78bedaebaf4cd6b884c1"
 
 
-def _service_deferred_without_the_seam() -> str:
-    source = inspect.getsource(mcp_shared_dispatch)
+def _service_deferred_without_the_seam(source: str) -> str:
     lines = source.splitlines()
     fn = next(
         node
@@ -40,8 +40,16 @@ def _service_deferred_without_the_seam() -> str:
 def test_mains_service_deferred_is_the_one_the_fabric_copied() -> None:
     """``LoopFabric.service_deferred`` is a hand copy of main's ``_service_deferred``
     for the fabric's on path. A change to main's function must reach the copy too."""
-    digest = hashlib.sha256(_service_deferred_without_the_seam().encode()).hexdigest()
-    assert digest == _MAINS_SERVICE_DEFERRED, (
+    from runtime_fabric_main_parent import main_file, main_parent
+
+    ours = _service_deferred_without_the_seam(inspect.getsource(mcp_shared_dispatch))
+    digest = hashlib.sha256(ours.encode()).hexdigest()
+    rev = main_parent()
+    mains = _MAINS_SERVICE_DEFERRED
+    if rev is not None:
+        text = main_file(rev, "src/kiro_crew/mcp_shared_dispatch.py").decode("utf-8")
+        mains = hashlib.sha256(_service_deferred_without_the_seam(text).encode()).hexdigest()
+    assert digest == mains, (
         "main's _service_deferred changed: carry it into "
         "mcp_shared_dispatch_fabric.LoopFabric.service_deferred, then update this pin "
         f"to {digest}"

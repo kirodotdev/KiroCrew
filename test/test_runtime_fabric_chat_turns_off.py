@@ -641,8 +641,8 @@ def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
     return False
 
 
-#: sha256 of main's (41b3bb88f3c) function through ``_off_projection`` with the same drop;
-#: ``_turn_admit`` is main 63ff63c69d2's.
+#: sha256 of main a0c32180523's function through ``_off_projection`` with the same drop.
+#: In CI's merge into main, main's function at that first parent is projected instead.
 _MAIN_OFF_DIGESTS = {
     ("dashboard/chat_turn/turn_admission.py", "_turn_admit"): (
         "9f41d0b2c4b1ec68b947183af57b5cc682e56638b8e5d07b96080a010a3de2f5",
@@ -668,13 +668,20 @@ _MAIN_OFF_DIGESTS = {
 )
 def test_off_the_code_of_a_seam_without_a_harness_is_mains(path, name):
     """Queueing (``_turn_admit``) and the two failure arms carry main's lines off."""
+    from runtime_fabric_main_parent import main_file, main_parent
+
     import kiro_crew
 
     digest, drop = _MAIN_OFF_DIGESTS[(path, name)]
+    rev = main_parent()
+    if rev is not None:
+        mains = main_file(rev, f"src/kiro_crew/{path}").decode("utf-8")
+        digest = hashlib.sha256(_off_projection(mains, name, drop).encode()).hexdigest()
     source = (Path(kiro_crew.__file__).parent / path).read_text(encoding="utf-8")
     got = hashlib.sha256(_off_projection(source, name, drop).encode()).hexdigest()
     assert got == digest, (
-        f"{path}:{name} with the switch off is no longer main 41b3bb88f3c's function. "
+        f"{path}:{name} with the switch off is no longer main {rev or 'a0c32180523'}'s "
+        "function. "
         "If this branch changed it, put main's lines back on the off path. If main "
         "changed it, recompute main's digest: run _off_projection on main's file with "
         "the same drop and paste the sha256 into _MAIN_OFF_DIGESTS."
