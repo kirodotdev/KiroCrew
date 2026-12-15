@@ -1618,7 +1618,7 @@ What each `init()` leaves on disk:
 | `schema_version` | `{1, 2, 3}` | `{1001}` |
 | tables | `semantic_memory`, `episodic_memories`, `memory_events`, `memory_meta`, `schema_version` | `memory_items`, `memory_events`, `memory_meta`, `schema_version` |
 | views | none | `semantic_memory`, `episodic_memories` |
-| triggers | the four `memory_reconcile_*` change-noting triggers (installed by the open-time metadata pass, not by the schema) | the same four, on `memory_items` |
+| triggers | the four `memory_reconcile_*` change-noting triggers and the three life triggers, `memory_reconcile_new_life`, `memory_reconcile_life_kept` and `memory_reconcile_life_restored` (installed by the open-time metadata pass, not by the schema) | the same seven, the four on `memory_items` |
 | `memory_meta` stamp rows | none | `schema_lineage`, `store_name` |
 
 **Schema setup is one transaction, and a migration step must not commit.**
@@ -1661,10 +1661,12 @@ Reconcile does not re-hash every row on every start. A completed full pass insta
 triggers (`memory_reconcile_<relation>_ins` / `_upd`, on the relation, or on `memory_items`
 narrowed by `kind` in the crew lineage) that note the primary key of each row whose hashed
 columns may have changed in `memory_reconcile_dirty`, and a per-relation row in
-`memory_reconcile_state` (binary version plus a hash of the trigger SQL). A store with no
+`memory_reconcile_state` (binary version plus a hash of the trigger SQL), and it installs
+the three life triggers (see the life id below). A store with no
 rows is marked by the schema step in the same one commit that builds it. While the marker
 and the exact trigger text match, a start re-checks only the noted rows; a missing or
-different marker, version or layout, a missing trigger or notes table, a restore (the
+different marker, version or layout, a missing trigger (the life triggers and their notes
+count on a store that keeps life ids) or notes table, a restore (the
 staged copy's marker is deleted) or `kirocrew doctor --reconcile-memory` runs the full
 pass. Both passes scan without a write lock. The marker, or the clearing of the notes, is
 written only when no other connection committed since the scan began (`data_version`) and
@@ -7134,13 +7136,31 @@ where it is off is not told to pin anything.
   whenever a record becomes active from any other status (new, or saved again after a
   delete); an ordinary edit keeps it, an undelete (`operation="restore"`) keeps the id
   the record had, a backup carries the table, and `restore --merge-from` copies the id
-  of each row it adds. A record from before life ids gets
-  one when a person pins it (`assign_life`, in the pin write). An empty id never
-  matches. A member database made before the table gets it when it is opened for
-  writes; a store that still lacks it refuses pins (`no_identity`). A pin stores the
-  token it saw (`incarnation_of`), and a different token at send time means the pinned
-  record is gone: a fact deleted and saved again under the same key is a deleted pin,
-  never the new, unrelated value. Pinning such a record again (`pin`, or
+  of each row it adds. When a record turns active from another status, the
+  `memory_reconcile_new_life` trigger on `memory_record_meta` notes a new random id for
+  it in `memory_record_life_note` inside the writer's own `UPDATE`, and `incarnation_of`
+  reads a record's latest note ahead of the table, so a save after a delete by a build
+  that never writes life ids (0.14.3 and older) still starts a new life. A build that
+  writes one inserts it into the table (`sync_record`: the id it mints or, for an
+  undelete, the id the record had before its `UPDATE`; 0.15.0 and later: a new id),
+  and `memory_reconcile_life_kept` drops that record's notes; `_begin_life` drops them
+  too, for a store whose triggers are not back yet. An undelete's accepted revision
+  (`operation="restore"`, as releases label one) drops the note of its own write
+  (`memory_reconcile_life_restored`, matched on the revision), so an undelete keeps the
+  life it had; 0.15.0 to 0.16.0-rc.3 read only the table, so their undelete of a record
+  whose only life is a note gives it a new id. The trigger bodies only insert into or
+  delete from the notes, so the snapshot upload accepts and refuses each copy as it did
+  before them. The reconcile marker and a member database's open install the triggers
+  and the notes table when they get the write lock; `strip_reconcile_state` drops the
+  triggers, not the notes, from a copy that leaves the host. A revival an older build
+  makes before an open of this build has installed them keeps its id. A record from
+  before life ids gets one when a person pins it (`assign_life`, in the pin write). An
+  empty id never matches. A member database made before the table or the triggers gets
+  them when it is opened for writes; a store that still lacks the table refuses pins
+  (`no_identity`). A pin stores the token it saw (`incarnation_of`), and a different
+  token at send time means the pinned record is gone: a fact deleted and saved again
+  under the same key is a deleted pin, never the new, unrelated value. Pinning such a
+  record again (`pin`, or
   `remember_and_pin`) is not `already_pinned`: the live life replaces the old
   pin in place (`_pin`, `_same_life`).
 - **Sent as it reads now.** `send_block` reads each pinned record by id from the
