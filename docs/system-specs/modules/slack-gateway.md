@@ -923,7 +923,10 @@ take the hold in `cli.main` after argument parsing.
   tick time, a manual run (the Run button, "Allow once and rerun now", an app's
   `run_job_async`, which returns `False`) is refused, the two routes with 409
   `code: restarting`, and a due job stays due until
-  the release, the expiry or a hand-over to an in-place restart ends the hold; the CLI sends `{"release": true}` when its restart fails, which reopens
+  the release or the expiry ends the hold. A hand-over to an in-place restart
+  (`restart_gate._hand_over_commit_hold`) ends the timer but keeps claims held
+  until that restart's task ends: one that execs stops cron first, and one
+  that stops short lets claims through again. The CLI sends `{"release": true}` when its restart fails, which reopens
   only a hold this route armed. The Remote Crew Update and Restart
   actions run that command on the remote ([instances](instances.md)).
 - **The idle check route also restarts in place, for the CLI.** `kirocrew restart`

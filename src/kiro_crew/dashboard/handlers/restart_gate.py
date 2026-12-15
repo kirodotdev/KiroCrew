@@ -301,7 +301,7 @@ async def _restart_in_place(request: web.Request) -> web.Response:
         state,
         force=True,
         holds_admission=lambda: getattr(state, "_restart_commit_hold", None) is not None,
-        hand_over_admission=lambda: _cancel_commit_hold(state),
+        hand_over_admission=lambda: _hand_over_commit_hold(state),
         join_running=True,
     )
     _audit_restart_answer(answer, basis=provenance.basis)
@@ -420,6 +420,32 @@ def _cancel_commit_hold(state: DashboardState) -> None:
         handle.cancel()
         state._restart_commit_hold = None
         _hold_cron_claims(state, False)
+
+
+def _hand_over_commit_hold(state: DashboardState) -> None:
+    """Hand the committed hold to the restart task ``_start_gateway_restart`` just started.
+
+    Turn admission passes to that restart, which reopens it if it stops short.
+    Cron claims stay held until the task ends: a restart that execs never ends
+    it (its cron stop ran first), so no run is claimed and then cut between the
+    hand-over and that stop; one that stops short lets claims through again,
+    unless a new commit hold stands by then.
+    """
+    handle = getattr(state, "_restart_commit_hold", None)
+    if handle is None:
+        return
+    handle.cancel()
+    state._restart_commit_hold = None
+
+    def _restart_ended(_task: object = None) -> None:
+        if getattr(state, "_restart_commit_hold", None) is None:
+            _hold_cron_claims(state, False)
+
+    task = getattr(state, "_gateway_restart_task", None)
+    if task is None:
+        _restart_ended()
+    else:
+        task.add_done_callback(_restart_ended)
 
 
 def _arm_commit_hold(state: DashboardState) -> None:

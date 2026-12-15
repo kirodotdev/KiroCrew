@@ -229,6 +229,35 @@ async def test_a_manual_run_during_the_hold_is_refused(tmp_path: Path, clock: Ma
 
 
 @pytest.mark.asyncio
+async def test_a_hold_handed_to_a_restart_claims_nothing_until_the_restart_ends(
+    tmp_path: Path, clock: ManualClock
+) -> None:
+    runs: list[str] = []
+    svc = await _service(tmp_path, runs)
+    state = _gate(svc)
+    try:
+        job = await svc.add_job_async("every", "m", every_secs=60, strict_schedule=True)
+        await _ask(state, {"commit": True})
+        clock.advance(61)
+        # The in-place restart's task exists and takes the hold over; its cron
+        # stop is still ahead of it.
+        restart = asyncio.get_running_loop().create_future()
+        state._gateway_restart_task = restart
+        restart_gate._hand_over_commit_hold(state)
+        assert state._restart_commit_hold is None
+        await _tick(svc)
+        assert (runs, svc.is_running(job.id)) == ([], False), "claimed before the cron stop"
+        # A restart that stops short reopens the claims.
+        restart.set_result(None)
+        await async_wait_until(lambda: not svc.claims_held(), describe=lambda: "restart end")
+        await _tick(svc)
+        assert runs == [job.id]
+    finally:
+        restart_gate._cancel_commit_hold(state)
+        await svc.stop()
+
+
+@pytest.mark.asyncio
 async def test_allow_once_and_rerun_during_the_hold_says_restarting(
     tmp_path: Path, clock: ManualClock
 ) -> None:
