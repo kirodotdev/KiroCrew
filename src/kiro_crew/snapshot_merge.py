@@ -207,7 +207,7 @@ def _missing_record_ids(conn: Any, table: str, where: str) -> list[str]:
 
 
 def _copy_record_life(conn: Any, record_ids: list[str]) -> None:
-    """Copy the record metadata and life id of rows the merge just added.
+    """Copy the record metadata and current life id of rows the merge just added.
 
     A pin holds the life id of the memory it was made on; without both rows the next open
     mints a new id and the pin reads as deleted. A source or destination without the
@@ -215,25 +215,50 @@ def _copy_record_life(conn: Any, record_ids: list[str]) -> None:
     """
     if not record_ids:
         return
-    for table, replace in (("memory_record_meta", False), ("memory_record_incarnation", True)):
-        cols = [
-            c
-            for c in _table_columns(conn, "main", table)
-            if c in _table_columns(conn, "src", table)
-        ]
-        if not cols or "record_id" not in cols:
-            continue
+    cols = [
+        c
+        for c in _table_columns(conn, "main", "memory_record_meta")
+        if c in _table_columns(conn, "src", "memory_record_meta")
+    ]
+    if "record_id" in cols:
+        for col in cols:
+            _validate_identifier(col)
         for start in range(0, len(record_ids), 500):
             chunk = record_ids[start : start + 500]
-            marks = ",".join("?" for _ in chunk)
-            for col in cols:
-                _validate_identifier(col)
-            verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"
             conn.execute(
-                f"{verb} INTO main.{table} ({','.join(cols)}) "
-                f"SELECT {','.join(cols)} FROM src.{table} WHERE record_id IN ({marks})",
+                f"INSERT OR IGNORE INTO main.memory_record_meta ({','.join(cols)}) "
+                f"SELECT {','.join(cols)} FROM src.memory_record_meta "
+                f"WHERE record_id IN ({','.join('?' for _ in chunk)})",
                 chunk,
             )
+    if not _table_columns(conn, "main", "memory_record_incarnation"):
+        return
+    for rid in record_ids:
+        token = _source_life(conn, rid)
+        if token:
+            conn.execute(
+                "INSERT OR REPLACE INTO main.memory_record_incarnation (record_id, token) "
+                "VALUES (?, ?)",
+                (rid, token),
+            )
+
+
+def _source_life(conn: Any, record_id: str) -> str:
+    """The current life id of a source record: its newest life note, else its incarnation
+    row, as `memory_record_metadata.incarnation_of` reads a store. A life note is what a
+    build that does not write life ids leaves when it revives a record."""
+    for sql in (
+        "SELECT COALESCE((SELECT token FROM src.memory_record_life_note WHERE record_id = :id "
+        "ORDER BY rowid DESC LIMIT 1), (SELECT token FROM src.memory_record_incarnation "
+        "WHERE record_id = :id))",
+        "SELECT token FROM src.memory_record_incarnation WHERE record_id = :id",
+    ):
+        try:
+            row = conn.execute(sql, {"id": record_id}).fetchone()
+        except Exception:  # the source lacks a table; try the narrower read
+            continue
+        return (row[0] or "") if row else ""
+    return ""
 
 
 def _table_columns(conn: Any, schema: str, table: str) -> list[str]:

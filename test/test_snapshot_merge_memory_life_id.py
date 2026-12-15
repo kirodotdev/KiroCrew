@@ -37,7 +37,7 @@ def _life(path: Path, key: str) -> str:
 
 def test_a_merged_in_memory_keeps_its_source_life_id(tmp_path: Path) -> None:
     src, dst = tmp_path / "src.db", tmp_path / "dst.db"
-    _make(src, {"project.repo": "KiroCrew"})
+    _make(src, {"project.repo": "Kiro Crew"})
     _make(dst, {"project.other": "x"})
     source_life = _life(src, "project.repo")
     assert source_life
@@ -70,7 +70,7 @@ def test_a_bundle_without_life_tables_merges_as_before(tmp_path: Path) -> None:
         )
         conn.execute(
             "INSERT INTO semantic_memory (key, value_json, confidence, source, created_at, "
-            "updated_at) VALUES ('project.repo', '\"KiroCrew\"', 1.0, 'user_explicit', "
+            "updated_at) VALUES ('project.repo', '\"Kiro Crew\"', 1.0, 'user_explicit', "
             "'2026-01-01', '2026-01-01')"
         )
         conn.commit()
@@ -78,3 +78,20 @@ def test_a_bundle_without_life_tables_merges_as_before(tmp_path: Path) -> None:
     assert _merge_memory(src, dst)
 
     assert _life(dst, "project.repo")
+
+
+def test_a_life_note_in_the_source_is_the_life_id_that_is_copied(tmp_path: Path) -> None:
+    """A build that writes no life ids leaves the current life as a note, not a row."""
+    src, dst = tmp_path / "src.db", tmp_path / "dst.db"
+    _make(src, {"project.repo": "Kiro Crew"})
+    _make(dst, {})
+    with closing(sqlite3.connect(src)) as conn:
+        conn.execute(
+            "INSERT INTO memory_record_life_note (record_id, revision, token) "
+            "VALUES ('key:project.repo', 2, 'feedfacefeedface')"
+        )
+        conn.commit()
+
+    assert _merge_memory(src, dst)
+
+    assert _life(dst, "project.repo") == "feedfacefeedface"
