@@ -4072,6 +4072,9 @@ after a rewind ([kas-workflows](kas-workflows.md)).
 So `set` keeps the id it replaces, the mapped one or the one a clear left in
 `discarded_sid`, in the entry's `previous_sids` list, newest first and at most
 `MAX_PREVIOUS_SIDS` (8); mapping the same id again keeps no copy.
+Only an id whose entry's `provider` names a harness with its own workflow engine
+(`kas`) goes into the list, since no other session parents a run; the mapped id
+and `discarded_sid` are kept on every harness.
 `SessionMap.sids_by_key()` answers every key's ids, the mapped one first, then
 `discarded_sid`, then the earlier ones. Nothing resumes an earlier id, and nothing
 but that reader uses the list.

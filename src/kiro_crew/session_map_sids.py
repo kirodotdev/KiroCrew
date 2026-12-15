@@ -6,8 +6,9 @@ start maps a new one. Something recorded elsewhere against the id the key held a
 such as a Kiro Agent workflow run, whose parent is the chat's session when the run started,
 would then name no key at all. So :meth:`SessionMap.set` keeps the id it replaces (the
 mapped one, or the one a clear stashed in ``discarded_sid``) in ``previous_sids``, newest
-first and at most :data:`MAX_PREVIOUS_SIDS`, and :func:`sids_by_key` answers every key's ids,
-the mapped one first. Nothing resumes an earlier id; the list is only for finding the key.
+first and at most :data:`MAX_PREVIOUS_SIDS`, when that id was a Kiro Agent session's, and
+:func:`sids_by_key` answers every key's ids, the mapped one first. Nothing resumes an
+earlier id; the list is only for finding the key.
 
 Each function here whose first parameter is ``self`` is a ``SessionMap`` method: the class
 binds it by name, so it reads the map's own state on the instance, and a patch of the method
@@ -22,6 +23,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.acp.provider_labels import PROVIDER_LABEL_BY_BACKEND
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
 from kiro_crew.session_map_store import _guarded
 
 if TYPE_CHECKING:
@@ -29,6 +32,12 @@ if TYPE_CHECKING:
 
 #: An entry's earlier native session ids, newest first.
 PREVIOUS_SIDS_FIELD = "previous_sids"
+
+#: The ``provider`` labels of the harnesses with their own workflow engine: only their
+#: sessions parent a workflow run, so only their entries keep earlier ids.
+_RUN_PARENT_PROVIDERS = frozenset(
+    PROVIDER_LABEL_BY_BACKEND[b] for b in ACP_BACKENDS_NATIVE_WORKFLOWS
+)
 
 #: How many earlier ids an entry keeps; the oldest goes first.
 MAX_PREVIOUS_SIDS = 8
@@ -44,10 +53,13 @@ def _previous(entry: dict) -> list[str]:
 def note_replaced_sid(entry: dict, sid: str) -> None:
     """Keep *entry*'s current id, or the one a clear dropped, when *sid* replaces it.
 
-    Called by :meth:`SessionMap.set` under the map lock, before it writes *sid*. The
-    list is rebound, never changed in place, so a lock-free reader sees the old list
-    or the new one.
+    Called by :meth:`SessionMap.set` under the map lock, before it writes *sid* and its
+    provider, so the entry's ``provider`` still names the session being replaced; an
+    id is kept only when that is Kiro Agent's. The list is rebound, never changed in
+    place, so a lock-free reader sees the old list or the new one.
     """
+    if entry.get("provider") not in _RUN_PARENT_PROVIDERS:
+        return
     old = entry.get("sid") or entry.get("discarded_sid")
     if not isinstance(old, str) or not old or old == sid:
         return
