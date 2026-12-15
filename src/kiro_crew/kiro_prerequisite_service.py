@@ -528,7 +528,7 @@ class KiroPrerequisiteService:
             result["sandbox_backend_available"] = True
             return result
 
-        def sandbox_facts() -> tuple[bool, bool, list[str]]:
+        def sandbox_facts() -> tuple[bool, bool, list[str], str]:
             from kiro_crew.agent_sdk.backends import registered_backends
             from kiro_crew.agent_sdk.tool_gate import (
                 configured_harness_sandbox_mode,
@@ -536,6 +536,14 @@ class KiroPrerequisiteService:
             )
 
             available = sandbox.detect_backend() != "none"
+            # The detector's own remedy token, for a host with no Kiro candidate
+            # (whose probe never names one). Only a lasting "no_backend": a
+            # transient failure self-heals and must not show a fix to run.
+            remedy = (
+                sandbox.unavailable_remedy()
+                if not available and sandbox.unavailable_kind() == "no_backend"
+                else ""
+            )
             # Whether a session could START with no OS backend: the platform
             # default (native Windows) or an operator opt-in, the same verdict
             # wrap_argv gates a backend-less spawn on. A non-enforced harness
@@ -559,13 +567,18 @@ class KiroPrerequisiteService:
                     if sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend))
                 )
             )
-            return available, unsandboxed_permitted, blocked
+            return available, unsandboxed_permitted, blocked, remedy
 
         (
             result["sandbox_backend_available"],
             result["unsandboxed_exec_permitted"],
             result["sandbox_blocked_backends"],
+            remedy,
         ) = await asyncio.to_thread(sandbox_facts)
+        # Only where no Kiro CLI was found: an installed CLI's probe owns the
+        # remedy, and its empty answer (a timeout, an unnamed failure) stands.
+        if remedy and not result.get("installed") and not result.get("sandbox_remedy"):
+            result["sandbox_remedy"] = remedy
         return result
 
     def warm_up(self) -> asyncio.Task[None] | None:
