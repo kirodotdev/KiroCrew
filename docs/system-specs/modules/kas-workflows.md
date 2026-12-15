@@ -270,8 +270,10 @@ Every run has a visible parent, the chat it belongs to:
   or waking note was read for the session since its last boundary
   (`router_gate._note_card_wake`) or an observe turn for one is pending. A call or
   first sight read in a card's turn stops its run as the card mark does, so a Stop
-  that ends the card's turn before the call's frames are read, or the turn Kiro
-  Agent wakes for a stopped card run's end starting a run at once, still stops it.
+  that ends the card's turn after its prompt-stored report was read and before the
+  call's frames are, or the turn Kiro Agent wakes for a stopped card run's end
+  starting a run at once, still stops it. A Stop that ends the card's turn before
+  the router reads that report leaves the turn a person's.
   Replayed boundaries decide nothing. The two records are in memory, bounded like
   the run routes, and leave with the chat's session.
   A call whose first frame (`tool_call`) was read
