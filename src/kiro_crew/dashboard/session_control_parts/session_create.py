@@ -41,6 +41,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
 from kiro_crew.dashboard.ready_worker import edge_waits_for_take
+from kiro_crew.dashboard.session_control_parts import session_create_environment as _env
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
@@ -62,6 +63,7 @@ from kiro_crew.dashboard.session_control_parts.crew_filing import (
     _crew_filing_answer,
     _in_turned_on_crew_tree,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_crewmate import _store_s_crewmate
 from kiro_crew.dashboard.session_control_parts.session_create_folder import (
     folder_project_for_create,
     inherited_project_folder,
@@ -754,6 +756,7 @@ async def create_session(
         )
         if backend_reason is not None:
             raise SessionControlError(backend_reason, code="capability_harness_unsupported")
+    await _env.check_child_environment(caller_slot, child_backend)
     model_reason = _model_pin_refusal(model_name, child_backend) if model_name else None
     if model_reason is None and "model" in inherited_fields:
         model_reason = _inherited_pin_foreign_to_child(
@@ -1497,6 +1500,7 @@ async def create_session(
             pct_lock = _autocompact_txn_lock(session_key)
         async with pct_lock:
             try:
+                await _env.bind_child_environment(state, live_caller, slot, child_backend)
                 await drained_to_thread(
                     _persist_birth,
                     {
@@ -1594,7 +1598,7 @@ async def create_session(
                     and not slot.messages
                     and state._slots.get(slot.key) is slot
                 ):
-                    state._slots.pop(slot.key, None)
+                    await _env.retract_child(state, slot)
                 if birth_persisted and pct_override is not None:
                     _seed_live_pct()
                 state.push_slots_update()
@@ -1843,33 +1847,6 @@ def _caller_member_workspace(
         return None
     name = crewmate.workspace or ""
     return name if name in cfg.workspaces else None
-
-
-def _store_s_crewmate(cfg: KiroCrewConfig, caller_execution: ExecutionContext) -> Any | None:
-    """The crewmate whose own store *caller_execution* runs on, or ``None``.
-
-    A crewmate's worker runs as a template, so :func:`_dispatching_crewmate`
-    does not name it, but its attested record keeps the crewmate's id (or, for
-    an id-less crewmate, its selection) and store. Only the workspace is read
-    from the answer: the child then runs where its worker runs, on the same
-    store. A store that is not that crewmate's own answers ``None``.
-    """
-    from kiro_crew.memory_stores import require_member_memory_store
-
-    try:
-        if caller_execution.member_id is not None:
-            alias, record = member_config_for_id(cfg, caller_execution.member_id)
-        elif caller_execution.selection_kind == "member":
-            alias = caller_execution.selection_name
-            record = cfg.agents.get(alias)
-        else:
-            return None
-        if record is None:
-            return None
-        store = require_member_memory_store(cfg, alias, require_directory=False)
-    except Exception:  # noqa: BLE001 - a missing or ambiguous member is "no crewmate"
-        return None
-    return record if store == caller_execution.store.store_id else None
 
 
 async def _record_spawn(caller_key: str, child: Any) -> bool:
