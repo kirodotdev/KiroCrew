@@ -467,9 +467,13 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   now. When it has nothing to move, it ends the wake without a word. Anything
   it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
   Bot can suggest turning it on with a card; only you can press it.
-  A wake cannot reset the bot's conversation, because no person sent it; to keep
-  a long chat small, set **Summarize old messages at** under **Settings** on the
-  bot's **Profile** tab.
+  A wake cannot reset the bot's conversation, because no person sent it. A long
+  chat is still kept small: when it is over 200K tokens and idle for 5 minutes
+  or more, its next turn starts on a new session with its newest messages, the
+  same context cap a goal conductor has (`session.context_cap`, on by default).
+  Its Soul, rules, goals, memory and schedules stay. To keep it smaller still,
+  set **Summarize old messages at** under **Settings** on the bot's **Profile**
+  tab.
 - **Check-ins.** The card under the Heartbeat shows three tiles, each saying
   on or off and when it runs; tap them to open the **Check-ins** page with the
   three switches, each off by default and only available once a goal is set,

@@ -5,8 +5,8 @@ author: iamwhatever
 created: 2026-12-14
 last-audited: 2026-12-14
 audited-at: 72ed34965c
-doc-pr: null
-implementation-prs: []
+doc-pr: 52937
+implementation-prs: [52974]
 tracking-issues: [1693]
 supersedes: []
 superseded-by: []

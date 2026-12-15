@@ -106,8 +106,9 @@ _NOT_INSTALLED_TEXT = (
 _URL_GATE_TEXT = (
     "Error: the browser tool only opens public http(s) URLs, plus local origins "
     "the user listed under Settings -> Browser -> Local preview origins "
-    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, or a "
-    "dev name such as myapp.test:80). "
+    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, a "
+    "dev name such as myapp.test:80, or a private-network IPv4 address such as "
+    "10.0.0.1:80 for a router or NAS). "
     "A localhost, loopback, private or link-local address is refused otherwise. Do "
     "not edit the setting yourself; if the user wants it opened, ask them to add "
     "the origin there (or run `kirocrew config set dashboard.browser_local_origins "

@@ -2202,7 +2202,12 @@ operator-written list of exact local origins: `localhost`, `127.0.0.1` or
 as `myapp.test`, `app.lvh.me` or `kubernetes.docker.internal`), plus a required
 port, e.g. `localhost:5173` or `myapp.test:80`. A name is dot-separated lowercase
 labels whose last one starts with a letter, so no IP in any spelling and no
-`*.localhost` name; there are no wildcards. The config coercer drops
+`*.localhost` name; there are no wildcards. An entry may also be a private-network
+IPv4 address in an RFC 1918 block (`10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`) in canonical dotted-quad, such as `10.0.0.1:80` for a router's
+admin page: an address, so it is never mapped to loopback and never looked up.
+Link-local (the metadata service), CGNAT, public addresses and alternate IPv4
+spellings (`010.0.0.1`, `0x0a000001`) are not listable. The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an
 entry byte for byte, after the same refusals and with userinfo refused outright;
 a listed name is not resolved by `host_vet` (`browser_ops.check_listed_host`);
