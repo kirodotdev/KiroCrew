@@ -17,6 +17,7 @@ rule, carried as written into the on text too).
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 from typing import Any
@@ -435,16 +436,16 @@ def test_the_floor_forgets_the_worker_prompt_a_test_cached(monkeypatch):
     assert off != on
 
 
-#: Main's own text of each name, read where main keeps it. Kept as source so the same
-#: function runs here and, in CI's merge into main, on main's ``src`` at the first parent.
-_MAINS_TEXTS_SRC = """
+#: Main's own text of each name, read where main keeps it. The same function runs here
+#: and, in CI's merge into main, on main's ``src`` at the first parent, sent there as its
+#: own source (``_MAINS_TEXTS_SRC``).
 def _mains_text_by_name() -> dict[str, str]:
-    '''Main's own text of each name the fabric wraps, read where main keeps it (the
+    """Main's own text of each name the fabric wraps, read where main keeps it (the
     fabric off): a section or rule by its name, the two constants, a crewmate piece, a
-    tool description or one of its argument descriptions.'''
+    tool description or one of its argument descriptions."""
     from kiro_crew import (
-        conductor_patrol,
         agent,
+        conductor_patrol,
         crewmate_prompts,
         ledger_wake,
         mcp_dashboard_tool_list,
@@ -472,15 +473,14 @@ def _mains_text_by_name() -> dict[str, str]:
                 if "description" in schema:
                     texts[f"desc:{tool['name']}.{arg}"] = schema["description"]
     return texts
-"""
+
+
+_MAINS_TEXTS_SRC = inspect.getsource(_mains_text_by_name)
 _MAINS_TEXTS_PRINT = """
 import hashlib, json
 print(json.dumps({k: hashlib.sha256(v.encode("utf-8")).hexdigest()
                   for k, v in _mains_text_by_name().items()}))
 """
-_ns: dict[str, Any] = {}
-exec(_MAINS_TEXTS_SRC, _ns)  # noqa: S102 -- this file's own source, kept as text above
-_mains_text_by_name = _ns["_mains_text_by_name"]
 
 
 def _main_keys(name: str, texts: dict[str, str]) -> list[str]:
