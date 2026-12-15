@@ -7,13 +7,23 @@
 import type { ClientTransport } from './transport'
 import { TAB_ID } from '../tabId'
 
+/** The app macOS holds responsible for the grants: a kind and a display name.
+ * `kind` is one of `unknown`, `self`, `this_app`, `program`, `terminal` and
+ * `other_app`; `self` names no holder (macOS answers it for a background service
+ * and after the starting app quit alike), and its `name` is the app to reopen. */
+export interface ComputerUseResponsibleApp {
+  kind: string
+  name: string
+}
+
 /** ADVISORY macOS permission rows. Never a gate — macOS attributes a TCC grant
- * to the responsible parent process, so `missing` can coexist with a working
- * capture, and `unknown` means the probe could not be run. */
+ * to the process it holds responsible, so `missing` can coexist with a working
+ * capture, and `unknown` means the probe could not be run. The payload's
+ * `responsible_hint` is always empty and is not read. */
 export interface ComputerUsePermissions {
   accessibility: string
   screen_recording: string
-  responsible_hint: string
+  responsible: ComputerUseResponsibleApp
 }
 
 /** Computer-use config as returned by GET /api/computer-use/config.
@@ -129,6 +139,10 @@ export interface ComputerUseSetupStep {
   status: 'done' | 'current' | 'pending' | 'failed' | 'not_applicable'
 }
 
+/** Why macOS refused the session: nobody at the login window, another user at
+ *  the Mac, or a process outside the Mac's desktop session. */
+export type ComputerUseSessionCause = 'nobody_signed_in' | 'other_user_at_console' | 'outside_window_server'
+
 /** The setup document. Every key is always present (the handler fills absent
  *  ones), so the UI never guards a missing branch. It carries no macOS grant
  *  readings: those are `ComputerUseConfigData.permissions`, probed out of process. */
@@ -136,7 +150,8 @@ export interface ComputerUseSetupDoc {
   state: ComputerUseSetupState
   platform: 'macos' | 'windows' | 'linux' | 'unknown'
   driver: { kind: 'upstream' | 'native' | 'none'; version: string; installed: boolean; healthy: boolean }
-  session: { kind: 'x11' | 'wayland' | 'windows_interactive' | 'session0' | 'aqua' | 'none'; detail: string }
+  /** `cause` says why a session was refused, from a closed set ("" otherwise). */
+  session: { kind: 'x11' | 'wayland' | 'windows_interactive' | 'session0' | 'aqua' | 'none'; detail: string; cause: ComputerUseSessionCause | '' }
   capabilities: {
     observe_tree: boolean
     screenshot: boolean

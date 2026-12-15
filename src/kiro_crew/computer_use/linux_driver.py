@@ -551,9 +551,7 @@ class LinuxBackend(ComputerUseBackend):
     def probe_permissions(self) -> PermissionProbe:
         # X11 and AT-SPI have no per-app permission a user grants.
         return PermissionProbe(
-            accessibility=PERMISSION_UNSUPPORTED,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint="",
+            accessibility=PERMISSION_UNSUPPORTED, screen_recording=PERMISSION_UNSUPPORTED
         )
 
     # -- apps (linux_driver_apps) --------------------------------------------------
