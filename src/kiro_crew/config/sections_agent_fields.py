@@ -82,9 +82,12 @@ KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (
 #: ``agent.kas_workflows`` help text, kept here for the same line budget.
 KAS_WORKFLOWS_HELP = (
     "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When "
-    "on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can "
-    "start, follow and answer them, and the gateway reconnects a chat's interrupted runs "
-    "when it starts. No effect unless the backend is Kiro Agent."
+    "on, the model of a dashboard chat whose agent allows every tool, lists "
+    "run_workflow, or has the shell and file writes can start Kiro Agent workflow runs. "
+    "A chat whose session runs in a remote workspace gets no workflow tools, because "
+    "the workspace's tools replace its agent's shell and file writes. The dashboard "
+    "can start, follow and answer runs, and the gateway reconnects a chat's interrupted "
+    "runs when it starts. No effect unless the backend is Kiro Agent."
 )
 
 

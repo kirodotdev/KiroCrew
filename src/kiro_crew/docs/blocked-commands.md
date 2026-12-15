@@ -436,6 +436,9 @@ project, terminating an instance, releasing an address, and similar commands for
 - A run with nobody to ask (a cron job, the task runner, a workflow step, a
   background sub-agent) runs the command as before and records it in the
   security log.
+- A step of Kiro Crew's own workflows runs the command as the line above says.
+  A Kiro Workflows step asks you in its chat, as the chat's own turn does, and
+  under YOLO it runs the command without asking.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the
