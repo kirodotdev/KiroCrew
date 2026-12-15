@@ -359,7 +359,10 @@
     "relay_remote_control_off_waits": "Diese Seite verbindet sich von selbst neu, sobald er wieder eingeschaltet ist.",
     "terminal_owner_only": "Nur der Besitzer der Crew kann das Terminal nutzen.",
     "do_not_disturb_manual": "Nicht stören ist aktiv, bis du es ausschaltest",
-    "do_not_disturb_until_off_short": "Bis zum Ausschalten"
+    "do_not_disturb_until_off_short": "Bis zum Ausschalten",
+    "kiro_usage_window_short_five_hour": "5h",
+    "kiro_usage_window_short_weekly": "Wo",
+    "kiro_usage_window_short_monthly": "Mon"
   },
   "appSdk": {
     "chatSession": {
@@ -2282,7 +2285,12 @@
       "credit_usage_not_ready": "Dein Guthaben ist noch nicht bereit.",
       "crew_runs_on_account": "Diese Crew läuft für alle, die sie nutzen, über dieses Kiro-Konto.",
       "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes.",
-      "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen."
+      "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen.",
+      "usage_window_five_hour": "5-Stunden-Limit",
+      "usage_window_weekly": "Wochenlimit",
+      "usage_window_monthly": "Monatslimit",
+      "usage_window_pack": "Zusatzpaket",
+      "usage_window_used": "{{percent}} verbraucht"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",

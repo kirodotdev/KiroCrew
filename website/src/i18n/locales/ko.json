@@ -342,7 +342,10 @@
     "relay_remote_control_off_waits": "다시 켜지면 이 페이지가 자동으로 다시 연결됩니다.",
     "terminal_owner_only": "터미널은 Crew 소유자만 사용할 수 있습니다.",
     "do_not_disturb_manual": "방해 금지가 직접 끌 때까지 켜져 있습니다",
-    "do_not_disturb_until_off_short": "끌 때까지"
+    "do_not_disturb_until_off_short": "끌 때까지",
+    "kiro_usage_window_short_five_hour": "5시간",
+    "kiro_usage_window_short_weekly": "주",
+    "kiro_usage_window_short_monthly": "월"
   },
   "appSdk": {
     "chatSession": {
@@ -2764,7 +2767,12 @@
       "credit_usage_not_ready": "잔액이 아직 준비되지 않았습니다.",
       "crew_runs_on_account": "이 Crew는 사용하는 모든 사람에게 동일하게 이 Kiro 계정으로 실행됩니다.",
       "owner_check_failed": "이 Crew가 내 것인지 확인하지 못해, 이 Kiro 계정이 내 계정이 아닐 수도 있어요.",
-      "teammate_name_failed": "이 Crew에서 내 이름을 불러오지 못해, 계정 아이콘에 이니셜이 표시되지 않아요."
+      "teammate_name_failed": "이 Crew에서 내 이름을 불러오지 못해, 계정 아이콘에 이니셜이 표시되지 않아요.",
+      "usage_window_five_hour": "5시간 한도",
+      "usage_window_weekly": "주간 한도",
+      "usage_window_monthly": "월간 한도",
+      "usage_window_pack": "추가 팩",
+      "usage_window_used": "{{percent}} 사용"
     },
     "artifactChatPanel": {
       "agent_chat": "에이전트 채팅",

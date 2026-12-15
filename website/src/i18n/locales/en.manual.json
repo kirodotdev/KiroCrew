@@ -307,7 +307,10 @@
     "metrics_card_cores_other": "{{count}} cores",
     "relay_remote_control_off": "Remote access to this Crew is off",
     "relay_remote_control_off_detail": "The Crew's owner turned off remote access. Only they can turn it back on, from the Crew's computer.",
-    "relay_remote_control_off_waits": "This page reconnects by itself once it's back on."
+    "relay_remote_control_off_waits": "This page reconnects by itself once it's back on.",
+    "kiro_usage_window_short_five_hour": "5h",
+    "kiro_usage_window_short_weekly": "Wk",
+    "kiro_usage_window_short_monthly": "Mo"
   },
   "appSdk": {
     "chatEmbed": {
@@ -1094,7 +1097,12 @@
       "credit_usage_not_ready": "Your balance isn’t ready yet.",
       "crew_runs_on_account": "This Crew runs on this Kiro account for everyone who uses it.",
       "owner_check_failed": "Couldn't confirm this is your Crew, so this Kiro account may not be your own.",
-      "teammate_name_failed": "Couldn't load your name on this Crew, so your account icon shows no initials."
+      "teammate_name_failed": "Couldn't load your name on this Crew, so your account icon shows no initials.",
+      "usage_window_five_hour": "5-hour limit",
+      "usage_window_weekly": "Weekly limit",
+      "usage_window_monthly": "Monthly limit",
+      "usage_window_pack": "Add-on pack",
+      "usage_window_used": "{{percent}} used"
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",

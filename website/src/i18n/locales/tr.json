@@ -179,7 +179,10 @@
     "update_available_2": "güncelleme mevcut",
     "updates": "güncellemeler",
     "updates_count_one": "{{count}} güncelleme",
-    "updates_count_other": "{{count}} güncelleme"
+    "updates_count_other": "{{count}} güncelleme",
+    "kiro_usage_window_short_five_hour": "5s",
+    "kiro_usage_window_short_weekly": "Hft",
+    "kiro_usage_window_short_monthly": "Ay"
   },
   "appChatLaunch": {
     "cancelled": "Oturum değiştirdiğiniz için gönderme iptal edildi.",
@@ -5331,7 +5334,12 @@
       "switch_in_settings": "Ayarlar'da hesap değiştir",
       "teammate_name_failed": "Bu ekipteki adınız yüklenemediği için hesap simgenizde baş harfler görünmüyor.",
       "usage_scope": "Bu hesabın sohbet, ajanlar, MCP ve alt ajanlardaki aylık Kiro kredi kullanımı.",
-      "used_credits": "Kullanılan: {{used}} / {{total}}"
+      "used_credits": "Kullanılan: {{used}} / {{total}}",
+      "usage_window_five_hour": "5 saatlik sınır",
+      "usage_window_weekly": "Haftalık sınır",
+      "usage_window_monthly": "Aylık sınır",
+      "usage_window_pack": "Ek paket",
+      "usage_window_used": "{{percent}} kullanıldı"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",
