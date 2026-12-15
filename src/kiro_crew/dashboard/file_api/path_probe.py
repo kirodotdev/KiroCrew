@@ -104,8 +104,47 @@ def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str |
     return validated
 
 
+def _refuse_if_unverified(raw: str) -> None:
+    """Raise :class:`_PathProbeBusy` when the path gate's refusal of *raw* was a stall.
+
+    Asked only after :func:`_validate_dashboard_path` or the sensitive-path recheck
+    refused *raw*. The sensitive-path gate refuses a path it could not verify within
+    the resolver budget exactly as it refuses a match, which is right: nothing is
+    served. But while every resolver child is leased the gate cannot judge ANY path,
+    so answering that refusal as "invalid or forbidden" tells the dashboard an
+    ordinary file is permanently off limits. Raised here, the refusal reaches every
+    file route as the busy answer its own probe pool gives: a coded 503, retry
+    shortly. While the resolver is saturated that answer is the same for every path,
+    a credential file included, so it tells a caller nothing about the path.
+
+    The second reading is :func:`kiro_crew.hooks.screen_file_path`'s own classifier,
+    which reads the list again only because the first reading refused. A confirmed
+    match and a failed fixed check keep the caller's own answer. A refusal the
+    second reading does not reproduce means the first check did not complete, and
+    a Windows link whose own target cannot be read is UNCHECKED there too, so both
+    answer retry; neither is ever served.
+    Blocking: it runs on the worker thread the refused validation ran on.
+    """
+    from kiro_crew.hooks import PathDecline, screen_file_path  # noqa: F811
+
+    if _CONTROL_CHARS_RE.search(raw):
+        return
+    try:
+        screened = screen_file_path(raw)
+    except ValueError:  # a NUL byte: the caller's malformed-path answer stands
+        return
+    if screened is PathDecline.UNCHECKED:
+        raise _PathProbeBusy()
+
+
 class _PathProbeBusy(Exception):
-    """No worker on the chosen pool freed up within the admission window."""
+    """No worker freed up in time: the chosen pool's, or the path gate's resolver.
+
+    Raised by :func:`_run_path_probe` when the probe pool does not admit the call
+    within its window, and from inside a probe by :func:`_refuse_if_unverified`
+    when the sensitive-path resolver could not verify the path within its budget.
+    Every file route answers both with :func:`_probe_busy_response`.
+    """
 
 
 # Named by the path callers import it from: a traceback or an error chain renders a raised
@@ -403,5 +442,6 @@ def _probe_request_path(raw: str) -> _PathProbe:
     """
     path = _validate_dashboard_path(raw)
     if not path:
+        _refuse_if_unverified(raw)
         return _PathProbe("", False, False)
     return _PathProbe(path, os.path.isfile(path), os.path.isdir(path))

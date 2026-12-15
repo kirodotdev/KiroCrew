@@ -4010,6 +4010,22 @@ closes it even if its waiter has left. A wedged syscall can occupy that worker
 until the kernel returns, but cannot occupy the event loop or the default pool.
 Other path-resolution and read failures retain their existing refusal contracts.
 
+A sensitive-path refusal the gate could not verify within the resolver budget
+(the stall wording `is_unverifiable_path_refusal` recognises) gets the same
+`503 path_probe_busy` at the dashboard file routes, not their `400 invalid or
+forbidden path` or `403`. After the validator or the open prefix's sensitive
+recheck refuses, `_refuse_if_unverified` asks `screen_file_path` to classify the
+refusal and raises `_PathProbeBusy` when it is `UNCHECKED`; the refusal itself
+stands and nothing is read or written. This covers every route behind
+`_probe_request_path`, `_open_checked_file` and the outbox reader: file read
+(GET and HEAD), file raw, download, stream, watch, write, sheet, office preview,
+deck and slides; plus the file-grep search root's fence and the directory
+upload's directory and destination checks. `/api/file-kinds` answers a stalled
+path in its batch as `missing` and still classifies the rest. While the
+resolver is saturated the gate cannot judge any path, a credential file
+included, so the 503 is the same for every path and says nothing about the one
+asked for.
+
 This alias repair covers the shared readers and pinned replacement only.
 Cron script vetting, workflow inventory, private-memory reads and feature-video
 cache paths have separate authorization contracts and retain their existing
