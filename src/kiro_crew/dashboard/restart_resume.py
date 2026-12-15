@@ -164,12 +164,29 @@ def write_last_stop(names: list[str], held: list[str] | None = None) -> None:
 
 
 #: The chats this process resumed from a stop that left no user-stop mark: for each
-#: name, its slot, the task of its resumed turn, and the slot's turn count
-#: (``_turns_started``) read before the resume run dispatched anything.
-_resumed_after_stop: dict[str, tuple[weakref.ref[Any], weakref.ref[Any], int]] = {}
+#: name, its slot, the task of its resumed turn, the slot's turn count
+#: (``_turns_started``) read before the resume run dispatched anything, and the
+#: generation that started the resumed turn (:func:`_turn_of`).
+_resumed_after_stop: dict[str, tuple[weakref.ref[Any], weakref.ref[Any], int, int | None]] = {}
 #: The chats this boot's take of the stop's record held back (the loop guard), so
 #: the boot logs them once, with the reason, not also as "cut by the last stop".
 _held_this_boot: list[str] = []
+
+
+def _turn_of(slot: object) -> int | None:
+    """The generation that started the turn *slot* runs, ``None`` when it numbers none.
+
+    A retry the turn queued for itself (its agent process died, a transient error)
+    runs as a new task under a new generation and is still that turn: the slot's
+    ``_turn_lineage_generation`` names the first one.
+    """
+    lineage = getattr(slot, "_turn_lineage_generation", None)
+    if not callable(lineage):
+        return None
+    try:
+        return int(lineage())
+    except (TypeError, ValueError):
+        return None
 
 
 def _guard_resumed(state: object, names: list[str]) -> Callable[[str], None] | None:
@@ -207,7 +224,7 @@ def _guard_resumed(state: object, names: list[str]) -> Callable[[str], None] | N
         if entry is None or task is None or task.done():
             return
         try:
-            _resumed_after_stop[name] = (entry[0], weakref.ref(task), entry[1])
+            _resumed_after_stop[name] = (entry[0], weakref.ref(task), entry[1], _turn_of(slot))
         except TypeError:
             return  # a task that takes no weak reference is not guarded
 
@@ -218,12 +235,13 @@ def _held_by_loop_guard(state: object, names: list[str]) -> list[str]:
     """The chats in *names* this process resumed from an unmarked stop, still in that turn.
 
     A turn whose own command stops or restarts the gateway would otherwise be cut,
-    resumed and stop it again. A chat counts while its slot still runs the task of
-    its resumed turn and that turn was counted (``_turns_started`` rose past the
-    count read before the run, as ``limit_continue`` reads it). A resumed turn that
-    ended before it was counted (a failed session start, a Stop during its cold
-    start) is not held, and neither is a chat a person sent a turn to since: that
-    turn runs as a task of its own.
+    resumed and stop it again. A chat counts while its slot still runs its resumed
+    turn and that turn was counted (``_turns_started`` rose past the count read
+    before the run, as ``limit_continue`` reads it). The slot runs that turn while
+    it holds the turn's task, or a retry the turn queued for itself (a new task,
+    the same turn: :func:`_turn_of`). A resumed turn that ended before it was
+    counted (a failed session start, a Stop during its cold start) is not held, and
+    neither is a chat a person sent a turn to since: that turn is a new one.
     """
     slots = getattr(state, "_slots", None)
     if not isinstance(slots, dict):
@@ -235,7 +253,10 @@ def _held_by_loop_guard(state: object, names: list[str]) -> list[str]:
         if entry is None or slot is None or entry[0]() is not slot:
             continue
         task = getattr(slot, "task", None)
-        if task is None or entry[1]() is not task:
+        if task is None:
+            continue
+        retried = entry[3] is not None and _turn_of(slot) == entry[3]
+        if entry[1]() is not task and not retried:
             continue
         if getattr(slot, "_turns_started", 0) > entry[2]:
             held.append(name)
