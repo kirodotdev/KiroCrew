@@ -1634,16 +1634,16 @@ _MANY = 1000
 
 
 def test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once(
-    log, tmp_path
+    log,
 ) -> None:
     from kiro_crew.dashboard.crew_api_event_records import MAX_FILE_BYTES
 
     # The stream already near full: what retention keeps is the newest half of it.
-    # It takes some 35,000 filler lines. One announce gives the line's shape, and
-    # the rest are written with it in one store: an announce per line opens the
-    # growing file each time, and on Windows the virus scan of each open makes
-    # that filling alone pass the test timeout. The burst under test below
-    # appends and syncs every event as the product does.
+    # It takes some 35,000 filler lines. One announce gives the line's shape; the
+    # filler lines are built from it and written in one store, which replaces that
+    # line. An announce per line opens the growing file each time, and where
+    # Windows Defender scans each open that filling alone passes the test timeout.
+    # The burst under test below appends and syncs every event as the product does.
     filler = {"chat": "chat_" + "f" * 32, "turn": 1, "result": "completed"}
     log.announce("chat.turn.completed", None, keys=(OWNER_STREAM,), **filler)
     [shape] = log._lines(OWNER_STREAM)
@@ -1656,6 +1656,7 @@ def test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once(
     path = log.directory / f"{OWNER_STREAM}.jsonl"
     assert path.stat().st_size == size
     recent = log.events_after(OWNER_STREAM, None, 0)["latest_seq"]
+    assert recent == len(lines)  # every filler line was read back as an event
     before = path.stat().st_size
 
     world = _World(*(_row(f"m{i}", i % 60) for i in range(_MANY)))
@@ -1663,6 +1664,7 @@ def test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once(
     world.compare(book)
 
     page = log.events_after(OWNER_STREAM, recent, 1000)  # no Resync: the cursor holds
+    assert page["oldest_seq"] > 1  # retention dropped the oldest filler lines
     burst = [line for line in page["events"] if line["type"] == "chat.created"]
     assert len(burst) == _MANY
     sizes = [len((json.dumps(line) + "\n").encode("utf-8")) for line in burst]
