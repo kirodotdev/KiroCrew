@@ -5821,6 +5821,36 @@ refused it: `memory '8G' is above this host's pod cap of 5734M`. It failed shard
 and 07:22 PST. #50723 pins a 64 GiB, 16 CPU host in `_isolate_pod_host_state`
 (`test/pod_helpers.py`), the autouse fixture every pod test module imports.
 
+### A full disk or a file-size limit, faked portably
+
+`RLIMIT_FSIZE` is a Linux-only way to make a write fail partway. Linux checks the
+limit against the end of the file, so a limit just past the current size lets a
+short write land and then fails the rest with `EFBIG`. macOS checks it against the
+descriptor's own offset, which is 0 for a fresh `O_APPEND` descriptor, so a limit
+past the current size never trips. A smaller limit trips at once, and macOS also
+refuses the take-back `ftruncate` (its length is above the limit), which defeats the
+cleanup code the test is for.
+
+A test that needs a write to fail partway:
+
+* fails it in Python on every platform, or at least on macOS: patch the module's
+  own write helper (for `sel_append`, `_write_all`) to write a short prefix with
+  `os.write` and then raise `OSError(errno.EFBIG, ...)` or `OSError(errno.ENOSPC, ...)`;
+* keeps the real `RLIMIT_FSIZE` only on a branch macOS does not take (the fix below
+  uses `if sys.platform == "darwin": ... else:`), in a child process, with
+  `SIGXFSZ` set to `SIG_IGN` so the kernel returns `EFBIG` instead of killing the
+  child;
+* asserts the same things on both branches, so the platform split never hides a
+  missing check.
+
+MEASURED: `test/test_sel_disk_full_append.py::test_a_failed_append_leaves_no_partial_record`
+(added by [#52972](https://github.com/kirodotdev/KiroCrew/pull/52972), with the macOS
+lane skipped) set a 2000-byte limit on a 1000-byte file. On macOS all three appends
+succeeded and the child saw `errno` `None`. It failed the macOS backend shard on six
+pull requests between 14:08 and 17:36 PST on 2026-12-14.
+[#53164](https://github.com/kirodotdev/KiroCrew/pull/53164) fails the write in Python on
+macOS and keeps the real limit on Linux.
+
 ### A test that says "every host" but was never run on Windows
 
 `test/test_app_script_cron_sibling_import.py` claimed its recorder cases run "on every
