@@ -557,13 +557,19 @@ class TestThePagePodRoutes:
     @pytest.fixture
     def verbs(self, monkeypatch) -> list[tuple[str, dict[str, Any]]]:
         calls: list[tuple[str, dict[str, Any]]] = []
-        for verb in ("up", "restart", "down"):
+        # The page's Restart has a verb of its own: the agent tool's refuses on Windows.
+        responses = {
+            "up": "pod_up_response",
+            "restart": "page_pod_restart_response",
+            "down": "pod_down_response",
+        }
+        for verb, attr in responses.items():
 
             async def _respond(body, verb=verb):
                 calls.append((verb, body))
                 return web.json_response({"ok": True})
 
-            monkeypatch.setattr(agent_pod_api, f"pod_{verb}_response", _respond)
+            monkeypatch.setattr(agent_pod_api, attr, _respond)
         return calls
 
     @pytest.mark.asyncio
@@ -587,6 +593,34 @@ class TestThePagePodRoutes:
         finally:
             await client.close()
         assert verbs == []
+
+    @pytest.mark.asyncio
+    async def test_on_windows_the_page_restart_runs_and_the_agent_tool_still_refuses(
+        self, gates, monkeypatch
+    ) -> None:
+        """The button's down-then-up is the one Windows restart (``_pod_restart``); the
+        agent tool promises the pod's home is kept, so it still refuses before any work."""
+        ran: list[str] = []
+
+        class _Ops:
+            async def _pod_restart(self, name: str, **_limits: Any) -> dict[str, Any]:
+                ran.append(name)
+                return {"ok": True, "port": 7913}
+
+        monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", True)
+        monkeypatch.setattr(agent_pod_api, "_ops", lambda: _Ops())
+        client = await _client(_make_app(""))
+        try:
+            resp = await client.post("/api/apps/dev-fleet/pod-restart", json={"name": "wt-a"})
+            assert resp.status == 200 and (await resp.json())["ok"] is True
+        finally:
+            await client.close()
+        assert ran == ["wt-a"]
+
+        refused = await agent_pod_api.pod_restart_response({"worktree": "wt-a"})
+        assert refused.status == 409
+        assert json.loads(refused.text)["code"] == "pod_restart_unsupported"
+        assert ran == ["wt-a"]
 
     @pytest.mark.asyncio
     async def test_no_owner_enable_grant_means_no_start(self, gates, verbs, monkeypatch) -> None:

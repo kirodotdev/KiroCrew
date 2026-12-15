@@ -458,6 +458,27 @@ async def pod_restart_response(body: dict[str, Any]) -> web.Response:
             },
             status=409,
         )
+    return await _restart_response(name, limits)
+
+
+async def page_pod_restart_response(body: dict[str, Any]) -> web.Response:
+    """What the fleet row's Restart answers for *body*, past its caller and enablement gates.
+
+    The same restart as :func:`pod_restart_response`, but for the owner's button, so on
+    Windows it is the button's down-then-up (``worktree_ops_pods._pod_restart``), which
+    reclaims the pod's home, instead of the agent tool's refusal.
+    """
+    name, err = _clean_name(body.get("worktree"))
+    if err is not None:
+        return err
+    limits, err = _clean_limits(body)
+    if err is not None:
+        return err
+    return await _restart_response(name, limits)
+
+
+async def _restart_response(name: str, limits: dict[str, Any]) -> web.Response:
+    """Restart pod *name* with *limits* and answer the handle or the failure."""
     result = await _run_op(functools.partial(_ops()._pod_restart, name, **limits))
     refusal = _repo_refusal(result)
     if refusal is not None:

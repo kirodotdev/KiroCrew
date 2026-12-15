@@ -325,8 +325,12 @@ async def handle_page_pod_up(request: web.Request) -> web.Response:
 @agent_pod_api._require_enabled
 @_require_owner_human("dev_fleet_page_pod_restart")
 async def handle_page_pod_restart(request: web.Request) -> web.Response:
-    """POST /api/apps/dev-fleet/pod-restart — the fleet row's Restart, for the owner."""
-    return await _page_pod_action(request, agent_pod_api.pod_restart_response)
+    """POST /api/apps/dev-fleet/pod-restart — the fleet row's Restart, for the owner.
+
+    Not the agent tool's verb: on Windows that refuses, and the button keeps its
+    down-then-up there (``agent_pod_api.page_pod_restart_response``).
+    """
+    return await _page_pod_action(request, agent_pod_api.page_pod_restart_response)
 
 
 @agent_pod_api._require_enabled

@@ -970,11 +970,12 @@ def _refusal(error: str) -> dict:
 
 def _went_on(report: pod_cli.DownReport | None = None) -> dict:
     """Go on with the removal, saying whether a pod was stopped or only its HOME reclaimed."""
-    outcome = report.outcome if report is not None else None
+    if report is None:
+        return {"ok": True, "stopped_pod": False, "reclaimed_pod_home": False}
     return {
         "ok": True,
-        "stopped_pod": outcome == pod_cli.STOPPED,
-        "reclaimed_pod_home": outcome == pod_cli.RECLAIMED and report.had_home is True,
+        "stopped_pod": report.outcome == pod_cli.STOPPED,
+        "reclaimed_pod_home": report.outcome == pod_cli.RECLAIMED and report.had_home is True,
     }
 
 
