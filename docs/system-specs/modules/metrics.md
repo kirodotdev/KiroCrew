@@ -1899,7 +1899,9 @@ ints are accepted directly because `math.isfinite` would overflow on an
 oversized int; a non-finite float is dropped).
 
 **Per-turn usage rows for one session.** `usage.slot_turn_usage(slot, days)` is
-the per-turn drill-down under `slot_spend`'s aggregate: one row per turn with
+the per-turn drill-down under `slot_spend`'s aggregate: one row per turn, oldest
+first by `ts` (whatever order the directory lists the daily shards in, and when a
+change of the host's time zone puts a later turn in an earlier day's shard), with
 `ts`, `model`, and the numeric fields named by `usage.TURN_USAGE_FIELDS`
 (tokens in/out, cache create/read, `credits`, `cost`, `duration_ms`, and the
 context meter pair), plus `delivered` when the row carries a boolean one (the
