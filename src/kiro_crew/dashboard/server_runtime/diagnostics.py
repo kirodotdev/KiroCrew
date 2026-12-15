@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         DashboardState,
         current_context,
         logger,
+        register_pre_exec_stop,
     )
 
 
@@ -179,3 +180,8 @@ def _start_diag_recorder(state: DashboardState) -> None:
         _diag_recorder.start(asyncio.get_running_loop())
     except Exception:  # noqa: BLE001 - a diagnostic must never block the boot
         logger.warning("diag recorder failed to start", exc_info=True)
+        return
+    # An in-place restart's exec, and the exit after a graceful shutdown that ran
+    # out of time, skip the cleanup hook above that writes the closing row; both run
+    # this seam. The stop is idempotent, so the registration stays after that hook.
+    register_pre_exec_stop("Diagnostic recorder", _diag_recorder.stop_before_exec)

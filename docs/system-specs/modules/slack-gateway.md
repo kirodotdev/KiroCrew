@@ -1372,8 +1372,13 @@ inhibitor. The exit path calls it too, before its `os._exit` (Shutdown Sequence
 step 4), because a graceful shutdown that runs out of time skips those hooks the
 same way. An owner's cleanup hook unregisters its stop only once the hook's own
 stop has returned, so a hook the graceful bound cancels mid-stop leaves it for
-the exit path. Every run writes one INFO line naming the stops it runs, sorted,
-before it starts them
+the exit path. Owners that supervise no child register too when both paths skip
+the cleanup hook that writes what they would lose: the skill-usage ledger's
+flush, the loop-stall watchdog's stop and the diagnostic recorder's closing
+`gateway_stop` row (`Recorder.stop_before_exec`, at most
+`STOP_BEFORE_EXEC_SECS`, 2 s; none before the recorder has started). A repeat
+stop writes nothing, so its registration stays after the cleanup hook ran. Every
+run writes one INFO line naming the stops it runs, sorted, before it starts them
 (`pre-exec stops before <restart|exit>: running <n>: <names>`, with `running 0`
 when nothing is registered), so an owner that never registered shows by its
 absence, and one DEBUG line per stop that finished, with its seconds. A stop
