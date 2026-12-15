@@ -13,7 +13,6 @@ from kiro_crew.dashboard.chat_delivery import (
     SOUND_AUTOMATION_META_KEY,
     attachment_meta,
 )
-from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _router_sent
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     CARRIED_USER_SEGMENT_META_KEY,
@@ -43,6 +42,7 @@ if TYPE_CHECKING:
         note_coding_cadence,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_line_changes
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _router_sent
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _RECOVERED_WAKE_KEY,
         _RECOVERY_TURN_META_KEY,
