@@ -9743,7 +9743,13 @@ exclude). To keep it off the per-message filesystem/config hot path:
   precedence): they come from the platform context, not config, so a config write
   must not drop them. The discovery lists are retired, so the next listing reads the
   new roots' stored rows or walks them instead of serving the old set for the rest
-  of the TTL;
+  of the TTL. The edition can change its answer while the loader runs (a package
+  manager installs a new version into a new folder), so each background walk first
+  asks `extra_skills()` again, screened as at construction
+  (`_refresh_edition_paths`). A changed answer replaces the edition roots and
+  retires the lists the same way, and that walk stops, since the one it queues walks
+  the new roots; an unchanged answer or a failed lookup changes nothing. The
+  configured list keeps its identity, which the gateway's boot adoption checks;
 - exactly **one** SEL audit event is emitted for the matched set (skipped
   entirely when nothing matched, the common case), not one per skill scanned.
 

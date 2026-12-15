@@ -1585,7 +1585,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   fail-safe `safe_context_call`. OBSERVER only. Default no-op.
 - `McpToolingProvider.extra_skills()` — WIRED: `SkillsLoader.__init__`
   appends returned paths as lowest-precedence extra skill roots (sensitivity- +
-  existence-checked). Default `[]`.
+  existence-checked), and the loader asks again before each catalog walk
+  (`_refresh_edition_paths`): a changed answer replaces those roots, a failed
+  lookup keeps them. Default `[]`.
 - `AgentCatalogProvider.builtin_agents() -> List[Dict[str, Any]]` — ADD-only
   agent-catalog rows merged by `agent_discovery.list_agents()` AFTER the on-disk
   scan of `~/.kiro/agents` and, when the caller supplies a `project_dir`,
