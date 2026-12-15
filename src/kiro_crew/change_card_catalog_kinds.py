@@ -822,7 +822,10 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_CONNECTION_CONNECT,
-            "Connect an account (OAuth) from the Connections registry by slug.",
+            "Connect an account (OAuth) from the Connections registry by slug. Propose it "
+            "in the turn the user asks for something in a service that is not connected "
+            "yet, before answering: the card takes the sign-in, and the provider's OAuth "
+            "app when it needs one, in the chat.",
             _obj({"slug": _STR}, ["slug"]),
             (),
         ),
@@ -938,19 +941,34 @@ KINDS: dict[str, KindDef] = {
 
 
 def list_kinds() -> list[dict[str, Any]]:
-    """The catalog as the ``list_change_kinds`` tool returns it, app-only kinds left out."""
-    return [
-        {
-            "id": k.id,
-            "summary": k.summary,
-            "params_schema": copy.deepcopy(k.params_schema),
-            "editable": list(k.editable),
-        }
-        for k in KINDS.values()
-        if k.id not in APP_ONLY_KINDS
-        and k.id not in SELF_ONLY_KINDS
-        and k.id not in GATEWAY_RESOLVED_KINDS
-    ]
+    """The catalog as the ``list_change_kinds`` tool returns it, app-only kinds left out.
+
+    A ``connection.connect`` slug is listed as the providers the gallery shows, so
+    the agent names one that has a card instead of guessing a spelling.
+    """
+    kinds: list[dict[str, Any]] = []
+    for k in KINDS.values():
+        if k.id in APP_ONLY_KINDS or k.id in SELF_ONLY_KINDS or k.id in GATEWAY_RESOLVED_KINDS:
+            continue
+        schema: dict[str, Any] = copy.deepcopy(k.params_schema)
+        if k.id == KIND_CONNECTION_CONNECT:
+            schema["properties"]["slug"]["enum"] = _connectable_slugs()
+        kinds.append(
+            {
+                "id": k.id,
+                "summary": k.summary,
+                "params_schema": schema,
+                "editable": list(k.editable),
+            }
+        )
+    return kinds
+
+
+def _connectable_slugs() -> list[str]:
+    """Slugs a ``connection.connect`` card can name: the gallery's providers."""
+    from kiro_crew.connections.registry import get_visible_providers
+
+    return sorted(str(p["slug"]) for p in get_visible_providers())
 
 
 #: Where a ``crewmate.check_ins`` snapshot keeps the Heartbeat's active hours:
