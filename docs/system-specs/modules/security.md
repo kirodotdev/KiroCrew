@@ -3505,13 +3505,13 @@ set, each restored as a 0444 copy as above.
 | Mode | Config value | Hides | Accessible | Env scrub |
 |------|-------------|-------|------------|-----------|
 | **Standard** | `"auto"` (default) | `.gnupg`, `.gpg`, `.config/gcloud`, `.azure`, `.docker` | `.aws`, `.ssh`, `.kube` | `AWS_ACCESS_KEY_ID*`, `AWS_SECRET*`, `AWS_SESSION*`, `AWS_SECURITY_TOKEN*`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GIT_ASKPASS` (†) |
-| **cc** | (Claude Code backend) | Strict minus `~/.ssh` and `~/.config/gh` | `~/.ssh`, `~/.config/gh`; `~/.aws/config` read-only | Same as standard (†) |
+| **cc** | (cron jobs; a `sandbox.min_level` floor) | Strict minus `~/.ssh` and `~/.config/gh` | `~/.ssh`, `~/.config/gh`; `~/.aws/config` read-only | Same as standard (†) |
 | **Strict** | `"strict"` | All of the above + `.aws`, `.ssh`, `.kube`, `.config/gh`, `.midway` | Only `~/.ssh/known_hosts` | Same as standard (†) |
 | **Off** | `"off"` | Nothing | Everything | Nothing |
 
 (†) `SSH_AUTH_SOCK` is kept, not scrubbed, for an agent spawn whose sandbox leaves `~/.ssh` readable, and otherwise when the operator has granted the ssh-agent forward consent on the keystone (`ssh_auth_sock_consent.json`) — see the forward paragraph below.
 
-The cc tier is the one the Claude Code backend runs under (see [claude-code-provider](claude-code-provider.md)).
+The Claude Code backend runs at the tier `agent.sandbox` sets, as Kiro CLI and KAS do (see [claude-code-provider](claude-code-provider.md)): it gets no per-harness credential mask and the `agent.harness_sandbox` floor below does not reach it, so under the default `"auto"` it runs at `standard` and its process tree can read `~/.aws` and `~/.midway`. Setting `agent.sandbox` to `"strict"`, or a governed `sandbox.min_level` floor of `cc` or `strict`, hides both; a tool in the session that reads its credential from `~/.midway` then loses it. The cc tier itself is what script cron jobs without a secret grant and command cron jobs run at (`cron_script.py`), and what such a floor raises a spawn to.
 
 **Default `GIT_SSH_COMMAND`** — when the caller sets none, the launcher's `scrub_env` sets one with an explicit `-F`, because root-owned files under `/etc/ssh/ssh_config.d/` read as `nobody:nobody` in the user namespace and ssh exits on them. `-F` names the user's `~/.ssh/config` when the tier leaves `~/.ssh` readable (`hide_ssh` off, read after the masks), the file is regular, not a link, owned by the invoking uid and not group- or world-writable, and every `Include` it carries names a path under `~/.ssh` (quoted as ssh quotes it, no backslash escape, a glob only in the last component) whose every match passes the same test, followed up to eight levels deep; otherwise `-F /dev/null`. With the user's config named the command carries no `IdentityFile` option, so it adds no key of its own ahead of the keys that config names for a host (ssh offers a command-line `IdentityFile` before any the config names); with `-F /dev/null` it names whichever of `id_rsa`, `id_ecdsa` and `id_ed25519` exist, all three when none does. It grants nothing new: a standard or cc agent can already read that file and run `ssh -F` itself.
 
