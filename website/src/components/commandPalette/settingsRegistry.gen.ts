@@ -3310,7 +3310,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "display.default-shell",
     "label": "Default shell",
     "labelKey": "pages.settings.displayPanel.terminal_shell",
-    "hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses the system default ($SHELL).",
+    "hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses $SHELL on macOS and Linux, and Windows PowerShell on Windows.",
     "tab": "display",
     "type": "input",
     "occurrence": 1,

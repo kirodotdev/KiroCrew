@@ -19140,7 +19140,7 @@
         "terminal_reuse_current_desc": "Terminalde çalıştır, komutu kopyalar ve seçili terminal sekmenize odaklanır; böylece komutu oraya, o sekmenin dizini ve oturum açma bilgileriyle yapıştırırsınız. Komut hiçbir zaman sizin yerinize çalıştırılmaz.",
         "terminal_reuse_current_save_failed": "Terminali yeniden kullanma ayarı kaydedilemedi",
         "terminal_shell": "Varsayılan kabuk",
-        "terminal_shell_hint": "Yerleşik terminalin başlattığı kabuk: mutlak bir yol veya PATH üzerindeki bir komut. Boş bırakılırsa sistem varsayılanı ($SHELL) kullanılır.",
+        "terminal_shell_hint": "Yerleşik terminalin başlattığı kabuk: mutlak bir yol veya PATH üzerindeki bir komut. Boş bırakılırsa macOS ve Linux'ta $SHELL, Windows'ta Windows PowerShell kullanılır.",
         "terminal_shell_not_executable": "Çalıştırılabilir bir kabuk değil — mutlak bir yol veya PATH üzerindeki bir komut girin ya da sistem varsayılanı için boş bırakın.",
         "terminal_shell_save_failed": "Kabuk ayarı kaydedilemedi",
         "theme": "Tema",

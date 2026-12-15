@@ -9801,7 +9801,7 @@
         "terminal_ctrl_copy_paste": "Ctrl+C and Ctrl+V copy and paste",
         "terminal_ctrl_copy_paste_desc": "Ctrl+C copies the selected text; with nothing selected, it still stops the running command. Ctrl+V pastes instead of reaching the shell.",
         "terminal_shell": "Default shell",
-        "terminal_shell_hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses the system default ($SHELL).",
+        "terminal_shell_hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses $SHELL on macOS and Linux, and Windows PowerShell on Windows.",
         "terminal_shell_not_executable": "Not an executable shell — enter an absolute path or a command on PATH, or leave empty for the system default.",
         "terminal_shell_save_failed": "Could not save the shell setting",
         "terminal_completion": "Command completion",

@@ -16,6 +16,7 @@ import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,6 +28,7 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
 )
 
 from kiro_crew import platform_compat
+from kiro_crew.config.schema import SCHEMA_REGISTRY
 from kiro_crew.dashboard.handlers import terminal, terminal_lifecycle
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
@@ -267,6 +269,20 @@ class TestResolveShell:
         assert os.path.isabs(shell)
         assert shell.endswith("powershell.exe")
         assert rejected == "C:\\typo.exe"
+
+    def test_shell_hints_name_the_windows_default(self, monkeypatch):
+        # Windows ignores $SHELL, so both hints for an empty value name what it starts.
+        monkeypatch.setattr(terminal.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setenv("SHELL", "C:\\Git\\bin\\bash.exe")
+        self._pin_which(monkeypatch, {})
+        assert terminal._resolve_shell({}) == ("powershell.exe", None)
+        schema_help = next(e.help for e in SCHEMA_REGISTRY if e.path == "dashboard.terminal.shell")
+        catalog = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.manual.json"
+        manual = json.loads(catalog.read_text(encoding="utf-8"))
+        ui_hint = manual["pages"]["settings"]["displayPanel"]["terminal_shell_hint"]
+        for hint in (schema_help, ui_hint):
+            assert "$SHELL on macOS and Linux" in hint
+            assert "Windows PowerShell on Windows" in hint
 
 
 # ── _get_config ──

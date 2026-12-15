@@ -17471,7 +17471,7 @@
         "terminal_ctrl_copy_paste": "Mit Strg+C und Strg+V kopieren und einfügen",
         "terminal_ctrl_copy_paste_desc": "Strg+C kopiert den markierten Text; ohne Markierung bricht es weiterhin den laufenden Befehl ab. Strg+V fügt ein, statt an deine Shell zu gehen.",
         "terminal_shell": "Standard-Shell",
-        "terminal_shell_hint": "Die Shell, die das eingebaute Terminal startet: ein absoluter Pfad oder ein Befehl im PATH. Leer nutzt den Systemstandard ($SHELL).",
+        "terminal_shell_hint": "Die Shell, die das eingebaute Terminal startet: ein absoluter Pfad oder ein Befehl im PATH. Leer nutzt $SHELL unter macOS und Linux, Windows PowerShell unter Windows.",
         "terminal_shell_not_executable": "Keine ausführbare Shell – gib einen absoluten Pfad oder einen Befehl im PATH ein, oder lasse das Feld leer für den Systemstandard.",
         "terminal_shell_save_failed": "Shell-Einstellung konnte nicht gespeichert werden",
         "terminal_completion": "Befehlsvervollständigung",
