@@ -79,6 +79,33 @@ def _forget_chat_turn_event_writes():
 
 
 @per_test_guard
+def _forget_chat_list_event_books():
+    """Start and end each test with no chat list book, served state,
+    pending compare or started turn (``crew_api_chat_list_events``).
+
+    Each is keyed weakly by a state or slot object, but a state a module-scoped
+    fixture keeps across tests would carry an earlier test's book (read from that
+    test's data home) into a later one. Read from ``sys.modules``, so the floor does
+    not import the module.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_list_events")
+        if module is not None:
+            module._BOOKS.clear()
+            module._WAITING.clear()
+            module._SERVED.clear()
+            module._SOON.clear()
+            module._STARTED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_creator_titles():
     """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
 
@@ -130,6 +157,29 @@ def _forget_seen_notifications_file(_floor_monkeypatch):
         # has no such global, and the guard must not turn every test there into a
         # setup error.
         _floor_monkeypatch.setattr(module, "_seen_file", None, raising=False)
+
+
+@per_test_guard
+def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
+    """Start every test with no Kiro Workflows boot recovery, trigger install or death listener.
+
+    ``handlers.kas_workflows._BOOT_RECOVERY`` holds the one boot-recovery task a process
+    starts, so a task one test started, bound to that test's loop, would make every later
+    ``start_kas_boot_recovery`` on the worker return without starting one.
+    ``kas_workflow_triggers._UNSUBSCRIBE`` holds what an install undoes, so a later
+    install would call into an earlier test's dashboard state. ``runtime_death._listeners``
+    holds the crash listener that install subscribes, so a death a later test announces
+    would schedule a reconnect for an earlier test's chats. Each module is only reset when
+    it is loaded, so the floor imports nothing.
+    """
+    for name, attr in (
+        ("kiro_crew.dashboard.handlers.kas_workflows", "_BOOT_RECOVERY"),
+        ("kiro_crew.dashboard.kas_workflow_triggers", "_UNSUBSCRIBE"),
+        ("kiro_crew.runtime_death", "_listeners"),
+    ):
+        module = sys.modules.get(name)
+        if module is not None:
+            _floor_monkeypatch.setattr(module, attr, [])
 
 
 _DASH = "kiro_crew.dashboard."

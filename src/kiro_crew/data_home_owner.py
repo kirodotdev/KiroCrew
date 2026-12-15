@@ -14,7 +14,9 @@ far from the cause. Two helpers cover it:
   that step stays the person's own, taken while nothing else runs.
 
 POSIX only. Windows has no root run of this shape, and its ACLs are reported
-elsewhere, so both helpers answer "nothing wrong" there.
+elsewhere, so both helpers answer "nothing wrong" there. ``kirocrew doctor``
+asks :func:`unopenable_entries` there instead, which tries to open the same
+entries, so its owner row does not pass without a check.
 """
 
 from __future__ import annotations
@@ -152,6 +154,33 @@ def check_data_home(home: Path) -> DataHomeAccess:
     return DataHomeAccess(
         home=str(real), foreign=tuple(str(p) for p in bad), owner=_other_owner(bad, uid)
     )
+
+
+def unopenable_entries(home: Path) -> tuple[str, ...]:
+    """The entries :func:`check_data_home` checks that this account cannot open.
+
+    For a platform with no uid to compare (Windows): each entry is opened the
+    way Kiro Crew reads it, a folder by listing it and a file by opening it for
+    reading. A missing entry or a symlink is skipped, as :func:`_usable` skips
+    them. Read-only; only ``kirocrew doctor`` calls it.
+    """
+    bad: list[str] = []
+    for path in _checked_paths(home.resolve()):
+        try:
+            st = path.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                with os.scandir(path) as entries:
+                    next(entries, None)
+            else:
+                with open(path, "rb"):
+                    pass
+        except FileNotFoundError:
+            continue
+        except OSError:
+            bad.append(str(path))
+    return tuple(bad)
 
 
 def warn_if_data_home_not_owned(home: Path) -> None:

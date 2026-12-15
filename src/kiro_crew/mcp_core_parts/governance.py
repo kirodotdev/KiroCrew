@@ -59,8 +59,8 @@ def _deny_channel_agent_dispatch(tool_name: str) -> str | None:
     turn: they create a descendant agent, drive one that is already running, or
     open a context something else can drive later. The full list, and the reason
     each name is on it, live with ``CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS`` in
-    ``channel.py`` -- imported here rather than respelled, so the interactive
-    permission guard and this one cannot drift apart.
+    ``channel_dispatch_verbs.py`` -- imported here rather than respelled, so the
+    interactive permission guard (``channel.py``) and this one cannot drift apart.
 
     A tool an app declares in its manifest is held by name here like any other.
     One that carries a whole API surface behind one name holds its dispatch
@@ -91,7 +91,7 @@ def _deny_channel_agent_dispatch(tool_name: str) -> str | None:
     # strict resolve. So a call that is not held leaves through the cheapest
     # possible path, having touched nothing. The import is a ``sys.modules`` hit
     # once the first call has paid it.
-    from kiro_crew.channel import CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS
+    from kiro_crew.channel_dispatch_verbs import CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS
 
     if tool_name not in CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS:
         return None

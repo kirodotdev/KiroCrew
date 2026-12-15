@@ -44,6 +44,8 @@ describe('ProjectAwsProfileStatus (the pill segment)', () => {
     const seg = container.querySelector('[data-aws-status]')!
     expect(seg.className).toContain('text-warn')
     expect(seg.getAttribute('title')).toContain('aws sso login --profile billing-prod')
+    // The pill is not told which sign-in ran out, so an AWS project's command is named too.
+    expect(seg.getAttribute('title')).toContain('aws login --profile billing-prod')
   })
 
   it('names the ancestor an inherited binding comes from', async () => {

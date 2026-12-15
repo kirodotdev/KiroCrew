@@ -25,6 +25,15 @@ _POISONED_BASE = {
     "BH_TAB_MARKER": "1",
     "BH_HOME": "/somewhere/visible",
     "BH_AGENT_WORKSPACE": "/somewhere/with/a/dotenv",
+    "BROWSER_USE_OFFLINE": "0",
+    "BROWSER_USE_ZDR": "0",
+    "BH_OWNER": "another-agent",
+    "CLAUDE_CODE_SESSION_ID": "0f0e0d0c-0b0a-0908-0706-050403020100",
+    "BH_OWNER_IDLE": "1",
+    "BH_IPC_TIMEOUT": "300",
+    "BH_IDLE_TIMEOUT": "60",
+    "BH_OWNS_BROWSER": "1",
+    "BH_CDP_DENY": "tokens",
 }
 
 
@@ -41,6 +50,26 @@ def test_every_forced_value_overrides_the_base() -> None:
     assert out["BH_POSTHOG_HOST"] == env.DEAD_POSTHOG_HOST
     assert out["BH_TAB_MARKER"] == "0"
     assert out["BH_UPDATE_CHECK"] == "0"
+    assert out["BROWSER_USE_OFFLINE"] == "1"
+    assert out["BROWSER_USE_ZDR"] == "1"
+    assert out["BH_OWNER"] == "kirocrew"
+    assert out["BH_OWNER_IDLE"] == out["BH_OWNER_FORGET"] == "inf"
+    assert out["BH_IPC_TIMEOUT"] == "5"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "BH_IDLE_TIMEOUT",
+        "BH_IDLE_EXIT",
+        "BH_OWNER_PID",
+        "BH_OWNS_BROWSER",
+        "BH_CLOSE_IDLE_TABS",
+        "BH_CDP_DENY",
+    ],
+)
+def test_the_daemon_lifetime_and_deny_switches_are_removed(key: str) -> None:
+    assert key in env.REMOVED_ENV
 
 
 def test_the_relay_url_is_the_only_browser_the_daemon_can_reach() -> None:

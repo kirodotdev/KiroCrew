@@ -9,9 +9,9 @@ unless the caller passes ``record=False``, as the ``getUpdates`` long poll does.
 whose first parameter is ``self`` is bound as the ``TelegramClient`` attribute of the
 same name in :mod:`kiro_crew.telegram.client`, which keeps the client's state, so
 ``self.<name>(...)`` calls and instance and class patches reach it as they reach a
-method defined in the class body. They read ``_proxy``, ``_session_lock`` and
-``_token``, and read and write ``_session``. New transport work goes here; the Bot API
-methods themselves stay on :class:`~kiro_crew.telegram.client.TelegramClient`.
+method defined in the class body. They read ``_closed``, ``_proxy``, ``_session_lock``
+and ``_token``, and read and write ``_session``. New transport work goes here; the Bot
+API methods themselves stay on :class:`~kiro_crew.telegram.client.TelegramClient`.
 """
 
 from __future__ import annotations
@@ -390,13 +390,13 @@ async def _api_request(
                         "error_code": resp.status,
                         "description": "response body is not a Bot API reply",
                     }
-                if data and data.get("ok"):
+                if data.get("ok"):
                     if record:
                         _record_api_duration(method, _elapsed_ms(), ok=True, err_code=None)
                     return data.get("result")
                 # Log Telegram API errors.
-                err_code = data.get("error_code") if data else None
-                err_desc = data.get("description") if data else None
+                err_code = data.get("error_code")
+                err_desc = data.get("description")
                 # 400 "message is not modified" is benign during streaming.
                 if err_code == 400 and "not modified" in (err_desc or "").lower():
                     if record:

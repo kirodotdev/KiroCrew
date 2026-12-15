@@ -11,7 +11,14 @@ from pathlib import Path
 
 from aiohttp import web
 
-from kiro_crew.apps.builtins.dev_fleet import fleet_state, live, repository, runtime, worktree_ops
+from kiro_crew.apps.builtins.dev_fleet import (
+    fleet_state,
+    live,
+    repository,
+    runtime,
+    service_manager,
+    worktree_ops,
+)
 from kiro_crew.apps.proxy_auth import raw_request_target
 
 # --- standalone backend config ---
@@ -627,7 +634,7 @@ async def api_health(request: web.Request) -> web.Response:
     # a burst of polls costs one service-manager read.
     # None-safe: a platform that cannot report identity returns None here and
     # the frontend degrades to reload-on-first-response instead of hanging.
-    return web.json_response({"status": "ok", "start_id": await live._cached_gateway_start_id()})
+    return web.json_response({"status": "ok", "start_id": await service_manager.gateway_start_id()})
 
 
 # NOT here: Make live and Restart. Both reach the live-target pointer or the gateway's

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
+from kiro_crew.atomic_write import _write_all, text_bytes
 from kiro_crew.sel_chain_lock import _on_event_loop
 
 if TYPE_CHECKING:
@@ -252,7 +253,8 @@ def _append_lines_locked(
     # from reading the security audit log.
     fd = os.open(
         self._path,
-        os.O_CREAT | os.O_APPEND | os.O_WRONLY,
+        # O_BINARY: the bytes below already carry os.linesep (text_bytes).
+        os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_BINARY", 0),
         0o600,
     )
     # Owner-only before any byte is written, re-asserted on every append so a log
@@ -278,8 +280,8 @@ def _append_lines_locked(
             logger.warning(
                 "SECURITY: Failed to make SEL audit log %s owner-only", self._path, exc_info=True
             )
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        actual = os.fstat(f.fileno())
+    try:
+        actual = os.fstat(fd)
         if expect is not None and _identity_changed(expect, actual):
             raise _LiveLogReplaced("live log was replaced between chaining and appending")
         # If a crash mid-append left a truncated tail line WITHOUT a
@@ -294,15 +296,38 @@ def _append_lines_locked(
         # truncate the corrupt fragment: the SEL log is append-only
         # forensic evidence, and the fragment is preserved as its
         # own (skipped) line.
+        text = "".join(lines)
         if self._ends_without_newline():
-            f.write("\n")
-        f.write("".join(lines))
-        f.flush()
+            text = "\n" + text
+        # A full disk keeps the bytes a failed write already accepted, and the
+        # caller reports the batch as failed (critical deny / best-effort drop).
+        # Left in place, that fragment is an unparseable line that makes every
+        # later ``security verify`` answer COMPROMISED for a cause that is not
+        # tampering. So take back exactly the bytes THIS call wrote: ``size`` is
+        # read after the fd is open, so a fragment a crash left before this
+        # append is kept. The truncate is safe because the caller holds the
+        # cross-process chain lock, so no sibling appended after ``size``. The
+        # bytes are the ones the text-mode open this replaced wrote (UTF-8,
+        # ``\n`` as ``os.linesep``); raw ``os.write`` avoids a buffered wrapper
+        # whose close retries a failed flush after we would have truncated.
+        size = actual.st_size
+        try:
+            _write_all(fd, text_bytes(text), self._path)
+        except BaseException:
+            try:
+                os.ftruncate(fd, size)
+            except OSError:
+                logger.warning(
+                    "SEL could not take back a failed append to %s", self._path, exc_info=True
+                )
+            raise
         # Record what we wrote to from the FD, not the path: if a rotation
         # renames the path immediately after this write, the file we actually
         # appended to is the one we must remember, so the NEXT append's guard
         # can see that it has moved on.
-        written = os.fstat(f.fileno())
+        written = os.fstat(fd)
+    finally:
+        os.close(fd)
     self._live_seen = (written.st_dev, written.st_ino, written.st_size)
 
 

@@ -230,14 +230,32 @@ def recall_once(
     query_embedding = query.vector
     # Embed the original question once; lexical scoring uses its topic
     # terms so CJK question endings cannot suppress known facts.
-    query_text = " ".join(sorted(memory_recall.recall_terms(query_text)))
+    terms = memory_recall.recall_terms(query_text)
+    # The V1 fact scan and lesson ranking fold stored text with ``str.lower()``
+    # and V1's keyword episode search with SQLite ``LIKE``, so a word those folds
+    # spell apart from its term ("Straße") would never match itself there. Those
+    # three also get each such word as the question spells it, after every term,
+    # so a five-word keyword window still holds the same terms.
+    # shortcut: once a question has five or more terms that window holds no
+    # spelling, so there V1's keyword episode search still misses such a word;
+    # upgrade if that search reads more words or folds case itself.
+    spellings = memory_recall.recall_spellings(query_text)
+    query_text = " ".join(sorted(terms))
+    spelled_text = " ".join(
+        [query_text, *sorted(word for words in spellings.values() for word in words)]
+    )
     with recall_filters.as_of_scope(filters):
         if filters is not None and not filters.wants("fact"):
             facts = []
         elif store.algorithm_version == "v2":
             facts = store._semantic_candidates_v2(query_text, recall_query=query)
+            if not query_text:
+                # A question with no recall term is still a request, but an empty
+                # term string is the fact read's no-request path, which keeps every
+                # fact: keep only the ones its evidence admits.
+                facts = [fact for fact in facts if fact["retrieval"]["admitted"]]
         else:
-            facts = store._semantic_candidates_v1(query_text, recall_query=query)
+            facts = store._semantic_candidates_v1(spelled_text, recall_query=query)
         # A date filter narrows a ranked list, so look further down it first.
         episodic_limit = store._episodic_limit * (4 if filters is not None and filters.timed else 1)
         episodes = (
@@ -245,7 +263,7 @@ def recall_once(
             if filters is not None and not filters.wants("episode")
             else store.search_episodic(
                 query_embedding=query_embedding,
-                query_text=query_text,
+                query_text=query_text if store.algorithm_version == "v2" else spelled_text,
                 limit=episodic_limit,
                 relevance_filter=True,
                 recall_query=query,
@@ -280,25 +298,25 @@ def recall_once(
 
         Returns the characters those lines consume and the selected evidence.
         ``bound_recall_payload`` renders the model-facing context from the
-        evidence, so there is one formatter and the two cannot drift.
+        evidence, so there is one formatter and the two cannot drift. Each line
+        is sized with that formatter's own :func:`memory_recall.context_line`.
         """
         chosen = []
         remaining = budget
+        marker = "… [truncated]"
         for row in rows:
-            truncated = False
-            head = context_line_head(row, episodic=episodic)
             if episodic:
                 body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
             else:
                 body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
-            line = f"{head}{body}\n"
+            evidence = recall_evidence(row, body, episodic=episodic)
+            line = memory_recall.context_line(evidence, episodic=episodic)
             if len(line) > remaining:
                 # V2 admitted this evidence already. Preserve one bounded,
                 # locatable snippet when its full text alone exceeds this
                 # section's share rather than silently dropping the row.
-                framing = len(f"{head}\n")
+                framing = len(context_line_head(evidence, episodic=episodic)) + 1
                 available = remaining - framing
-                marker = "… [truncated]"
                 if available < 32 or available <= len(marker):
                     continue
                 if not episodic:
@@ -306,11 +324,9 @@ def recall_once(
                     value = memory_v2.visible_json(row["value_json"])
                     body = f"{label}: {value}"
                 body = body[: available - len(marker)] + marker
-                line = f"{head}{body}\n"
-                truncated = True
-            evidence = recall_evidence(row, body, episodic=episodic)
-            if truncated:
+                evidence = recall_evidence(row, body, episodic=episodic)
                 evidence["text_truncated" if episodic else "snippet_truncated"] = True
+                line = memory_recall.context_line(evidence, episodic=episodic)
             chosen.append(evidence)
             remaining -= len(line)
         return budget - remaining, chosen
@@ -327,7 +343,7 @@ def recall_once(
             ""
             if filters is not None and not filters.wants("lesson")
             else store.get_lessons_context(
-                query_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+                spelled_text, cap=lessons_share, project_dir=project_dir, recall_query=query
             )
         )
     # Over the share means the one top-ranked lesson alone did not fit, so it

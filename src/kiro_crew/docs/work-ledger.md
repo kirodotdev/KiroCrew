@@ -17,14 +17,18 @@ that can run at the same time — "clear the flaky-test backlog", "push these si
 pull requests green". Each piece gets its own session, its own context, and its
 own tab you can open and steer.
 
-A piece qualifies as a work item only when all three hold:
+The conductor first counts the independent lines of work: two pieces are two
+lines when neither needs the other's result and they do not change the same
+file. Each line becomes one work item, with its own worker, when all three
+hold:
 
 1. **Independent** — it does not consume another item's output. Two pieces that
    hand off to each other are one item.
 2. **Assertable** — you can name its completion condition before it starts.
-3. **Long-running** — long enough that you would plausibly want to watch it.
+3. **Long-running** — judged for each line: long enough that you would
+   plausibly want to watch it.
 
-Fewer than two qualifying items means one long session is the better shape, and
+A goal of one line is one item, so one long session is the better shape, and
 a conductor would only add overhead.
 
 To start one, open a session on the **`kirocrew-conductor`** agent (see
@@ -344,7 +348,8 @@ evaluator against the item's own condition and records the answer with
 The evaluator is the `accept_eval` tool on `kirocrew-work`. Called with no
 arguments it reads the stored condition of every item whose worker reported
 `done` from the conductor's own ledger, so the conductor reads nothing first and
-copies no document; an item that is not `done` is never evaluated. Each answer
+copies no document; an item that is not `done` is never evaluated, nor is one whose
+`done` the conductor ruled `fail` until its worker's next `done`. Each answer
 carries what the worker reported (`reported`: its summary and claimed `pr`), the
 `fails` so far and the worker's session key; an item that has read `pending` past
 its budget also carries `pending_overdue`, the conductor's last `decision` and its

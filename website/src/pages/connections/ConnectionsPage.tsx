@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, Settings2 } from 'lucide-react'
@@ -78,6 +78,33 @@ const SERVICES_SEARCH_KEY = 'kirocrew:connections-services-search'
  *  local stat, so this is slow relative to the mint poll — it only has to notice
  *  a grant completed outside the dashboard and keep connected-since fresh. */
 const CONNECTION_STATUS_POLL_MS = 30_000
+
+/** The status map before the feed's first answer: one object, so the effects that
+ *  read it do not re-run on every render while no data has arrived. */
+const NO_STATUS: Record<string, ConnectionStatus> = Object.freeze({})
+
+/** Status reads started in this page load, and which read each answer came from.
+ *  A failed check's fence records the count when it is set; only an answer whose
+ *  read started later can end it, since a cached or older answer may carry a
+ *  `mintGranted` from before that failure. An answer the page rewrote itself has
+ *  no read number, so it proves nothing. */
+let statusReadsStarted = 0
+const statusReadOf = new WeakMap<Record<string, ConnectionStatus>, number>()
+
+/** Structural sharing for the status query that keeps the read number: the query
+ *  hands back the shared object, never the one `queryFn` returned. An unchanged
+ *  answer that carries a `mintGranted` comes back as a new object, so the fence
+ *  effect sees the newer read. */
+function shareStatusRead(prev: unknown, next: unknown): unknown {
+  const shared = replaceEqualDeep(prev, next) as Record<string, ConnectionStatus>
+  const read = statusReadOf.get(next as Record<string, ConnectionStatus>)
+  if (read === undefined || shared === next) return shared
+  const tagged = shared === prev && Object.values(shared).some(entry => entry.mintGranted === true)
+    ? { ...shared }
+    : shared
+  statusReadOf.set(tagged, read)
+  return tagged
+}
 
 /**
  * `servicesEnabled` gates the provider gallery. The gallery ships ON, so the
@@ -170,8 +197,12 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
    *  later mint reports `granted`. The
    *  attempt's banner fence stays too: a chat banner from before it (`sinceTs`)
    *  is no proof, unless it completes only AFTER the failure
-   *  (`completedBefore` false), which is a new consent. */
-  const [unprovenGrants, setUnprovenGrants] = useState<Record<string, { sinceTs: number; completedBefore: boolean }>>({})
+   *  (`completedBefore` false), which is a new consent. A status answer from a
+   *  read started after the failure (`readsBefore`) that reports `mintGranted`
+   *  ends it in every tab, and the failure line it wrote (`line`) goes with it. */
+  const [unprovenGrants, setUnprovenGrants] = useState<Record<string, {
+    sinceTs: number; completedBefore: boolean; readsBefore: number; line: string
+  }>>({})
   const [busy, setBusy] = useState<{ slug: string; action: ConnectionAction } | null>(null)
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({})
   const [highlightedSlug, setHighlightedSlug] = useState('')
@@ -224,14 +255,20 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     const client = oauthClients?.clients?.find(c => c.slug === slug)
     return client && !client.configured ? appManifests?.[slug] : undefined
   }
-  const { data: statusBySlug = {}, isError: statusIsError } = useQuery<Record<string, ConnectionStatus>>({
+  const {
+    data: statusBySlug = NO_STATUS, isError: statusIsError, isLoading: statusLoading, isFetchedAfterMount: statusFetched,
+    isSuccess: statusSucceeded,
+  } = useQuery<Record<string, ConnectionStatus>>({
     queryKey: ['connections-status'],
     queryFn: async () => {
+      const read = ++statusReadsStarted
       const { connections } = await api.connectionsStatus()
       const next: Record<string, ConnectionStatus> = {}
       for (const entry of connections) next[entry.slug] = entry
+      statusReadOf.set(next, read)
       return next
     },
+    structuralSharing: shareStatusRead,
     enabled: servicesEnabled,
     // Only while this page is mounted, which is while the gallery is on screen.
     refetchInterval: CONNECTION_STATUS_POLL_MS,
@@ -239,18 +276,40 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     // navigating back, and a click would replace the live sign-in.
     refetchOnMount: 'always',
   })
+  /** Slugs the first status read after mount found with a mint in flight
+   *  (`awaiting_consent`, or `mintInFlight` beside grant files on disk): mostly a
+   *  Connect this page did not start (a reload or a remount lost the tab's own
+   *  wait). Until the feed stops reporting that mint, their verdict reaches the card only
+   *  through the feed's `mintFailure`, which the wait effect below turns into the
+   *  failure line. A Connect clicked here before that first read lands here too;
+   *  its local wait owns the verdict, so the slug is just dropped. `null` until
+   *  that first read succeeds: a failed read also counts as fetched, and its
+   *  empty data must not stand in for the feed's answer. */
+  const [reloadWaits, setReloadWaits] = useState<Record<string, true> | null>(null)
+  /** The terminal mint rows (`slug:token:state`) a feed re-read was already asked for. */
+  const rereadMintsRef = useRef(new Set<string>())
+  useEffect(() => {
+    if (reloadWaits || !statusFetched || !statusSucceeded) return
+    const next: Record<string, true> = {}
+    for (const [slug, entry] of Object.entries(statusBySlug)) {
+      if (entry.status === 'awaiting_consent' || entry.mintInFlight === true) next[slug] = true
+    }
+    setReloadWaits(next)
+  }, [reloadWaits, statusFetched, statusSucceeded, statusBySlug])
 
   // Minted approval URLs, keyed by slug. Fetched only while a connect is pending:
   // outside that window nothing is minting and the endpoint would answer `idle`.
   // "Pending" has two sources of truth, and both must feed the poll: this tab's
-  // own clicks (locallyWaiting) AND the backend's awaiting_consent verdict --
-  // per-tab state dies on a reload, so without the status-fed half the
-  // refresh-survival waiting card would render with no approval URL and copy
-  // telling the user to start a flow that is already running.
+  // own clicks (locallyWaiting) AND the backend's verdict (`awaiting_consent`, or
+  // `mintInFlight` on a Reconnect over grant files on disk) -- per-tab state dies
+  // on a reload, so without the status-fed half the refresh-survival waiting card
+  // would render with no approval URL and copy telling the user to start a flow
+  // that is already running, and a reloaded Reconnect's end would wait out the
+  // 30s status poll.
   const waitingSlugs = useMemo(() => {
     const slugs = new Set(Object.keys(locallyWaiting))
     for (const [slug, entry] of Object.entries(statusBySlug)) {
-      if (entry.status === 'awaiting_consent') slugs.add(slug)
+      if (entry.status === 'awaiting_consent' || entry.mintInFlight === true) slugs.add(slug)
     }
     return [...slugs].sort()
   }, [locallyWaiting, statusBySlug])
@@ -303,6 +362,9 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
   useEffect(() => {
     // Decided BEFORE any setState: a state updater runs on a later render, so
     // collecting side-effect targets inside one leaves them empty at read time.
+    // Reads started so far, counted before this run starts one: only a status
+    // answer from a later read can end a fence set here.
+    const readsBefore = statusReadsStarted
     const cleared: string[] = []
     const mintFailures: Array<{
       slug: string; name: string; guide?: string; reason?: string; endpoint?: string
@@ -350,13 +412,56 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       }
       if (outcome.probe) grantedMints.push(provider.slug)
     }
-    if (!cleared.length) return
+    // A Connect this page did not start (`reloadWaits`) ends when the feed stops
+    // reporting it in flight, and its failure line comes from the feed's
+    // `mintFailure`. A Connect this tab started since then owns the slug instead.
+    const reloadSettled: string[] = []
+    let reloadReread = false
+    for (const provider of CONNECTION_PROVIDERS) {
+      if (!reloadWaits?.[provider.slug]) continue
+      const pending = locallyWaiting[provider.slug]
+      const status = statusBySlug[provider.slug]
+      if (!pending && (status?.status === 'awaiting_consent' || status?.mintInFlight === true)) {
+        // The mint poll sees the end first; re-read the feed rather than wait 30s.
+        const mint = mintByServer[provider.slug]
+        const ended = `${provider.slug}:${mint?.token ?? ''}:${mint?.state}`
+        if (
+          (mint?.state === 'granted' || mint?.state === 'failed' || mint?.state === 'expired')
+          && !rereadMintsRef.current.has(ended)
+        ) {
+          rereadMintsRef.current.add(ended)
+          reloadReread = true
+        }
+        continue
+      }
+      reloadSettled.push(provider.slug)
+      if (pending || !status?.mintFailure) continue
+      const banner = oauthByServer[provider.slug]
+      mintFailures.push({
+        slug: provider.slug,
+        name: provider.name,
+        guide: provider.org_admin_guide,
+        reason: status.mintFailure,
+        fence: { sinceTs: banner?.timestamp ?? 0, completedBefore: banner ? !!banner.completed : true },
+      })
+    }
+    if (reloadReread) void queryClient.invalidateQueries({ queryKey: ['connections-status'] })
+    if (reloadSettled.length) {
+      setReloadWaits(current => {
+        const next = { ...current }
+        for (const slug of reloadSettled) delete next[slug]
+        return next
+      })
+    }
+    if (!cleared.length && !reloadSettled.length) return
 
-    setLocallyWaiting(current => {
-      const next = { ...current }
-      for (const slug of cleared) delete next[slug]
-      return next
-    })
+    if (cleared.length) {
+      setLocallyWaiting(current => {
+        const next = { ...current }
+        for (const slug of cleared) delete next[slug]
+        return next
+      })
+    }
     if (grantedMints.length) {
       // The cached status predates consent, so without a fresh read the card
       // keeps showing its pre-consent error after authorization succeeded.
@@ -378,117 +483,124 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     const unproven = mintFailures.filter(
       failure => failure.reason === 'mint_grant_unproven' || failure.reason === 'mint_sign_in_rejected',
     )
+    // Each failure's line, decided here so its fence can name the line it wrote.
+    const lines: Record<string, Feedback> = {}
+    for (const { slug, name, guide, reason, endpoint } of mintFailures) {
+      let error: string
+      let detail: string | undefined
+      let help: Feedback['help']
+      let crewSignIn: Feedback['crewSignIn']
+      // A refused sign-in an org admin's policy can cause links the provider's
+      // admin checklist, when the registry names one.
+      const adminGuide = docSectionHref(guide)
+      switch (reason) {
+        case 'crew_oauth_callback_access_denied':
+          error = t('pages.connectionsPage.mint_failure_callback_access_denied', { provider: name })
+          if (adminGuide) help = { href: adminGuide }
+          break
+        case 'crew_oauth_callback_invalid_scope':
+          error = t('pages.connectionsPage.mint_failure_callback_invalid_scope', { provider: name })
+          if (adminGuide) help = { href: adminGuide }
+          break
+        case 'crew_oauth_callback_unauthorized_client':
+          error = t('pages.connectionsPage.mint_failure_callback_unauthorized_client', { provider: name })
+          if (adminGuide) help = { href: adminGuide }
+          break
+        // A refusal no org admin policy causes reads as the one generic line.
+        case 'crew_oauth_callback_invalid_request':
+        case 'crew_oauth_callback_unsupported_response_type':
+        case 'crew_oauth_callback_server_error':
+        case 'crew_oauth_callback_temporarily_unavailable':
+        case 'crew_oauth_callback_refused':
+          error = t('pages.connectionsPage.mint_failure_callback_refused', { provider: name })
+          break
+        case 'mint_timeouterror':
+          error = t('pages.connectionsPage.mint_failure_timed_out')
+          break
+        case 'mint_process_gone':
+          error = t('pages.connectionsPage.mint_failure_process_gone')
+          break
+        case 'mint_kiro_cli_signed_out':
+        case 'mint_kiro_cli_missing':
+          error = t('pages.connectionsPage.mint_failure_kiro_cli_missing')
+          break
+        case 'expired':
+        case 'crew_oauth_consent_expired':
+          error = t('pages.connectionsPage.mint_failure_sign_in_timed_out')
+          break
+        case 'mint_server_absent':
+          error = t('pages.connectionsPage.mint_failure_server_absent')
+          break
+        case 'mint_grant_unproven':
+          error = t('pages.connectionsPage.mint_failure_grant_unproven')
+          break
+        case 'mint_sign_in_rejected':
+          error = t('pages.connectionsPage.mint_failure_sign_in_rejected')
+          break
+        case 'mint_no_sign_in_request':
+          // The server reported ready without asking for a sign-in, so a retry
+          // ends the same way. A card that MCP sign-in by Kiro Crew would serve
+          // once turned on shows the line naming that switch instead.
+          error = t('pages.connectionsPage.mint_failure_no_sign_in_request', { provider: name })
+          crewSignIn = {
+            text: t('pages.connectionsPage.action_failed', {
+              error: t('pages.connectionsPage.mint_failure_no_sign_in_request_kas', { provider: name }),
+            }),
+          }
+          break
+        case 'mint_url_rejected':
+          // Name WHICH endpoint was refused when the backend could reduce it
+          // to a copy-ready host/path. The error line stays one sentence;
+          // the oauth_endpoints.json remedy rides `detail` (its own line)
+          // and the guide rides `help` (a link), so the alarm text does not
+          // swallow the instructions. Without an endpoint the card keeps
+          // its unnamed message rather than show a remedy that cannot work.
+          if (endpoint) {
+            error = t('pages.connectionsPage.mint_failure_url_rejected_endpoint', { endpoint })
+            detail = t('pages.connectionsPage.mint_failure_url_rejected_endpoint_detail', { endpoint })
+            help = { href: OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL }
+          } else {
+            error = t('pages.connectionsPage.mint_failure_url_rejected')
+          }
+          break
+        default:
+          error = t('pages.connectionsPage.mint_failure_unknown')
+      }
+      lines[slug] = {
+        kind: 'error',
+        text: t('pages.connectionsPage.action_failed', { error }),
+        ...(detail ? { detail } : {}),
+        ...(help ? { help } : {}),
+        ...(crewSignIn ? { crewSignIn } : {}),
+      }
+    }
     if (unproven.length || grantedMints.length) {
       setUnprovenGrants(current => {
         const next = { ...current }
         for (const slug of grantedMints) delete next[slug]
-        for (const { slug, fence } of unproven) next[slug] = fence
+        for (const { slug, fence } of unproven) next[slug] = { ...fence, readsBefore, line: lines[slug].text }
         return next
       })
     }
-    if (mintFailures.length) {
-      setFeedback(current => {
-        const next = { ...current }
-        for (const { slug, name, guide, reason, endpoint } of mintFailures) {
-          let error: string
-          let detail: string | undefined
-          let help: Feedback['help']
-          let crewSignIn: Feedback['crewSignIn']
-          // A refused sign-in an org admin's policy can cause links the provider's
-          // admin checklist, when the registry names one.
-          const adminGuide = docSectionHref(guide)
-          switch (reason) {
-            case 'crew_oauth_callback_access_denied':
-              error = t('pages.connectionsPage.mint_failure_callback_access_denied', { provider: name })
-              if (adminGuide) help = { href: adminGuide }
-              break
-            case 'crew_oauth_callback_invalid_scope':
-              error = t('pages.connectionsPage.mint_failure_callback_invalid_scope', { provider: name })
-              if (adminGuide) help = { href: adminGuide }
-              break
-            case 'crew_oauth_callback_unauthorized_client':
-              error = t('pages.connectionsPage.mint_failure_callback_unauthorized_client', { provider: name })
-              if (adminGuide) help = { href: adminGuide }
-              break
-            // A refusal no org admin policy causes reads as the one generic line.
-            case 'crew_oauth_callback_invalid_request':
-            case 'crew_oauth_callback_unsupported_response_type':
-            case 'crew_oauth_callback_server_error':
-            case 'crew_oauth_callback_temporarily_unavailable':
-            case 'crew_oauth_callback_refused':
-              error = t('pages.connectionsPage.mint_failure_callback_refused', { provider: name })
-              break
-            case 'mint_timeouterror':
-              error = t('pages.connectionsPage.mint_failure_timed_out')
-              break
-            case 'mint_process_gone':
-              error = t('pages.connectionsPage.mint_failure_process_gone')
-              break
-            case 'mint_kiro_cli_signed_out':
-            case 'mint_kiro_cli_missing':
-              error = t('pages.connectionsPage.mint_failure_kiro_cli_missing')
-              break
-            case 'expired':
-            case 'crew_oauth_consent_expired':
-              error = t('pages.connectionsPage.mint_failure_sign_in_timed_out')
-              break
-            case 'mint_server_absent':
-              error = t('pages.connectionsPage.mint_failure_server_absent')
-              break
-            case 'mint_grant_unproven':
-              error = t('pages.connectionsPage.mint_failure_grant_unproven')
-              break
-            case 'mint_sign_in_rejected':
-              error = t('pages.connectionsPage.mint_failure_sign_in_rejected')
-              break
-            case 'mint_no_sign_in_request':
-              // The server reported ready without asking for a sign-in, so a retry
-              // ends the same way. A card that MCP sign-in by Kiro Crew would serve
-              // once turned on shows the line naming that switch instead.
-              error = t('pages.connectionsPage.mint_failure_no_sign_in_request', { provider: name })
-              crewSignIn = {
-                text: t('pages.connectionsPage.action_failed', {
-                  error: t('pages.connectionsPage.mint_failure_no_sign_in_request_kas', { provider: name }),
-                }),
-              }
-              break
-            case 'mint_url_rejected':
-              // Name WHICH endpoint was refused when the backend could reduce it
-              // to a copy-ready host/path. The error line stays one sentence;
-              // the oauth_endpoints.json remedy rides `detail` (its own line)
-              // and the guide rides `help` (a link), so the alarm text does not
-              // swallow the instructions. Without an endpoint the card keeps
-              // its unnamed message rather than show a remedy that cannot work.
-              if (endpoint) {
-                error = t('pages.connectionsPage.mint_failure_url_rejected_endpoint', { endpoint })
-                detail = t('pages.connectionsPage.mint_failure_url_rejected_endpoint_detail', { endpoint })
-                help = { href: OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL }
-              } else {
-                error = t('pages.connectionsPage.mint_failure_url_rejected')
-              }
-              break
-            default:
-              error = t('pages.connectionsPage.mint_failure_unknown')
-          }
-          next[slug] = {
-            kind: 'error',
-            text: t('pages.connectionsPage.action_failed', { error }),
-            ...(detail ? { detail } : {}),
-            ...(help ? { help } : {}),
-            ...(crewSignIn ? { crewSignIn } : {}),
-          }
-        }
-        return next
-      })
-    }
-  }, [servers, oauthByServer, mintByServer, locallyWaiting, queryClient, t])
+    if (mintFailures.length) setFeedback(current => ({ ...current, ...lines }))
+  }, [servers, oauthByServer, mintByServer, locallyWaiting, statusBySlug, reloadWaits, queryClient, t])
 
   // A chat consent that completes after a failed check proves the grant, so the
   // failed-check record goes: the card must not depend on that banner staying
-  // in the transcript window to keep its Connected verdict.
+  // in the transcript window to keep its Connected verdict. So does a status
+  // answer fetched after the failure whose mint ended `granted`, whichever tab or
+  // chat ran that Connect; the failure line goes too while the card still shows it.
   useEffect(() => {
+    const read = statusReadOf.get(statusBySlug) ?? 0
+    const fedProof: Array<[string, string]> = []
     const proven = Object.entries(unprovenGrants)
-      .filter(([slug, fence]) => completedAfterFailedCheck(oauthByServer[slug], fence))
+      .filter(([slug, fence]) => {
+        if (read > fence.readsBefore && statusBySlug[slug]?.mintGranted === true) {
+          fedProof.push([slug, fence.line])
+          return true
+        }
+        return completedAfterFailedCheck(oauthByServer[slug], fence)
+      })
       .map(([slug]) => slug)
     if (!proven.length) return
     setUnprovenGrants(current => {
@@ -496,7 +608,14 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       for (const slug of proven) delete next[slug]
       return next
     })
-  }, [oauthByServer, unprovenGrants])
+    if (fedProof.length) {
+      setFeedback(current => {
+        const next = { ...current }
+        for (const [slug, line] of fedProof) if (next[slug]?.text === line) delete next[slug]
+        return next
+      })
+    }
+  }, [oauthByServer, unprovenGrants, statusBySlug])
 
   const filteredProviders = useMemo(() => {
     // Opted out (`connections_ui: false`): offer nothing. No card renders, so no
@@ -1080,10 +1199,25 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                     || status?.crewSignInNotOwned === true,
                   dismissedTs !== undefined,
                 )
-                return { server, oauth, status, grantPresent, unproven, state }
+                // Until the status feed's first answer the grant is not yet known.
+                // A pre-registered server, or one Kiro Crew's own sign-in may hold
+                // (`connectionCrewSignIn` on its /api/mcp row), can answer the probe
+                // without a grant, so its `ok` is no grant: such a card reads Not
+                // verified with the unknown-grant hedge, never Connected. Once the first
+                // read settles, success or failure, every card folds as on main, so a
+                // later poll of a failing feed does not flip it back.
+                const checking = statusLoading && !statusFetched && state === 'connected' && !oauth?.completed
+                  && (isPreregisteredProvider(provider) || server?.connectionCrewSignIn === true)
+                // While a failed check's fence stands, a probe `ok` is no proof: the
+                // hedged grant above lets `probeIndicatesConnected` read it as
+                // Connected. Only a consent completed after that check proves it.
+                const failedCheckStands = unproven !== undefined && !oauth?.completed
+                  && !completedAfterFailedCheck(banner, unproven)
+                const shown = checking || (state === 'connected' && failedCheckStands) ? 'not-verified' as const : state
+                return { server, oauth, status, grantPresent, unproven, state: shown, checking }
                 }
                 const renderCard = (provider: ConnectionProvider): ReactNode => {
-                const { server, oauth, status, grantPresent, unproven, state } = cardModel(provider)
+                const { server, oauth, status, grantPresent, unproven, state, checking } = cardModel(provider)
                 const cardBusy = busy?.slug === provider.slug ? busy.action : undefined
                 // Named only when a DIFFERENT card owns the running test: this
                 // card's own in-flight test is already covered by `cardBusy`,
@@ -1106,6 +1240,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                     // indeterminate stays undefined so the card keeps the hedge.
                     grantPresent={grantPresent}
                     grantUnproven={unproven !== undefined}
+                    grantPending={checking}
                     grantSharedWith={status?.grantSharedWith}
                     grantSharedUnconfirmed={status?.grantSharedUnconfirmed}
                     backendLacksOauth={status?.backendLacksOauth === true}
@@ -1144,9 +1279,11 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                   if (!isGoogleSlug(provider.slug)) return renderCard(provider)
                   // A Google consent in flight or a Google product to reconnect
                   // keeps the entry open, as such a card stays open on its own.
-                  const googleStates = googleProviders.map(provider => cardModel(provider).state)
-                  const googleForcedOpen = googleStates.some(state =>
-                    state === 'waiting-for-approval' || state === 'needs-attention' || state === 'not-verified')
+                  const googleModels = googleProviders.map(cardModel)
+                  const googleStates = googleModels.map(model => model.state)
+                  // A product whose grant is not yet known does not force the entry open.
+                  const googleForcedOpen = googleModels.some(({ state, checking }) => !checking && (
+                    state === 'waiting-for-approval' || state === 'needs-attention' || state === 'not-verified'))
                   const open = expanded.has(GOOGLE_ENTRY_SLUG) || googleForcedOpen
                   // One status for the closed entry: the one that needs the user
                   // first, else Connected when any product is, else the shared

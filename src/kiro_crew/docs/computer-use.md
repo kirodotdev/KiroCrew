@@ -26,12 +26,16 @@ setup dialog walks you through what this computer needs, one step at a time:
 3. **The desktop session check**, with the open-source driver on Windows and
    Linux. On macOS the built-in driver needs no setup step; its two privacy
    permissions show on the Setup card (see [macOS](#macos)).
-4. **Verify**, with the open-source driver. Kiro Crew lists your windows, reads
-   one window's controls and takes one picture. The check never clicks or types.
-5. **Ready.** With the open-source driver, the dialog says Ready only after the
-   check passed. With the built-in driver, Ready means Computer Use is on and
-   Kiro Crew runs in a desktop session it supports. On macOS its two permissions
-   show on the Setup card. No desktop check runs yet.
+4. **Verify**, with the open-source driver and with the built-in Linux driver.
+   Kiro Crew lists your windows, reads one window's controls and takes one
+   picture. The check never clicks or types. The built-in Linux driver checks only
+   a window it may use and keeps no picture (see
+   [The built-in Linux driver](#the-built-in-linux-driver)).
+5. **Ready.** With the open-source driver and the built-in Linux driver, the
+   dialog says Ready only after the check passed. With the built-in macOS and
+   Windows drivers, Ready means Computer Use is on and Kiro Crew runs in a desktop
+   session it supports. On macOS its two permissions show on the Setup card. No
+   desktop check runs there yet.
 
 The dialog keeps its place on the gateway, so you can close it at any point and
 pick up where you left off. If an agent's computer-use call was refused because
@@ -42,20 +46,24 @@ The **Setup** card on the same Settings page shows the state at a glance: whethe
 Computer Use is on, the driver and its version, each permission, the desktop
 session, and anything that works differently on this computer. It offers one
 button for whatever is missing, **Restart driver** when the driver is installed,
-and a folded **Diagnostics** list to include when you report a problem.
+**Run check** once Computer Use is ready or after a failed check (with the
+open-source driver and the built-in Linux driver), and a folded **Diagnostics**
+list to include when you report a problem.
 
 To turn Computer Use off again, use the **Enable Computer Use** switch at the top
 of the page. Nothing else turns it on or off, and an agent cannot.
 
 ## The driver
 
-Kiro Crew has two drivers: the **built-in driver** (its own, on macOS and
-Windows, and on Linux when you choose it) and the **open-source driver** (the
-MIT-licensed cua-driver project). On Linux it uses the open-source driver by
-default. On Windows it uses the built-in driver
+Kiro Crew has two drivers: the **built-in driver** (its own, on macOS, Windows
+and Linux) and the **open-source driver** (the MIT-licensed cua-driver project).
+On Windows and Linux it uses the built-in driver
 unless you set `"driver": "upstream"` in `computer_use.json` in Kiro Crew's data
-folder; the setup dialog then installs the open-source driver. On macOS Kiro Crew
-uses the built-in driver; the open-source driver is not offered on macOS yet, and choosing it there
+folder; the setup dialog then installs the open-source driver. On Linux the
+open-source driver stays available this way for now, as a way back if the
+built-in driver does not work for you, until a coming release removes it (see
+[Linux](#linux)). On macOS Kiro Crew
+uses the built-in driver; the open-source driver is not offered on macOS, and choosing it there
 shows as not supported. The open-source driver is not bundled: the install
 downloads one pinned release from the project's official GitHub releases, and
 Kiro Crew checks its size and checksums before it
@@ -82,15 +90,87 @@ blocks Computer Use on its own. When a permission reads as missing, the card has
 an **Open … Settings** button for it that opens the right pane once per click.
 Kiro Crew never changes these settings for you.
 
+A picture is kept only when its window stayed put while it was taken. When the
+window moves, changes size or closes in that moment, for example while you drag
+it or while the app opens, Kiro Crew takes the picture once more. If the window
+changed again, the agent gets the controls it read and is told the picture was
+left out. A picture that shows nothing, all one colour or fully transparent, is
+left out too, and the agent is told so.
+
 macOS delivers a click to the target application alone, so your own pointer does
-not move and you can keep working while the agent drives another window. One
+not move while the agent drives another window. Such a click or drag must stay
+inside the window the agent read: a point outside it is refused, because the app
+would get the click somewhere the agent has not seen, and so is a point under a
+popup or another window the app opened over it, such as a browser's address-bar
+dropdown, because that window would take the click. While something records or
+shares a window of an app, macOS adds a small sharing indicator to the app: the
+agent reads the app's own window instead, and a real-cursor click on the indicator
+is refused. A click or drag at a point is
+also refused for an app built with Tk (such as IDLE), LibreOffice or a GTK app such
+as GnuCash or GIMP, because those apps act where your real pointer is or ignore the
+click; the agent addresses their controls by element instead, or asks to move the
+real cursor. That window can still come in
+front of yours: an app can bring itself forward while it handles an action, or
+as it finishes starting when the agent opens it. When that happens, your next
+keystrokes go to that app, so check which window is in front before you type. The
+tool result says when the app the agent works in came to the front, and the audit
+log records it. One
 route deliberately warps the real cursor, for a click that has to be physically
 real. The agent has to name that route explicitly, it is never chosen
-automatically, and it should warn you first. When the agent types into the app
+automatically, and it should warn you first. Two chats never move your cursor at
+the same time: a second real-cursor click or drag waits until the first one
+finishes, and is refused with nothing sent if that takes longer than 15 seconds.
+When the agent types into the app
 you have in front, your keyboard focus moves to the field it typed into. In both
-cases the cursor or focus stays where the action left it, and the tool result
-says so. When macOS cannot tell whether that app is the one in front, the result
+cases the cursor or focus stays where the action left it, the tool result says
+so, and the audit log records it. When macOS cannot tell whether that app is the one in front, the result
 says your focus may have moved.
+
+When the agent opens an app, macOS starts it behind the app you are using, so
+your typing keeps going where it was. Some apps still bring themselves to the
+front as they finish starting.
+
+macOS often ignores a Cmd shortcut sent to an app in the background, so the agent
+cannot press one there that belongs to one of the app's menus, such as Cmd+S for
+File > Save: it is refused before anything is sent, and the agent is told the menu
+item so it can use the app's own controls instead. Browsers, Electron apps and the
+app you have in front still get the shortcut. A shortcut the agent does send to an
+app in the background goes as a key press whose release carries no Cmd, because an
+iPad-style app that is not in front would otherwise keep repeating it.
+
+A single click on a row or cell of a list, such as a file in a Finder window,
+selects it, as your own click would, and does not open it; a double click opens it.
+When the app does not take the selection, the row reports that it is disabled, or the
+agent cannot tell whether a click would select it, the click is refused and nothing
+is opened in its place. When other items stay selected with it, the result says so
+and does not report the selection as confirmed.
+
+While an app in front shows an alert or a dialog that waits for an answer, such as
+"Do you want to save the changes", that dialog is the window the agent reads and
+works in: it presses the dialog's buttons and fills its fields. It does that through
+the dialog's controls, never at a screen position: a click or drag aimed at a point on
+the dialog is refused with nothing sent, whatever click method the agent names. With
+the app in the background, macOS shows such a dialog as an ordinary untitled window,
+and the agent keeps reading the app's main window, which takes no input while the
+dialog is open. A file panel that a sandboxed app shows is drawn by macOS for it, so
+the agent cannot reach that one.
+
+With **Show cursor motion** turned on in Settings > Computer Use > **More**, a
+tinted cursor shows where a click that moves your real cursor is about to land.
+It is drawn just above the window the agent works in, so any window you keep in
+front of that one, such as the app you are using, covers it, and it disappears
+when that window closes or leaves the screen. The same setting draws it on Windows.
+
+The agent reads and acts in one window at a time. When that window has just
+closed, is minimized or is on another Space, the call is refused and the agent
+lists the apps again, instead of reading or clicking in another window of the
+same app.
+
+A window with only a few controls in an app built on Electron (such as Slack or
+VS Code) can take about two seconds to read the first time, while computer use
+checks whether the app needs its accessibility turned on. When that check finds
+nothing more, the same app's small windows are read without the wait for the next
+minute. A small window of any other app, such as an alert, is read at once.
 
 ## Windows
 
@@ -125,20 +205,56 @@ which control it pressed. A right
 click on a control is refused unless the agent asks for it as a real-cursor gesture.
 Only a click or drag the agent asks for by name as a real-cursor gesture
 **moves your real cursor**, and the window under it may then come to the front
-with keyboard focus. The app a keystroke types into takes your keyboard focus, so
+with keyboard focus. Two chats never move your cursor at the same time: a second
+real-cursor gesture waits until the first one finishes, and is refused with
+nothing sent if that takes longer than 15 seconds. The app a keystroke types into takes your keyboard focus, so
 its window can come to the front too. An action on a control the agent read never
 brings a window forward itself, but the app it acts on can: pressing a control in
 a background browser window brought that window to the front with keyboard focus,
-your cursor unmoved. Focus and cursor stay where the action left them. The tool
-result says when Kiro Crew moved your cursor or took your keyboard focus, but it
-does not see an app bringing itself forward, and the audit log records each
-cursor move. Because a key press takes your keyboard focus, the Setup card's
+your cursor unmoved. Browsers and apps built with WPF or XAML can also come
+forward when the agent sets a value in them, although setting a value sends no
+keystrokes, and an app the agent opens can take the front. Focus and cursor stay
+where the action left them. The tool
+result says when Kiro Crew moved your cursor or took your keyboard focus, and
+when the window the agent works in came to the front during the call or as it
+started. The audit log records each cursor move and each keyboard focus take,
+with the app that took your focus and whether an action or an app launch was under
+way. The agent cannot press the
+Windows shortcuts that act on your whole desktop instead of in its app (show the
+desktop, switch apps or virtual desktops, start a taskbar app, open Start, Search,
+Run, Task Manager, File Explorer, Settings or another system panel, or lock the
+screen): with either driver they are
+refused before anything is sent. Because a key press takes your keyboard focus, the Setup card's
 Diagnostics list shows clicking and typing without taking focus as No on the
 built-in driver.
 
+When the agent opens an app, with either driver, Windows is asked to show the
+app's window without making it the active one, so your keyboard focus stays in
+your window. The new window still opens on top of yours. An app can still come
+forward: one that starts through a small launcher, as Microsoft Store apps do,
+opens its window from another process, and any app can bring itself forward
+later.
+
+The built-in driver never takes a picture of a layered window, such as a
+see-through overlay or a floating widget, because asking one to draw itself for a
+picture can crash its app. The agent still reads the window's controls, and the
+result says why there is no picture.
+
 ## Linux
 
-Linux uses the open-source driver. Setup installs it, then detects your desktop:
+Linux uses Kiro Crew's built-in driver (see
+[The built-in Linux driver](#the-built-in-linux-driver)). Setup installs nothing:
+it checks your desktop session, then runs the desktop check.
+
+For now the open-source driver is still available as a way back, until a coming
+release removes it: set `"driver": "upstream"` in `computer_use.json` in
+Kiro Crew's data folder (`~/.kiro/crew` by default). Where Kiro Crew's sandbox
+protects that file, a hand edit is held for review and is not in effect until you
+apply it: the bell shows a note, and **Settings → Security** or
+`kirocrew config pending` applies it. If you need it, please also file an issue
+saying what the built-in driver could not do.
+
+With the open-source driver, setup installs it, then detects your desktop:
 an X11 session, or a Wayland desktop with XWayland, plus the accessibility
 (AT-SPI) bus that apps use to describe their controls. On Wayland only apps that
 run under XWayland are visible; native Wayland windows are not listed or
@@ -154,13 +270,83 @@ your desktop.
 
 ### The built-in Linux driver
 
-Kiro Crew also has its own Linux driver. It is off unless you choose it: set
-`"driver": "native"` in `computer_use.json` in Kiro Crew's data folder. The
-setting `auto` keeps the open-source driver.
+Kiro Crew's own Linux driver runs with the setting `auto`, the default, and with
+`"driver": "native"` in `computer_use.json`.
 
-The built-in driver works only on an X11 desktop session. On a Wayland desktop,
-including apps that run under XWayland, it refuses every call and says why; use
-the open-source driver there. It also needs the accessibility (AT-SPI) bus.
+The built-in driver drives an X11 desktop session, and it always needs the
+accessibility (AT-SPI) bus. It treats the session as Wayland when
+`WAYLAND_DISPLAY` is set, when `XDG_SESSION_TYPE` is `wayland`, or when the X
+server is XWayland. On a Wayland desktop, on any compositor, the built-in driver
+only observes: it never sends keystrokes or clicks at a point and never captures
+a window. The agent sees each app's windows and controls, and clicks a button,
+types into a text field, sets a value, scrolls and performs an action by
+addressing the control. Clicking a text field gives it keyboard focus, which can
+bring its window to the front, and the result says so. A click or drag at a
+point, a middle click, a right click on a control that has no menu, a key press
+and typing outside a text field are refused, and a requested screenshot is
+answered with a note that the tree is complete. The Setup card shows reading the
+window as the one capability.
+
+- With no `DISPLAY` set, it reads native Wayland windows through the
+  accessibility bus alone, and the Setup card says to log in with an X11 session
+  for keystrokes, clicks at a point and window capture. The desktop's own shell,
+  such as the GNOME top bar or the Plasma panels, is not listed, as on X11.
+- With `DISPLAY` set, or on XWayland, it lists the apps that run under XWayland
+  and the native Wayland windows together. An XWayland app that
+  publishes no accessibility tree, such as a Tk, Java or Wine app, is still
+  listed, and reading it says it has no tree, since nothing else reaches it
+  there. For screenshots of XWayland apps, set `"driver": "upstream"` to use
+  the open-source driver. If you run an X server of its own (such as Xvfb) inside
+  a Wayland session, start Kiro Crew without the Wayland variables to drive that
+  X server with input; this does not help on XWayland, which Kiro Crew recognises
+  without them.
+
+One listing reads a bounded number of apps and windows, hidden windows
+included: up to 32 windows of each app, out of its first 400 top-level
+windows, and each app gets a few seconds of the listing's time, so one slow app
+does not hold up the rest. When it could not read every app in full, such as an
+app that does not answer in time or one with more windows than that, the app
+list ends with a note that some windows may be missing, and looking up an app
+that is not in the list says the same, so an open app never reads as closed.
+Launching an app that is running in such an app is refused rather than starting
+a second copy, and a launch whose window does not appear adds the same note.
+Close windows you do not need, then list again.
+
+A `DISPLAY` that names an X server over the network, such as an `ssh -Y` one, or
+by a socket path is refused as on an X11 desktop, because Kiro Crew does not use
+such a server. The refusal names the way back to the open-source driver.
+
+When Kiro Crew runs as a service (the installed Linux service, or a systemd user
+unit), it does not inherit `DISPLAY` or `XAUTHORITY` from your desktop login. The
+built-in driver then looks for your desktop itself: the display your login
+exported to your systemd user manager, or else an X server running as your own
+user, such as Xorg, XWayland, Xvfb, a VNC server or a DCV session. It never uses
+another user's X server, and with several of your own it picks `:1`, then `:0`.
+It takes the X cookie from `XAUTHORITY`, a DCV session's cookie file,
+`~/.Xauthority` or the file your X server was started with, and it never changes
+Kiro Crew's own environment. A display found this way is treated like one Kiro
+Crew was started with, so on XWayland it only observes. On a Wayland desktop it
+also takes the Wayland display your login exported, and an app it launches gets
+your runtime folder (`/run/user/<uid>`) with it, so the app opens on that desktop.
+To use another display, start Kiro Crew with `DISPLAY` set. On a very busy
+computer the search of your processes can stop before it finishes; Setup then
+says so instead of saying `DISPLAY` is not set, so try again later. The same
+holds for the search for the X cookie: when the X server refuses Kiro Crew and
+that search did not finish, the message says so, and on a Wayland desktop with
+no X display found Setup notes that X apps without accessibility may be
+missing from the app list.
+
+The built-in driver finds the accessibility bus the same way when Kiro Crew was
+started over SSH or as a service and its environment names none. It asks the
+session bus in your runtime folder (`/run/user/<uid>/bus`), then the bus address
+your own desktop programs were started with, then the address the accessibility
+bus publishes on your X display. From your programs it keeps only that address,
+and only from programs running as your own user. It never changes Kiro Crew's
+own environment and never logs what it read. If that search stops before it
+reads all your programs and no bus was found, the message and Setup both say
+the search did not finish rather than that the bus is not running.
+
+On an X11 desktop:
 
 - Reading an app's controls, clicking a button, typing into a text field and
   setting a value go through the accessibility bus. Your pointer does not
@@ -198,6 +384,84 @@ the open-source driver there. It also needs the accessibility (AT-SPI) bus.
 If the driver cannot be used at all, every computer-use tool returns a "not
 supported on this platform" refusal that says why.
 
+#### The desktop check
+
+With the built-in Linux driver, setup says Ready only after a desktop check
+passed on this desktop. Choose **Run check** in the setup dialog. Kiro Crew
+lists your windows and picks the first one it may use, so Kiro Crew's own window
+and any app you blocked for Computer Use are skipped. If that window publishes no
+controls (some apps, such as Tk, Java or Wine programs, publish none), it tries
+the next one, up to four windows; if all four fail and more windows are open,
+the result says so. It reads the window's
+controls and takes one picture of it, which it only measures: the picture must
+have a size and show more than one colour, and it is never saved or shown. On an
+X11 desktop it picks the window nearest the front, and takes no picture of one
+that another window covers, the one showing Kiro Crew included, or one that
+shows a password field, so the check fails: move the window into view, or close
+the password dialog, then check again. On a Wayland desktop no picture is taken,
+and the check passes on the controls alone. The check never clicks, types or
+moves your pointer.
+
+Kiro Crew remembers the result in `computer-use/desktop-check.json` in its data
+folder, for this desktop and this version of Kiro Crew. The desktop is the kind
+of session, the X server, the display, your user, the Wayland socket, the
+program that runs your Wayland desktop (such as `gnome-shell` or `sway`; on KDE
+Plasma it is `kwin_wayland_wr`, the start of `kwin_wayland_wrapper`, which holds
+the desktop's socket) and the desktop's name (`XDG_CURRENT_DESKTOP`, such as
+`GNOME`). Logging out and back in to the same desktop keeps the result. The agent
+cannot change that file, so it cannot make the check pass. When you change
+display, session or desktop, or update Kiro Crew, setup asks for the check again.
+On a Wayland desktop where Kiro Crew cannot read which program runs it, no result
+could be kept for that desktop, so setup shows that as its problem, never says
+Ready and offers no **Run check**; **Check again** reads the desktop again.
+Computer use still works there. If the check fails, the dialog names why, for
+example that no window it may use is open or that a window's controls could not
+be read. Fix that, then choose **Check again**.
+
+## Watch the window it drives
+
+While the agent works, the **desktop view** in the bottom-left corner of the dashboard
+shows the window it drives. By default it shows the screenshots the agent's own reads
+took, so it changes only when the agent looks again.
+
+For a live picture, turn on **Live view of the agent's window** in
+Settings > Computer Use > **More**. It is off by default. While the desktop view is open
+in a tab you can see, Kiro Crew captures that window itself, up to the **Max frame
+rate** you pick (1, 2 or 5 frames a second). Capturing takes at most a quarter of the
+time, so a large window updates more slowly. Each frame passes the same checks as the
+agent's own screenshot, and the window is read again right after each capture, so a
+password field that appears during one holds that frame too. Frames are never saved or
+shown to the agent.
+
+- The view's footer says **Live**, or why the stream paused or stopped: a password field
+  on screen, an app that is off limits, a locked screen, another chat that is streaming,
+  and so on. On Windows a minimized window says **Paused: window minimized**; on a Mac a
+  minimized or hidden window says **Paused: window unavailable**. When it pauses or
+  stops, the view keeps the last live picture and its time until a newer screenshot of
+  the agent arrives. Collapse the view and open it again, and it shows the agent's last
+  screenshot until the next live picture. **Last screenshot** means the view shows a
+  picture taken earlier, not the live window.
+- The stream stops once no tab shows the view (you collapse or close it, or hide the
+  tab), ten seconds after the agent's last action, and at the end of its turn.
+- Every dashboard signed in as this computer's owner gets the frames, including one you
+  reach through an app that relays your own dashboard, such as Crew Tunnel. A Shared Crew
+  teammate never does, and a request made with an app's own token is refused. An app's
+  backend can still sign in as you through this computer's local secret, as Crew Tunnel
+  does, and then it gets the frames too.
+- The stream runs on a Mac and on a Windows PC. On a Mac it starts only after one of
+  the agent's own screenshots in this run came back, so the stream is never the first
+  capture that asks macOS for the screen recording permission. Until then the footer
+  says it is waiting for the agent's first screenshot.
+- On Windows the stream pauses while the PC is locked or its remote session is
+  disconnected, even though Windows would still let it capture the window, and while
+  the window is not responding. A window that stops responding while a frame is being
+  read stops the stream instead, until the agent's next screenshot of that window.
+- On a computer whose driver cannot stream, the view says so and keeps showing the
+  agent's screenshots.
+- To watch from another computer, forward the dashboard's port over SSH
+  (`ssh -NL 5476:localhost:5476 <host>`, with `-C` on a slow link). Do not open the
+  port to the network.
+
 ## Keep the screen awake while it drives
 
 Turn on **Keep the screen awake while Computer Use runs** in Settings > Computer Use >
@@ -207,12 +471,19 @@ awake, since most of the agent's actions do not count as you being at the comput
 It is off by default, and it does not depend on **Prevent sleep while running**.
 Only you can turn it on; an agent cannot. A hold that is already running when you
 turn it off ends within five minutes. Things go back to normal
-when the agent says it is done, five minutes after its last action if it stops
-without saying so, or when Kiro Crew stops. On a Mac or a
+five minutes after the agent's last action, sooner if the agent releases the screen
+early (it is not asked to at the end of a task), or when Kiro Crew stops. On a Mac or a
 Windows PC this also keeps the screen saver, and the screen lock that comes with it,
 from starting until then; on a Mac that includes a lock your organization sets. On
 Windows a lock your organization enforces after a set idle time may still apply. On
 Linux the desktop environment decides whether it honours the request.
+
+**Prevent sleep while running**, and the keep-awake that phone access over Tailscale
+holds (`dashboard.tailscale.keep_awake`), keep the computer itself awake, not its
+display, so on a Mac they do not stop the screen from locking. For a run you start
+yourself without this setting, `caffeinate -d` in Terminal keeps the display on until
+you stop it, and the Mac's Lock Screen settings choose when the screen saver starts
+and the display turns off.
 
 ## Troubleshooting
 
@@ -222,22 +493,43 @@ reopen the app the card names (the one that started Kiro Crew). Make sure the
 switch you turned on is for that app.
 
 **macOS says the open-source driver is not supported.** It is not offered on
-macOS yet. Choose **Use the built-in driver** in the setup dialog, or set the
-driver to **auto** or **native**.
+macOS, and it will be removed from Kiro Crew. Choose **Use the built-in driver**
+in the setup dialog, or set the driver to **auto** or **native**.
+
+**Setup says the open-source driver will be removed.** You chose it with
+`"driver": "upstream"`. It stays available for now, but a coming release removes
+it. Set the driver back to **auto** to use the built-in driver, and report
+anything it cannot do for you. On Linux, the Setup card also says when the
+built-in driver refuses your session (a `DISPLAY` over the network, such as an
+`ssh -Y` one, or a socket path) or only reads it (a Wayland desktop with
+`DISPLAY` set, where XWayland apps get no key presses, clicks at a point or
+screenshots).
 
 **The driver is not answering.** Choose **Restart driver** on the dialog or the
 Setup card. If it keeps happening, include the **Diagnostics** list when you
 report it.
 
-**An app stopped responding while the agent used it.** A computer-use action
-into that app can wait for it, and on Windows for as long as the app does not
-answer. At most four actions run at once. With four stuck, the agent's next
-actions wait behind them, and after 90 seconds each one reports that the gateway
-is not reachable. Closing chats is not held up. When Kiro Crew stops, an action
-still waiting its turn is not started: the agent is told that Kiro Crew is stopping
-and nothing was sent. Stopping waits only for the actions already running, and for
-at most ten seconds. Close the app, or force it to quit, and computer use answers
-again.
+**An app stopped responding while the agent used it.** On Windows, Kiro Crew
+checks that the app's window answers before each action into it. When it does
+not, or when an earlier action is still stuck in it, the agent is told the app
+is not responding and that nothing was sent, and it waits a few seconds or tells
+you instead of trying another way. Where the system's UI Automation client
+supports it, an action the app takes but never confirms ends within about 5
+seconds, and the agent is told it may have landed, so it checks the window
+before it repeats it; where it does not, that action waits until the app
+answers. A picture of a window that stops answering while it is taken
+is given up after 5 seconds, and the agent still gets the controls it read. An
+action still waiting on a stuck app holds one of the four places where actions
+run. With four stuck, the agent's next actions wait behind them, and after 90
+seconds each one reports that the gateway is not reachable. Closing chats is not
+held up. When Kiro Crew stops, an action still waiting its turn is not started:
+the agent is told that Kiro Crew is stopping and nothing was sent. Stopping
+waits only for the actions already running, and for at most ten seconds. Close
+the app, or force it to quit, and computer use answers again. On macOS, a click
+the app takes but does not answer within about 2 seconds, such as one that opens
+an alert, ends there: the agent is told it may have landed and checks the window
+before it clicks again, and it does not try another way to click the same
+control.
 
 **The driver download failed.** Nothing was installed. A network that blocks
 GitHub downloads stops the install: allow `github.com` and
@@ -248,7 +540,7 @@ every check passed, but the system stopped the driver the moment it ran (on
 Linux this shows as "signal 9", on Windows as "access denied" or "blocked by
 policy"). On a managed computer this is usually endpoint security software that
 has not been told to allow it. Ask your IT team to allow the open-source driver. Until then,
-on Windows choose **Use the built-in driver**, which sets the driver back to
+on Linux or Windows choose **Use the built-in driver**, which sets the driver back to
 **auto**: Computer Use keeps working on the built-in driver. Kiro Crew tries the
 open-source driver once per install, **Restart driver** or Kiro Crew restart,
 and never tries to get around the block.
@@ -276,14 +568,62 @@ That line and the short stack after it are harmless: a click at a point in some
 Windows apps makes Windows raise and handle an error inside the call. It does not
 stop the click, and Kiro Crew keeps running.
 
+**macOS says Kiro Crew is running outside the Mac's desktop session.** Kiro
+Crew was started where macOS gives it no desktop, for example over SSH, so it
+cannot see or reach any window and every computer-use call is refused with that
+reason. That includes `kirocrew computer call` run from such a shell. Start Kiro
+Crew from Terminal at the Mac's desktop. For the login service, run `kirocrew
+service install` again while you are signed in at the Mac. If another user is
+signed in at the Mac, or nobody is, setup says so too: switch back to your user,
+or sign in, then choose **Check again**. `kirocrew computer setup` reads the
+session of the shell you run it in, which can differ from the gateway's.
+
+**On a Mac, every app reads as having no window and the agent says the screen is
+locked.** While the Mac's screen is locked, macOS shows Kiro Crew no app's windows,
+so the agent cannot read any window until someone unlocks the Mac. From macOS 14
+the screen saver and the display going to sleep can lock it too, even with no
+password set. Unlock the Mac, then ask the agent to try again. To keep it from
+locking while the agent works, turn on **Keep the screen awake while Computer Use
+runs** (see
+[Keep the screen awake while it drives](#keep-the-screen-awake-while-it-drives)).
+
 **Linux says no desktop session was found.** Start Kiro Crew from inside your
 graphical session, so it sees `DISPLAY` or `WAYLAND_DISPLAY` and the
 accessibility bus. A gateway started over SSH or from a system service has
-neither.
+neither. The built-in Linux driver then looks for a desktop you are logged in to,
+or an X server running as your own user, and for the accessibility bus your
+desktop's programs use; when it finds none, log in to your desktop first, then
+choose **Check again**.
 
-**The built-in Linux driver says this is a Wayland session.** Log in with an X11
-session (on the login screen, pick one such as "GNOME on Xorg"), or set the
-driver back to `auto`.
+**The built-in Linux driver says this is a Wayland desktop.** It does not send
+keystrokes or clicks at a point or capture a window on a Wayland desktop. It still
+reads windows and acts on their controls. On a session with no `DISPLAY`, log in
+with an X11 session for keystrokes, clicks at a point and window capture. With
+`DISPLAY` set, or on XWayland, set `"driver": "upstream"` to use the
+open-source driver, which captures XWayland apps, or log in with an X11 session.
+If the display it names is an X server of its own, such as Xvfb, start Kiro Crew
+without `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE=wayland`.
+
+**The built-in Linux driver says it sends no raw input on this Wayland desktop.**
+On a Wayland desktop, XWayland apps included, only controls the agent addresses
+by their element are acted on. Ask it to click the button or type into the field
+itself, rather than at a point or with a key press.
+
+**The built-in Linux driver says an XWayland app publishes no accessibility
+tree.** Tk, Java without its accessibility bridge and Wine apps publish none, and
+on a Wayland desktop the built-in driver reaches a window only through its tree.
+Log in with an X11 session, where Kiro Crew can click such a window at a point,
+or set `"driver": "upstream"` to use the open-source driver, which captures
+XWayland apps.
+
+**The built-in Linux driver says an app was started with `NO_AT_BRIDGE` set.**
+That environment variable, set to `1`, turns off the accessibility bridge of
+apps that read it, such as GTK 3 apps, so their controls cannot be read. A shell,
+a script or a launcher may have set it. The driver names it when the app
+publishes no tree and its environment holds it; it cannot prove that it is the
+cause. Close the app, then start it again without the variable, or ask the agent
+to launch it. An app Kiro Crew launches never gets the variable, even when Kiro
+Crew itself was started with it, so its controls can be read.
 
 **Setup keeps failing.** **Reset setup** removes the driver Kiro Crew installed
 and starts the walk over. It does not remove any permission you granted.
@@ -331,6 +671,125 @@ in that outline rather than by pixel coordinates. That is what makes the
 protections above enforceable: a password field is refused by its identity in the
 tree, which pixels cannot express. Coordinates remain available for canvases,
 sliders, and custom-drawn interfaces that expose no usable control.
+
+On macOS and Windows, a click or drag at coordinates is aimed from the agent's
+last read of that window. If you move or resize the window after that read, or
+the agent never read it, the gesture is refused with nothing sent, and the agent
+reads the window again before it tries the new position. The window is checked
+again right before the gesture is sent, so a move made while it waited for
+another chat's gesture is refused the same way.
+
+After every action that worked, the agent gets one `Effect:` line saying what the
+action did, then the window as it is now. It says `confirmed` only when the control
+read back the state the action wrote, which today is a value change in a native
+macOS control, a macOS row or cell a click selected, a macOS scroll whose scroll bar
+moved, or a Windows scroll whose scroll position moved. A scroll whose position stayed says `no change seen`: on
+macOS that is one already at the end, and on Windows one at the end or one the app
+ignored. Everything else says `could not confirm`
+with the reason, so the agent checks the window for the change instead of assuming
+it. Web content and document windows never confirm: a web page can show a value it
+did not take, and an app may not save an edit made this way. When a macOS value
+change provably did not apply, because the control still holds its old value, the
+action is refused and the agent is told to click the field and type instead.
+
+Text the agent types goes in as characters. A line break in it is a newline
+character, and each app handles that its own way: one starts a new line, another
+ignores it, a chat box may send the message. So the agent presses Return as its own
+key when it means Enter.
+
+The outline lists each control under the one that contains it, on Windows as on
+macOS, so a toolbar's buttons come right after the toolbar, one level in. A plain
+container with no name is left out and costs no level of the depth limit, so the
+buttons a web page nests under many plain containers are still listed. On macOS a
+long list or sidebar early in a window does not use up the whole outline: the items
+after it in the same container, such as the window's own buttons and a status line,
+keep a place, though a group of controls after it may show only its first few.
+
+On Windows a check box or toggle switch shows whether it is on in the outline, as `1`
+or `0`, as it does on macOS, so the agent reads the state before it changes it. A
+check box that is neither on nor off shows nothing.
+
+On macOS a form field with no name of its own, such as a text field after a `Name:`
+label, shows that label's text as its name, so the agent can tell the fields of a form
+apart without a screenshot. A password field reads no label.
+
+When a window shows the agent nothing but its own frame, as a canvas, a game, a WebGL
+page or a remote screen does, the outline says so on macOS and Windows and tells the
+agent to read once more and then click by position from the screenshot, so it does not
+keep reading a window that will not show more.
+
+On macOS and Windows a screenshot is made a little smaller than the configured size
+when that size would hold more pixels than a vision model reads, as it would for a 4:3
+or a square window, so the model reads it without shrinking it. The model then pays
+only for what it reads, and a position it takes from the screenshot lands where it
+means.
+
+A call that leaves out an argument the tool needs is refused with the argument's name
+and a sentence that tells the agent to send the call again with it, so it does not
+send the same call twice.
+
+A call that sends arguments the tool does not take is refused once, with every one of
+them named next to the arguments it does take.
+
+An agent whose runtime sends a yes or no or a number as text, such as `"false"` for
+`screenshot` or `"2"` for `pages`, has it read as the value it spells instead of refused.
+
+On macOS the outline leaves out two actions that nearly every control on a web page
+offers, opening its context menu and scrolling it into view, which makes a page's
+outline about a third shorter. The agent can still ask for either by name.
+
+A very long window, such as a web page with thousands of controls, is shown up to
+the size one answer can carry, and the outline says where it stops. The agent
+cannot act on a control past that point until it reads the window again with a
+smaller outline.
+
+When the outline stops early, it says why on macOS and Windows: the agent asked for
+fewer controls than the window has, the app was too slow to answer the whole read, or
+one list was longer than a single read takes. The agent asks for a longer outline only
+in the first case; an app too slow to answer is read again once it is idle.
+
+On macOS, an app that stops answering costs one read of about two seconds: the outline
+stops at the first control that did not answer, without a picture of the window, and
+the agent does not wait on the rest of the window. An action into an app that stops
+answering while computer use finds its control is refused the same way as on Windows:
+the agent is told the app is not responding and that nothing was sent, and its last
+outline of the window stays usable. On macOS and Windows the same goes for an app so
+slow that finding the control runs out of time before it gets there.
+
+Before it acts on a control, computer use checks that the control at that place in the
+outline is still the one the agent was shown, and refuses if the window changed. On
+macOS and Windows this check is made while it finds the control, so each action reads
+the window once less. A refusal because the window changed, or because the agent's
+last outline of it is more than 90 seconds old, comes with the window's outline as it
+is now, so the agent can act on its next call without reading the window again. An
+agent that stops without ending its turn does not keep its outlines and screenshots
+in memory: half a minute or so after they are 90 seconds old they are let go, and the
+age of each outline is kept for 15 minutes more so a late action still gets the
+window read again. When the agent asks to open an app that already has a window, no
+second copy starts, and the reply carries that window's outline the same way.
+
+On macOS and Windows, the reply to an action also says when the action closed the
+window it acted on, such as Cancel in a dialog, instead of showing an outline of a
+window that is gone. When the action opened another window of the same app, such as a
+save dialog, the reply names it and says whether it is in front. The agent then reads
+the app again to see it. A window your `allowed_apps` or `extra_denied_apps` lists keep
+the agent away from is not named.
+
+On Windows, reading a window shows that window only, never a dialog it has open. While a
+dialog such as Save As or a message box is open, Windows refuses clicks on the window
+behind it, so the reply names the dialog, says a click is refused until it closes, and
+the agent reads the dialog by its title. A dialog your lists keep the agent away from is
+neither shown nor named.
+
+With `computer_use.refresh_diff` set to `true` in `config.json` (off by default),
+an action's reply on macOS and Windows can list only the controls that changed, were
+added or are gone, when every other control kept its place in the outline. Anything
+else, such as a control that moved, a longer change, a cut outline or a sixth short
+reply in a row, sends the whole outline, which then starts by saying it replaces every
+earlier outline of that window, so the agent does not act on a position from an older
+one. The short reply shows nothing the whole outline would not, and after Kiro Crew
+compacts a conversation the next reply is the whole outline again. With the setting
+off, and on Linux, an action's reply carries the whole outline and nothing ahead of it.
 
 ## Related docs
 

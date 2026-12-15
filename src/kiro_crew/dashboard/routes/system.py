@@ -29,6 +29,12 @@ from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_put,
 )
 from kiro_crew.dashboard.handlers.sel_failures import api_sel_recurring_failures
+from kiro_crew.dashboard.handlers.soft_confirm_rows import (
+    api_soft_confirm_all,
+    api_soft_confirm_allows,
+    api_soft_confirm_list,
+    api_soft_confirm_toggle,
+)
 from kiro_crew.dashboard.handlers.tunnel import api_tunnel_status
 from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH
 from kiro_crew.edition_locks import local_enable_locked
@@ -135,6 +141,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/tasks/{task_id}", handlers.api_task_action)
     app.router.add_post("/api/tasks/{task_id}/cancel", handlers.api_task_cancel)
     app.router.add_get("/api/usage/kiro", handlers.api_kiro_usage)
+    app.router.add_get("/api/usage/wrapped", handlers.api_usage_wrapped)
     app.router.add_get("/api/usage", handlers.api_usage)
     app.router.add_get("/api/usage/series", handlers.api_usage_series)
     app.router.add_get("/api/telemetry/startup", handlers.api_telemetry_startup)
@@ -188,6 +195,10 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/security/stats", handlers.api_security_stats)
     app.router.add_get("/api/security/posture", handlers.api_security_posture)
     app.router.add_get("/api/security/denied-commands", handlers.api_denied_commands_list)
+    app.router.add_get("/api/security/soft-confirm", api_soft_confirm_list)
+    app.router.add_patch("/api/security/soft-confirm/{id}", api_soft_confirm_toggle)
+    app.router.add_patch("/api/security/soft-confirm-all", api_soft_confirm_all)
+    app.router.add_patch("/api/security/soft-confirm-allows", api_soft_confirm_allows)
     app.router.add_patch(
         "/api/security/denied-commands/disable-all", handlers.api_denied_commands_disable_all
     )
@@ -240,6 +251,14 @@ def register(app: web.Application) -> None:
     # The setup document behind the first-use dialog: same trust model, owner only.
     app.router.add_get("/api/computer-use/setup", handlers.api_computer_use_setup_get)
     app.router.add_post("/api/computer-use/setup", handlers.api_computer_use_setup_post)
+    # The owner's live stream of the window the agent drives: the machine owner's
+    # alone, refused to teammates by path (``handlers/computer_use_live.py``). The hub
+    # sends only to host-owner sockets and stops with the app.
+    app.router.add_post(
+        "/api/computer-use/live/visibility", handlers.api_computer_use_live_visibility
+    )
+    app.router.add_post("/api/computer-use/live/ack", handlers.api_computer_use_live_ack)
+    handlers.bind_computer_use_live_hub(app)
 
     # Paid-AWS-service consent (Settings > Voice). Browser-called and
     # cookie-authed like the computer-use pair above, and for the same reason:

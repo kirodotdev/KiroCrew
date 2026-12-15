@@ -7,7 +7,8 @@ and trust scope, question state and the stop machine fields.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
-``_approval_instances``, ``_approval_stopped``, ``_buffers``, ``_chunk_seq``,
+``_approval_instances``, ``_approval_stopped``, ``_background_waits``, ``_buffers``,
+``_chunk_seq``,
 ``_close_recorded``,
 ``_closing``, ``_compacting``, ``_coordinator_approvals``, ``_cycle_reached_provider``,
 ``_dashboard_card_exempt``, ``_dashboard_card_identity``, ``_deferred_notes``,
@@ -284,6 +285,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # (``chat_turn.queue_cycle._hand_off_unstarted_turn``). -1: none, since a
     # published ``task`` is generation 1 or later.
     self._unstarted_generation = -1
+    # Waits for a background-turn permit in flight on this slot
+    # (``DashboardState.run_background_turn``); the row's ``background_queued``.
+    self._background_waits = 0
     # The ``_turn_generation`` of the turn that last opened its stream to the
     # engine (-1: none has, for the same reason as above), and the future the
     # session's background helpers wait on until the running turn does

@@ -344,9 +344,26 @@ describe('ComputerUsePanel', () => {
     expect(screen.queryByText(/keystrokes take your keyboard focus/i)).not.toBeInTheDocument()
   })
 
+  it('names the one Linux risk in a short line', async () => {
+    // Linux runs the built-in driver by default, whose key presses take keyboard
+    // focus. One line names that; the guide explains the rest.
+    await renderPanel(snapshot({ supported: true, enabled: true, platform: 'linux' }))
+    await openMore()
+    const line = await screen.findByText("On Linux, the agent's keystrokes take your keyboard focus.")
+    expect(line.textContent?.split(/\s+/).length).toBeLessThanOrEqual(12)
+    expect(screen.queryByText(/presses the control under the point or is refused/i)).not.toBeInTheDocument()
+  })
+
+  it.each(['windows', 'macos'])('does NOT show the Linux sentence on %s', async platform => {
+    await renderPanel(snapshot({ supported: true, enabled: true, platform }))
+    await openMore()
+    expect(await screen.findByTestId('cu-more')).toBeInTheDocument()
+    expect(screen.queryByText(/^On Linux, /)).not.toBeInTheDocument()
+  })
+
   it('keeps the way back to the built-in driver on a Mac where the open-source driver was chosen', async () => {
     ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
-      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS yet' }),
+      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS' }),
     )
     const macUpstream = setupDoc('unsupported', {
       platform: 'macos',
@@ -358,7 +375,7 @@ describe('ComputerUsePanel', () => {
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(macUpstream)
     ;(api.runComputerUseSetupAction as ReturnType<typeof vi.fn>).mockResolvedValue(macUpstream)
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
-    expect(await screen.findByText('the open-source desktop driver is not offered on macOS yet')).toBeInTheDocument()
+    expect(await screen.findByText('the open-source desktop driver is not offered on macOS')).toBeInTheDocument()
     fireEvent.click(await screen.findByTestId('cu-open-setup'))
     await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
     fireEvent.click(await screen.findByTestId('cu-use-builtin'))
@@ -367,11 +384,11 @@ describe('ComputerUsePanel', () => {
 
   it('shows a failed setup read on an unsupported Mac with Check again', async () => {
     ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
-      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS yet' }),
+      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS' }),
     )
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('connection reset'))
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
-    await screen.findByText('the open-source desktop driver is not offered on macOS yet')
+    await screen.findByText('the open-source desktop driver is not offered on macOS')
     await waitFor(() => expect(api.getComputerUseSetup).toHaveBeenCalled())
     expect(await screen.findByTestId('cu-mac-recovery-error')).toBeInTheDocument()
     // One read, not a refetch loop.

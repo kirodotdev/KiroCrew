@@ -100,3 +100,28 @@ lummi-ch23 in pull request #25222 of this repository, and the window-ownership
 and text-insertion rules of the Linux platform layer of trycua/cua
 (https://github.com/trycua/cua, MIT License, Copyright (c) 2025 Cua AI, Inc.).
 No code from trycua/cua is copied.
+
+The macOS screen-lock read (src/kiro_crew/computer_use/session_macos.py and
+src/kiro_crew/computer_use/macos_ffi_window.py) follows the macOS platform layer
+of trycua/cua (https://github.com/trycua/cua, MIT License, Copyright (c) 2025
+Cua AI, Inc.) for the session dictionary's screen-lock key and for its
+observations that a locked session shows no app's windows and that from macOS 14
+the screen saver and display sleep lock the session even with no password set.
+No code from trycua/cua is copied.
+
+The Windows computer-use launch (src/kiro_crew/computer_use/launch_windows.py)
+asks for the launched application's first window to be shown without
+activation, the approach trycua/cua (https://github.com/trycua/cua, MIT
+License) takes for its own Windows launches. No code is copied from it.
+
+The macOS Cursor Motion overlay (src/kiro_crew/computer_use/overlay_proc.py)
+orders its cursor window directly above the window being driven, at the normal
+window level, the approach trycua/cua (https://github.com/trycua/cua, MIT
+License) takes for its own agent cursor. No code is copied from it.
+
+The macOS computer-use check that refuses a background point click into an
+app built with Tk, LibreOffice's VCL or Quartz GDK
+(src/kiro_crew/computer_use/pointer_toolkit_macos.py) recognizes those toolkits
+from the library files the process has mapped, the approach trycua/cua
+(https://github.com/trycua/cua, MIT License) takes for the same apps. No code is
+copied from it.

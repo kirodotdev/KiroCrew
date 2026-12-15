@@ -17,7 +17,7 @@ import pytest
 
 from kiro_crew import autonudge as _an
 from kiro_crew.autonudge import MONITOR_TERMINAL_REASON, AutoNudgeService, NudgeLoop
-from kiro_crew.autonudge_service import subject_reads, timers
+from kiro_crew.autonudge_service import memory_hold, subject_reads, timers
 from kiro_crew.autonudge_service.subject_reads import (
     SUBJECT_READ_SECS,
     _wake_fingerprint,
@@ -360,6 +360,134 @@ async def test_a_conflict_wake_fires_the_ungated_cycle(svc, slept, monkeypatch) 
 
     assert fired == [loop.id]
     assert slept[0] == SUBJECT_READ_SECS
+    await _stop_and_drain(svc)
+
+
+async def _standing_conflict(
+    svc: AutoNudgeService, monkeypatch, answers: list[bool], *, idle: int = 1800
+) -> tuple[NudgeLoop, list[bool], list]:
+    """A started service with one ungated loop whose pull request always conflicts.
+
+    Its fire callback answers *answers* in order, ``False`` being a busy slot. The
+    re-arms a tick asks for are recorded, not run: a test drives every tick itself,
+    the way a busy turn's end re-arms the loop toward its deadline.
+    """
+    fires: list[bool] = []
+
+    async def on_fire(loop):
+        fires.append(answers.pop(0))
+        return fires[-1]
+
+    await svc.start()
+    # The timer ``add`` arms runs before ``add`` returns (the slept fixture never
+    # yields), so it reads nothing and leaves no wake mark for the test's own ticks.
+    monkeypatch.setattr(subject_reads, "_read_state", _Reads(None))
+    loop = await svc.add(slot_key="chat-1-123", message=f"babysit {PR_URL}", idle_secs=idle)
+    svc._cancel_timer(loop.id)
+    monkeypatch.setattr(subject_reads, "_read_state", _Reads(_obs(mergeability="CONFLICTING")))
+    svc._on_fire = on_fire
+    armed: list = []
+    monkeypatch.setattr(svc, "_arm_timer", lambda lp, delay=None: armed.append(delay))
+    return svc._loops[loop.id], fires, armed
+
+
+async def _tick(svc: AutoNudgeService, loop: NudgeLoop, slept: list[float], delay=None) -> float:
+    """Run one tick of *loop*; the seconds its sleep took."""
+    slept.clear()
+    await svc._timer(loop, delay)
+    return sum(slept)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("idle", [1800, 3600, 7200])
+async def test_a_refused_conflict_wake_ends_the_next_sleep_at_its_first_read(
+    svc, slept, monkeypatch, idle
+) -> None:
+    loop, fires, _ = await _standing_conflict(svc, monkeypatch, [False, True], idle=idle)
+
+    assert await _tick(svc, loop, slept) == SUBJECT_READ_SECS
+    assert (fires, loop.cycle_count) == ([False], 0), "the busy slot refused the cycle"
+    # The busy turn ends and the loop sleeps toward its deadline again, on the same
+    # conflict that no cycle answered.
+    assert await _tick(svc, loop, slept) == SUBJECT_READ_SECS
+    assert (fires, loop.cycle_count) == ([False, True], 1)
+    await _stop_and_drain(svc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answers", "early"),
+    [
+        ([True, True], [True, False]),
+        ([False, False, True, True], [True, True, True, False]),
+        ([True, False, True], [True, False, False]),
+    ],
+    ids=["delivered", "refused-twice", "answered-then-refused"],
+)
+async def test_a_refused_cycle_leaves_the_wake_owed_and_a_delivered_one_answers_it(
+    svc, slept, monkeypatch, answers, early
+) -> None:
+    loop, fires, _ = await _standing_conflict(svc, monkeypatch, list(answers))
+
+    # Each tick's sleep ends at its first read (early) or runs the loop's whole interval.
+    expected = [SUBJECT_READ_SECS if e else loop.idle_secs for e in early]
+    assert [await _tick(svc, loop, slept) for _ in early] == expected
+    assert fires == answers
+    await _stop_and_drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_an_owed_retry_whose_tick_never_fires_leaves_the_next_sleep_full(
+    svc, slept, monkeypatch
+) -> None:
+    loop, fires, _ = await _standing_conflict(svc, monkeypatch, [False])
+    assert await _tick(svc, loop, slept) == SUBJECT_READ_SECS
+    assert fires == [False], "refused, so the wake is owed"
+
+    # The owed wake ends the next sleep, and a person's message cancels that tick
+    # before its fire: like a first wake that never fired, it reads as answered for the
+    # next sleep.
+    slept.clear()
+    await sleep_until_cycle(svc, loop, loop.idle_secs)
+    assert sum(slept) == SUBJECT_READ_SECS
+    slept.clear()
+    await sleep_until_cycle(svc, loop, loop.idle_secs)
+    assert sum(slept) == loop.idle_secs
+    await _stop_and_drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_delivers_answers_the_refused_wake(svc, slept, monkeypatch) -> None:
+    loop, fires, armed = await _standing_conflict(svc, monkeypatch, [False, True, True])
+
+    assert await _tick(svc, loop, slept) == SUBJECT_READ_SECS
+    # The refused fire's own retry runs, with no turn's end replacing it.
+    retry = armed[-1]
+    assert retry < SUBJECT_READ_SECS, "the retry is a plain sleep, with no read"
+    assert await _tick(svc, loop, slept, retry) == retry
+    assert await _tick(svc, loop, slept) == loop.idle_secs, "the delivered retry answered the wake"
+    assert fires == [False, True, True]
+    await _stop_and_drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_wake_the_memory_hold_delays_stays_owed_when_refused(
+    svc, slept, monkeypatch
+) -> None:
+    loop, fires, armed = await _standing_conflict(svc, monkeypatch, [False, True])
+
+    async def _critical() -> tuple[bool, str]:
+        return False, "host memory is critical"
+
+    with monkeypatch.context() as held:
+        held.setattr(memory_hold, "read_admission", _critical)
+        assert await _tick(svc, loop, slept) == SUBJECT_READ_SECS
+    assert fires == [], "the hold fired nothing"
+    # The hold's own re-check fires the cycle, and a busy slot refuses it.
+    await _tick(svc, loop, slept, armed[-1])
+    assert fires == [False]
+    assert await _tick(svc, loop, slept) == SUBJECT_READ_SECS
+    assert fires == [False, True]
     await _stop_and_drain(svc)
 
 

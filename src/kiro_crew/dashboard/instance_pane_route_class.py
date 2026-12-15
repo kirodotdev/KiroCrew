@@ -242,6 +242,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/secrets/usage"),
         ("POST", "/api/secrets"),
         ("DELETE", "/api/secrets/{name}"),
+        # An MCP server's OAuth client secret: saving one writes it to the
+        # secret store, clearing one removes it.
+        ("POST", "/api/mcp/client-secret"),
+        ("POST", "/api/mcp/client-secret/clear"),
         # Webhook bearer + signing secret.
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
@@ -313,6 +317,9 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/shared-crew/tailscale/invites"),
         # Writes a cron job's secrets, a sibling of the secret-store create.
         ("PUT", "/api/crons/{job_id}/secrets"),
+        # Lets a cron job pass a deny rule: a standing grant past the owner's own
+        # ceiling that would outlive the pane's capability.
+        ("PUT", "/api/crons/{job_id}/deny-rules"),
         # A pane capability on the remote for a crew it reaches: a bearer secret
         # that would outlive this pane's own capability.
         ("POST", "/api/instances/{id}/pane-relay"),

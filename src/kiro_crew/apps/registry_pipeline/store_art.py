@@ -73,6 +73,11 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _git_fetch_branch,
     _rmtree_force_settled,
 )
+from kiro_crew.apps.registry_pipeline.gh_credential import (
+    _gh_access,
+    _github_https_repo,
+    _private_github_shaped,
+)
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _entry_git_url,
     _git_target_is_unsupported,
@@ -86,6 +91,7 @@ from kiro_crew.apps.registry_pipeline.sources import (
     _TRUST_OWNER,
     _context_clone_sandbox_mode,
     _is_supported_registry_transport,
+    _owner_designated_repo_target,
     _registry_trust_tier_of,
     _repo_key_claims,
     _sel_credential_decision,
@@ -1210,6 +1216,33 @@ async def _fetch_owner_tier_store_assets(entry: dict[str, Any], registry_name: s
             forward_ssh_auth_sock=True,
             index_originated=False,
         )
+        # A private https://github.com repository the owner designated (the row's
+        # clone URL is the configured registry repo itself, credential-free) gets
+        # one more try through the host's gh sign-in, as the manifest fetch does.
+        gh_repo = _github_https_repo(git_url)
+        if (
+            err is not None
+            and gh_repo
+            and _private_github_shaped("\n".join(fetch_log))
+            and await asyncio.to_thread(_owner_designated_repo_target, entry) == git_url
+        ):
+            gh_path, gh_cause = await _gh_access(gh_repo)
+            if gh_cause:
+                logger.debug("store art prewarm through gh refused (%s)", gh_cause)
+            else:
+                # A fresh destination: the failed fetch may have left a partial one.
+                checkout_root = Path(tmp_root) / "branch-gh"
+                err = await _git_fetch_branch(
+                    git_url,
+                    branch,
+                    checkout_root,
+                    fetch_log,
+                    clone_env=clone_env,
+                    sandbox_mode=sandbox_mode,
+                    mask_local_git_config=True,
+                    index_originated=False,
+                    gh_path=gh_path,
+                )
         if err is not None:
             logger.info(
                 "store art prewarm: could not fetch %s from registry %r (%s)",
@@ -1547,7 +1580,9 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     skipped, and rows whose art is missing are queued ahead of rows that are only
     stale (:func:`_stale_row_art_present`); inside each of those groups, rows the
     budget cancelled on an earlier batch go after the rest (oldest mark first, never
-    skipped). Every failure is per-row and logged, never raised, because the store
+    skipped). Installed rows go first; up to ``_PREWARM_CONCURRENCY - 1`` cancelled
+    installed rows follow them, ahead of the untried rows, and the rest join the
+    marked rows of their art group. Every failure is per-row and logged, never raised, because the store
     listing that triggered the fetch must render whatever art did land. The batch as
     a whole is bounded by :data:`_PREWARM_BATCH_BUDGET`, for the same reason.
 
@@ -1574,6 +1609,8 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     stale: list[dict[str, Any]] = []
     # Rows of apps installed from this source; queued ahead of everything.
     installed: list[dict[str, Any]] = []
+    # (mark time, art present, row) of installed rows the budget cancelled earlier.
+    installed_marked: list[tuple[float, bool, dict[str, Any]]] = []
     # (mark time, row) of rows the budget cancelled on an earlier batch, by art group.
     cold_marked: list[tuple[float, dict[str, Any]]] = []
     stale_marked: list[tuple[float, dict[str, Any]]] = []
@@ -1684,14 +1721,20 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
         # cache), so this clone is the only reader of what its branch now publishes,
         # and without it the store and the app's update status stay on the installed
         # version. Few rows are installed, so this does not starve the others.
-        # A row the budget cancelled on an earlier batch, installed or not, goes after
-        # the unmarked rows of its own group (cold or stale), oldest mark first, so
-        # slow rows stop taking every slot from rows not yet tried; it is never skipped.
+        # A row the budget cancelled on an earlier batch goes after the unmarked rows
+        # of its own group (cold or stale), oldest mark first, so slow rows stop taking
+        # every slot from rows not yet tried; it is never skipped.
+        # A cancelled installed row still goes ahead of the untried rows while fewer
+        # than _PREWARM_CONCURRENCY - 1 do, oldest mark first: its clone is the only
+        # reader of a release, so behind a long cold queue the app read as current for
+        # several fresh fetches. Capped so one worker is always free for untried rows.
         marked_at = await asyncio.to_thread(_read_prewarm_budget_mark, entry)
-        if marked_at is None and await asyncio.to_thread(
-            _installed_manifest_cache_path(entry).is_file
-        ):
-            installed.append(slim)
+        if await asyncio.to_thread(_installed_manifest_cache_path(entry).is_file):
+            if marked_at is None:
+                installed.append(slim)
+            else:
+                art = await asyncio.to_thread(_stale_row_art_present, entry)
+                installed_marked.append((marked_at, art, slim))
             continue
         art_present = await asyncio.to_thread(_stale_row_art_present, entry)
         if marked_at is not None:
@@ -1700,8 +1743,13 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
             stale.append(slim)
         else:
             todo.append(slim)
+    installed_marked.sort(key=lambda row: row[0])
+    ahead = max(0, _PREWARM_CONCURRENCY - 1)
+    for at, has_art, row in installed_marked[ahead:]:
+        (stale_marked if has_art else cold_marked).append((at, row))
     todo = (
         installed
+        + [row for _at, _art, row in installed_marked[:ahead]]
         + todo
         + [slim for _at, slim in sorted(cold_marked, key=lambda pair: pair[0])]
         + stale

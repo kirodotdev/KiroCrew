@@ -54,6 +54,10 @@ export function createCronEndpoints({ post, put, del, j, jfetch: fetch, sessionK
      * refuses with 409 stale_request if it was replaced. Operator-only server-side. */
     cronSecretsGrant: (id: string, body: { secret_env?: Record<string, string>; approve_pending?: boolean; deny_pending?: boolean; expected_secret_env?: Record<string, string> | null; expected_ts?: number; expected_source_sha256?: string }) =>
       put('/api/crons/' + id + '/secrets', body).then(j),
+    /** Allow a deny rule for this job, remove it, or allow it once and run the job now.
+     *  `rule` is a built-in rule's id or a refusal key. Owner-only server-side. */
+    cronDenyRule: (id: string, action: 'allow' | 'remove' | 'once', rule: string, work?: string) =>
+      put('/api/crons/' + id + '/deny-rules', { [action]: rule, ...(work === undefined ? {} : { work }) }).then(j),
     cancelCron: (id: string) => post('/api/crons/' + id + '/cancel').then(j),
     cronToChat: (id: string) => post('/api/crons/' + id + '/to-chat').then(j),
     toggleCron: (id: string, enabled: boolean) => post('/api/crons/' + id + '/enable', { enabled }).then(j),

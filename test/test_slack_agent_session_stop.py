@@ -766,9 +766,9 @@ class TestDispatchGate:
     async def test_the_socket_listener_routes_session_events_here(self) -> None:
         import inspect
 
-        src = inspect.getsource(events.init_socket_mode)
+        src = inspect.getsource(events.dispatch_envelope)
         assert "event_type in AGENT_SESSION_EVENTS" in src
-        assert "dispatch_agent_session_event(orch, req.payload or {}, event)" in src
+        assert "dispatch_agent_session_event(orch, payload, event)" in src
 
 
 class TestTitleChanged:

@@ -11,7 +11,10 @@ THE RULE, the same one a conductor applies to a document it hands over itself:
 
 * Only an OPEN item whose worker reported ``done`` is evaluated. The evaluator answers
   a world-state question, which a worker that is still going can have made true early,
-  so the ``done`` is what turns its answer into an acceptance.
+  so the ``done`` is what turns its answer into an acceptance. A ``done`` the caller
+  already ruled ``fail`` was handed back to its worker as a retry, and only that
+  worker's next ``done`` clears the verdict, so until then it is named instead of
+  evaluated, unless *item_id* names it.
 * The bar is the ``accept_batch`` entry, which the read route composes from the stored
   acceptance alone. A worker's claimed ``pr`` is not read. An item whose bar is not
   concrete yet is absent from the batch, so it is named instead of evaluated.
@@ -42,6 +45,10 @@ NOT_CONCRETE = (
     "work_ledger_record action=accept, then check it again"
 )
 NEEDS_PERSON = "a person accepts this item: ask them, then record the verdict yourself"
+HANDED_BACK = (
+    "you ruled this done fail and handed the work back: its worker's next done is the "
+    "one to check"
+)
 
 #: Every key :func:`row_facts` and :func:`select_done` put beside an answer. A reply
 #: that has to be made smaller removes exactly these and nothing an answer owns.
@@ -65,7 +72,8 @@ def select_done(
     item left out that the caller would otherwise expect an answer for, as
     ``{"id", "why"}``: a ``done`` item with no concrete bar (which also carries the
     stored ``acceptance``, the object a promotion rewrites) or with a
-    ``human_approval`` bar, and, when *item_id* names one item, that item when it is
+    ``human_approval`` bar, without *item_id* a ``done`` whose verdict is ``fail`` (a
+    retry its worker owes), and, when *item_id* names one item, that item when it is
     unknown, closed or not ``done``.
 
     With *item_id* only that item is considered. Without it, an open item that is not
@@ -95,7 +103,12 @@ def select_done(
                 skipped.append({"id": row_id, "why": f"its status is {said}, not done"})
             continue
         acceptance = row.get("acceptance")
-        if isinstance(acceptance, dict) and acceptance.get("kind") == "human_approval":
+        if item_id is None and row.get("verdict") == "fail":
+            # Ruled and handed back: only the worker's next ``done`` clears the ``fail``
+            # (``work_vocab.verdict_after_report``), and judging the retry before it
+            # reads unfinished work as a pass or counts one attempt twice.
+            skipped.append({"id": row_id, "why": HANDED_BACK})
+        elif isinstance(acceptance, dict) and acceptance.get("kind") == "human_approval":
             skipped.append({"id": row_id, "why": NEEDS_PERSON})
         elif row_id not in concrete:
             skipped.append({"id": row_id, "why": NOT_CONCRETE, "acceptance": acceptance})

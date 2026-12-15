@@ -932,10 +932,21 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
     out.extend(session_memory_lines())
     # The posture reads a looser figure than the spawn gate and knows nothing of
     # ``agent.spawn_min_memory_gb``, so it can read AMPLE while every start waits.
-    spawn = host_status.spawn_floor_reading(remote=_caller_runs_remotely())
+    remote = _caller_runs_remotely()
+    spawn = host_status.spawn_floor_reading(remote=remote)
     out.append(spawn.summary_line())
     blocked = spawn.blocked_sentence()
-    if rstatus.posture == "critical":
+    # A remote workspace runs this session's builds and tests, and this reading
+    # is the gateway's, so the session gets the advice its [RESOURCES] line gives
+    # for the same reading. With that line switched off the local advice stands.
+    remote_line = (
+        rstatus.context_line(remote=True)
+        if remote and (rstatus.posture in ("critical", "tight") or rstatus.memory_pressure_held)
+        else ""
+    )
+    if remote_line:
+        out.append("\nGuidance: " + remote_line.removeprefix("[RESOURCES] "))
+    elif rstatus.posture == "critical":
         out.append(
             "\nGuidance: memory is critically low — do NOT start heavy work "
             "(full suites, large builds, big sub-agent waves) now; run only "

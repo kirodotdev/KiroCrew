@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_chat_list_events
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.state_parts import refresh_coalesce as _refresh_coalesce
 from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for, _websocket_for
 from kiro_crew.dashboard.state_parts.sidebar_stores import _safe_folder_tree
@@ -681,6 +683,8 @@ def _do_slots_broadcast(self: DashboardState) -> None:
             self._slots_broadcast_interval = _slots_broadcast_interval_for(frame_len)
 
     self._emit_member_slot_transitions()
+    # The Crew API's chat list events, from the rows this pass sent.
+    crew_api_chat_list_events.observe(self, slots_data)
 
 
 def answer_slots_resync(self: DashboardState, ws: web.WebSocketResponse) -> None:
@@ -799,9 +803,12 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
         raise ValueError(f"unsupported slot patch fields: {', '.join(unsupported)}")
     slot = self._slots.get(key)
     under_construction = getattr(self, "_slots_under_construction", None) or ()
-    if slot is None or key in under_construction:
+    if slot is None or key in under_construction or key in unlisted_ready_workers(self):
         self.push_slots_update()
         return
+    if "title" in field_names:
+        # A rename can reach every socket as a patch, with no slots pass after it.
+        crew_api_chat_list_events.observe_soon(self)
     row: dict[str, Any] | None = None
     if "title" in field_names:
         # A renamed title must also be the name a closed-creator label reads once this
@@ -887,6 +894,8 @@ def push_lineage_patch(self: DashboardState) -> None:
         changed.append(patch)
     if not changed:
         return
+    # A moved parent is a chat row's ``parent_id``; no slots pass may follow.
+    crew_api_chat_list_events.observe_soon(self)
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
@@ -913,9 +922,10 @@ def push_subagent_patch(self: DashboardState) -> None:
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     queued_by_slot = _published_queued_by_slot(subs)
     running_by_slot = _running_by_slot(subs)
+    ready = unlisted_ready_workers(self)
     rows: list[dict[str, Any]] = []
     for s in self._slots.values():
-        if s.key in under_construction:
+        if s.key in under_construction or s.key in ready:
             continue
         rows.append(
             {
@@ -995,6 +1005,8 @@ def push_slot_removed(self: DashboardState, key: str) -> None:
         ]
         self._send_slot_patch({"slots": restated, "removed": [key]})
     self._emit_member_slot_transitions()
+    # A close can reach every socket as a patch, with no slots pass after it.
+    crew_api_chat_list_events.observe_soon(self)
 
 
 #: A row outside every Crew Mode tree: no root to name, not a root itself.
@@ -1147,7 +1159,7 @@ def push_refresh(self: DashboardState, *kinds: str) -> None:
     client guessing on a timer.
 
     Supported kinds: ``crons``, ``lessons``, ``agents``, ``history``,
-    ``turn_end``, ``taskrunner``, ``mcp_servers``.
+    ``turn_end``, ``taskrunner``, ``mcp_servers``, ``artifact_folders``.
 
     A lone ``turn_end`` goes through ``refresh_coalesce``, at most one frame per window.
     """
@@ -1376,6 +1388,14 @@ async def deliver_ws_owners(self: DashboardState, msg_type: str, data: WsPayload
 
 async def deliver_ws_owners_bytes(self: DashboardState, payload: bytes) -> int:
     return await _websocket_for(self).deliver_ws_owners_bytes(payload)
+
+
+async def deliver_ws_host_owners(self: DashboardState, msg_type: str, data: WsPayload) -> int:
+    return await _websocket_for(self).deliver_ws_host_owners(msg_type, data)
+
+
+async def deliver_ws_host_owners_bytes(self: DashboardState, payload: bytes) -> int:
+    return await _websocket_for(self).deliver_ws_host_owners_bytes(payload)
 
 
 def broadcast_ws_owners(self: DashboardState, msg_type: str, data: WsPayload) -> None:

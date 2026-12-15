@@ -135,6 +135,24 @@ command, not credential material. This separation is load-bearing because the
 gateway passes profile names to the CLI provider chain rather than persisting
 AWS secrets itself.
 
+`accounts.classify_profile` sorts a profile by how it signs in, from
+`aws configure get` exit codes alone (the value is discarded): `sso`
+(`sso_session` or `sso_start_url`), `credential-process` (`credential_process`),
+`login` (`login_session`, the line `aws login` writes for a project of the new AWS
+experience) and `other`. `login_session` is read last, so a profile that was `sso`,
+`credential-process` or `other` keeps its kind. `accounts.reconnect_plan` turns the
+kind into display text only, through the profile charset check and the redaction
+pass: `aws sso login --profile <name>`, `aws sts get-caller-identity --profile
+<name>`, `aws login --profile <name>` and `aws configure --profile <name>`. The
+Reconnect panel shows that command with a Copy button and one hint per kind; the
+`login` hint adds that a machine with no browser needs `--remote`. Neither the page
+nor the gateway runs a sign-in, and the panel has no Run in terminal button: an app's
+page has no seam to the owner's Terminal panel. `seams._AwsAccountPolicy.is_sso_profile`
+answers yes for `sso` and `login`, the two sign-ins that run out, so core's project pill
+says `expired` for either (`dashboard/handlers/aws_project_profile.py`).
+`test_aws_login_profile.py` pins the `login` kind, its command, the pill's word, and
+that SSO, `credential_process`, static-key and bad-charset profiles keep their answers.
+
 `aws_consent.GATED_SERVICES` includes S3 and Cost Explorer. A grant is scoped
 to service, profile, region, and the account returned by the identity probe.
 `aws_consent.authorize` consults a short-cached live identity probe before it

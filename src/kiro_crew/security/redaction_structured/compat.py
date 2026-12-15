@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import functools
 import logging
 import threading
 from collections.abc import Callable, Iterator
@@ -449,6 +450,7 @@ _TAG_HEAD = "[REDACTED"
 _TAIL_NFKC = "nfkc-token"
 
 
+@functools.lru_cache(maxsize=4096)
 def ends_word(c: str) -> bool:
     """Whether *c* ends a word for the stream's holds: a blank, or a non-ASCII
     character that no reader folds onto ASCII. Every anchor literal and credential
@@ -506,10 +508,11 @@ def _last_word_end(buf: str, end: int | None = None) -> int:
 
     The stream asks this of its whole buffer on every feed, and a long run with no
     blank (a key body, a base64 line) is common, so no character is checked one at
-    a time unless it might end a word. ``str.rfind`` finds the last ASCII blank.
-    After it only a non-ASCII character can end a word, so windows that double
-    backwards from ``end`` skip any slice ``str.isascii`` accepts, and check the
-    others a character at a time: the work stays linear in the distance walked back."""
+    a time. ``str.rfind`` finds the last ASCII blank. After it only a non-ASCII
+    character can end a word, so windows that double backwards from ``end`` skip any
+    slice ``str.isascii`` accepts. In any other slice each distinct character is
+    checked once, and ``str.rfind`` finds the last of those that end a word: the work
+    stays linear in the distance walked back, with a per-character cost in C."""
     hi = len(buf) if end is None else end
     blank = -1
     for c in _ASCII_BLANKS:
@@ -517,10 +520,11 @@ def _last_word_end(buf: str, end: int | None = None) -> int:
     size = 64
     while hi > blank + 1:
         lo = max(blank + 1, hi - size)
-        if not buf[lo:hi].isascii():
-            for i in range(hi - 1, lo - 1, -1):
-                if ends_word(buf[i]):
-                    return i
+        window = buf[lo:hi]
+        if not window.isascii():
+            enders = [c for c in set(window) if ends_word(c)]
+            if enders:
+                return lo + max(window.rfind(c) for c in enders)
         hi, size = lo, size * 2
     return blank
 

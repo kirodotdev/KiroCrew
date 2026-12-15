@@ -74,6 +74,7 @@ from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
 from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import aws_access as _aws_access  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import budget as _budgets  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import cancelled_turn_rows as _cancelled_turn_rows
 from kiro_crew.context_assembly import delivery_records as _delivery_records
 from kiro_crew.context_assembly import inclusion as _inclusion  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import markers as _markers  # noqa: F401 - loaded eagerly
@@ -1269,18 +1270,14 @@ def build_cancelled_turn_preamble(
     )
 
 
+_newest_turn_rows = _cancelled_turn_rows.newest_turn_rows
+
+
 # ── Provider-Agnostic Session Replay ──
 
 
 def _without_warm_task_brief_messages(messages: list[dict]) -> list[dict]:
     return [row for row in messages if not is_warm_task_brief_message(row)]
-
-
-def _newest_turn_rows(rows: Iterator[dict]) -> list[dict]:
-    """The newest 20 rows that are not warm task briefs, oldest first, from *rows* newest first."""
-    kept = list(itertools.islice((r for r in rows if not is_warm_task_brief_message(r)), 20))
-    kept.reverse()
-    return kept
 
 
 def _rows_since_clear(rows: Iterator[dict]) -> Iterator[dict]:
@@ -1739,6 +1736,11 @@ class ContextBuilder:
         self.tab_notices_for_session: (
             Callable[[str], tuple[list[str], Callable[[bool], None]] | None] | None
         ) = None
+        # Installed by the dashboard: its own state, handed to the `[DASHBOARD]` block's
+        # page read (`member_dashboard.read_fields`) so the block reads the session
+        # folds of the unit the Dashboard tab draws, the live session's. None (a CLI,
+        # a test) reads the slot's newest unit.
+        self.dashboard_state: Any = None
         # Installed by the gateway: the MCP servers a session cannot use right now,
         # by state, for the turn's `[MCP SERVERS]` block (`context_assembly.mcp_servers`),
         # and what each session was last told of them. In memory and bounded.

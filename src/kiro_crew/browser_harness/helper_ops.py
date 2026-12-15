@@ -91,7 +91,8 @@ async def fill(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         return field
     await _ops._step(ctx, f"Fill {ref}")
     await ctx.helper("fill_input", selector=":focus", text=text, clear_first=clear)
-    return {"ok": True, "ref": ref, "chars": len(text), "cleared": clear}
+    result = {"ok": True, "ref": ref, "chars": len(text), "cleared": clear}
+    return _ops._landed(field["secret"], result)
 
 
 async def dispatch_key(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:

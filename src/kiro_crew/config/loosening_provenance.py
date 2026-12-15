@@ -1171,6 +1171,10 @@ _SECURITY_KEYS: dict[str, tuple[str, ...]] = {
         "enabled_ids",
         "user_added",
         "ssh_self_forwarded_ports",
+        "soft_confirm_off_ids",
+        "soft_confirm_off_all",
+        "soft_confirm_on_ids",
+        "soft_confirm_allows",
     ),
     LEAF_COMPUTER_USE: ("enabled",),
 }

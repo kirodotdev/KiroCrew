@@ -56,7 +56,7 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
-from kiro_crew.user_json import strict_json_equal, strip_utf8_bom
+from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom, wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.config.schema import ConfigEntry
@@ -372,12 +372,16 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             fp = Path(file_path).expanduser().resolve()
 
             try:
-                data = json.loads(safe_read_file(str(fp)))
+                data = loads_user_json(safe_read_file(str(fp)))
             except PermissionError as e:
                 print(f"❌ {e}", file=sys.stderr)
                 sys.exit(1)
             except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-                print(f"❌ Invalid JSON: {e}", file=sys.stderr)
+                reason = _wide_encoding_reason(e)
+                print(
+                    f"❌ {fp}: {reason}" if reason else f"❌ Invalid JSON: {e}",
+                    file=sys.stderr,
+                )
                 sys.exit(1)
             if not isinstance(data, dict):
                 # A JSON array or scalar parses fine but is not a config. Refusing
@@ -443,8 +447,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     stamp_meta=not use_local,
                 )
             except ConfigReadError as e:
-                # The file cannot be read, so its bytes cannot be kept before the
-                # reset replaces them: nothing was written.
+                # The file cannot be read, or its bytes cannot be kept aside, so it
+                # is not reset: nothing was written.
                 print(f"Error: {fp}: {e}", file=sys.stderr)
                 sys.exit(1)
             except ConfigWriteRefused as e:
@@ -596,7 +600,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # looks like a pinned setting and silently does nothing
             # (e.g. `config set --local memory.enabled false`).
             _refuse_unknown_key(key, parsed, overlay=use_local)
-            model_error = _extraction_model_error(key, parsed) or settings_value_error(key, parsed)
+            model_error = _model_pin_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:
                 print(f"❌ {key}: {model_error}", file=sys.stderr)
                 sys.exit(1)
@@ -629,8 +633,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                         p, mutate=_mutate_local_overlay, stamp_meta=False, on_corrupt="reset"
                     )
                 except ConfigReadError as e:
-                    # The overlay cannot be read, so its bytes cannot be kept before
-                    # the reset replaces them: nothing was written.
+                    # The overlay cannot be read, or its bytes cannot be kept aside,
+                    # so it is not reset: nothing was written.
                     print(f"Error: {key}: {e}", file=sys.stderr)
                     sys.exit(1)
                 except ConfigWriteRefused as e:
@@ -1577,29 +1581,46 @@ def _declared_type_error(entry: ConfigEntry, value: object) -> str | None:
     return None
 
 
-def _extraction_model_error(key: str, value: object) -> str | None:
-    """Why Settings would refuse this write of ``knowledge.extraction_model``, or None.
+#: The model pins ``config set`` holds to their Settings PATCH spec's type, length
+#: bound and pattern, with the ids each takes. The installer copies
+#: ``knowledge.extraction_model`` into the knowledge agent's spec as written
+#: (kirodotdev/KiroCrew#30336), and the decision gate scrubs a wake judge pin
+#: outside the bare-id grammar from every judge decision. The other model pins keep
+#: taking any id: one no catalog claims, such as a regional Bedrock profile,
+#: reaches the wire unchanged.
+_CHECKED_MODEL_PINS = {
+    "knowledge.extraction_model": "a bare id, or provider/model",
+    "decisions.nudge_wake.llm_model": "a bare id the decision gate accepts",
+}
 
-    The installer copies that id into the knowledge agent's spec as written, so
-    ``config set`` holds it to the Settings PATCH spec's length bound and pattern,
-    whether it is set by its dotted key or inside a ``knowledge`` object
-    (kirodotdev/KiroCrew#30336). The other model pins keep taking any id: one no
-    catalog claims, such as a regional Bedrock profile, reaches the wire unchanged.
+
+def _model_pin_error(key: str, value: object) -> str | None:
+    """Why Settings would refuse this write of a pin in ``_CHECKED_MODEL_PINS``, or None.
+
+    The pin is checked whether it is set by its dotted key or inside an object
+    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Inside an
+    object the pin must be a string, as the dotted key's type check already requires;
+    a ``null`` there passes, as it does on a stored leaf.
     """
-    if key == "knowledge" and isinstance(value, dict):
-        value = value.get("extraction_model")
-    elif key != "knowledge.extraction_model":
-        return None
-    if not isinstance(value, str):
-        return None
-    # Deferred: it loads the whole dashboard handlers package, which only this key pays for.
-    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+    for pin, takes in _CHECKED_MODEL_PINS.items():
+        if pin != key and not pin.startswith(key + "."):
+            continue
+        leaf = value
+        if pin != key:
+            for name in pin[len(key) + 1 :].split("."):
+                leaf = leaf.get(name) if isinstance(leaf, dict) else None
+            if leaf is not None and not isinstance(leaf, str):
+                return f"expected string at {pin}, got {type(leaf).__name__}"
+        if not isinstance(leaf, str):
+            continue
+        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
+        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
-    spec = _EDITABLE_CONFIG["knowledge.extraction_model"]
-    if len(value) > spec["max_len"]:
-        return f"must be at most {spec['max_len']} characters"
-    if not re.fullmatch(spec["pattern"], value):
-        return f"{value!r} is not a model id Settings accepts (a bare id, or provider/model)"
+        spec = _EDITABLE_CONFIG[pin]
+        if len(leaf) > spec["max_len"]:
+            return f"must be at most {spec['max_len']} characters"
+        if not re.fullmatch(spec["pattern"], leaf):
+            return f"{leaf!r} is not a model id Settings accepts ({takes})"
     return None
 
 
@@ -1618,6 +1639,22 @@ def _decode_value_base64(token: str) -> str:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         raise ValueError("the decoded bytes are not valid UTF-8 text") from None
+
+
+def _wide_encoding_reason(error: Exception) -> str | None:
+    """The repair reason when a user-JSON file failed because it is UTF-16 or UTF-32.
+
+    Windows PowerShell 5.1's ``>`` saves UTF-16 with a mark, which fails the UTF-8
+    decode, and the error carries the file's bytes. UTF-16 with no mark and only
+    ASCII text decodes, NULs and all, and fails the JSON parse instead, whose error
+    carries the text. ``None`` for every other failure, UTF-32 with no mark included:
+    ``wide_bom_reason`` names only a marked one.
+    """
+    if isinstance(error, UnicodeDecodeError):
+        return wide_bom_reason(error.object)
+    if isinstance(error, json.JSONDecodeError):
+        return wide_bom_reason(error.doc.encode("utf-8"))
+    return None
 
 
 def _is_list_key(key: str) -> bool:
@@ -1651,20 +1688,71 @@ def _parse_list_value(key: str, raw: str) -> list:
     held. No other spelling is guessed at: a list field's item type (``list[int]``
     for a Telegram user id, ``list[str]`` for a Slack one) is not known here, and a
     wrongly typed list is dropped the same way.
+
+    An array with a control character in an item is refused too. Shells pass the
+    backslashes of a typed Windows path through unchanged, and JSON reads the ``\\t``
+    and ``\\b`` of ``["C:\\tools\\bin"]`` as a tab and a backspace, so the stored path
+    is not the one typed. Most list settings hold paths, ids, names and hosts, where a
+    control character is a typed escape; a value that needs one, such as a newline in
+    a ``taskrunner.test_command`` script, is written with ``config edit`` or ``--file``.
     """
     text = raw.strip()
     try:
         loaded = json.loads(text)
     except ValueError:
-        raise ValueError(f"expected a JSON array, got {raw!r}\n" + _list_hint(key)) from None
+        backslash = _doubled_backslashes_mend(raw)
+        # repr doubles each backslash, which beside the advice to double them reads as
+        # done, so that value is shown as typed, with only an unprintable character escaped.
+        shown = (
+            "'" + "".join(c if c.isprintable() else repr(c)[1:-1] for c in raw) + "'"
+            if backslash
+            else repr(raw)
+        )
+        hint = _list_hint(key, backslash=backslash)
+        raise ValueError(f"expected a JSON array, got {shown}\n" + hint) from None
     if isinstance(loaded, list):
+        for number, item in enumerate(loaded, start=1):
+            if _holds_control_character(item):
+                raise ValueError(
+                    f"item {number} holds a control character (a JSON escape such as \\t)\n"
+                    + _list_hint(key, backslash=True)
+                    + "\n   A value that needs a tab or a newline is saved in config.json with"
+                    " kirocrew config edit."
+                )
         return loaded
     raise ValueError(
         f"expected a JSON array, got a JSON {type(loaded).__name__}\n" + _list_hint(key)
     )
 
 
-def _list_hint(key: str) -> str:
+def _holds_control_character(value: object) -> bool:
+    """Whether a decoded JSON *value* has a character below U+0020 in any of its strings."""
+    pending: list[object] = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(ord(char) < 0x20 for char in item):
+                return True
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
+def _doubled_backslashes_mend(raw: str) -> bool:
+    """Whether *raw* is an accepted list value once each of its backslashes is doubled."""
+    if "\\" not in raw:
+        return False
+    try:
+        loaded = json.loads(raw.strip().replace("\\", "\\\\"))
+    except ValueError:
+        return False
+    return isinstance(loaded, list) and not _holds_control_character(loaded)
+
+
+def _list_hint(key: str, *, backslash: bool = False) -> str:
     """The retry lines for a refused list value: the forms that survive PowerShell.
 
     Both the example items (``["a","b"]``) and the key are rendered so that nothing
@@ -1676,18 +1764,38 @@ def _list_hint(key: str) -> str:
     otherwise, so a wildcard segment carrying ``;`` or a quote never reaches the
     shell. The task is to demonstrate the quoting that survives each shell, which
     a safe key and fixed items do.
+
+    *backslash* asks for the backslash lines: in JSON a single backslash starts an
+    escape, so their static example is ``["C:\\\\tools"]``, a path with each
+    backslash doubled, and ``--value-base64`` is named as the other way to pass
+    it. ``_parse_list_value`` asks for them for an item with a control character,
+    which only an escape puts in a parsed string, and for a value that doubling
+    each backslash makes an accepted list. Every other refusal gets the quote
+    lines, the stripped-quote array of a doubled path (``[C:\\\\tools]``) included.
     """
-    as_json = '["a","b"]'
+    as_json = '["C:\\\\tools"]' if backslash else '["a","b"]'
     escaped = as_json.replace('"', '\\"')
     safe_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.*-")
     safe_key = key if key and set(key) <= safe_chars else "<key>"
     prefix = f"kirocrew config set {safe_key}"
+    retry = [
+        f"     PowerShell 7.3+, sh:    {prefix} '{as_json}'",
+        f"     Windows PowerShell 5.1: {prefix} '{escaped}'",
+    ]
+    if backslash:
+        return "\n".join(
+            [
+                "   Nothing was written. In JSON a backslash starts an escape (\\t is a tab), so",
+                "   write each backslash in a path twice. Retry with:",
+                *retry,
+                "   or give that JSON as Base64 in one attached argument: --value-base64=<token>",
+            ]
+        )
     return "\n".join(
         [
             "   Nothing was written. A shell may have stripped the quotes of a JSON array",
             "   (Windows PowerShell 5.1 does), leaving [a,b], which is not JSON. Retry with:",
-            f"     PowerShell 7.3+, sh:    {prefix} '{as_json}'",
-            f"     Windows PowerShell 5.1: {prefix} '{escaped}'",
+            *retry,
         ]
     )
 

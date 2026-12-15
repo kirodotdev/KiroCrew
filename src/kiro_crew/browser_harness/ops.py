@@ -1097,7 +1097,14 @@ async def _type(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     submitted = bool(args.get("submit"))
     if submitted:
         await ctx.helper("press_key", key="Enter", modifiers=0)
-    return {"ok": True, "ref": ref, "chars": len(text), "submitted": submitted}
+    result = {"ok": True, "ref": ref, "chars": len(text), "submitted": submitted}
+    return _landed(field["secret"], result)
+
+
+def _landed(secret: bool, result: dict[str, Any]) -> dict[str, Any]:
+    """*result*, marked ``secret`` when the text went into a field the walker's secret
+    rule names: the turn replay then keeps its length only (``recording.agent_event``)."""
+    return {**result, "secret": True} if secret else result
 
 
 async def _type_text(ctx: OpContext, text: str, ref: Any) -> dict[str, Any] | None:
@@ -1126,7 +1133,8 @@ async def _type_text(ctx: OpContext, text: str, ref: Any) -> dict[str, Any] | No
 async def _focus_field(ctx: OpContext, ref: Any) -> dict[str, Any]:
     """Focus *ref* when given, then judge whatever holds focus: where input lands.
 
-    Answers ``{"ok": True, "tag"}`` or the refusal ``type`` and ``paste`` share.
+    Answers ``{"ok": True, "tag", "selected", "secret"}`` or the refusal ``type`` and
+    ``paste`` share; ``secret`` is whether the walker's secret rule names the field.
     """
     if ref is not None:
         refused = await _focus_ref(ctx, ref)
@@ -1146,6 +1154,7 @@ async def _focus_field(ctx: OpContext, ref: Any) -> dict[str, Any]:
         "ok": True,
         "tag": active.get("tag") or "",
         "selected": active.get("selected") is True,
+        "secret": active.get("secretish") is True,
     }
 
 
@@ -1188,6 +1197,7 @@ async def _paste(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
             )
         return refusal("ref_stale", f"{ref or 'the focused field'} left the page; re-snapshot")
     await _step(ctx, f"Paste into {ref or field['tag'] or 'the field'}")
+    secret = field["secret"]
     handled = bool(pasted.get("handled"))
     if not handled:
         # A script's paste event inserts nothing by itself, so a field whose page did
@@ -1200,7 +1210,8 @@ async def _paste(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
         refused = await _type_text(ctx, text, ref)
         if refused is not None:
             return refused
-    return {"ok": True, "ref": ref, "chars": len(text), "handled": handled}
+        secret = secret or field["secret"]
+    return _landed(secret, {"ok": True, "ref": ref, "chars": len(text), "handled": handled})
 
 
 def _password_refusal(ref: Any) -> dict[str, Any]:

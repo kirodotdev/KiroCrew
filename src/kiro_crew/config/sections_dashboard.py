@@ -34,9 +34,8 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
 
 # The values ``dashboard.default_approval_mode`` takes: the mode a plain chat the
 # owner starts from the dashboard opens on (``dashboard.chat_default_mode``).
-# ``trust`` is deliberately absent (rfc-default-approval-mode section 6), and
 # ``yolo`` is process-wide, never one chat's start mode.
-DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads")
+DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "trust")
 
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
@@ -221,6 +220,7 @@ PREFERRED_LANGUAGES: dict[str, str] = {
     "ru": "Russian",
     "de": "German",
     "ja": "Japanese",
+    "tr": "Turkish",
     "ko": "Korean",
     "it": "Italian",
 }
@@ -685,7 +685,9 @@ class DashboardConfig:
             "New chats start on",
             "Approval mode a plain chat you start from the dashboard opens on: "
             "'normal' asks before each tool; 'trust_reads' runs read-only tools "
-            "and read-only shell commands without asking. Crewmates, channels, "
+            "and read-only shell commands without asking; 'trust' runs tools without "
+            "asking and answers block-rule override cards, as picking Trust in the chat "
+            "does. Crewmates, channels, "
             "schedules and agents keep their own settings, and the approval-modes "
             "policy can hold a chat on 'normal'.",
             enum=list(DEFAULT_APPROVAL_MODES),
@@ -1580,6 +1582,14 @@ class DashboardConfig:
         metadata=_meta(
             "Tips Explore Ratio",
             "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery.",
+        ),
+    )
+    tips_contextual: bool = field(
+        default=False,
+        metadata=_meta(
+            "Contextual Tips",
+            "Pick the feature tip from what you just did instead of at random. "
+            "Never reads your messages. No effect while tips are off.",
         ),
     )
     github_hosts: list[str] = field(

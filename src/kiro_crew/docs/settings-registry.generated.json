@@ -812,7 +812,7 @@
       "label": "Approval Mode for New Chats",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
+      "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
       "configKey": "dashboard.default_approval_mode",
       "guidable": false
     },
@@ -1749,6 +1749,23 @@
       "route": "/settings/computer-use?highlight=computer-use.keep-the-screen-awake-while-computer-use-runs",
       "description": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
       "hint": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action.",
+      "guidable": false
+    },
+    {
+      "id": "computer-use.live-view-of-the-agent-s-window",
+      "label": "Live view of the agent's window",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=key%3Acomputer_use.live.enabled",
+      "description": "Teammates never see it.",
+      "configKey": "computer_use.live.enabled",
+      "guidable": false
+    },
+    {
+      "id": "computer-use.max-frame-rate",
+      "label": "Max frame rate",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=key%3Acomputer_use.live.max_fps",
+      "configKey": "computer_use.live.max_fps",
       "guidable": false
     },
     {

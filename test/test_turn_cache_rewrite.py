@@ -278,7 +278,7 @@ def _cut_turn(slot: _ChatSlot, flagged: str | None) -> SimpleNamespace:
         slot=slot,
         state=MagicMock(),
         client=object(),
-        _ttft_visible=SimpleNamespace(ms=900),
+        _ttft_visible=SimpleNamespace(ms=900, visible_ms=0),
         _first_event=SimpleNamespace(ms=0),
         _turn_usage_persisted=True,
         _turn_stats_captured=True,

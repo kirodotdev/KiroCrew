@@ -29,8 +29,10 @@ screen point, and nothing this backend reads proves the target window, not a
 window kept on top, owns that point. ``sky_click`` refuses by name. A
 ``background_unavailable`` refusal reaches the model as a typed refusal, naming
 ``element_index`` for a coordinate click (a drag and an element action have no
-alternative). An action whose ``effect`` is not ``confirmed`` is reported as
-unverified ("re-read to confirm"), and ``effect: "none"`` as not done.
+alternative). ``effect: "none"`` is reported as not done. Nothing else in the
+driver's ``effect`` reaches the result: this backend takes no readback of its own, so
+every ok action carries the default Effect line ``service`` adds, whatever the driver
+claimed.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.computer_use import desktop_env, desktop_session, floors, keymap
+from kiro_crew.computer_use import desktop_session, floors, keymap
 from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
@@ -131,10 +133,6 @@ HINT_GLOBAL_DRAG = "; leave click_method at its default (a background drag)"
 #: The only delivery this backend sends; see ``ERR_GLOBAL_POINT``.
 DELIVERY_MODE = "background"
 ERR_ACTION_NONE = "the driver reports the {verb} had no effect; nothing changed"
-NOTE_UNVERIFIED = (
-    "the driver sent the {verb} but could not confirm its effect; re-read the state to "
-    "confirm before repeating it"
-)
 ERR_BACKGROUND_UNAVAILABLE = "this desktop cannot deliver the {verb} in the background ({detail})"
 HINT_ELEMENT = "; address an element by element_index instead"
 ERR_UNSUPPORTED_KEY = "the key '{key}' is not supported by this driver"
@@ -658,10 +656,7 @@ class CuaBackend(ComputerUseBackend):
                 "resolve": launch_linux.resolve_target,
                 "identity": launch_linux.target_identity,
                 "spawn": lambda target: launch_linux.spawn_detached(
-                    # A fixed system PATH, never the gateway's: a bare name inside a
-                    # root-owned launcher must not resolve to a file the agent wrote.
-                    target,
-                    {**desktop_env.desktop_env(os.environ), "PATH": launch_linux.SYSTEM_PATH},
+                    target, launch_linux.spawn_env(os.environ)
                 ),
             }
         from kiro_crew.computer_use import launch_windows
@@ -869,10 +864,9 @@ class CuaBackend(ComputerUseBackend):
         effect = str(sc.get("effect") or "")
         if effect == "none":
             return DriverResult(ok=False, text=ERR_ACTION_NONE.format(verb=verb))
-        summary = str(sc.get("summary") or text or f"{verb} sent")
-        if effect != "confirmed":
-            summary = f"{summary} ({NOTE_UNVERIFIED.format(verb=verb)})"
-        return DriverResult(ok=True, text=summary)
+        # No ``DriverResult.effect``: the driver's own claim is not a readback this
+        # backend took, so the result reads the default Effect line.
+        return DriverResult(ok=True, text=str(sc.get("summary") or text or f"{verb} sent"))
 
     def _capture_frame(
         self, app: AppRef, points: "tuple[tuple[float, float], ...]" = ()

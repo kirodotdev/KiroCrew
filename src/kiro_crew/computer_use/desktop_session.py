@@ -11,17 +11,19 @@ display or starts a driver.
   or a process started over SSH) cannot see or drive the desktop, and an id that
   cannot be read is no desktop either. The fact and its sentences belong to
   :mod:`kiro_crew.computer_use.windows_desktop`, which the native driver reads too.
-* **macOS**: an Aqua (logged-in console) session is required.
+* **macOS**: this user must be at the console (an Aqua session), and a process the
+  window server gives no session (one started over SSH) is no desktop either. The
+  facts and their sentences belong to :mod:`kiro_crew.computer_use.session_macos`,
+  which the native driver reads too.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiro_crew.computer_use import windows_desktop
+from kiro_crew.computer_use import session_macos, windows_desktop
 from kiro_crew.computer_use.types import PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS
 
 KIND_X11 = "x11"
@@ -53,14 +55,20 @@ class SessionInfo:
     atspi: str = ATSPI_NOT_APPLICABLE
     capabilities: Mapping[str, bool] = field(default_factory=dict)
     limitations: tuple[str, ...] = ()
+    #: What a recorded desktop check is keyed by (``check_record``), as ``(name,
+    #: value)`` pairs. Empty where the driver runs no desktop check: macOS, Windows,
+    #: every session a driver cannot use, and a Wayland desktop whose compositor's
+    #: name was not read.
+    check_identity: tuple[tuple[str, str], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"kind": self.kind, "detail": self.detail}
 
 
-def _caps(
+def capability_flags(
     *, tree: bool, shot: bool, background: bool, foreground: bool, window: bool
 ) -> dict[str, bool]:
+    """The five capabilities a session claims, each named, as the setup document shows them."""
     return {
         "observe_tree": tree,
         "screenshot": shot,
@@ -70,7 +78,7 @@ def _caps(
     }
 
 
-NO_CAPS = _caps(tree=False, shot=False, background=False, foreground=False, window=False)
+NO_CAPS = capability_flags(tree=False, shot=False, background=False, foreground=False, window=False)
 
 
 @dataclass(frozen=True)
@@ -83,6 +91,39 @@ class EnvFacts:
     wayland: bool
     #: The ``COMPOSITOR_*`` of a Wayland session, or ``""`` outside one.
     compositor: str
+    #: Why the display a search found for an environment with none was not used
+    #: (:class:`DiscoveredEnv`), or ``""``.
+    display_refused: str = ""
+    #: The search found no X display, and its /proc scan stopped at a bound first.
+    display_search_cut: bool = False
+    #: The search found a display but no file holding its cookie, and stopped at a
+    #: bound first, so the cookie may be in a file it never read.
+    cookie_search_cut: bool = False
+
+
+class DiscoveredEnv(dict):  # type: ignore[type-arg]
+    """An environment a display search left with no display, and why it used none.
+
+    ``x11_discovery.session_env`` returns one when every display it found was refused,
+    so the refusal can name that instead of an unset ``DISPLAY``, and when its /proc
+    scan stopped at a bound before any X display was found (*search_cut*), beside a
+    compositor it found or not. It also returns one holding the display it found
+    when the search for that display's cookie stopped at a bound
+    (*cookie_search_cut*). Any other mapping is read as one that says nothing more.
+    """
+
+    def __init__(
+        self,
+        env: Mapping[str, str],
+        display_refused: str,
+        *,
+        search_cut: bool = False,
+        cookie_search_cut: bool = False,
+    ) -> None:
+        super().__init__(env)
+        self.display_refused = display_refused
+        self.search_cut = search_cut
+        self.cookie_search_cut = cookie_search_cut
 
 
 def _compositor(env: Mapping[str, str]) -> str:
@@ -117,6 +158,9 @@ def env_facts(env: Mapping[str, str]) -> EnvFacts:
         display=env.get("DISPLAY", ""),
         wayland=wayland,
         compositor=_compositor(env) if wayland else "",
+        display_refused=env.display_refused if isinstance(env, DiscoveredEnv) else "",
+        display_search_cut=isinstance(env, DiscoveredEnv) and env.search_cut,
+        cookie_search_cut=isinstance(env, DiscoveredEnv) and env.cookie_search_cut,
     )
 
 
@@ -143,7 +187,9 @@ def detect_windows(session_id: "int | None" = None) -> SessionInfo:
             kind=KIND_WINDOWS_INTERACTIVE,
             detail=f"interactive Windows session {sid}",
             supported=True,
-            capabilities=_caps(tree=True, shot=True, background=True, foreground=True, window=True),
+            capabilities=capability_flags(
+                tree=True, shot=True, background=True, foreground=True, window=True
+            ),
             limitations=(LIMIT_WINDOWS_BACKGROUND_SURFACES,),
         )
     if sid == 0:
@@ -156,26 +202,28 @@ def detect_windows(session_id: "int | None" = None) -> SessionInfo:
 
 
 def detect_macos(console_uid: "int | None" = None) -> SessionInfo:
-    try:
-        owner = os.stat("/dev/console").st_uid if console_uid is None else console_uid
-    except OSError:
-        owner = -1
-    getuid = getattr(os, "getuid", None)
-    # root owns /dev/console only at the login window: no user is signed in.
-    mine = owner > 0 and owner == (getuid() if getuid is not None else -2)
-    if not mine:
+    """The macOS session from ``session_macos``, which owns the facts and their words.
+
+    Either input refuses: the console owner, or a window server that gives this
+    process no session. It reads the session of the process that asks, so ``kirocrew
+    computer setup`` answers for its own shell.
+    """
+    cause = session_macos.refusal_cause(console_uid)
+    if cause is not None:
         return SessionInfo(
             kind=KIND_NONE,
-            detail="no logged-in macOS desktop session for this user",
+            detail=session_macos.CAUSE_DETAIL[cause],
             supported=False,
             capabilities=NO_CAPS,
-            limitations=("sign in at the Mac's login window, then start Kiro Crew there",),
+            limitations=(session_macos.CAUSE_TEXT[cause],),
         )
     return SessionInfo(
         kind=KIND_AQUA,
         detail="macOS desktop session",
         supported=True,
-        capabilities=_caps(tree=True, shot=True, background=True, foreground=True, window=True),
+        capabilities=capability_flags(
+            tree=True, shot=True, background=True, foreground=True, window=True
+        ),
     )
 
 
@@ -214,8 +262,10 @@ __all__ = [
     "KIND_X11",
     "LIMIT_WINDOWS_BACKGROUND_SURFACES",
     "NO_CAPS",
+    "DiscoveredEnv",
     "EnvFacts",
     "SessionInfo",
+    "capability_flags",
     "detect",
     "detect_macos",
     "detect_windows",

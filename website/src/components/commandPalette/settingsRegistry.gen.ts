@@ -1235,7 +1235,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.approval-mode-for-new-chats",
     "label": "Approval Mode for New Chats",
     "labelKey": "pages.settings.chatPanel.default_approval_mode",
-    "hint": "Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
+    "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -2626,6 +2626,25 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "computer-use",
     "type": "toggle",
     "occurrence": 1
+  },
+  {
+    "id": "computer-use.live-view-of-the-agent-s-window",
+    "label": "Live view of the agent's window",
+    "labelKey": "pages.settings.computerUsePanel.live_view",
+    "description": "Teammates never see it.",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "computer_use.live.enabled"
+  },
+  {
+    "id": "computer-use.max-frame-rate",
+    "label": "Max frame rate",
+    "labelKey": "pages.settings.browserPanel.max_fps_label",
+    "tab": "computer-use",
+    "type": "select",
+    "occurrence": 1,
+    "configKey": "computer_use.live.max_fps"
   },
   {
     "id": "computer-use.max-tree-nodes",

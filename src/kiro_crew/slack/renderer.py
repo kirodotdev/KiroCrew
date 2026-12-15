@@ -65,7 +65,12 @@ from kiro_crew.messaging.renderer import (
 from kiro_crew.messaging.split import repaired_for_delivery, split_markdown_safe
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.slack.approval_card import approval_detail_blocks, approval_header_text, bounded_scan
+from kiro_crew.slack.approval_card import (
+    approval_detail_blocks,
+    approval_header_text,
+    approval_notice_blocks,
+    bounded_scan,
+)
 from kiro_crew.slack.approval_tokens import (  # noqa: F401 -- re-exported
     _APPROVAL_TOKEN_SEP,
     _approval_registry_key,
@@ -98,6 +103,7 @@ from kiro_crew.slack.handler import (
 )
 from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.slack.renderer_refusal import RefusalTakeBack
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
 from kiro_crew.slack.renderer_steer_note import SteerNote, without_steer_notes
 from kiro_crew.slack.renderer_stream_debt import StreamDebtNotice
@@ -168,11 +174,13 @@ def build_approval_blocks(
     purpose: str = "",
     tool_input: str = "",
     mcp_identity: tuple[str, str] = ("", ""),
+    notice: str = "",
 ) -> list[dict[str, Any]]:
     """Build Block Kit approve/deny buttons for a tool-permission request.
 
     Above them, the tool, the trusted *mcp_identity* server it runs on, its *purpose*
-    and *tool_input*, drawn by :mod:`kiro_crew.slack.approval_card` for the approver.
+    and *tool_input*, then the host's *notice* (a held irreversible cloud command's
+    high-risk line), drawn by :mod:`kiro_crew.slack.approval_card` for the approver.
 
     The ``action_id``s and ``value`` encode a session-namespaced approval token
     (``session_key:request_id``) so the interaction handler correlates a click
@@ -198,6 +206,7 @@ def build_approval_blocks(
     return [
         {"type": "section", "text": {"type": "mrkdwn", "text": approval_header_text(title)}},
         *approval_detail_blocks(purpose, tool_input, mcp_identity),
+        *approval_notice_blocks(notice),
         {
             "type": "actions",
             "elements": [
@@ -522,6 +531,7 @@ class SlackApprovalDecider:
 
 class SlackRenderer(
     ApprovalSessionStatus,
+    RefusalTakeBack,
     SteerNote,
     StreamDebtNotice,
     StreamRenewal,
@@ -1623,6 +1633,7 @@ class SlackRenderer(
                     purpose=purpose,
                     tool_input=detail,
                     mcp_identity=self.prompt_mcp_identity,
+                    notice=self.prompt_notice,
                 ),
                 "Tool approval requested",
                 self.thread_ts,

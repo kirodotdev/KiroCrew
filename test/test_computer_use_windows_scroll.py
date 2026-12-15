@@ -4,7 +4,11 @@
 one that scrolls (a file is a ``ListItem`` inside the ``List`` that scrolls). The driver
 scrolls the element itself when its cached ``IsScrollPatternAvailable`` is True and the
 axis scrolls there, otherwise its nearest container that scrolls on that axis, read
-from the lookup's own walk, and the result names what scrolled and whether it moved.
+from the lookup's own walk, and the result names what scrolled and the position before
+and after. The position read after the pages is the scroll's Effect fact: it goes
+through the scroller the pages went to, so a position that moved is matched, one that
+stayed is unchanged, and one that cannot be read is inconclusive, and no text says
+what the Effect line says.
 
 These tests run the real lookup (``walk_bounded`` and its ``parents``), the real
 ``scroll_percent`` and ``scroll_element`` and the real driver against a fake COM at the
@@ -22,10 +26,19 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.computer_use import effect, lookup_drift
 from kiro_crew.computer_use import snapshot_windows as S
 from kiro_crew.computer_use import windows_driver
 from kiro_crew.computer_use import windows_ffi as ffi
-from kiro_crew.computer_use.types import AppRef, ElementRec, SnapshotRequest
+from kiro_crew.computer_use.types import (
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
+    READBACK_UNCHANGED,
+    AppRef,
+    EffectFact,
+    ElementRec,
+    SnapshotRequest,
+)
 from kiro_crew.computer_use.windows_driver import WindowsBackend
 from kiro_crew.testing.clock import ManualClock
 
@@ -35,6 +48,20 @@ _E_FAIL = -2147467259
 #: ``UIA_E_ELEMENTNOTAVAILABLE``, what a fetch on a torn-down element answers.
 _E_ELEMENT_GONE = 0x80040201 - (1 << 32)
 _NO = ffi.UIA_ScrollPatternNoScroll
+_MOVED = EffectFact(readback=READBACK_MATCHED, same_handle=True)
+_STAYED = EffectFact(readback=READBACK_UNCHANGED, same_handle=True)
+_UNREAD = EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True)
+#: Words that would say in the driver's text what the Effect line says: every value and
+#: reason, plus the stems of the sentences the line replaced.
+_ECHOES = (
+    *effect.VALUES,
+    *effect.REASONS,
+    "confirm",
+    "no change",
+    "nothing moved",
+    "refreshed",
+    "read back",
+)
 
 
 @dataclass(eq=False)
@@ -204,6 +231,7 @@ def com(monkeypatch) -> _FakeCom:
     monkeypatch.setattr(ffi, "_libraries", no_native_library)
     monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
     monkeypatch.setattr(ffi, "window_is_live", lambda hwnd: True)
+    monkeypatch.setattr(ffi, "window_responds", lambda hwnd: True)
     monkeypatch.setattr(ffi, "window_bounds", lambda hwnd: (0.0, 0.0, 800.0, 600.0))
     monkeypatch.setattr(ffi, "window_text", lambda hwnd: "Files")
     monkeypatch.setattr(ffi, "create_cache_request", lambda **kwargs: fake.mint("cache"))
@@ -237,6 +265,7 @@ class TestTheScrollerIsTheNearestOneThatScrollsOnThatAxis:
         result = _scroll(com, "Body")
         assert result.ok, result.text
         assert result.text == "scrolled element 0 down 1 page(s): vertical position 0% -> 25%"
+        assert result.effect == _MOVED
         assert [name for name, *_ in com.scrolled] == ["Body"]
 
     def test_a_non_scrolling_child_of_a_list_scrolls_the_list(self, com, monkeypatch) -> None:
@@ -374,7 +403,9 @@ class TestRefusals:
         rec = _rec("Body")
         root.children = [_scroller("Edit", "Other", v=0.0)]
         result = WindowsBackend().scroll(_APP, rec, "down", 1)
-        assert result.ok is False and "no longer in" in result.text
+        assert result.ok is False
+        fact = lookup_drift.fact_of(result)
+        assert fact is not None and fact.now.title == "Other"
         assert com.scrolled == []
         assert com.leaked() == [] and com.faults == []
 
@@ -392,28 +423,27 @@ class TestRefusals:
 
 
 class TestWhatMoved:
-    def test_an_unchanged_percent_at_the_end_says_nothing_moved(self, com, monkeypatch) -> None:
+    def test_an_unchanged_percent_at_the_end_names_the_end(self, com, monkeypatch) -> None:
         _window(
             com, monkeypatch, _scroller("List", "Files", v=100.0, children=[_Node("Text", "a")])
         )
         result = _scroll(com, "a")
         assert result.ok, result.text
         assert result.text == (
-            "element 0 (List, the nearest container of element 1 that scrolls vertically) "
-            "is already at the bottom, so nothing moved (vertical position 100%)"
+            "sent 1 page(s) down to element 0 (List, the nearest container of element 1 that "
+            "scrolls vertically), which is at the bottom (vertical position 100%)"
         )
+        assert result.effect == _STAYED
 
-    def test_an_unchanged_percent_short_of_the_end_says_nothing_moved(
-        self, com, monkeypatch
-    ) -> None:
+    def test_an_unchanged_percent_short_of_the_end_is_unchanged(self, com, monkeypatch) -> None:
         """A provider that accepts the page and ignores it."""
         _window(com, monkeypatch, _scroller("Edit", "Body", v=40.0, step=0.0))
         result = _scroll(com, "Body", "up", 2)
         assert result.ok, result.text
         assert result.text == (
-            "element 0 accepted the scroll up of 2 page(s) but nothing moved (vertical "
-            "position stayed at 40%)"
+            "sent 2 page(s) up to element 0 (vertical position 40% before and after)"
         )
+        assert result.effect == _STAYED
 
     def test_a_multi_page_scroll_stops_at_the_first_failure(self, com, monkeypatch) -> None:
         _window(com, monkeypatch, _scroller("Edit", "Body", v=0.0, fail_page=2))
@@ -424,6 +454,7 @@ class TestWhatMoved:
             "scrolled element 0 down 1 of 3 page(s): vertical position 0% -> 25%. "
             "Page 2 failed (0x80004005), so the rest were not sent"
         )
+        assert result.effect == _MOVED
 
     def test_a_failed_first_page_refuses(self, com, monkeypatch) -> None:
         _window(com, monkeypatch, _scroller("Edit", "Body", v=0.0, fail_page=1))
@@ -440,8 +471,15 @@ class TestWhatMoved:
         _window(com, monkeypatch, _scroller("Edit", "Body", v=10.0, unreadable_after=True))
         result = _scroll(com, "Body")
         assert result.ok, result.text
-        assert "could not be read afterwards (it was 10%)" in result.text
-        assert "->" not in result.text
+        assert result.text == (
+            "scrolled element 0 down 1 page(s); its vertical position was 10% and could not "
+            "be read afterwards"
+        )
+        assert result.effect == _UNREAD
+        assert effect.resolve(result.effect) == (
+            effect.COULD_NOT_CONFIRM,
+            effect.REASON_UNREADABLE,
+        )
 
     @pytest.mark.parametrize(
         ("direction", "amounts"),
@@ -490,6 +528,43 @@ class TestWhatMoved:
         assert result.text == (
             f"scrolled element 0 down {sent}: vertical position 0% -> {0.5 * whole:g}%"
         )
+
+
+class TestTheTextNeverSaysWhatTheEffectLineSays:
+    @pytest.mark.parametrize(
+        ("node", "direction", "fact"),
+        [
+            (_scroller("Edit", "Body", v=0.0), "down", _MOVED),
+            (_scroller("Edit", "Body", v=100.0), "down", _STAYED),
+            (_scroller("Edit", "Body", v=40.0, step=0.0), "up", _STAYED),
+            (_scroller("Edit", "Body", v=10.0, unreadable_after=True), "down", _UNREAD),
+            (_scroller("Edit", "Body", v=50.0, step=-25.0), "down", _UNREAD),
+        ],
+        ids=["moved", "at-the-end", "ignored", "unreadable", "the-other-way"],
+    )
+    def test_each_reading_has_its_fact_and_no_echo(
+        self, com, monkeypatch, node, direction, fact
+    ) -> None:
+        _window(com, monkeypatch, node)
+        result = _scroll(com, "Body", direction)
+        assert result.ok, result.text
+        assert result.effect == fact
+        folded = result.text.casefold()
+        assert [word for word in _ECHOES if word.casefold() in folded] == []
+
+    def test_a_position_that_went_the_other_way_says_so(self, com, monkeypatch) -> None:
+        """A page down that left the position higher up is not the scroll asked for."""
+        _window(com, monkeypatch, _scroller("Edit", "Body", v=50.0, step=-25.0))
+        result = _scroll(com, "Body", "down")
+        assert result.text == (
+            "sent 1 page(s) down to element 0, and its vertical position went the other "
+            "way: 50% -> 25%"
+        )
+
+    def test_a_refusal_carries_no_fact(self, com, monkeypatch) -> None:
+        _window(com, monkeypatch, _scroller("Edit", "Body", v=0.0, fail_page=1))
+        result = _scroll(com, "Body")
+        assert result.ok is False and result.effect is None
 
 
 class TestTheWalk:

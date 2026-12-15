@@ -104,7 +104,8 @@ describe('j helper 429 mapping', () => {
     )))
     const err = await api.kiroUsage().catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
-    expect((err as ApiError).message).toBe('The server is temporarily unavailable (HTTP 502)')
+    // A read the gateway's path refused also says it is waiting (api/transportHealth).
+    expect((err as ApiError).message).toMatch(/^The server is temporarily unavailable \(HTTP 502\)/)
   })
 })
 

@@ -372,6 +372,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/hooks"),
         ("GET", "/api/webhooks"),
         ("GET", "/api/security/denied-commands"),
+        ("GET", "/api/security/soft-confirm"),
         ("GET", "/api/security/tool-grants"),
         ("GET", "/api/security/posture"),
         ("GET", "/api/governance/policy"),

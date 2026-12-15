@@ -12,6 +12,7 @@ import { OverrideMirrorBox } from './chat-input/OverrideScrollBox'
 import { ApprovalActions } from './chat-input/ApprovalActions'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 import { DenyOverrideWarning } from './DenyOverrideDropdown'
+import { SoftConfirmWarning } from './chat-input/SoftConfirmCard'
 import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBranding } from '../hooks/useBranding'
@@ -122,21 +123,9 @@ import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 // an iPhone photo with no type, so the extension is what offers it. The upload
 // converts it to JPEG in the browser (utils/heicImage.ts).
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,image/heic,image/heif,.heic,.heif'
-// Video containers the server accepts (see `_ALLOWED_VIDEO_EXT`). MIME form, not
-// extensions, because this string is also what the MOBILE photo picker filters
-// the library by: iOS shows videos only when a video MIME type is listed, so an
-// extension-only hint is what made a phone able to attach photos and nothing else.
-// One MIME per accepted extension — `video/x-m4v` is NOT covered by `video/mp4`
-// in a picker's filter, so omitting it hides a file the server would accept.
-// test_accept_list_covers_every_accepted_extension pins this set against the
-// server's, from the Python side, since a vitest cannot read the Python constant.
-const VIDEO_ACCEPT = 'video/mp4,video/x-m4v,video/quicktime,video/webm'
-// Audio keeps the normal 50 MB cap while streaming through the server's media
-// gate. Extensions align the picker exactly with the verified server allowlist
-// instead of broadening the dialog to neighboring unsupported formats.
-const AUDIO_ACCEPT = '.mp3,.m4a,.wav,.ogg,.oga,.opus,.flac'
+// The general file picker sets no filter: the server accepts any file type.
+const FILE_ACCEPT = ''
 const NO_FOLLOW_UP_OPTIONS: readonly string[] = Object.freeze([])
-const FILE_ACCEPT = IMAGE_ACCEPT + ',' + VIDEO_ACCEPT + ',' + AUDIO_ACCEPT + ',.txt,.text,.xwiki,.md,.json,.jsonl,.excalidraw,.har,.yaml,.yml,.xml,.drawio,.csv,.tsv,.log,.rem,.ret,.eml,.msg,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.sh,.bash,.rb,.go,.rs,.java,.c,.cpp,.h,.hpp,.php,.sql,.kt,.swift,.cs,.vue,.toml,.pdf,.doc,.docx,.dotx,.xls,.xlsx,.xltx,.ppt,.pptx,.potx,.odt,.ods,.odp,.rtf,.zip,.tar,.gz,.tgz'
 
 import ApprovalModePicker, { APPROVAL_MODE_ADJUSTED_LS_KEY } from './ApprovalModePicker'
 // Effort vocabulary lives in lib/effort.ts (mirrors backend effort.py).
@@ -202,6 +191,7 @@ function ChatInput({
   onProjectClick,
   environmentSlot,
   sessionControls,
+  appSpots,
   composerActions,
   onSessionControlClick,
   contextPct,
@@ -382,7 +372,7 @@ function ChatInput({
     approvalModeAdjusted, approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
     approvalNotice, setApprovalNotice, approvalNoticeKind, showApprovalError, showApprovalStatus,
     approvalToolInput, approvalIsUnattended,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalSoftConfirm, approvalSoftConfirmWhy,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat,
   } = approval
   const GhostScrollBox = approvalDenyRule ? OverrideMirrorBox : 'div'
@@ -562,22 +552,15 @@ function ChatInput({
   }, [onFollowUpSelect, fireFollowUp])
   const { botName } = useBranding()
   const isMobile = useIsMobile()
-  // Touch opens the file picker straight from "+" only where the row already
-  // carries an overflow for Sketch and the collapse (`collapsible`). Anywhere
-  // else (the Crewmates DM, a split pane, the side chat) "+" opens its menu on
-  // touch too, so Sketch is a row in it instead of a second pencil button.
+  // "+" is one menu on every host and device: on touch its upload
+  // tile opens the phone's own picker (photos, camera, files), and Sketch,
+  // the collapse, Optimize and the stash rows are rows in it.
   const touchInput = isMobile || isTouchDevice()
-  const directFilePicker = touchInput && collapsible
-  // Where the stash rows live: the ⋯ overflow only where "+" cannot hold
-  // them (a bare file picker on the collapsible touch host, or no "+" at
-  // all); everywhere else the "+" menu, touch included, so the row never
-  // gains a control (max-two-buttons-per-row). The touch copy names that menu.
-  const stashRowsInOverflow = directFilePicker || !onUploadFiles
+  // Where the stash rows live: the ⋯ overflow only where there is no "+" at
+  // all; everywhere else the "+" menu, so the row never gains a control
+  // (max-two-buttons-per-row). The touch copy names that menu.
+  const stashRowsInOverflow = !onUploadFiles
   const stashMenuGlyph = stashRowsInOverflow ? '⋯' : '+'
-  // The "+" menu is drawn for a mouse, and on touch for every host except the
-  // collapsible one, where the file picker opens directly. The guide's
-  // predicate stays keyed on the device: its locations sit on the main chat,
-  // which is that collapsible host.
   useGuidePredicate('mouse_input', !isTouchDevice())
   const [attachControlRow, controlRowEdges, remeasureControlRow] = useScrollEdges<HTMLDivElement>()
   // The control row's chips are prop-driven (the auto-nudge loop chip, the
@@ -772,6 +755,7 @@ function ChatInput({
   useEscapeLayer(optimizing || lockedRichClosesPanel, e => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(optimizingRef.current || lockedRichClosesPanel)) return 'pass'
     const target = e.target as Element | null
+    if (target?.closest?.('[data-app-spot]')) return 'pass'
     const own = optimizingRef.current ? target : target?.closest?.('[data-lexical-composer]') ?? null
     const inside = !!own && !!wrapperRef.current?.contains(own)
     if (!inside && !(target === document.body && ownsFocusRef.current)) return 'pass'
@@ -961,8 +945,8 @@ function ChatInput({
   const optimizeOffered = promptOptimizer && !terminal.active && !typingLocked
   const optimizeBlocked = !value.trim() || optimizePending || !connected || disabled
   // "Optimize prompt" is a menu row, idle or mid-turn, in ONE place (#41795):
-  // the "+" menu where "+" is a menu, else the ⋯ overflow -- the same rule
-  // the stash rows follow, so a touch host keeps it one tap from the row. It
+  // the "+" menu, else (no "+" on the host) the ⋯ overflow -- the same rule
+  // the stash rows follow. It
   // rewrites the draft and never sends, so it is offered while a turn runs
   // too (#23572). Progress shows on the composer's own optimize overlay.
   const optimizeInOverflow = optimizeOffered && stashRowsInOverflow
@@ -1180,11 +1164,12 @@ function ChatInput({
                   <ApprovalActions approval={approval} slotId={slotId} />
               </div>
               {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} />}
+              {approvalSoftConfirm && !approvalDenyRule && <SoftConfirmWarning why={approvalSoftConfirmWhy} />}
               {/* A1 hint: points at the footer mode picker. Withheld for unattended
                   sources (the picker governs THIS slot), the ghost state (picker
                   unmounted), an override card, the B2 nudge, and once the user has
                   found the picker (this link or a mode change). */}
-              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalModeAdjusted && !approvalNudgeActive && approvalMode && (
+              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalSoftConfirm && !approvalModeAdjusted && !approvalNudgeActive && approvalMode && (
                 <div className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
                   <span>{i18nT('components.chatInput.approval_hint_question')}</span>
                   <button
@@ -1281,7 +1266,7 @@ function ChatInput({
         </Glass>
       )}
 
-      <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />
+      <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple className="sr-only" onFiles={onUploadFiles} />
       {onUploadFiles && (
         <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />
       )}
@@ -1650,25 +1635,23 @@ function ChatInput({
         <div data-testid="composer-bottom-row" className={inlineToolbar ? 'contents' : `flex items-center justify-between px-2.5 pb-2 pt-0.5${terminal.active ? ' flex-wrap gap-y-1' : ''}`}>
           {typingLock && <TypingLockBanner lock={typingLock} />}
           <div ref={leftClusterRef} className={`flex items-center gap-0.5 min-w-0${inlineToolbar ? ' order-first pl-1.5 shrink-0 relative z-[1]' : ''}${typingLocked ? ' hidden' : ''}`}>
-            <AttachMenu plus={plus} onUploadFiles={onUploadFiles} directFilePicker={directFilePicker} fileInputId={fileInputId} openPicker={openPicker} isMac={isMac} touchInput={touchInput} onScreenshot={onScreenshot} collapseMenuRow={collapseMenuRow} typedCommandMenus={typedCommandMenus && !terminal.active} onFileSelect={terminal.active ? undefined : onFileSelect} optimizeRow={plusOptimizeRow} appActionRows={appActions.rows}
+            <AttachMenu plus={plus} onUploadFiles={onUploadFiles} uploading={uploading} openPicker={openPicker} isMac={isMac} touchInput={touchInput} onScreenshot={onScreenshot} collapseMenuRow={collapseMenuRow} typedCommandMenus={typedCommandMenus && !terminal.active} onFileSelect={terminal.active ? undefined : onFileSelect} optimizeRow={plusOptimizeRow} appActionRows={appActions.rows}
               stashMenuRows={stashTouchHost && !stashInOverflow ? (
                 /* Prompt stash actions live in this menu, not the bottom action row:
                    that row already holds its buttons (max-two-buttons-per-row). */
                 <PromptStashMenuItems stash={promptStash} chordLabel={promptStashChord} touch={isTouchDevice()} onPicked={() => plus.setPlusOpen(false)} />
               ) : null}
             />
-            {/* The ⋯ overflow hosts the collapse and Sketch on the collapsible
-                touch host (`directFilePicker`, where "+" is a bare file picker)
-                and, with a session, the stash rows wherever "+" cannot hold
-                them, including a host with no `onUploadFiles`: without it the
-                discard row, the only way out of a full stash, would be
-                unreachable. A touch host with a "+" menu keeps them there and
-                gains no control. Optimize joins it on the same hosts; there it
-                takes the place of the send-cluster button it replaced. */}
-            {((directFilePicker && collapsible) || stashInOverflow || optimizeInOverflow) && (
+            {/* The ⋯ overflow exists only on a host with no "+" (no
+                `onUploadFiles`). It holds, with a session, the stash rows:
+                without it the discard row, the only way out of a full stash,
+                would be unreachable. Optimize joins it there, and on a
+                collapsible touch host so does the collapse. Every host with
+                a "+" keeps all of them in "+" and gains no control. */}
+            {((touchInput && collapsible && !onUploadFiles) || stashInOverflow || optimizeInOverflow) && (
               <ComposerMoreMenu
-                directFilePicker={directFilePicker && collapsible} stashInOverflow={stashInOverflow} hasUpload={!!onUploadFiles} uploading={uploading}
-                moreMenuLayer={moreMenuLayer} setSketchOpen={setSketchOpen} collapseMenuRow={collapseMenuRow}
+                stashInOverflow={stashInOverflow}
+                moreMenuLayer={moreMenuLayer} collapseMenuRow={collapseMenuRow}
                 optimizeOffered={optimizeInOverflow} optimizeBlocked={optimizeBlocked} optimizeUnlessLocked={optimizeUnlessLocked}
                 optimizeRowLabel={optimizeRowLabel} optimizeRowTitle={optimizeRowTitle} promptStash={promptStash} promptStashChord={promptStashChord} touch={isTouchDevice()}
                 appActionItems={<ComposerActionMenuItems items={appActions.items} onPick={(item) => moreMenuLayer.openLayer(() => appActions.start(item))} />}
@@ -1797,6 +1780,7 @@ function ChatInput({
               </button>
               )}
             </>)}
+            {appSpots?.({ empty: !composerHasDraft && !hasSessionRefs, canSend: !terminal.active && !typingLocked && sendSlot.slot !== 'compacting' })}
           </div>
         </div>
 

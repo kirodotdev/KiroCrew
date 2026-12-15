@@ -117,6 +117,7 @@ from kiro_crew.acp.transport_errors_classification import (  # noqa: F401 - re-e
     ProviderErrorClass,
     _is_session_expired,
     _is_transient_raw_error,
+    _throttle_match,
     classify_provider_error,
     is_auth_failure_output,
 )
@@ -1170,7 +1171,7 @@ def _format_acp_error_worded(
             )
         elif is_user_rate_limit(haystack):  # per user, not per model: no switch advice
             formatted = USER_RATE_LIMIT_TEXT + req_id_suffix
-        elif _RE_THROTTLE_NAMED.search(haystack) or _RE_THROTTLE_GENERIC.search(haystack):
+        elif _throttle_match(haystack):
             # Throttle / rate limit (usage and user-rate limits checked above).
             # Worded by backend: only kiro-cli reaches the model through Bedrock,
             # so only it names Bedrock (POSITIVE identity, AGENTS.md "Harness

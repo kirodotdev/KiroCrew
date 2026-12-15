@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -112,14 +112,18 @@ def _shard_path_for(ts: datetime) -> Path:
 
 
 def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
-    """Return shards whose date falls inside the last ``days`` days.
+    """Return shards whose date falls inside the last ``days`` days, oldest day first.
 
     ``until`` (an epoch) anchors the window's END instead of now, so a range
     that ended in the past also drops the shards written after it.
 
     The directory listing is cheap (≤31 entries) and we filter by filename
     rather than statting each file, so this stays well under a millisecond
-    even on years-old installs.
+    even on years-old installs. A listing has no order of its own (ext4 and
+    overlayfs list by name hash), so the shards are sorted by the date their
+    name carries and every reader walks the days in one order: a reader that
+    keeps the last value it reads, such as ``cost_breakdown``'s transcript and
+    app per session, keeps the newest day's.
 
     A directory that exists but cannot be listed (a permission change, a
     roaming or network home that is briefly unreachable) yields the same empty
@@ -127,10 +131,10 @@ def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
     shard as "no rows", and the directory is held to the same rule, so a
     transient listing failure costs one refresh rather than the whole request.
     """
-    paths: list[Path] = []
+    dated: list[tuple[date, Path]] = []
     shard_dir = _token_usage_dir()
     if not shard_dir.exists():
-        return paths
+        return []
     end = (
         datetime.now().astimezone() if until is None else datetime.fromtimestamp(until).astimezone()
     )
@@ -143,7 +147,7 @@ def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
         entries = list(shard_dir.iterdir())
     except OSError as exc:
         logger.warning("usage: cannot list the per-turn usage shard directory: %s", exc)
-        return paths
+        return []
     for p in entries:
         if not p.is_file() or p.suffix != ".jsonl":
             continue
@@ -152,8 +156,8 @@ def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
         except ValueError:
             continue
         if cutoff_date <= shard_date and (until is None or shard_date <= last_date):
-            paths.append(p)
-    return paths
+            dated.append((shard_date, p))
+    return [p for _day, p in sorted(dated)]
 
 
 #: Default window (in days) for a spend request that names no window, and the

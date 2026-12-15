@@ -34,6 +34,9 @@ kirocrew eval run --suite tasks --tier simple --harness crew-chat,claude-code \
 `--suite tasks` reads `evals/tasks` under the current directory; a path to a
 suite directory works too. `--repeat N` sets runs per case (default: the tier's
 k, 5 / 3 / 2 / 1 for simple / medium / complex / long). `--case ID` picks cases. `--json` prints the summary as JSON.
+Every arm runs one model at one effort, so the arms compare: `--crew-model`
+(default `claude-opus-5.5`) for the Crew arms, `--claude-model` (default
+`claude-opus-5-5`) for Claude Code, `--effort` (default `xhigh`) for all. `auto` is refused as a pin.
 
 | harness | runs | sign-in it needs |
 |---|---|---|
@@ -104,7 +107,9 @@ session's running total across `--resume`, so its run cost is the last round's.
 
 A run is **VOID** (rerun, never counted) when the harness could not start (for a
 Crew arm, also an error before the agent ever answered), the
-arm is not built, or its output names this suite's path. Otherwise it is
+arm is not built, its output names this suite's path, it served another model
+than its pin (`auto`, a turn with no model, a fallback), or, for a Crew arm, it
+logged that its config on disk was not in effect. Otherwise it is
 **FAILED** on any ask of a person, on passing the wall or spend cap, on any
 other non-done ending, or when the hidden check fails; else **PASSED**. Each run
 writes `runs/<run id>/result.json` (verdict, reason, asks, wall, cost, the
