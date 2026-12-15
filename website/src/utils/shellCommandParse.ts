@@ -660,6 +660,16 @@ const LS_VALUE_FLAGS = ['-I', '--ignore', '--hide', '-w', '--width', '--tabsize'
 const EZA_VALUE_FLAGS = ['-I', '--ignore-glob', '-L', '--level', '-s', '--sort', '-t', '--time', '--time-style', '-w', '--width', '--color', '--color-scale-mode', '--colour-scale-mode']
 const TREE_VALUE_FLAGS = ['-L', '-P', '-I', '-H', '-T', '--charset', '--filelimit', '--sort', '--timefmt', '--gitfile', '--infofile', '--hintro', '--houtro', '--scheme', '--authority', '--compress']
 const DU_VALUE_FLAGS = ['-d', '--max-depth', '-B', '--block-size', '-t', '--threshold', '--exclude', '-X', '--exclude-from', '--files0-from', '--time-style', '-I']
+/** Options of `ag`, `ack` and `pt` that take the next word as their value. `ag` and `ack` take
+ *  the next word of `-A`, `-B` and `-C` (and `ack -p`) only when it is a number, so a table of
+ *  options that always take the next word cannot hold them: `ag -C TODO src` searches `TODO`.
+ *  `ack --match` takes the pattern itself as its value, and `ag --filename-pattern` the
+ *  file-name pattern searched for. The value of `--pager` on `ag` and `ack` is a command, not
+ *  a search word. */
+const AG_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--ackmate-dir-filter', '--color-line-number', '--color-match', '--color-path', '--depth', '--ignore', '-m', '--max-count', '-p', '-W', '--width', '--workers']
+const ACK_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--type-add', '--type-set', '--type-del', '--and', '--or', '--not', '--color-match', '--color-filename', '--color-colno', '--color-lineno', '--files-from', '--ignore-directory', '--noignore-directory', '--noignore-dir', '-m', '--max-count', '--output', '--range-start', '--range-end', '-t', '--type', '-T', '--ackrc']
+const PT_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--color-line-number', '--color-path', '--color-match', '-A', '--after', '-B', '--before', '-C', '--context', '-o', '--output-encode', '--ignore', '--vcs-ignore', '--file-search-regexp', '--depth']
+const SEARCH_TOOL_VALUE_FLAGS: Record<string, string[]> = { ag: AG_VALUE_FLAGS, ack: ACK_VALUE_FLAGS, pt: PT_VALUE_FLAGS }
 const NODE_PMS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 const LINTERS = new Set(['eslint', 'flake8', 'ruff', 'mypy', 'black', 'prettier', 'isort', 'pylint', 'stylelint'])
 const TEST_RUNNERS = new Set(['pytest', 'vitest', 'jest', 'mocha'])
@@ -973,7 +983,11 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
     case 'ag':
     case 'ack':
     case 'pt': {
-      const nonFlags = skipFlagValues(tail, ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore']).filter(a => !a.startsWith('-'))
+      const flags = SEARCH_TOOL_VALUE_FLAGS[head]
+      // `-g` searches file names for its value, so a bundle that ends in `g` stays whole and the
+      // word after it is read as what is searched for (`ag -ig readme src`).
+      const bundled = flags.filter(f => f !== '-g')
+      const nonFlags = skipFlagValues(splitValueBundles(tail, bundled), flags).filter(a => !a.startsWith('-'))
       return searchAction(nonFlags[0], nonFlags[1] ? shortDisplayPath(nonFlags[1]) : undefined, tokens)
     }
     case 'cat': {
