@@ -1082,7 +1082,11 @@ settings with defaults and help, editable in `config.json`:
   quotes a value the session had not seen yet: a sha, an item, session or
   artifact id, or a PR or run number. The model cannot have that value from a
   call that has not returned, so the write is rejected with a note to resend it
-  once the calls return. A write that quotes only values seen before runs. A
+  once the calls return. A write that quotes only values seen before runs. In a
+  file write, `#` and digits (a colour such as `#333`) is not read as a PR
+  number. On Claude Code, calls of a Workflow or background helper agent are not
+  part of the lead's batch, and a refused call's reason reaches the model through
+  the refusal recovery, since that backend cannot steer it into the turn. A
   discipline guard, not a security control: the security floor runs
   first and is unchanged. On the KAS backend it also covers Kiro Crew's own write
   tools (ledger, report and send) that an agent's `allowedTools` auto-approves:

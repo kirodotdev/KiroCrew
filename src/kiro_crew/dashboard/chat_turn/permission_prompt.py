@@ -1216,9 +1216,7 @@ async def _on_permission_prompt(
                 )
             approval_sent = await client.approve_tool(event.request_id, **_floor_waivers)
             if approval_sent is False:
-                _audit_approve_refused(
-                    client, sel, session_key=session_key, agent=slot.agent, event=event
-                )
+                _audit_approve_refused(turn, sel, event)
                 return _Flow.CONTINUE
             _wt_note_approved(turn, event)
             if _override_offer is not None:

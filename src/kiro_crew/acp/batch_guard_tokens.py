@@ -102,9 +102,10 @@ def _hex_token(word: str) -> str:
     return ""
 
 
-def _piece_tokens(piece: str, out: set[str]) -> None:
+def _piece_tokens(piece: str, out: set[str], hash_numbers: bool = True) -> None:
     """Add the tokens of one *piece* to *out*. A piece is word runs joined by
-    ``-``, ``/`` or ``#``: ``words[k]`` follows ``seps[k - 1]``."""
+    ``-``, ``/`` or ``#``: ``words[k]`` follows ``seps[k - 1]``. A ``#`` and
+    digits is a PR or issue number only with *hash_numbers*."""
     words: list[str] = []
     seps: list[str] = []
     start = 0
@@ -134,7 +135,7 @@ def _piece_tokens(piece: str, out: set[str]) -> None:
         if 10 <= len(word) <= 20 and before != "-":
             out.add(word)
         # PR and issue numbers where they are named as such.
-        if before == "#" and 2 <= len(word) <= 6:
+        if hash_numbers and before == "#" and 2 <= len(word) <= 6:
             out.add(word)
         if before == "/" and words[k - 1] == "pull" and len(word) <= 7:
             out.add(word)
@@ -205,15 +206,16 @@ def _pr_field_numbers(raw: str, plain: str, out: set[str]) -> None:
         at = plain.find('"pr":', at + 1)
 
 
-def tokens_of(text: Any) -> set[str]:
-    """The tokens in *text* (its first :data:`MAX_SCANNED_TEXT_CHARS`)."""
+def tokens_of(text: Any, *, hash_numbers: bool = True) -> set[str]:
+    """The tokens in *text* (its first :data:`MAX_SCANNED_TEXT_CHARS`). Without
+    *hash_numbers*, a ``#`` and digits is not read as a PR or issue number."""
     if not isinstance(text, str) or not text:
         return set()
     raw = text[:MAX_SCANNED_TEXT_CHARS]
     plain = _plain(raw)
     out: set[str] = set()
     for piece in _pieces(plain):
-        _piece_tokens(piece, out)
+        _piece_tokens(piece, out, hash_numbers)
     _gh_pr_numbers(plain, out)
     if '"pr' in plain:
         _pr_field_numbers(raw, plain, out)
