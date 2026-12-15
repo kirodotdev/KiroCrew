@@ -777,7 +777,7 @@ def test_the_task_skips_a_dispatch_preamble_and_takes_the_ask():
     )
 
 
-def test_the_creators_map_is_built_once_per_tree_change():
+def test_the_creators_map_is_built_once_per_tree_change(runtime_fabric_on):
     """1000 workers: every tree push re-judged each restored, fenced slot through
     ``creator_of``, and each call rebuilt the whole creators map from every record --
     fenced slots x records on the gateway loop per push. The map is now built once per
@@ -804,6 +804,18 @@ def test_the_creators_map_is_built_once_per_tree_change():
         second = proj.created()
         assert builds() == 2
     assert second["x"] == ("other", 99) and second["w7"] == (MATE, 7)
+
+
+def test_with_the_fabric_off_an_unfolded_tree_is_not_folded_for_its_creators(monkeypatch):
+    """Main's lines: an ask on a tree nothing folded builds the answer and holds none."""
+    from kiro_crew.crew_log import session_tree as st
+    from kiro_crew.crew_log import session_tree_projection as stp
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    proj = stp.SessionTreeProjection()
+    proj.apply(st.OpenedRecord(sid="u-w1", slot="w1", created_at=1, parent_slot=MATE))
+    assert proj.created() == {"w1": (MATE, 1)}
+    assert proj._nodes is None and proj._created is None
 
 
 def test_an_edit_of_the_returned_creators_map_does_not_reach_the_held_one():
