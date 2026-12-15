@@ -57,8 +57,10 @@ _TO_DICT_KEYS = (
     "admission_queued",
     # The running turn still waits for a background-turn permit.
     "background_queued",
-    # Epoch seconds the running run started, for the chat's live clock.
+    # Epoch seconds the running run started.
     "run_started_ts",
+    # Epoch seconds the running turn started, for the chat's live clock.
+    "turn_started_ts",
     "wake_starting",
     # Turn identity beside `running`: the slot's monotonic turn counter and the
     # gateway process generation it is comparable within. The dashboard uses the

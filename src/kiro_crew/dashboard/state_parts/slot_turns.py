@@ -25,7 +25,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
 ``_queue_persisted_sig``, ``_queue_repository``, ``_regenerate_target``,
-``_rejection_reasons``, ``_responsive``, ``_side``,
+``_rejection_reasons``, ``_replaced_turn_started_wall``, ``_responsive``, ``_side``,
 ``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``, ``_run_started_wall``,
 ``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
 ``_stop_generation``, ``_stop_state_raw``, ``_subagent_delivery_pending``, ``_swap_in_flight``,
@@ -276,6 +276,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._task_started_at = None
     # ``run_clock.wall_now()`` read with that stamp; None while none is.
     self._task_started_wall = None
+    # The start of the turn the task the ``task`` setter last replaced ran, which
+    # that turn's own retry keeps (``_ChatSlot.turn_started_wall``).
+    self._replaced_turn_started_wall = None
     # ``(generation, first generation)`` of the latest dispatch that was a turn's
     # own retry (``queue_drain``), so it counts as that turn, not a new one.
     self._turn_lineage = (0, 0)

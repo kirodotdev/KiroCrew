@@ -514,9 +514,14 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
-  /** Epoch seconds (backend clock) the running run started: the chat's live clock
-   * counts up from it. Null while no turn is in flight; absent from an older gateway. */
+  /** Epoch seconds (backend clock) the running run started. Null while no turn is
+   * in flight; absent from an older gateway. The chat's live clock reads it only on
+   * a row that has no `turn_started_ts`, an older gateway's. */
   run_started_ts?: number | null
+  /** Epoch seconds (backend clock) the running turn started: the chat's live clock
+   * counts up from it, so a loop's wake turn counts from its own start, not its
+   * run's. Null while no turn task runs in the slot; absent from an older gateway. */
+  turn_started_ts?: number | null
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean

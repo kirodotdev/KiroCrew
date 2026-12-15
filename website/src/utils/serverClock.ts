@@ -2,7 +2,7 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The gateway's clock as this tab reads it, for counting up from a gateway stamp
- * (`run_started_ts`) on a dashboard whose browser runs on another machine
+ * (`turn_started_ts`) on a dashboard whose browser runs on another machine
  * than the gateway.
  *
  * Each `dashboard` status frame carries `server_now`; the offset between it and
