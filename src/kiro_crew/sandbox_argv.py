@@ -661,12 +661,26 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # dotfiles manager) is followed by the program that loads it, so the file it reaches
     # is sealed the same way, and a folder link there seals the folder it reaches. Names
     # inside a sealed folder are sealed already and add nothing.
-    from kiro_crew.sandbox_run_later import run_later_link_folders, writable_by_caller
+    from kiro_crew.sandbox_run_later import (
+        run_later_link_folders,
+        run_later_links_in_the_way,
+        writable_by_caller,
+    )
 
     run_later_folders, run_later_linked, run_later_dir_links = (
         ([], [], [])
         if run_later_kept
         else run_later_link_folders(home, namespace=namespace, env=os.environ, tier=request.tier)
+    )
+    # A link in the home that stands where a run-later chain needs a folder and reaches
+    # a file outside it: nothing is sealed for it, so the link itself is pinned below
+    # (``hook_links``) and cannot be swapped for a folder.
+    run_later_blocker_links = (
+        []
+        if run_later_kept or not namespace
+        else run_later_links_in_the_way(
+            home, namespace=namespace, env=os.environ, tier=request.tier
+        )
     )
     sealed_trees = (*run_later_folders, *run_later_linked)
 
@@ -696,15 +710,28 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         and _outside_sealed(entry)
         and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
     ]
+    # The same for a link in the way that reaches out of the home: the link and each link
+    # and folder on its own chain (``~/.local -> ~/l2 -> /data/file``) are pinned.
+    blocker_way = [
+        entry
+        for link in run_later_blocker_links
+        for entry in _resolution_entries(link)
+        if entry != link
+        and _outside_sealed(entry)
+        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
+    ]
     hook_links = [
         *hook_links,
         *(link for link in linked_links if _outside_sealed(link)),
         *(e for e in dir_way if os.path.islink(e)),
+        *run_later_blocker_links,
+        *(e for e in blocker_way if os.path.islink(e)),
     ]
     hook_way_folders = [
         *hook_way_folders,
         *(f for f in linked_way if _outside_sealed(f)),
         *(e for e in dir_way if not os.path.islink(e)),
+        *(e for e in blocker_way if not os.path.islink(e)),
     ]
     project_targets = tuple(
         dict.fromkeys(

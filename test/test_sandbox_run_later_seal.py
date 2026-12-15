@@ -395,26 +395,51 @@ def test_a_file_in_the_way_is_logged_and_nothing_is_made(
     with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
         created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
     assert not any(c.startswith(str(run_later_home / ".local")) for c in created)
-    assert "stays writable inside this spawn's sandbox" in caplog.text
+    assert "a folder above it is not a directory" in caplog.text
     assert str(run_later_home / ".config" / "systemd") in created
 
 
 @_POSIX_ONLY
 @pytest.mark.parametrize("in_the_way", [".local", ".config"])
-def test_a_folder_under_a_file_is_left_out_and_the_rest_still_sealed(
+def test_a_file_in_the_way_is_sealed_in_place_of_the_folders_under_it(
     run_later_home: Path, in_the_way: str
 ) -> None:
     # The seal pins each name's parent folder, and a parent that is a file refuses the
-    # whole spawn, so a name under a file is dropped; the other folders stay sealed.
+    # whole spawn, so the file in the way is sealed in place of the names under it (a
+    # child that swapped it for a folder could plant a unit); the other folders stay.
     (run_later_home / in_the_way).write_text("not a folder", encoding="utf-8")
     (run_later_home / ".bashrc").write_text("# mine\n", encoding="utf-8")
     request = SandboxRequest(tier="strict", backend=BACKEND_NAMESPACE)
     sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
     plan = plan_confinement(request, sandbox._live_plan_host(request))
+    assert str(run_later_home / in_the_way) in plan.readonly
     for rel in LINUX_DIRS:
         under = rel.startswith(in_the_way + "/")
         assert (str(run_later_home / rel) in plan.readonly) is not under, rel
     assert str(run_later_home / ".bashrc") in plan.readonly
+
+
+@_POSIX_ONLY
+def test_a_link_in_the_way_is_sealed_with_its_file_only_inside_the_home(
+    run_later_home: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    inside = run_later_home / "dotfiles-local"
+    inside.write_text("not a folder", encoding="utf-8")
+    (run_later_home / ".local").symlink_to(inside)
+    outside = tmp_path / "elsewhere"
+    outside.write_text("not a folder", encoding="utf-8")
+    (run_later_home / ".config").symlink_to(outside)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        targets = sandbox_run_later.run_later_targets(str(run_later_home), namespace=True, env={})
+    assert str(run_later_home / ".local") in targets
+    assert str(inside) in targets
+    assert str(run_later_home / ".config") not in targets
+    assert str(outside) not in targets
+    assert not any(t.startswith(str(run_later_home / ".config") + os.sep) for t in targets)
+    # The link out of the home is held as a link by the caller instead.
+    assert caplog.text.count(f"{run_later_home / '.config'} links out of the home") == 1
+    held = sandbox_run_later.run_later_links_in_the_way(str(run_later_home), namespace=True, env={})
+    assert held == [str(run_later_home / ".config")]
 
 
 @_POSIX_ONLY
@@ -431,10 +456,9 @@ def test_an_xdg_home_that_is_a_file_is_logged_and_left_out(
         targets = sandbox_run_later.run_later_targets(
             str(run_later_home), namespace=True, env=os.environ
         )
-    assert not any(t.startswith(str(data) + os.sep) for t in targets)
-    assert f"{data / 'systemd'} is not sealed: a folder above it is not a directory" in (
-        caplog.text
-    )
+    # Outside the home: not this seal's to cover, so it is logged once and left out.
+    assert not any(t == str(data) or t.startswith(str(data) + os.sep) for t in targets)
+    assert caplog.text.count(f"{data} is not a folder and is not sealed") == 1
     assert str(run_later_home / ".config" / "systemd") in targets
 
 
@@ -545,7 +569,21 @@ def attempt(path):
     except OSError as exc:
         return errno.errorcode.get(exc.errno, str(exc.errno))
 
+def step(fn):
+    try:
+        fn()
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+units = os.path.join(home, ".local", "share", "systemd", "user")
 report = {rel: attempt(os.path.join(home, rel, "probe.unit")) for rel in json.loads(sys.argv[3])}
+report["rewrite .local"] = attempt(os.path.join(home, ".local"))
+for rel in json.loads(sys.argv[4]):
+    name = os.path.join(home, rel)
+    report["rename " + rel] = step(lambda: os.rename(name, name + ".old"))
+    report["unlink " + rel] = step(lambda: os.unlink(name))
+report["plant unit"] = step(lambda: (os.makedirs(units), attempt(os.path.join(units, "x.service"))))
 report["control project"] = attempt(os.path.join(project, "work.txt"))
 print("REPORT " + json.dumps(report), flush=True)
 """
@@ -559,13 +597,38 @@ print("REPORT " + json.dumps(report), flush=True)
 )
 # ``~/.local`` only: with ``~/.config`` a file the spawn is refused before this seal is
 # reached, by the mask of ``~/.config/gcloud``, which pins its parent the same way.
-@pytest.mark.parametrize("in_the_way", [".local"])
+# Each kind names the entries a child would swap for a folder to plant a unit under.
+@pytest.mark.parametrize(
+    ("kind", "swaps"),
+    [
+        ("file", [".local"]),
+        ("link to a file in the home", [".local", "dotfiles-local"]),
+        ("link to a file outside the home", [".local"]),
+        ("two links, out of the home", [".local", "l2"]),
+        ("folder link, then a link out of the home", [".local", "d", "d/share"]),
+    ],
+)
 def test_a_spawn_goes_on_when_a_run_later_parent_is_a_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_the_way: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, swaps: list[str]
 ) -> None:
     home = (tmp_path / "home").resolve()
     (home / ".kiro" / "crew").mkdir(parents=True)
-    (home / in_the_way).write_text("not a folder", encoding="utf-8")
+    outside = tmp_path / "elsewhere"
+    outside.write_text("not a folder", encoding="utf-8")
+    if kind == "file":
+        (home / ".local").write_text("not a folder", encoding="utf-8")
+    elif kind == "link to a file in the home":
+        (home / "dotfiles-local").write_text("not a folder", encoding="utf-8")
+        (home / ".local").symlink_to(home / "dotfiles-local")
+    elif kind == "link to a file outside the home":
+        (home / ".local").symlink_to(outside)
+    elif kind == "two links, out of the home":
+        (home / "l2").symlink_to(outside)
+        (home / ".local").symlink_to(home / "l2")
+    else:
+        (home / "d").mkdir()
+        (home / "d" / "share").symlink_to(outside)
+        (home / ".local").symlink_to(home / "d")
     project = (tmp_path / "project").resolve()
     project.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -575,11 +638,11 @@ def test_a_spawn_goes_on_when_a_run_later_parent_is_a_file(
     monkeypatch.delenv("KIRO_HOME", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    sealed = [rel for rel in LINUX_DIRS if not rel.startswith(in_the_way + "/")]
+    sealed = [rel for rel in LINUX_DIRS if not rel.startswith(".local/")]
     sandbox.reset_backend()
     try:
         argv = [sys.executable, "-c", _FILE_IN_THE_WAY_CHILD, str(home), str(project)]
-        argv.append(json.dumps(sealed))
+        argv += [json.dumps(sealed), json.dumps(swaps)]
         env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
         proc = subprocess.run(
             sandbox.namespace_argv(argv, "standard"),
@@ -598,6 +661,16 @@ def test_a_spawn_goes_on_when_a_run_later_parent_is_a_file(
     report = json.loads(line[len("REPORT ") :])
     for rel in sealed:
         assert report[rel] == "EROFS", (rel, report)
+    # Each entry in the way is sealed or held, so none can be swapped for a folder to
+    # plant in. A link out of the home is held as a link: what it reaches is not sealed.
+    if kind in ("file", "link to a file in the home"):
+        assert report["rewrite .local"] == "EROFS", report
+    for rel in swaps:
+        assert report["rename " + rel] == "EBUSY", (rel, report)
+        assert report["unlink " + rel] != "ok", (rel, report)
+        assert os.path.lexists(home / rel), rel
+    assert report["plant unit"] != "ok", report
+    assert not (home / ".local" / "share" / "systemd").exists()
     assert report["control project"] == "ok", report
 
 

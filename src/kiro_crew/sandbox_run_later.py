@@ -137,24 +137,46 @@ def _present_files(home: str, tier: str, *, namespace: bool, env: Mapping[str, s
     return [path for path in files if os.path.isfile(path) or os.path.isdir(path)]
 
 
-def _file_in_the_way(path: str) -> bool:
-    """Whether a folder above *path* exists and is not a folder (``~/.local`` a file).
+def _file_in_the_way(path: str) -> str | None:
+    """The highest folder name above *path* that exists and is not a folder, if any.
 
-    The seal pins a name's parent folder before it binds the name, and a parent that is
-    a file cannot be opened as one, so that name cannot be sealed: the materialiser
-    could not create it either, and nothing can be written there. ``exists`` follows a
-    link, so a link to a folder counts as a folder, and a dangling one as absent, which
-    the seal already treats as nothing to bind.
+    ``~/.local`` as a regular file, or as a link to one. The seal pins a name's parent
+    folder before it binds the name, and a parent that is a file cannot be opened as
+    one. ``exists`` follows a link, so a link to a folder counts as a folder, and a
+    dangling one as absent, which the seal already treats as nothing to bind.
     """
+    ancestors: list[str] = []
     parent = os.path.dirname(path)
     while parent and parent != os.path.dirname(parent):
-        try:
-            if os.path.exists(parent) and not os.path.isdir(parent):
-                return True
-        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
-            return False
+        ancestors.append(parent)
         parent = os.path.dirname(parent)
-    return False
+    for ancestor in reversed(ancestors):
+        try:
+            if os.path.exists(ancestor) and not os.path.isdir(ancestor):
+                return ancestor
+        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
+            return None
+    return None
+
+
+def _seal_in_the_way(blocker: str, home: str) -> list[str]:
+    """What to seal for a file in the way under *home*, so it cannot be swapped out.
+
+    A child that could unlink ``~/.local`` and make it a folder could plant a unit under
+    it, so the file itself is sealed read-only: a mount point cannot be unlinked or
+    renamed. A link is sealed with what it reaches only while that stays under the home;
+    a link out of the home seals nothing new. Never raises.
+    """
+    try:
+        homes = list(dict.fromkeys((os.path.normpath(home), os.path.realpath(home))))
+        if not _inside_any(blocker, homes):
+            return []
+        if not os.path.islink(blocker):
+            return [blocker]
+        resolved = os.path.realpath(blocker)
+    except (OSError, ValueError):  # pragma: no cover - defensive; never raises
+        return []
+    return [blocker, resolved] if _inside_any(resolved, homes) else []
 
 
 def run_later_targets(
@@ -167,6 +189,77 @@ def run_later_targets(
     is the one Seatbelt matches and the one a Linux bind lands on when a name is a link.
     Never raises.
     """
+    # A name with a file above it cannot be pinned, and the seal refuses the whole spawn
+    # on one it cannot pin, so the name is replaced by the file in the way, sealed so
+    # that it cannot be swapped for a folder (``_seal_in_the_way``).
+    kept: list[str] = []
+    held: list[str] = []
+    unsealed: list[str] = []
+    for spelling in _spellings(home, namespace=namespace, env=env, tier=tier):
+        blocker = _file_in_the_way(spelling)
+        if blocker is None:
+            kept.append(spelling)
+            continue
+        sealed = _seal_in_the_way(blocker, home)
+        kept += sealed
+        if sealed:
+            continue
+        (held if _link_to_hold(blocker, home) else unsealed).append(blocker)
+    for blocker in dict.fromkeys(held):
+        logger.warning(
+            "%s links out of the home to a file: the link is held, what it reaches is "
+            "not sealed",
+            safe_terminal_line(blocker),
+        )
+    reached = set()
+    for link in held:
+        try:
+            reached.add(os.path.realpath(link))
+        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
+            pass
+    # What a held link reaches is named once, by the line above, not again here.
+    for blocker in dict.fromkeys(b for b in unsealed if b not in reached):
+        logger.warning(
+            "%s is not a folder and is not sealed, so the run-later folders under it are "
+            "not either",
+            safe_terminal_line(blocker),
+        )
+    return list(dict.fromkeys(kept))
+
+
+def run_later_links_in_the_way(
+    home: str, *, namespace: bool, env: Mapping[str, str], tier: str = "standard"
+) -> list[str]:
+    """Each link in the home, in the way of a run-later folder, that reaches out of it.
+
+    :func:`run_later_targets` seals nothing for such a link (what it reaches is not the
+    home's), so the caller pins the link itself, without following it: a child that
+    could unlink ``~/.local`` and make a folder there could plant a unit under it.
+    Never raises.
+    """
+    links: list[str] = []
+    for spelling in _spellings(home, namespace=namespace, env=env, tier=tier):
+        blocker = _file_in_the_way(spelling)
+        if blocker is not None and _link_to_hold(blocker, home):
+            links.append(blocker)
+    return list(dict.fromkeys(links))
+
+
+def _link_to_hold(blocker: str, home: str) -> bool:
+    """Whether *blocker* is a link in the home that ``_seal_in_the_way`` seals nothing for."""
+    try:
+        homes = list(dict.fromkeys((os.path.normpath(home), os.path.realpath(home))))
+        return (
+            os.path.islink(blocker)
+            and _inside_any(blocker, homes)
+            and not _seal_in_the_way(blocker, home)
+        )
+    except (OSError, ValueError):  # pragma: no cover - defensive; never raises
+        return False
+
+
+def _spellings(home: str, *, namespace: bool, env: Mapping[str, str], tier: str) -> list[str]:
+    """Every candidate name for this backend and *tier*, each resolved one beside it."""
     if namespace:
         spellings = [os.path.join(home, rel) for rel in LINUX_RUN_LATER_DIRS]
         spellings += _xdg_spellings(env)
@@ -184,20 +277,7 @@ def run_later_targets(
             spellings.append(os.path.realpath(spelling))
         except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
             pass
-    # A name with a file above it cannot be pinned, and the seal refuses the whole spawn
-    # on one it cannot pin. Nothing can be created under a file either, so drop it. The
-    # materialiser already logs the ``$HOME`` folders it could not make.
-    logged = {os.path.normpath(os.path.join(home, rel)) for rel in LINUX_RUN_LATER_DIRS}
-    kept: list[str] = []
-    for spelling in dict.fromkeys(spellings):
-        if not _file_in_the_way(spelling):
-            kept.append(spelling)
-        elif spelling not in logged:
-            logger.warning(
-                "%s is not sealed: a folder above it is not a directory",
-                safe_terminal_line(spelling),
-            )
-    return kept
+    return list(dict.fromkeys(spellings))
 
 
 def _make_chain(home: str, rel: str) -> str | None:
@@ -270,8 +350,9 @@ def materialize_run_later_dirs(home: str) -> list[str]:
             created.append(made)
         elif not os.path.lexists(target):
             logger.warning(
-                "could not create %s: a folder above it is not a directory; it stays "
-                "writable inside this spawn's sandbox",
+                # The file in the way is sealed instead, or held when it is a link out of
+                # the home (``run_later_targets``, ``run_later_links_in_the_way``).
+                "could not create %s: a folder above it is not a directory",
                 safe_terminal_line(target),
             )
     return created
