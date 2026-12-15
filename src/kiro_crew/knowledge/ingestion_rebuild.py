@@ -46,7 +46,8 @@ def _utc_instant(now: datetime | None = None) -> datetime:
     this instant's ``isoformat()``, so the staleness window is ten real minutes: a stamp in
     local wall time moves with a DST or zone change, which would stretch the window by an
     hour or more or shrink it to nothing. (The writes that finish a row keep local time;
-    the window never reads a finished row.)
+    the window never reads a finished row.) The rebuild loop stamps each item it tries
+    with this instant as well, for the retry backoff ``count_stale_items`` judges.
     """
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
@@ -200,12 +201,18 @@ def count_stale_items(store, sig: str, *, now: datetime | None = None) -> int:
     Excludes items re-attempted within ``_REEMBED_RETRY_BACKOFF`` (stale sig but a
     recent ``embedded_at``) so a perpetually-failing item can't make the watcher
     re-trigger every scan interval.
+
+    The backoff compares instants, in SQL so the count stays on its covering index: the
+    rebuild stamps an attempt as a UTC instant, and a stamp with no offset (an older
+    build's, or one the other embed writers leave) reads as local time through SQLite's
+    ``'utc'`` modifier.
     """
-    cutoff = ((now or datetime.now()) - _REEMBED_RETRY_BACKOFF).isoformat()
+    cutoff = (_utc_instant(now) - _REEMBED_RETRY_BACKOFF).isoformat()
     return store.db.execute(
         "SELECT COUNT(*) AS c FROM items WHERE status = 'active' "
         "AND (embedding_sig IS NULL OR embedding_sig != ?) "
-        "AND (embedded_at IS NULL OR embedded_at < ?)",
+        "AND (embedded_at IS NULL OR julianday(embedded_at, CASE WHEN "
+        "substr(embedded_at, 20) GLOB '*[-+Z]*' THEN '+0 days' ELSE 'utc' END) < julianday(?))",
         (sig, cutoff),
     ).fetchone()["c"]
 
@@ -323,7 +330,7 @@ async def rebuild_embeddings(
                 # loop and holds neither the DB connection nor the model, so an
                 # interactive embed arriving mid-pause is served at full speed.
                 await asyncio.sleep(delay)
-            now_iso = datetime.now().isoformat()
+            now_iso = _utc_instant().isoformat()
             # Per-item SQLite writes are OFFLOADED (asyncio.to_thread): a sync
             # write can block up to the busy_timeout under a concurrent writer,
             # and rebuild_embeddings is awaited on the gateway event loop — an
