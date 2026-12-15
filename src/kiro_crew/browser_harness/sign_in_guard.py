@@ -328,11 +328,10 @@ class SignInGuard:
     _requested: dict[str, set[str]] = field(default_factory=dict)
     #: Tabs an agent ``navigate`` runs on: that op opens the page again, not the guard.
     _navigating: set[str] = field(default_factory=set)
-    #: The host a ``tabs new`` asked for, and its caller; the next adopted tab gets them.
-    _expect_new: str = ""
-    _expect_caller: str = ""
-    _expect_gate: Callable[[str], bool] | None = None
-    _expect_url: str = ""
+    #: The ``tabs new`` each caller has running: caller -> (host asked for, URL gate,
+    #: URL). Chats open tabs at the same time, so the tab the gateway opens for a caller
+    #: (``CdpRelay.open_tag``) takes that caller's, never another's.
+    _expects: dict[str, tuple[str, Callable[[str], bool] | None, str]] = field(default_factory=dict)
     #: Tab -> the runtime session key of the last op's caller on it (governance's key).
     _callers: dict[str, str] = field(default_factory=dict)
     #: Tab -> the URL gate of the last op's caller on it (``OpContext.url_allowed``).
@@ -345,7 +344,8 @@ class SignInGuard:
     #: Tab -> the :attr:`_ops` count its last renewal re-open was in, and how many re-opens
     #: that count has had (a read-only op never starts a new one).
     _reopens: dict[str, tuple[int, int]] = field(default_factory=dict)
-    _new_tabs: list[str] = field(default_factory=list)
+    #: Caller -> the tabs its running ``tabs new`` opened (:meth:`take_new`).
+    _new_tabs: dict[str, list[str]] = field(default_factory=dict)
     #: When the signer was last asked for each (context, host), signed or not.
     _asked: dict[tuple[str, str], float] = field(default_factory=dict)
     #: (context, host) -> when the signer was last asked for it by each (tab, op),
@@ -407,13 +407,25 @@ class SignInGuard:
             self.note_caller(target_id, self._callers[opener], self._gates.get(opener))
             self._gated.setdefault(target_id, set()).update(self._gated.get(opener, ()))
         # A ``tabs new`` tab has no opener; a popup never takes that op's host or chat.
-        if self._expect_new and not opener:
-            self._requested[target_id] = {self._expect_new}
-            self._new_tabs.append(target_id)
-            self.note_caller(target_id, self._expect_caller, self._expect_gate)
-            self._pass_gate(target_id, self._expect_url)
-            self._expect_new = ""
+        caller = self._expecting(target_id) if not opener else None
+        if caller is not None:
+            host, gate, url = self._expects.pop(caller)
+            self._requested[target_id] = {host}
+            self._new_tabs.setdefault(caller, []).append(target_id)
+            self.note_caller(target_id, caller, gate)
+            self._pass_gate(target_id, url)
         await self._set_fetch(session_id, self.hosts if self.active or self._want else ())
+
+    def _expecting(self, target_id: str) -> str | None:
+        """The caller whose ``tabs new`` *target_id* is, or ``None``.
+
+        The caller the gateway opened the tab for (``CdpRelay.open_tag``); a tab with no
+        such tag takes a ``tabs new`` only when exactly one is running."""
+        tag_of = getattr(self.relay, "open_tag", None)
+        tag = tag_of(target_id) if callable(tag_of) else ""
+        if isinstance(tag, str) and tag:
+            return tag if tag in self._expects else None
+        return next(iter(self._expects)) if len(self._expects) == 1 else None
 
     async def _set_fetch(self, session_id: str | None, hosts: tuple[str, ...]) -> None:
         """Make *session_id* hold *hosts* (``()``: none), unless it already does.
@@ -787,9 +799,9 @@ class SignInGuard:
         caller_key: str = "",
         gate: Callable[[str], bool] | None = None,
     ) -> None:
-        """An agent ``tabs new`` to *requested_url* starts; its tab is adopted next."""
-        self._expect_new, self._expect_caller = host_of(requested_url), caller_key
-        self._expect_gate, self._expect_url = gate, requested_url
+        """An agent ``tabs new`` to *requested_url* by *caller_key* starts; the tab the
+        gateway opens for that caller takes it."""
+        self._expects[caller_key] = (host_of(requested_url), gate, requested_url)
 
     def note_caller(
         self,
@@ -812,11 +824,11 @@ class SignInGuard:
                 self._gated.pop(target_id, None)  # another caller's passes are not this one's
             self._callers[target_id] = caller_key
 
-    def take_new(self) -> list[str]:
-        """The tabs a ``tabs new`` opened since the last call."""
-        self._expect_new = ""
-        tabs, self._new_tabs = self._new_tabs, []
-        return tabs
+    def take_new(self, caller_key: str = "") -> list[str]:
+        """The tabs *caller_key*'s ``tabs new`` opened since the last call; its
+        expectation ends. Another caller's are left to it."""
+        self._expects.pop(caller_key, None)
+        return self._new_tabs.pop(caller_key, [])
 
     def end(self, target_id: str) -> None:
         """The op on *target_id* ended (or was cut by a takeover): its signs end with it,

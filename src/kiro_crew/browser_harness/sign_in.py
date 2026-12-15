@@ -99,7 +99,7 @@ async def run_op(
             held = True
         # The route's budget for the signs and re-opens after the op itself.
         deadline = asyncio.get_running_loop().time() + SIGN_IN_WORST_S
-        new_tabs = guard.take_new()
+        new_tabs = guard.take_new(caller_key)
         for tab in ([target] if target else []) + new_tabs:
             await guard.settle(tab)
             outcomes += guard.take(tab)
@@ -109,7 +109,7 @@ async def run_op(
             result, outcomes = await _reopen(ctx, guard, target, url, outcomes, deadline)
     finally:
         # Also when the op was cut (a takeover): a tab it opened ends with it.
-        new_tabs += guard.take_new()
+        new_tabs += guard.take_new(caller_key)
         for tab in ([target] if target else []) + new_tabs:
             guard.end(tab)
     block = sign_in_guard.told(earlier + outcomes)

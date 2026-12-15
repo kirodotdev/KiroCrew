@@ -7551,6 +7551,10 @@
           "max_ops": 0,
           "max_repeats": 0,
           "max_minutes": 0
+        },
+        "windows": {
+          "max_open": 4,
+          "idle_minutes": 15
         }
       }
     },
@@ -7895,6 +7899,51 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "browser.windows",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Chat windows",
+      "help": "Each chat browses in a window of its own, at the same time as other chats: how many such windows may be open, and when an idle one closes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_open": 4,
+        "idle_minutes": 15
+      }
+    },
+    {
+      "path": "browser.windows.max_open",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Most chat windows at once",
+      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more waits up to about two minutes for another chat's window to close, then is told the browser is busy. Each window costs memory, about as much as one open tab.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "browser.windows.idle_minutes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Close an idle chat window after (minutes)",
+      "help": "A chat's browser window closes on its own after this many minutes without a browser step, and when the chat ends. The chat's next step opens a new one; shared sign-ins stay, a separate chat's own cookies do not.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 15
     },
     {
       "path": "decisions",

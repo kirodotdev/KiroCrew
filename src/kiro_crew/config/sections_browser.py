@@ -332,6 +332,49 @@ class BrowserRunConfig:
         )
 
 
+#: The range ``browser.windows.max_open`` is held to.
+WINDOWS_MAX_OPEN_CAP = 16
+#: The range ``browser.windows.idle_minutes`` is held to: a day.
+WINDOWS_IDLE_MINUTES_CAP = 24 * 60
+
+
+@dataclass
+class BrowserWindowsConfig:
+    """``browser.windows``: how many chats browse at once, each in a window of its own."""
+
+    max_open: int = field(
+        default=4,
+        metadata=_meta(
+            "Most chat windows at once",
+            "Each chat browses in a browser window of its own, and chats in different "
+            "windows browse at the same time. This is how many such windows may be "
+            "open at once. A chat that needs one more waits up to about two minutes "
+            "for another chat's window to close, then is told the browser is busy. "
+            "Each window costs memory, about as much as one open tab.",
+        ),
+    )
+    idle_minutes: int = field(
+        default=15,
+        metadata=_meta(
+            "Close an idle chat window after (minutes)",
+            "A chat's browser window closes on its own after this many minutes "
+            "without a browser step, and when the chat ends. The chat's next step "
+            "opens a new one; shared sign-ins stay, a separate chat's own cookies "
+            "do not.",
+        ),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "BrowserWindowsConfig":
+        if not isinstance(section, dict):
+            return cls()
+        reader = SectionReader(cls, section)
+        return cls(
+            max_open=reader.read("max_open", _safe_int, 1, WINDOWS_MAX_OPEN_CAP),
+            idle_minutes=reader.read("idle_minutes", _safe_int, 1, WINDOWS_IDLE_MINUTES_CAP),
+        )
+
+
 #: Most ``browser.credentials.domains`` entries kept; an allowlist is a handful of
 #: company domains, and the rest of a longer list is dropped with one warning.
 CREDENTIAL_DOMAINS_CAP = 64
@@ -501,6 +544,14 @@ class BrowserConfig:
             "step. Off by default.",
         ),
     )
+    windows: BrowserWindowsConfig = field(
+        default_factory=BrowserWindowsConfig,
+        metadata=_meta(
+            "Chat windows",
+            "Each chat browses in a window of its own, at the same time as other "
+            "chats: how many such windows may be open, and when an idle one closes.",
+        ),
+    )
 
     @classmethod
     def from_raw(cls, section: object) -> "BrowserConfig":
@@ -537,4 +588,5 @@ class BrowserConfig:
             credentials=BrowserCredentialsConfig.from_raw(section.get("credentials")),
             recording=BrowserRecordingConfig.from_raw(section.get("recording")),
             run=BrowserRunConfig.from_raw(section.get("run")),
+            windows=BrowserWindowsConfig.from_raw(section.get("windows")),
         )
