@@ -17,7 +17,8 @@ fenced-code scan, the sandbox tier, a publish verdict, the exceptions its contex
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
-asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classes its
+asks, the build checks ``pod up`` makes on a checkout it names, the write-side
+sensitive-path gate, the ``aws`` CLI's location, the classes its
 AWS CLI and artifact library seams raise, a thread pool of its own whose ``submit``
 never waits on a thread start, the mode that runs a sandboxed child at the
 install's own tier, where the running package is with the argv of a locked
@@ -60,8 +61,9 @@ runs only at the strict tier and refuses where it cannot, the nested-repo probe 
 reads config with sandboxed git and only refuses, the two git names for a git the caller
 runs itself run only read-only git in the caller's own process, which that process could
 run anyway, and only turn hooks off or refuse, a write-tier read only lists what the
-write gate already refuses, the MCP argument check only refuses, and an audit row is
-attributed to the app the gateway named.
+write gate already refuses, the MCP argument check only refuses, the pod checkout build
+checks only answer about the checkout the caller names, and an audit row is attributed to
+the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -193,6 +195,10 @@ if TYPE_CHECKING:
         RENAME_NOREPLACE_AVAILABLE,
         open_file_no_reparse,
         rename_noreplace,
+    )
+    from kiro_crew.apps.backend_sdk.pod_checkout import (  # noqa: F401
+        pod_checkout_has_dist,
+        pod_checkout_has_venv,
     )
     from kiro_crew.apps.backend_sdk.pools import blocking_pool  # noqa: F401
     from kiro_crew.apps.backend_sdk.process import (  # noqa: F401
@@ -351,6 +357,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "RENAME_NOREPLACE_AVAILABLE": "pinned_leaf",
     "open_file_no_reparse": "pinned_leaf",
     "rename_noreplace": "pinned_leaf",
+    "pod_checkout_has_dist": "pod_checkout",
+    "pod_checkout_has_venv": "pod_checkout",
     "blocking_pool": "pools",
     "IS_LINUX": "process",
     "IS_MACOS": "process",
@@ -522,6 +530,8 @@ _EXPORT_LEVELS: dict[str, int] = {
     "redact_log_line": 96,
     "git_hook_disable_args_unsandboxed": 98,
     "nested_repo_driver_reason_unsandboxed": 98,
+    "pod_checkout_has_dist": 100,
+    "pod_checkout_has_venv": 100,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
