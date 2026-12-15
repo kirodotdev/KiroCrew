@@ -43,13 +43,13 @@ FG = StartPriority.FOREGROUND
 
 
 @pytest.fixture(autouse=True)
-def _fresh_place(runtime_fabric_on, monkeypatch):
+def _fresh_place(runtime_fabric_on, _floor_monkeypatch):
     assert os.environ.get("KIROCREW_RUNTIME_FABRIC") == "1"
     from kiro_crew.edition_locks import runtime_fabric_on as _on
 
     assert _on()
-    monkeypatch.setattr(fab, "_SEM", None)
-    monkeypatch.setattr(runtime_ownership, "_FABRIC_TABLE", [])
+    _floor_monkeypatch.setattr(fab, "_SEM", None)
+    _floor_monkeypatch.setattr(runtime_ownership, "_FABRIC_TABLE", [])
     yield
 
 
