@@ -172,6 +172,16 @@ def test_the_core_routes_are_declared_by_their_exact_entry_alone():
         assert not _matches(declared, path), path
 
 
+def test_the_copy_contributes_no_frame_point():
+    """An app-frame fetch carries the app's claim to its routes past the app-token scope
+    check (``apps.app_frame``), so the relay entry's hold binds this copy only while it
+    contributes no frame point. A re-pin that adds one fails here first."""
+    from kiro_crew.apps.app_frame import registered_frame_points
+
+    contributes = _shipped().get("contributes") or {}
+    assert [p for p in registered_frame_points() if contributes.get(p)] == []
+
+
 def test_the_copy_declares_no_retired_entry():
     assert not set(RETIRED_ROUTES) & set(_shipped()["permissions"]["api"])
 

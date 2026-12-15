@@ -364,11 +364,20 @@ def app_token_path_allowed(app_name: str, path: str, raw_path: str | None = None
         return True
     # An entry the app's host-grants row holds for its owner is an exact path in the
     # app's own namespace, which the admit below lets through, so it is refused here
-    # until the allowlist read has approved it. A read that fails approves none.
-    from kiro_crew.apps.builtin_host_grants import held_api_entries
+    # until the allowlist read has approved it. A read that fails approves none. While
+    # the pin rows cannot be read, any path of that namespace could be held, so only
+    # one the allowlist names passes.
+    from kiro_crew.apps.builtin_host_grants import held_api_entries, in_own_namespace
 
-    waiting = [e for e in held_api_entries(app_name) if _api_pattern_matches(e, path, raw_path)]
-    if waiting and not set(waiting) <= set(_app_api_allowlist(app_name)):
+    held = held_api_entries(app_name)
+    if held is None:
+        waiting = in_own_namespace(app_name, path) and not any(
+            _api_pattern_matches(e, path, raw_path) for e in _app_api_allowlist(app_name)
+        )
+    else:
+        matched = {e for e in held if _api_pattern_matches(e, path, raw_path)}
+        waiting = bool(matched) and not matched <= set(_app_api_allowlist(app_name))
+    if waiting:
         return False
     if _app_owns_path(app_name, path):
         return True

@@ -11500,7 +11500,11 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   read shows the owner's approval, and refuses it when that read fails
   (`token_auth_app_scope.app_token_path_allowed`, reading `builtin_host_grants.held_api_entries`:
   the shipped row's, or a pin row's once no wheel copy ships, whatever the record, since it
-  only refuses). The loader looks for the file on disk
+  only refuses). While the frozen read raises, it cannot say which entries a pin row holds,
+  so for an app a pin row could name (`_could_be_frozen`, the relay's test below) the check
+  refuses every path below that app's own namespace root (`in_own_namespace`) the approved
+  allowlist does not name, as the relay refuses them then; a shipped copy keeps its row's
+  holds alone. The loader looks for the file on disk
   before importing, so a built-in that grants nothing is never imported, and it reads
   the rows once per process. A row may grant only its own app (`app` must be the
   package's installed name), every path must sit under that app's own

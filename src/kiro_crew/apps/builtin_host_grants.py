@@ -304,8 +304,9 @@ def _frozen_or_none() -> tuple[HostGrants, ...] | None:
         if not _unreadable_logged:
             _unreadable_logged = True
             logger.warning(
-                "frozen host grants unreadable; none apply, and the relay refuses every"
-                " app path a frozen row could name until a read succeeds",
+                "frozen host grants unreadable; none apply, and the relay and the app-token"
+                " scope check refuse every app path a frozen row could name until a read"
+                " succeeds",
                 exc_info=True,
             )
         return None
@@ -417,18 +418,32 @@ def owner_held_api_entries(name: str) -> frozenset[str]:
     return frozenset(e for g in rows for e in g.owner_held_api_entries)
 
 
-def held_api_entries(name: str) -> frozenset[str]:
+def held_api_entries(name: str) -> frozenset[str] | None:
     """The ``api`` entries app *name*'s live or frozen row holds for its owner, read now.
 
     The app-token scope check refuses each to the app's token until the owner has
     approved it (``token_auth_app_scope.app_token_path_allowed``): the shipped row's
     (:func:`owner_held_api_entries`) and, once no wheel copy ships, the pin row's. A
     frozen row's entries apply whatever the app's record, as they only refuse, the way
-    its relay paths do (:func:`relay_credential_paths`); a frozen read that fails names
-    none.
+    its relay paths do (:func:`relay_credential_paths`).
+
+    None while the frozen read fails for an app a pin row could name
+    (:func:`_could_be_frozen`): that read cannot say which entries the row holds, so
+    the scope check holds every path of the app's own namespace the owner has not
+    approved (:func:`in_own_namespace`), as the relay refuses them then
+    (:func:`is_relay_credential_path`). A shipped copy's are its row's alone, as no
+    frozen row is read beside it.
     """
-    frozen = (e for g in frozen_host_grants() if g.app == name for e in g.owner_held_api_entries)
-    return owner_held_api_entries(name) | frozenset(frozen)
+    shipped = owner_held_api_entries(name)
+    frozen = _frozen_or_none()
+    if frozen is None:
+        return None if _could_be_frozen(name) else shipped
+    return shipped | frozenset(e for g in frozen if g.app == name for e in g.owner_held_api_entries)
+
+
+def in_own_namespace(name: str, path: str) -> bool:
+    """Whether *path* is below app *name*'s own namespace root, where a row's paths are."""
+    return _namespace_app(path) == name
 
 
 def frozen_owner_held_api_entries(raw: object) -> frozenset[str]:

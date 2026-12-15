@@ -14,7 +14,8 @@ the holds in one approved set, and the ``api`` hold on the record path and the f
 A held ``api`` entry is an exact path in the app's own namespace, which an app token
 reaches with no entry at all, so the scope check refuses it to the app's token first
 (``token_auth_app_scope.app_token_path_allowed``) until the allowlist read shows the
-owner's approval. The last tests pin that refusal for a live row and a frozen one.
+owner's approval. The last tests pin that refusal for a live row and a frozen one, and
+for a frozen read that fails.
 """
 
 from __future__ import annotations
@@ -193,7 +194,7 @@ def held_row(request, tmp_path, monkeypatch) -> list[dict]:
     row = (builtin_host_grants.HostGrants(app=APP, owner_held_api_entries=(HELD_API,)),)
     live = request.param == "live"
     monkeypatch.setattr(builtin_host_grants, "builtin_host_grants", lambda: row if live else ())
-    monkeypatch.setattr(builtin_host_grants, "frozen_host_grants", lambda: () if live else row)
+    monkeypatch.setattr(builtin_host_grants, "_frozen_or_none", lambda: () if live else row)
     rows: list[dict] = []
     sink = types.SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
     monkeypatch.setattr(token_auth, "_sel_fn", lambda: sink)
@@ -260,4 +261,30 @@ def test_a_read_that_cannot_show_the_approval_refuses_the_held_entry(
     assert body["code"] == "app_permission_unavailable"
     assert body["pending_approval"] == []
     # The rest of the namespace is the app's own whatever the read says.
+    assert _scope(SHIPPED_PATH) is None
+
+
+def test_while_the_pin_rows_cannot_be_read_only_an_approved_own_path_passes(
+    held_row: list[dict], monkeypatch, request
+) -> None:
+    """A failed frozen read cannot say which entries a pin row holds.
+
+    So for an app a pin row could name, every path of its own namespace the owner has
+    not approved is refused, as the relay refuses them then; an approved entry still
+    passes. A shipped row is read beside no frozen row, so the live copy keeps its own
+    row's holds and the rest of its namespace.
+    """
+    monkeypatch.setattr(builtin_host_grants, "_frozen_or_none", lambda: None)
+    unapproved = f"/api/apps/{APP}/config"
+
+    assert _refusal(_scope(HELD_PATH))["code"] == "app_permission_not_approved"
+    assert _scope(SHIPPED_PATH) is None
+    if request.node.callspec.params["held_row"] == "live":
+        assert _scope(unapproved) is None
+    else:
+        _refusal(_scope(unapproved))
+
+    assert manager.enable_app(APP, grants_consent={"api": [HELD_API], "events": []}).ok
+
+    assert _scope(HELD_PATH) is None
     assert _scope(SHIPPED_PATH) is None
