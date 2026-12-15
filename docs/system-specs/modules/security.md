@@ -1876,6 +1876,17 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     its own. Any other second walk (a different count, a shifted frame, two written
     spellings of one lowered frame, a frame of the first written walk left out) is
     dropped, and the first written walk is read as it is read with no second walk.
+    A payload frame that holds no git or tar word and no expansion is skipped by
+    the read, so when the frame counts still differ the floor leaves such frames
+    out on both sides and pairs the rest by position, but only when each written
+    frame's words, lowered and with each `$name` the line assigns once replaced by
+    its value, equal its lowered frame's words. In the top frame a word holding
+    `$` on both sides that is no option may differ: the read takes it lowered.
+    Lowering alone can add such a frame: in
+    `bash probe.sh <sha>; C=/w; M=$(git -C $C rev-parse HEAD)` the lowered `-c`
+    reads as `bash`'s own command flag, and its value becomes a payload only the
+    lowered walk has. A line whose git or tar frames still differ keeps the
+    fail-closed reading below.
     So a local build step (`cd /w; G=<41 characters>; mkdir -p $G; (cd /w/src &&
     git ls-files -z | xargs -0 -I{} cp --parents {} /w/dst/)`) is allowed whatever
     the value's length, as it

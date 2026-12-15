@@ -1,0 +1,9 @@
++47
+The git/tar-to-self floor pairs its lowered and written walks of a line frame for
+frame, and refuses a line whose walks do not pair. Lowering can add payload frames
+that hold no git or tar word (a written `git -C` lowers to a `-c` an earlier
+`bash` reads as its command flag), and the read skips those frames anyway. When
+the frame counts differ, the floor now leaves such frames out of the count on both
+sides and pairs the rest by index, but only when each written frame's words,
+lowered and with the line's single-assignment variables resolved, equal its
+lowered frame's words. Every other line keeps the existing fail-closed path.
