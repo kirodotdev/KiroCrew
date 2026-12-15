@@ -6830,8 +6830,8 @@ a trust root on its own; publication therefore also writes a
   sibling's key out of the roster and declare it. A pid demonstrably hosting
   several sessions therefore also requires an `X-Session-Token` resolving to
   exactly the declared key (`dashboard/token_auth_callers.py`); the token's MAC uses the
-  agent-unreadable SEL trust root and names one session, which the kernel's
-  proof of the PROCESS cannot do on a shared runtime. A 1:1 pid requires no
+  SEL trust root (refused to the file tools, `VISIBLE` to a sandboxed shell) and
+  names one session, which the kernel's proof of the PROCESS cannot do on a shared runtime. A 1:1 pid requires no
   token: only one session lives there, so there is no other identity to mistake
   it for. Both admitted paths record which roster shape they judged, so the SEL
   trail distinguishes a declaration checked against a full membership from one
