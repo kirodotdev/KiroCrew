@@ -5044,6 +5044,9 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Bot की जानकारी लोड नहीं हो सकी, इसलिए भेजने वाले का नाम और अवतार नहीं दिख रहा।",
         "retry": "फिर से कोशिश करो"
+      },
+      "notificationCard": {
+        "from_app": "{{name}} से"
       }
     },
     "onboardingChapterShell": {
@@ -17942,7 +17945,9 @@
         "channel_tip_memory": "हफ़्ते में एक बार, जब एजेंट की कोई टूल विफलता बार-बार लौटी। केवल तभी जब तुमने मेमोरी में साप्ताहिक सूचना चालू की हो।",
         "channel_tip_relay": "हर क्रू के लिए एक बार, जब कोई साझा Crew जिसे तुम रिले से खोल सकते हो, पहली बार तुम्हारी सूची में दिखे।",
         "dnd_until_off": "जब तक मैं बंद न करूँ",
-        "dnd_on_manual": "बंद करने तक चालू"
+        "dnd_on_manual": "बंद करने तक चालू",
+        "channel_crew_api": "Crew API के ज़रिए ऐप्स",
+        "channel_tip_crew_api": "जब इस {{productName}} से जोड़ा गया कोई ऐप तुम्हें सूचना भेजता है। हर सूचना में ऐप का नाम दिखता है।"
       },
       "privacyPanel": {
         "recordMetricsDescription": "प्रदर्शन मेट्रिक्स सिर्फ़ इसी मशीन पर रिकॉर्ड करो।",

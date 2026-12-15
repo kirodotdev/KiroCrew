@@ -5133,6 +5133,9 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Não foi possível carregar os dados do Bot, então o nome e o avatar de quem enviou não aparecem.",
         "retry": "Tentar de novo"
+      },
+      "notificationCard": {
+        "from_app": "De {{name}}"
       }
     },
     "onboardingChapterShell": {
@@ -18389,7 +18392,9 @@
         "channel_tip_memory": "Uma vez por semana, quando uma falha de ferramenta do agente continuou voltando. Só se você ativou o aviso semanal em Memória.",
         "channel_tip_relay": "Uma vez por crew, quando uma Crew compartilhada que você pode abrir pelo relay aparece pela primeira vez na sua lista.",
         "dnd_until_off": "Até eu desativar",
-        "dnd_on_manual": "Ativado até você desativar"
+        "dnd_on_manual": "Ativado até você desativar",
+        "channel_crew_api": "Apps pela Crew API",
+        "channel_tip_crew_api": "Quando um app que você conectou a este {{productName}} envia uma notificação. Cada uma mostra o nome do app."
       },
       "privacyPanel": {
         "recordMetricsLabel": "Registrar métricas",
