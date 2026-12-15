@@ -134,6 +134,18 @@ def _item(store, sid, title, namespace="default"):
     return item_id
 
 
+def _scanned_item(store, sid, title):
+    """An untouched item plus the ``folder_file_state`` row a folder scan writes for it."""
+    item_id = _item(store, sid, title)
+    store.db.execute(
+        "INSERT INTO folder_file_state (source_id, file_path, item_ids, last_seen, status) "
+        "VALUES (?, ?, ?, ?, 'done')",
+        (sid, f"{title}.md", json.dumps([item_id]), SYNCED_AT),
+    )
+    store.db.commit()
+    return item_id
+
+
 def _edit(store, item_id):
     """A person's edit, its stamps pinned apart whatever the clock reads."""
     store.update_item(item_id, title="renamed by a person")
@@ -156,7 +168,7 @@ def _baseline(store, uri="/tmp/legacy", shape="drop"):
     row = store.get_source_by_uri(uri)
     assert row["sync_status"] == "pending_confirmation"
     assert _props(store, sid) == {**SHAPES[shape][1], **SCANNED, "auto_registration_retired": True}
-    return sid, _item(store, sid, "legacyneedle")
+    return sid, _scanned_item(store, sid, "legacyneedle")
 
 
 class _Sel:
@@ -295,6 +307,12 @@ class TestEachChangeKeepsTheRow:
         assert row[0] == 1
         self._assert_kept(store, sid, item_id)
 
+    def test_an_owned_item_no_scan_listed(self, store):
+        sid, scanned = _baseline(store)
+        item_id = _item(store, sid, "unlistedneedle")
+        self._assert_kept(store, sid, item_id)
+        assert store.get_item(scanned) is not None
+
     def test_an_owned_item_shared_to_another_source(self, store):
         sid, item_id = _baseline(store)
         other = _add(store, "/tmp/other", {})
@@ -341,6 +359,41 @@ class TestReviewerCases:
 
         assert store.remove_auto_registered_folders() == []
         assert store.get_item(item_id) is not None
+
+    def test_an_item_imported_under_a_parked_row_is_kept(self, store):
+        """A bundle source with the uri of a local parked row files its items under that row."""
+        sid, local_item = _baseline(store)
+        bundle_sid, imported = str(uuid4()), str(uuid4())
+        bundle = {
+            "sources": [
+                {
+                    "id": bundle_sid,
+                    "name": DROP_NAME,
+                    "source_type": "local_folder",
+                    "uri": "/tmp/legacy",
+                    "sync_status": "synced",
+                    "properties": json.dumps(PARKED),
+                }
+            ],
+            "items": [
+                {
+                    "id": imported,
+                    "title": "importedneedle",
+                    "content": "body",
+                    "item_type": "document",
+                    "source_id": bundle_sid,
+                    "created_at": SYNCED_AT,
+                    "updated_at": SYNCED_AT,
+                }
+            ],
+        }
+        assert store.import_bundle(bundle)["items_imported"] == 1
+        assert store.get_item(imported)["source_id"] == sid
+
+        assert store.remove_auto_registered_folders() == []
+        assert sid in _ids(store)
+        assert {r["id"] for r in store.search_items_fts("importedneedle")} == {imported}
+        assert store.get_item(local_item) is not None
 
     @pytest.mark.parametrize("holder_first", [True, False])
     def test_a_folder_holding_content_only_through_a_location_is_kept(self, store, holder_first):
@@ -466,7 +519,7 @@ class TestTheSweep:
         folder.mkdir()
         sid = _add(store, str(folder), DROP_PROPS, name=DROP_NAME)
         store.merge_source_properties(sid, set_keys=SCANNED, last_synced=SYNCED_AT)
-        item_id = _item(store, sid, "legacyneedle")
+        item_id = _scanned_item(store, sid, "legacyneedle")
         sel = _Sel()
         watcher = KnowledgeWatcher(store=store, pipeline=object(), interval=1)
         watcher._folder_watcher._do_scan = AsyncMock()  # type: ignore[method-assign]

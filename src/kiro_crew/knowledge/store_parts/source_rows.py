@@ -158,7 +158,7 @@ def _person_visible(props: dict) -> str:
 
 
 def may_remove_auto_folder(
-    source_type, name, uri, props, sync_status, last_synced, *, edited, shared
+    source_type, name, uri, props, sync_status, last_synced, *, edited, shared, unscanned
 ) -> bool:
     """True only for a folder an older Kiro Crew registered and nobody touched since.
 
@@ -174,7 +174,11 @@ def may_remove_auto_folder(
     - synced on this machine (``last_synced`` set: an import never writes it);
     - no item it owns was edited (*edited*: ``created_at <> updated_at``);
     - nothing shared (*shared*): no item it owns is linked to another source and
-      it holds no location on an item another source owns.
+      it holds no location on an item another source owns;
+    - every item it owns came from its own folder scan (*unscanned* is false):
+      each one is listed in the ``item_ids`` of one of its ``folder_file_state``
+      rows. An import files a bundle's items under a local row with the same uri
+      and writes no such row, so imported content keeps the folder.
 
     :func:`remove_auto_registered_folders` passes the facts it reads from the store.
     """
@@ -185,6 +189,7 @@ def may_remove_auto_folder(
         and last_synced is not None
         and not edited
         and not shared
+        and not unscanned
     ):
         return False
     shapes = (
@@ -212,7 +217,12 @@ def _may_remove_source_row(db, row) -> bool:
         "(EXISTS(SELECT 1 FROM source_locations l JOIN items i ON i.id = l.item_id "
         "WHERE i.source_id = s.id AND l.source_id <> s.id) "
         "OR EXISTS(SELECT 1 FROM source_locations l LEFT JOIN items i ON i.id = l.item_id "
-        "WHERE l.source_id = s.id AND i.source_id IS NOT s.id)) AS shared "
+        "WHERE l.source_id = s.id AND i.source_id IS NOT s.id)) AS shared, "
+        # Needs JSON1; without it the query raises and the caller removes nothing.
+        "EXISTS(SELECT 1 FROM items i WHERE i.source_id = s.id AND NOT EXISTS("
+        "SELECT 1 FROM folder_file_state f, json_each(CASE WHEN json_valid(f.item_ids) "
+        "THEN f.item_ids ELSE '[]' END) AS j "
+        "WHERE f.source_id = s.id AND j.value = i.id)) AS unscanned "
         "FROM sources s WHERE s.id = ?",
         (row["id"],),
     ).fetchone()
@@ -225,6 +235,7 @@ def _may_remove_source_row(db, row) -> bool:
         facts["last_synced"],
         edited=bool(facts["edited"]),
         shared=bool(facts["shared"]),
+        unscanned=bool(facts["unscanned"]),
     )
 
 
