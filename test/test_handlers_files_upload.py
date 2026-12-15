@@ -18,6 +18,7 @@ import io
 import logging
 import mimetypes
 import os
+import stat
 import threading
 import zipfile
 from pathlib import Path
@@ -713,26 +714,38 @@ async def test_upload_source_and_config_text_is_accepted_as_text(
 
 
 @pytest.mark.asyncio
-async def test_upload_unrelated_extension_still_rejected(
+@pytest.mark.parametrize(
+    ("filename", "payload"),
+    [
+        ("fix.patch", b"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"),
+        ("change.diff", b"diff --git a/a b/a\n--- a/a\n+++ b/a\n"),
+        ("payload.exe", b"MZ\x90\x00"),
+        ("Makefile", b"all:\n\techo hi\n"),
+        ("IMG_0001.HEIC", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 8),
+        ("deck.key", b"PK\x03\x04" + b"\x00" * 26),
+        ("capture.mkv", b"\x1a\x45\xdf\xa3" + b"\x00" * 64),
+    ],
+    ids=[".patch", ".diff", ".exe", "no-extension", ".heic", ".key", ".mkv"],
+)
+async def test_upload_accepts_any_file_type_and_stores_it_inert(
     upload_dir: Path,
     mock_sel,
+    filename: str,
+    payload: bytes,
 ) -> None:
-    """Adding ``.har`` must not loosen the allowlist: an unrelated
-    extension (``.exe``) is still rejected with 400 before any write."""
+    """Any file type uploads: the bytes are stored as sent, owner-only, with no
+    exec bit. Only a KNOWN binary extension has its signature checked."""
     form = aiohttp.FormData()
-    form.add_field(
-        "file",
-        b"MZ\x90\x00",
-        filename="payload.exe",
-        content_type="application/octet-stream",
-    )
+    form.add_field("file", payload, filename=filename, content_type="application/octet-stream")
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.post("/api/upload/file", data=form)
-        assert resp.status == 400, await resp.text()
+        assert resp.status == 200, await resp.text()
         body = await resp.json()
-        assert "Unsupported file type" in body["error"]
-    # Nothing reached disk.
-    assert not upload_dir.exists() or not any(upload_dir.iterdir())
+    saved = Path(body["paths"][0])
+    assert saved.name.endswith(f"_{filename}")
+    assert saved.read_bytes() == payload
+    if os.name == "posix":
+        assert stat.S_IMODE(saved.stat().st_mode) == 0o600
 
 
 _WEBP_HEAD = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 8
@@ -796,51 +809,6 @@ async def test_upload_jpeg_that_is_heic_names_the_conversion_remedy(
     assert body["code"] == "content_mismatch"
     assert "HEIC/AVIF" in body["error"]
     assert ".png" in body["error"] and ".jpg" in body["error"]
-    assert not upload_dir.exists() or not any(upload_dir.iterdir())
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("filename", ["IMG_0001.HEIC", "photo.heif"])
-async def test_upload_unconverted_heic_names_the_reload_remedy(
-    upload_dir: Path,
-    mock_sel,
-    filename: str,
-) -> None:
-    """A HEIC the browser did not convert (a page loaded before conversion
-    shipped, or another client) is still refused -- no model reads HEIC --
-    with the unsupported-type code and a sentence naming the way past it."""
-    form = aiohttp.FormData()
-    form.add_field("file", _HEIC_HEAD, filename=filename, content_type="image/heic")
-    async with TestClient(TestServer(_make_app())) as client:
-        resp = await client.post("/api/upload/file", data=form)
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert body["error"].startswith(f"Unsupported file type: {Path(filename).suffix.lower()}.")
-    assert "reload the page" in body["error"]
-    assert "JPEG" in body["error"]
-    assert not upload_dir.exists() or not any(upload_dir.iterdir())
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("filename", ["deck.key", "Essay.PAGES", "budget.numbers"])
-async def test_upload_iwork_document_names_the_export_remedy(
-    upload_dir: Path,
-    mock_sel,
-    filename: str,
-) -> None:
-    """An Apple iWork document is still refused -- nothing here reads its
-    format -- but the refusal names the export that does upload."""
-    form = aiohttp.FormData()
-    form.add_field("file", _minimal_docx_bytes(), filename=filename)
-    async with TestClient(TestServer(_make_app())) as client:
-        resp = await client.post("/api/upload/file", data=form)
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert body["error"].startswith(f"Unsupported file type: {Path(filename).suffix.lower()}.")
-    assert "File > Export To" in body["error"]
-    assert "PowerPoint, Word, Excel or PDF" in body["error"]
     assert not upload_dir.exists() or not any(upload_dir.iterdir())
 
 
