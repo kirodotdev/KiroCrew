@@ -123,9 +123,11 @@ class KnowledgeWatcher:
         """Remove the folders an older Kiro Crew added itself that nobody touched.
 
         On the sweep rather than at store open, so the write lock it takes never
-        sits on the startup path. With nothing to remove, this is one read of the
-        walking sources at ``pending_confirmation``. One audit line per removed
-        source, beside the scan funnel's ``knowledge.source.scan_denied``.
+        sits on the startup path. The store's maintenance window and the deletes
+        both run on the worker thread, never on the loop; with nothing to remove,
+        the pass is the window plus one read of the walking sources at
+        ``pending_confirmation``. One audit line per removed source, beside the
+        scan funnel's ``knowledge.source.scan_denied``.
         """
         removed = await asyncio.to_thread(self.store.remove_auto_registered_folders)
         for source in removed:

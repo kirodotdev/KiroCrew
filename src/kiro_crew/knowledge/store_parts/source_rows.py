@@ -86,8 +86,7 @@ def may_remove_auto_folder(source_type, props, sync_status, last_synced, *, edit
     - nothing shared (*shared*): no item it owns is linked to another source and
       it holds no location on an item another source owns.
 
-    The cleanup sweep passes facts read from the store and ``import_bundle`` passes
-    facts read from the bundle, so both apply this one rule.
+    :func:`remove_auto_registered_folders` passes the facts it reads from the store.
     """
     return (
         source_type in _WALKING_SOURCE_TYPES
@@ -129,6 +128,12 @@ def _may_remove_source_row(db, row) -> bool:
     )
 
 
+# How long one sweep's removal pass waits for ingestion to drain. New ingests wait
+# at the gate for as long as the window waits, and a skipped pass costs nothing
+# (the next sweep retries), so the wait is short rather than the default.
+_AUTO_FOLDER_REMOVAL_WAIT_SECS = 5.0
+
+
 def remove_auto_registered_folders(self: KnowledgeStore) -> list[dict]:
     """Delete every folder :func:`may_remove_auto_folder` allows.
 
@@ -138,38 +143,46 @@ def remove_auto_registered_folders(self: KnowledgeStore) -> list[dict]:
     confirms, pauses or edits while this runs is kept. Files on disk are never
     touched. A write lock it cannot take leaves the rest for the next sweep.
 
+    The whole pass runs inside :meth:`maintenance_window`, so no ingest is writing
+    an item under a candidate while its facts are read and it is deleted. When
+    ingestion does not drain within ``_AUTO_FOLDER_REMOVAL_WAIT_SECS`` nothing is
+    removed and ``[]`` is returned; the next sweep tries again.
+
     The watcher runs it at the start of every sweep. An untouched auto row that is
     still ``active`` is parked by that sweep's scan funnel and removed by the next.
 
-    Synchronous and takes the write lock, so event-loop callers hand it to
-    ``asyncio.to_thread``.
+    Synchronous, waits on the ingestion gate and takes the write lock, so
+    event-loop callers hand it to ``asyncio.to_thread``.
     """
-    placeholders = ",".join("?" for _ in _WALKING_SOURCE_TYPES)
-    # Narrows the read to the one status the predicate accepts; the predicate decides.
-    rows = self.db.execute(
-        "SELECT s.id, s.uri, s.source_type, s.properties, s.sync_status, "
-        "(SELECT COUNT(*) FROM items i WHERE i.source_id = s.id) AS items "
-        f"FROM sources s WHERE s.source_type IN ({placeholders}) "  # noqa: S608
-        "AND s.sync_status = 'pending_confirmation'",
-        _WALKING_SOURCE_TYPES,
-    ).fetchall()
-    removed: list[dict] = []
-    try:
-        for row in rows:
-            if not _may_remove_source_row(self.db, row):
-                continue
-            if self.delete_source_cascade(
-                row["id"], only_if=lambda current: _may_remove_source_row(self.db, current)
-            ):
-                removed.append({"id": row["id"], "uri": row["uri"], "items": row["items"]})
-    except sqlite3.OperationalError:
-        logger.warning(
-            "Could not finish removing folders an older Kiro Crew registered by itself "
-            "(%d removed so far); the next sweep retries",
-            len(removed),
-            exc_info=True,
-        )
-    return removed
+    with self.maintenance_window(_AUTO_FOLDER_REMOVAL_WAIT_SECS) as quiescent:
+        if not quiescent:
+            return []
+        placeholders = ",".join("?" for _ in _WALKING_SOURCE_TYPES)
+        # Narrows the read to the one status the predicate accepts; the predicate decides.
+        rows = self.db.execute(
+            "SELECT s.id, s.uri, s.source_type, s.properties, s.sync_status, "
+            "(SELECT COUNT(*) FROM items i WHERE i.source_id = s.id) AS items "
+            f"FROM sources s WHERE s.source_type IN ({placeholders}) "  # noqa: S608
+            "AND s.sync_status = 'pending_confirmation'",
+            _WALKING_SOURCE_TYPES,
+        ).fetchall()
+        removed: list[dict] = []
+        try:
+            for row in rows:
+                if not _may_remove_source_row(self.db, row):
+                    continue
+                if self.delete_source_cascade(
+                    row["id"], only_if=lambda current: _may_remove_source_row(self.db, current)
+                ):
+                    removed.append({"id": row["id"], "uri": row["uri"], "items": row["items"]})
+        except sqlite3.OperationalError:
+            logger.warning(
+                "Could not finish removing folders an older Kiro Crew registered by itself "
+                "(%d removed so far); the next sweep retries",
+                len(removed),
+                exc_info=True,
+            )
+        return removed
 
 
 # Source types whose scan walks a directory tree, and therefore the only ones

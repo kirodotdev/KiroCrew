@@ -1,25 +1,29 @@
 """Folders an older Kiro Crew registered by itself, and nobody touched since, are removed.
 
-``may_remove_auto_folder`` lists what ALLOWS a delete; any other row is kept. The
-watcher's sweep removes every allowed row (``remove_auto_registered_folders``), and
-``import_bundle`` drops one a bundle carries. Files on disk are never touched.
+``may_remove_auto_folder`` lists what ALLOWS a delete; any other row is kept. Only the
+watcher's sweep removes (``remove_auto_registered_folders``), inside the store's
+maintenance window; ``import_bundle`` keeps every row it reads. Files on disk are
+never touched.
 
 The baseline row below meets every condition. Each ``TestEachConditionKeepsTheRow``
-case breaks exactly one of them and must see the row kept.
+case breaks exactly one of them and must see the row kept. Item stamps are written
+as fixed values, so no case depends on the wall clock.
 """
 
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from knowledge_helpers import store_fixture  # noqa: F401
+from knowledge_helpers import store_factory_fixture, store_fixture  # noqa: F401
 
 AUTO = {"auto_added": True}
 PARKED = {"auto_added": True, "auto_registration_retired": True}
 SYNCED_AT = "2026-01-01T00:00:00"
+EDITED_AT = "2026-02-01T00:00:00"
 
 
 def _add(store, uri, props, status="active", stype="local_folder"):
@@ -35,8 +39,25 @@ def _ids(store):
     return {r[0] for r in store.db.execute("SELECT id FROM sources").fetchall()}
 
 
-def _item(store, sid, title):
-    return store.add_item(title, f"{title} body", "document", source_id=sid)
+def _stamp(store, item_id, created_at, updated_at):
+    store.db.execute(
+        "UPDATE items SET created_at = ?, updated_at = ? WHERE id = ?",
+        (created_at, updated_at, item_id),
+    )
+    store.db.commit()
+
+
+def _item(store, sid, title, namespace="default"):
+    """An untouched item: both stamps pinned to one fixed value."""
+    item_id = store.add_item(title, f"{title} body", "document", source_id=sid, namespace=namespace)
+    _stamp(store, item_id, SYNCED_AT, SYNCED_AT)
+    return item_id
+
+
+def _edit(store, item_id):
+    """A person's edit, its stamps pinned apart whatever the clock reads."""
+    store.update_item(item_id, title="renamed by a person")
+    _stamp(store, item_id, SYNCED_AT, EDITED_AT)
 
 
 def _baseline(store, uri="/tmp/legacy", props=PARKED, stype="local_folder"):
@@ -122,7 +143,7 @@ class TestEachConditionKeepsTheRow:
 
     def test_an_edited_item(self, store):
         sid, item_id = _baseline(store)
-        store.update_item(item_id, title="renamed by a person")
+        _edit(store, item_id)
         row = store.db.execute(
             "SELECT created_at <> updated_at FROM items WHERE id = ?", (item_id,)
         ).fetchone()
@@ -169,7 +190,7 @@ class TestReviewerCases:
                 }
             ],
         }
-        assert store.import_bundle(bundle)["auto_sources_dropped"] == 0
+        assert store.import_bundle(bundle)["items_imported"] == 1
         row = store.get_source_by_uri("/tmp/adopted")
         assert (row["sync_status"], row["last_synced"]) == ("pending_confirmation", None)
 
@@ -214,6 +235,25 @@ class TestTheSweep:
             assert store.remove_auto_registered_folders() == []
         assert sid in _ids(store)
         assert store.get_item(item_id) is not None
+
+    def test_a_window_that_never_drained_removes_nothing_until_one_does(self, store):
+        sid, item_id = _baseline(store)
+        drained = iter([False, True])
+        waits = []
+
+        @contextmanager
+        def window(timeout):
+            waits.append(timeout)
+            yield next(drained)
+
+        with patch.object(store, "maintenance_window", window):
+            assert store.remove_auto_registered_folders() == []
+            assert sid in _ids(store)
+            assert store.get_item(item_id) is not None
+
+            assert [r["id"] for r in store.remove_auto_registered_folders()] == [sid]
+        assert len(waits) == 2
+        assert store.get_item(item_id) is None
 
     @pytest.mark.asyncio
     async def test_the_sweep_runs_it_and_audits_each_removal(self, store):
@@ -260,108 +300,38 @@ class TestTheSweep:
         assert store.get_item(item_id) is None
 
 
-class TestImport:
+class TestImportKeepsEverySource:
+    """A partial export of an auto folder arrives whole; the bundle never removes a row."""
+
     @staticmethod
-    def _bundle(sid, item_id, props=PARKED, status="pending_confirmation", synced=SYNCED_AT):
-        source = {
-            "id": sid,
-            "name": "imported",
-            "source_type": "local_folder",
-            "uri": "/tmp/imported",
-            "sync_status": status,
-            "properties": json.dumps(props),
-        }
-        if synced is not None:
-            source["last_synced"] = synced
-        return {
-            "sources": [source],
-            "items": [
-                {
-                    "id": item_id,
-                    "title": "importneedle",
-                    "content": "body",
-                    "item_type": "document",
-                    "source_id": sid,
-                    "created_at": SYNCED_AT,
-                    "updated_at": SYNCED_AT,
-                }
-            ],
-            "source_locations": [],
-        }
+    def _source_with_an_edit(store):
+        sid, untouched = _baseline(store)
+        edited = _item(store, sid, "editedneedle", namespace="private")
+        _edit(store, edited)
+        return sid, untouched
 
-    def test_a_row_the_sweep_would_remove_is_dropped_with_its_items(self, store):
-        sid, item_id = str(uuid4()), str(uuid4())
+    @staticmethod
+    def _assert_arrived(target, result, sid, item_id):
+        assert result["items_imported"] == 1
+        assert target.get_source_by_uri("/tmp/legacy") is not None
+        assert target.get_item(item_id) is not None
+        assert {r["id"] for r in target.search_items_fts("legacyneedle")} == {item_id}
+        assert target.remove_auto_registered_folders() == []
+        assert target.get_item(item_id) is not None
 
-        result = store.import_bundle(self._bundle(sid, item_id))
+    def test_one_untouched_item_exported_alone(self, store, store_factory):
+        sid, untouched = self._source_with_an_edit(store)
+        bundle = store.export_item(untouched)
+        assert [s["id"] for s in bundle["sources"]] == [sid]
+        target = store_factory("target.db")
 
-        assert result["auto_sources_dropped"] == 1
-        assert result["items_imported"] == 0
-        assert _ids(store) == set()
-        assert store.get_item(item_id) is None
-        assert store.search_items_fts("importneedle") == []
+        self._assert_arrived(target, target.import_bundle(bundle), sid, untouched)
 
-    def _shared(self, bundle, sid, item_id):
-        bundle["sources"].append(
-            {
-                "id": "kept",
-                "name": "kept",
-                "source_type": "local_folder",
-                "uri": "/tmp/kept",
-                "sync_status": "active",
-                "properties": "{}",
-            }
-        )
-        bundle["source_locations"].append(
-            {"id": str(uuid4()), "item_id": item_id, "source_id": "kept"}
-        )
+    def test_a_namespace_filtered_export(self, store, store_factory):
+        sid, untouched = self._source_with_an_edit(store)
+        bundle = store.export_all(namespace="default")
+        assert [i["id"] for i in bundle["items"]] == [untouched]
+        assert sid in {s["id"] for s in bundle["sources"]}
+        target = store_factory("target.db")
 
-    def _location_only(self, bundle, sid, item_id):
-        self._shared(bundle, sid, item_id)
-        bundle["source_locations"].clear()
-        theirs = {**bundle["items"][0], "id": str(uuid4()), "source_id": "kept"}
-        bundle["items"].append(theirs)
-        bundle["source_locations"].append(
-            {"id": str(uuid4()), "item_id": theirs["id"], "source_id": sid}
-        )
-
-    def _edited(self, bundle, sid, item_id):
-        bundle["items"][0]["updated_at"] = "2026-02-01T00:00:00"
-
-    def _never_synced(self, bundle, sid, item_id):
-        del bundle["sources"][0]["last_synced"]
-
-    def _active(self, bundle, sid, item_id):
-        bundle["sources"][0]["sync_status"] = "active"
-
-    def _paused(self, bundle, sid, item_id):
-        bundle["sources"][0]["sync_status"] = "paused"
-
-    def _synced(self, bundle, sid, item_id):
-        bundle["sources"][0]["sync_status"] = "synced"
-
-    def _agent(self, bundle, sid, item_id):
-        bundle["sources"][0]["source_type"] = "agent"
-
-    @pytest.mark.parametrize(
-        "breaker",
-        [
-            "_shared",
-            "_location_only",
-            "_edited",
-            "_never_synced",
-            "_active",
-            "_paused",
-            "_synced",
-            "_agent",
-        ],
-    )
-    def test_a_row_breaking_one_condition_arrives(self, store, breaker):
-        sid, item_id = str(uuid4()), str(uuid4())
-        bundle = self._bundle(sid, item_id)
-        getattr(self, breaker)(bundle, sid, item_id)
-
-        result = store.import_bundle(bundle)
-
-        assert result["auto_sources_dropped"] == 0
-        assert store.get_source_by_uri("/tmp/imported") is not None
-        assert store.get_item(item_id) is not None
+        self._assert_arrived(target, target.import_bundle(bundle), sid, untouched)

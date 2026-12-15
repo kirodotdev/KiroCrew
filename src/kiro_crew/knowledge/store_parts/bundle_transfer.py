@@ -28,7 +28,6 @@ from kiro_crew.knowledge.store_parts.source_rows import (
     _WALKING_SOURCE_TYPES,
     PENDING_REASON_PROP,
     _without_sync_status,
-    may_remove_auto_folder,
 )
 
 if TYPE_CHECKING:
@@ -185,40 +184,6 @@ def _bundle_item_group(value: object) -> list[str]:
 #: the Sources UI has no per-document group label for them, and a later ingest of
 #: the same document adds a second copy instead of replacing the first.
 BUNDLE_STATE_KEY_COL: dict[str, str] = dict(_DOC_STATE_KEY_COL)
-
-
-def _bundle_auto_folder_facts(bundle: dict) -> tuple[set[str], set[str]]:
-    """The bundle source ids that own an edited item, and those that share content.
-
-    The bundle-side facts :func:`may_remove_auto_folder` needs. An item counts as
-    edited when it ships an ``updated_at`` apart from its ``created_at``, the stamp
-    the import writes and the store reads as a person's edit. A source shares
-    content when a location links an item it owns to another source, or when it
-    holds a location on an item it does not own (one the bundle does not carry
-    included). Ids are compared as text, like the refused-source check.
-    """
-    owners: dict[str, str | None] = {}
-    edited: set[str] = set()
-    for item in bundle.get("items", []):
-        owner = item.get("source_id")
-        owner_id = None if owner is None else str(owner)
-        if item.get("id") is not None:
-            owners[str(item["id"])] = owner_id
-        stamp = item.get("updated_at")
-        if owner_id is not None and stamp and stamp != item.get("created_at"):
-            edited.add(owner_id)
-    shared: set[str] = set()
-    for loc in bundle.get("source_locations", []):
-        holder = loc.get("source_id")
-        holder_id = None if holder is None else str(holder)
-        item_id = loc.get("item_id")
-        owner_id = owners.get(str(item_id)) if item_id is not None else None
-        if holder_id == owner_id:
-            continue
-        for sid in (holder_id, owner_id):
-            if sid is not None:
-                shared.add(sid)
-    return edited, shared
 
 
 def export_item(self: KnowledgeStore, item_id) -> dict:
@@ -415,10 +380,8 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
     relations_rebuilt = 0
     state_rows_imported = 0
     sources_refused = 0
-    auto_sources_dropped = 0
     refused_source_ids: set[str] = set()
     refused_item_ids: set[str] = set()
-    edited_source_ids, shared_source_ids = _bundle_auto_folder_facts(bundle)
     now = datetime.now().isoformat()
     # A bundle names its sources by the ids the EXPORTING store minted, and
     # ``sources.uri`` carries the UNIQUE constraint, so the same logical source
@@ -582,20 +545,6 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             restored = src.get("sync_status")
             if not isinstance(restored, str) or not restored:
                 restored = props.get("sync_status")
-            # A folder the cleanup sweep would remove on the exporting install is
-            # dropped here with everything filed under it, judged on the bundle's
-            # own status, sync stamp, edits and locations.
-            if may_remove_auto_folder(
-                src.get("source_type"),
-                props,
-                restored,
-                src.get("last_synced"),
-                edited=claimed_id in edited_source_ids,
-                shared=claimed_id in shared_source_ids,
-            ):
-                auto_sources_dropped += 1
-                refused_source_ids.add(claimed_id)
-                continue
             # A source whose scan WALKS A TREE is never restored as scannable,
             # whatever the bundle says. The allowlist above admits 'active', and a
             # bundle is untrusted input that names its own uri -- so restoring the
@@ -888,7 +837,6 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
         "entities_created": entities_created,
         "relations_rebuilt": relations_rebuilt,
         "sources_refused": sources_refused,
-        "auto_sources_dropped": auto_sources_dropped,
         "ownership_rows_imported": state_rows_imported,
         # Withheld items are the one silent outcome here: a document this store
         # already holds under the same key contributes nothing and lowers
