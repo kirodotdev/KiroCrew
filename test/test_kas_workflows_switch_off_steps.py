@@ -19,7 +19,7 @@ from test_kas_workflows_step_gate import PERM, _sent, _shell
 from test_kas_workflows_step_user_input import _NO_PERSON, _RICH, UI
 
 from kiro_crew.kas_workflows import policy
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 pytestmark = pytest.mark.asyncio
 
@@ -66,7 +66,7 @@ async def test_a_request_inside_the_gate_when_the_switch_goes_off_is_refused(mod
 
     async def gate(_event, _key, **_kw):
         entered.set()
-        await asyncio.wait_for(release.wait(), 10)
+        await await_until(release, what="the gate's release")
         return policy.StepGate()
 
     async def no_name_refusal(_command):
@@ -75,7 +75,7 @@ async def test_a_request_inside_the_gate_when_the_switch_goes_off_is_refused(mod
     switch, chat_mode, audits = SimpleNamespace(on=True), SimpleNamespace(value=mode), []
     router, rt, sink = _run(switch, chat_mode, audits, gate=gate, name_grant=no_name_refusal)
     sink.on_step_request(1, "sa", PERM, {**_shell("ls"), "sessionId": "sa"})
-    await asyncio.wait_for(entered.wait(), 10)
+    await await_until(entered, what="the step's tool gate")
 
     # When: the switch goes off before the gate returns
     switch.on = False
