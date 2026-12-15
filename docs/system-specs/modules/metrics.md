@@ -2446,7 +2446,11 @@ taken once the item's `closed_at` is at or before the current round's `round_sta
 round's anchor links to the previous round's. `bind_turn` finds the anchor by reading
 the board header (the worker's through its binding) on a worker thread, so nothing is
 kept open and a restart re-derives the same ids; a turn a delivered run joins (a
-sub-agent completion) keeps that join. Anchors are written only by the ledger write
+sub-agent or workflow completion) keeps that join, and its spend goes to the round's
+or item's roll-up all the same, the one roll-up that sums it (a conductor turn that
+ends after its round advanced finds the round's roll-up closed, as any turn does).
+Anchors are written
+only by the ledger write
 that brings their key into being, so nothing is written twice: the board's first
 write, a goal write that changes the goal key or the round (it re-emits each item
 still open under the new round, and ends the old round `conductor_mode outcome advanced`), and
