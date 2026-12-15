@@ -49,7 +49,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#get-v1crewartifactsartifact_idcomments) | List comments | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#post-v1crewartifactsartifact_idcomments) | Post a comment or reply | Available now: owner and apps | preview |
 | [`POST /v1/crew/github/commands/{command_id}`](public-crew.md#post-v1crewgithubcommandscommand_id) | Run an approved gh command for an installed App | Available now: apps only | preview |
-| [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Planned | preview |
+| [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Available now: owner and apps | preview |
 | [`GET /v1/crew/schedules`](public-schedules.md#get-v1crewschedules) | List this grant's schedules | Planned | stable |
 | [`POST /v1/crew/schedules`](public-schedules.md#post-v1crewschedules) | Create a schedule | Planned | stable |
 | [`PATCH /v1/crew/schedules/{schedule_id}`](public-schedules.md#patch-v1crewschedulesschedule_id) | Change, pause or resume | Planned | stable |

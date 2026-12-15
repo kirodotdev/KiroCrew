@@ -4955,6 +4955,9 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Bot 정보를 불러오지 못해 보낸 사람의 이름과 아바타가 표시되지 않습니다.",
         "retry": "다시 시도"
+      },
+      "notificationCard": {
+        "from_app": "{{name}}에서"
       }
     },
     "onboardingChapterShell": {
@@ -17521,7 +17524,9 @@
         "channel_tip_memory": "에이전트의 도구 실패가 계속 반복되었을 때 일주일에 한 번. 메모리에서 주 1회 알림을 켠 경우에만.",
         "channel_tip_relay": "릴레이로 열 수 있는 공유 Crew가 목록에 처음 나타날 때, 크루마다 한 번.",
         "dnd_until_off": "직접 끌 때까지",
-        "dnd_on_manual": "끌 때까지 켜짐"
+        "dnd_on_manual": "끌 때까지 켜짐",
+        "channel_crew_api": "Crew API를 통한 앱",
+        "channel_tip_crew_api": "이 {{productName}}에 연결한 앱이 알림을 보낼 때. 각 알림에 앱 이름이 표시됩니다."
       },
       "postureDisclosure": {
         "filter": "{{label}} 필터",

@@ -4955,6 +4955,9 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Bot の情報を読み込めなかったため、送信者の名前とアバターは表示されません。",
         "retry": "再試行"
+      },
+      "notificationCard": {
+        "from_app": "{{name}} から"
       }
     },
     "onboardingChapterShell": {
@@ -17495,7 +17498,9 @@
         "channel_tip_memory": "エージェントのツールの失敗が繰り返されたとき、週に1回。メモリーで週1回のお知らせをオンにした場合のみ。",
         "channel_tip_relay": "リレー経由で開ける共有 Crew が初めてリストに表示されたとき、クルーごとに1回。",
         "dnd_until_off": "オフにするまで",
-        "dnd_on_manual": "オフにするまでオン"
+        "dnd_on_manual": "オフにするまでオン",
+        "channel_crew_api": "Crew API 経由のアプリ",
+        "channel_tip_crew_api": "この {{productName}} に接続したアプリから通知が届いたとき。各通知にアプリ名が表示されます。"
       },
       "privacyPanel": {
         "recordMetricsDescription": "このマシンだけでパフォーマンスメトリクスを記録します。",

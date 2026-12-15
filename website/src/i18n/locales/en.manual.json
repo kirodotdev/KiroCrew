@@ -2714,6 +2714,9 @@
         "allow": "Allow",
         "not_now": "Not now",
         "save_failed": "Couldn't save this. Try again."
+      },
+      "notificationCard": {
+        "from_app": "From {{name}}"
       }
     },
     "onboardingFlow": {
@@ -10059,7 +10062,9 @@
         "channel_tip_turn": "When a chat stops with an error you need to act on, such as a provider outage or rate limit, a refused reply, or a lost connection. Chats an app runs are not included.",
         "channel_memory": "Repeated failures",
         "channel_tip_memory": "Once a week, when an agent tool failure kept coming back. Only if you turned on the weekly note in Memory.",
-        "channel_tip_relay": "Once per Crew, when a Shared Crew you can open through the relay first shows up in your list."
+        "channel_tip_relay": "Once per Crew, when a Shared Crew you can open through the relay first shows up in your list.",
+        "channel_crew_api": "Apps through the Crew API",
+        "channel_tip_crew_api": "When an app you connected to this {{productName}} sends you a notification. Each one shows the app's name."
       },
       "securityPanel": {
         "configPending": {

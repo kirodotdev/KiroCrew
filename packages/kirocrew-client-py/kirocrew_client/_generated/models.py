@@ -256,6 +256,21 @@ class CreateCommentRequest(BaseModel):
     text: Annotated[str, Field(max_length=10000)]
 
 
+class CreateNotificationRequest(BaseModel):
+    """
+    Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
+    """
+
+    body: Annotated[str | None, Field(max_length=20000)] = None
+    conversation: Annotated[str | None, Field(pattern="^conv_")] = None
+    group_key: str | None = None
+    priority: Literal["default", "passive"] | None = None
+    """
+    Third parties cannot send critical.
+    """
+    title: Annotated[str, Field(max_length=500)]
+
+
 class Reasoning(BaseModel):
     """
     Reasoning summary (phase 2), off by default: without this field no reasoning item is returned. Summaries only, never the raw reasoning. A level that is not in the agent's `reasoning_summary` is 422 capability_unavailable.
@@ -1404,6 +1419,15 @@ class Model(BaseModel):
 class ModelList(BaseModel):
     data: list[Model]
     object: Literal["list"]
+
+
+class Notification(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    id: Annotated[str, Field(pattern="^ntf_")]
+    object: Literal["notification"]
 
 
 class OwnerApproval(BaseModel):
