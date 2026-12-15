@@ -1059,8 +1059,8 @@ def test_brace_scan_cost_is_bounded_and_refuses_rather_than_hangs():
     run: the step budget below `_CRON_MAX_COMMAND_SCAN`, the length ceiling above it.
     """
 
-    # perf_counter, not monotonic: both arms are divided below, and Windows'
-    # monotonic steps 15.625 ms, which quantizes the ratio of two short spans.
+    # perf_counter: both arms are divided below, and on Windows through CPython 3.12
+    # monotonic steps 15.625 ms where perf_counter resolves well under a microsecond.
     def timed(cmd: str) -> tuple[float, str | None]:
         began = time.perf_counter()
         verdict = _vet_shell_command(cmd)
@@ -1100,9 +1100,8 @@ def test_glob_matching_cost_is_bounded():
     ``security.is_sensitive_bash_command`` takes ~184s on a 100k-character command.
     """
 
-    # perf_counter, not monotonic: Windows' monotonic steps 15.625 ms, so the small
-    # arm reads 0 and the 5 ms floor below is a third of a tick, while the huge arm
-    # can read a tick or more.
+    # perf_counter: the small arm and the 5 ms floor below are under Windows'
+    # 15.625 ms monotonic tick, and only perf_counter resolves them there.
     def timed(cmd: str) -> float:
         best = float("inf")
         for _ in range(3):
