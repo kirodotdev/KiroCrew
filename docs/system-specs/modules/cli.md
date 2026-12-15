@@ -2938,9 +2938,12 @@ Without `--expect-pid` the command is unchanged:
 
 A worktree removal or a cutover's writes in progress hold the stop off, as they hold
 off every restart inside the gateway (see [app-kit-platform](app-kit-platform.md)
-§ 52). Right before step 4's SIGTERM on POSIX, and before every authenticated
-shutdown request (`_report_authenticated_shutdown`: the empty-lookup arm, the
-argv-declined retry and Windows' graceful request), `_refuse_if_held_off` sends the
+§ 52). Without `--port` the stop asks once, before step 1's service-manager stop,
+because `systemctl stop` and a launchd bootout end the gateway without asking it;
+the later paths then do not ask again. With `--port` it asks right before step 4's
+SIGTERM on POSIX, and before every authenticated shutdown request
+(`_report_authenticated_shutdown`: the empty-lookup arm, the argv-declined retry and
+Windows' graceful request). The ask, `_refuse_if_held_off`, sends the
 plain `POST /api/restart/when-idle` read with the local secret over the
 owner-verified transport, bounded by `_HELD_OFF_ASK_TIMEOUT_SECS` (5 s). When the
 answer carries `held_off` (`removal_in_progress`, or `cutover_in_progress` while
@@ -2954,7 +2957,8 @@ before: no local secret, no answer within the bound, a refused peer, an unreadab
 answer, or an older gateway whose answer has no `held_off`, so a gateway that no
 longer answers is still stopped. The desktop app's "Stop and restart" of an orphaned
 gateway runs `kirocrew stop --port N --keeps-grants` and is held off the same way;
-`--expect-pid` and the service-manager stop of step 1 do not ask.
+`--expect-pid` does not ask. `kirocrew restart` without `--port` asks the same way
+before its service-manager restart (see Restart Command).
 
 ## Restart Command
 
@@ -3048,7 +3052,12 @@ Without `--when-idle`, `restart` behaves as below.
 `stop`'s service-aware structure:
 
 1. If a systemd/launchd service is active **and** the caller did not
-   pass `--port` explicitly, ask the platform to restart it. On Linux:
+   pass `--port` explicitly, ask the platform to restart it. First, without
+   `--port`, `_refuse_if_held_off` asks whether a worktree removal or a cutover
+   is in progress, as `kirocrew stop` does (see Stop Command): a held-off answer
+   exits 75 with nothing restarted, and the service manager is never called; no
+   answer goes on. The foreground path of step 2 asks again in `_stop`, right
+   before it ends the gateway. On Linux:
    `systemctl restart kirocrew.service` in every scope whose unit is running
    — `sudo systemctl` for the system unit, `systemctl --user` (never sudo) for
    the per-user one (single

@@ -181,16 +181,20 @@ def _refuse_if_held_off(port: int) -> None:
     sys.exit(EXIT_HELD_OFF)
 
 
-def _report_authenticated_shutdown(port: int, reason: str = "listener_lookup_empty") -> bool:
+def _report_authenticated_shutdown(
+    port: int, reason: str = "listener_lookup_empty", *, held_off_asked: bool = False
+) -> bool:
     """Request, audit, and report an authenticated graceful shutdown.
 
     *reason* names the path that asked, since three of them do: the port lookup
     found nobody (the default), it found a listener no argv pattern classifies
     (``argv_declined_listener``), or it found this home's gateway on Windows,
     which has no SIGTERM (``windows_found_listener``). The SEL record separates them.
-    A removal or a cutover in progress exits first (:func:`_refuse_if_held_off`).
+    A removal or a cutover in progress exits first (:func:`_refuse_if_held_off`),
+    unless *held_off_asked* says the caller has already asked.
     """
-    _refuse_if_held_off(port)
+    if not held_off_asked:
+        _refuse_if_held_off(port)
     if not _request_gateway_shutdown(port):
         return False
     sel().log_api_access(
@@ -631,6 +635,11 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
 
     ``expect_pid`` (CLI ``--expect-pid``, only together with ``--port``) narrows
     the stop to that one pid; see :func:`_stop_expected_pid`.
+
+    Without ``--port`` the held-off ask (:func:`_refuse_if_held_off`) runs once,
+    before the service manager is handed the stop: ``systemctl stop`` and a
+    launchd bootout end the gateway without asking it. The later paths then skip
+    their own ask.
     """
     if expect_pid is not None:
         if cli_port is None:
@@ -639,6 +648,9 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
         _stop_expected_pid(resolve_client_port(cli_port), expect_pid)
         return
     port = resolve_client_port(cli_port)
+    held_off_asked = cli_port is None
+    if held_off_asked:
+        _refuse_if_held_off(port)
     try:
         stopped_by_service = cli_port is None and service_controller.stop_service()
     except service_controller.ServiceStopRefused as exc:
@@ -692,7 +704,7 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
         # lock file whether or not `lsof`/`netstat` can be trusted, and the
         # tool diagnostic is reserved for the case where nothing else found a
         # gateway either. Graceful API first -- it signals no guessed pid.
-        if _report_authenticated_shutdown(port):
+        if _report_authenticated_shutdown(port, held_off_asked=held_off_asked):
             return
         # The port probe found nothing, but the port probe is not how a gateway
         # is actually kept single-instance — the gateway.lock flock is (see
@@ -772,7 +784,9 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
     if (
         not pids
         and _verified_loopback_gateway_pids(port)
-        and _report_authenticated_shutdown(port, "argv_declined_listener")
+        and _report_authenticated_shutdown(
+            port, "argv_declined_listener", held_off_asked=held_off_asked
+        )
     ):
         # argv is not the only identity a gateway has, and it is the weakest:
         # every spawn shape has to be taught to the patterns, and the desktop
@@ -829,9 +843,9 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
     # manager waits before its hard kill. Only a gateway that refused the request
     # or outlived the wait is tree-killed.
     graceful = platform_compat.IS_WINDOWS and _report_authenticated_shutdown(
-        port, "windows_found_listener"
+        port, "windows_found_listener", held_off_asked=held_off_asked
     )
-    if not platform_compat.IS_WINDOWS:
+    if not platform_compat.IS_WINDOWS and not held_off_asked:
         # SIGTERM ends the gateway without asking it, so ask first.
         _refuse_if_held_off(port)
     if graceful:
