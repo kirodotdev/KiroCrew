@@ -198,7 +198,8 @@ it is a Kiro Crew server (`drop_config_transport_clashes`).
 codex-acp 2.7.x and older drop that override for a session that mounts servers,
 so there codex still starts the `config.toml` servers beside them
 (`acp/harness/codex.py`, the `CODEX_CONFIG` residuals). From
-codex-acp 1.8.0 the adapter titles a session after its first turn on its own
+codex-acp 1.8.0 the adapter titles a session after its first turn (from 2.13.0,
+once its first prompt is recorded) on its own
 `thread/start`, which carries only `cwd`, so that thread would start the
 `config.toml` servers even for a helper session. Crew therefore names each
 helper session (a background agent, a tool-less spec or a worker) with codex-acp's
@@ -698,7 +699,7 @@ whose turns land billing or token counts in `TurnUsage`: kiro-cli and KAS in
 credits, CC, OpenCode, goose, Codex and Antigravity in token counts on the
 `session/prompt` result (Antigravity 1.4.4:
 `acp_frames/antigravity/turn-live-tools.jsonl`).
-codex-acp 2.12.1 sends `usage {inputTokens, outputTokens, totalTokens, ...}` on every
+codex-acp 2.13.0 sends `usage {inputTokens, outputTokens, totalTokens, ...}` on every
 billed turn (`acp_frames/codex/session-live.jsonl`) and `usage: null` on a turn the
 provider refused (`acp_frames/codex/turn-usage-null-live.jsonl`, an HTTP 503).
 On a member a turn that reports none billed none, which is what lets memory

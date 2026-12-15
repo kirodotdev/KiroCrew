@@ -477,7 +477,7 @@ ACP_BACKENDS_INLINE_COMPACTION = frozenset(
 
 # Inline-compaction members whose compaction pair may arrive UNMARKED, and so are
 # read by ``_dispatch.CODEX_COMPACTION_TITLE`` on a ``think`` call plus the start's
-# ``toolCallId``. codex is the member: codex-acp 2.12.1 sends the pair with no
+# ``toolCallId``. codex is the member: codex-acp 2.13.0 sends the pair with no
 # ``_meta``, captured in ``test/fixtures/acp_frames/codex/compact-live.jsonl``.
 # Every other member is read by the marker alone, so its own ``think`` call with
 # that title is never taken for a compaction.
@@ -1061,7 +1061,7 @@ ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR = frozenset({ACP_BACKEND_CLAUDE})
 # claude, opencode, goose, codex and antigravity as token counts on the ``session/prompt``
 # result's ``usage`` (acp_frames/claude/session.jsonl, acp_frames/opencode/session-live.jsonl,
 # acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl,
-# acp_frames/antigravity/turn-live-tools.jsonl). codex-acp 2.12.1
+# acp_frames/antigravity/turn-live-tools.jsonl). codex-acp 2.13.0
 # answers ``usage: null`` on a turn the provider refused (acp_frames/codex/turn-usage-null-live.jsonl,
 # an HTTP 503), which ``parse_prompt_token_usage`` reads as no counts.
 ACP_BACKENDS_REPORT_USAGE = frozenset(
