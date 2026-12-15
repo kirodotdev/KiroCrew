@@ -18,6 +18,7 @@ import { Provider } from 'react-redux'
 import { Routes, Route, UNSAFE_createBrowserHistory, unstable_HistoryRouter as HistoryRouter, useLocation } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { deleteSlot, switchSlot } from '../store/chatSlice'
+import { sessionEntryState } from '../utils/sessionUrlHistory'
 import { sseSlots } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
@@ -416,6 +417,54 @@ describe('one Back entry per session open, none per close', () => {
     await waitFor(() => expect(idx()).toBe(0))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
     expect(liveSid()).toBe(ORIGIN.key)
+  })
+
+  it('replaces instead of stepping Back when the entry under it was written by an earlier document', async () => {
+    // A reload or a duplicated tab keeps every entry's state, but the entries
+    // under the current one now belong to the earlier document, so a Back onto
+    // one reloads the whole page.
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    window.history.replaceState({ usr: null, key: 'earlier-0', idx: 0 }, '', `/chat/alpha?sid=${ORIGIN.key}`)
+    window.history.pushState(
+      { usr: { sessionBelow: ORIGIN.key, doc: 'earlier-document' }, key: 'earlier-1', idx: 1 },
+      '', `/chat/beta?sid=${NEW.key}`,
+    )
+    const { store } = renderOnBrowserHistory()
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    const back = vi.spyOn(window.history, 'back')
+    const go = vi.spyOn(window.history, 'go')
+
+    await act(async () => { screen.getByLabelText('Close tab Beta').click() })
+
+    await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(idx()).toBe(1)
+    expect(back).not.toHaveBeenCalled()
+    expect(go).not.toHaveBeenCalled()
+  })
+
+  it('steps Back onto the entry under it even after a close rewrote that entry to another session', async () => {
+    // Pins a known limit. The record is written with each entry and the browser
+    // shows no other entry's state, so after Gamma, Back to Beta, a close of
+    // Beta that rewrote that entry to Gamma, and Forward, the entry on screen
+    // still records Beta under it. Built directly here: the test DOM's
+    // replaceState drops the Forward entries, which a browser does not.
+    // Closing Gamma then selects Beta, steps Back, and the entry there brings
+    // Gamma back.
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, THIRD.key, NEW.key]))
+    window.history.replaceState({ usr: null, key: 'e0', idx: 0 }, '', `/chat/alpha?sid=${ORIGIN.key}`)
+    window.history.pushState({ usr: sessionEntryState(ORIGIN.key), key: 'e1', idx: 1 }, '', `/chat/gamma?sid=${THIRD.key}`)
+    window.history.pushState({ usr: sessionEntryState(NEW.key), key: 'e2', idx: 2 }, '', `/chat/gamma?sid=${THIRD.key}`)
+    const { store } = renderOnBrowserHistory()
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(THIRD.key))
+    await waitFor(() => expect(committedPath).toBe('/chat/gamma'))
+
+    await act(async () => { screen.getByLabelText('Close tab Gamma').click() })
+
+    await waitFor(() => expect(idx()).toBe(1))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(THIRD.key))
+    expect(liveSid()).toBe(THIRD.key)
   })
 
   it('returns to the origin when Back lands before an open that navigated itself commits', async () => {

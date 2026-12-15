@@ -1259,7 +1259,8 @@ export function useChatPageSessionController({
     // the user has left. When the entry under it already names the landing,
     // replacing would leave two entries for one session and the next Back would
     // do nothing, so step Back onto that entry instead. Only a top-level
-    // document does; see `isTopLevelDocument`.
+    // document does (see `isTopLevelDocument`), and only onto an entry it wrote
+    // itself (see `liveSessionBelow`).
     // shortcut: the record is written with this entry, and the browser shows no
     // other entry's state, so an entry under it that a close later rewrote in
     // place still reads as the session recorded here, and a close landing on

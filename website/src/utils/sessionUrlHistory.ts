@@ -79,11 +79,20 @@ export function liveHistoryKey(): string {
   return typeof state?.key === 'string' && state.key ? state.key : 'default'
 }
 
+/** Names this document. A reload or a duplicated tab keeps every entry's
+ *  state but starts a new document, and the entries under the current one then
+ *  belong to the earlier document: a Back onto one loads the whole page. Not a
+ *  secret, so a plain-http origin without `crypto.randomUUID` falls back. */
+const DOCUMENT_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+
 /** The router state the chat's URL writer gives an entry: the session the
- *  entry under it names, when there is one. Kept on the entry itself so it
- *  survives the replace that rewrites the entry when a title lands. */
-export function sessionEntryState(sessionBelow: string | null): { sessionBelow: string } | undefined {
-  return sessionBelow ? { sessionBelow } : undefined
+ *  entry under it names, when there is one, and the document that wrote it.
+ *  Kept on the entry itself so it survives the replace that rewrites the entry
+ *  when a title lands. */
+export function sessionEntryState(sessionBelow: string | null): { sessionBelow: string; doc: string } | undefined {
+  return sessionBelow ? { sessionBelow, doc: DOCUMENT_ID } : undefined
 }
 
 /** Whether this document owns its tab's history. A framed document (an
@@ -93,11 +102,14 @@ export function isTopLevelDocument(): boolean {
   return window.self === window.top
 }
 
-/** The session the entry under the one the browser stands on names, as the
- *  chat's URL writer recorded it (`sessionEntryState`), or null. */
+/** The session the entry under the one the browser stands on names, as this
+ *  document's URL writer recorded it (`sessionEntryState`), or null. A record
+ *  an earlier document wrote reads as null, so nothing steps Back onto that
+ *  document's entry and a replace stops carrying the record forward. */
 export function liveSessionBelow(): string | null {
-  const state = window.history.state as { usr?: { sessionBelow?: unknown } | null } | null
+  const state = window.history.state as { usr?: { sessionBelow?: unknown; doc?: unknown } | null } | null
   const below = state?.usr?.sessionBelow
+  if (state?.usr?.doc !== DOCUMENT_ID) return null
   return typeof below === 'string' && below ? below : null
 }
 

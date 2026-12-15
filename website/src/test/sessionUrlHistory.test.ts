@@ -51,6 +51,13 @@ describe('sessionEntryState and liveSessionBelow', () => {
     expect(liveSessionBelow()).toBe('chat-a')
   })
 
+  it('reads null from an entry an earlier document recorded', () => {
+    // A reload or a duplicated tab keeps the entry's state; the entry under it
+    // belongs to the earlier document.
+    window.history.replaceState({ usr: { sessionBelow: 'chat-a', doc: 'earlier-document' }, key: 'k', idx: 1 }, '', '/chat')
+    expect(liveSessionBelow()).toBeNull()
+  })
+
   it('reads null from an entry that recorded nothing', () => {
     expect(sessionEntryState(null)).toBeUndefined()
     window.history.replaceState({ usr: null, key: 'k', idx: 1 }, '', '/chat')
