@@ -399,6 +399,45 @@ def test_a_file_in_the_way_is_logged_and_nothing_is_made(
     assert str(run_later_home / ".config" / "systemd") in created
 
 
+@_POSIX_ONLY
+@pytest.mark.parametrize("in_the_way", [".local", ".config"])
+def test_a_folder_under_a_file_is_left_out_and_the_rest_still_sealed(
+    run_later_home: Path, in_the_way: str
+) -> None:
+    # The seal pins each name's parent folder, and a parent that is a file refuses the
+    # whole spawn, so a name under a file is dropped; the other folders stay sealed.
+    (run_later_home / in_the_way).write_text("not a folder", encoding="utf-8")
+    (run_later_home / ".bashrc").write_text("# mine\n", encoding="utf-8")
+    request = SandboxRequest(tier="strict", backend=BACKEND_NAMESPACE)
+    sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+    for rel in LINUX_DIRS:
+        under = rel.startswith(in_the_way + "/")
+        assert (str(run_later_home / rel) in plan.readonly) is not under, rel
+    assert str(run_later_home / ".bashrc") in plan.readonly
+
+
+@_POSIX_ONLY
+def test_an_xdg_home_that_is_a_file_is_logged_and_left_out(
+    run_later_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    data = tmp_path / "xdg-data"
+    data.write_text("not a folder", encoding="utf-8")
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        targets = sandbox_run_later.run_later_targets(
+            str(run_later_home), namespace=True, env=os.environ
+        )
+    assert not any(t.startswith(str(data) + os.sep) for t in targets)
+    assert f"{data / 'systemd'} is not sealed: a folder above it is not a directory" in (
+        caplog.text
+    )
+    assert str(run_later_home / ".config" / "systemd") in targets
+
+
 _CHILD = r"""
 import errno, json, os, sys
 
@@ -490,6 +529,75 @@ def test_a_sandboxed_child_cannot_write_a_run_later_folder(
     assert report["move .local"] == "EBUSY", report
     # The control: the home and the project stay writable.
     assert report["control home"] == "ok", report
+    assert report["control project"] == "ok", report
+
+
+_FILE_IN_THE_WAY_CHILD = r"""
+import errno, json, os, sys
+
+home, project = sys.argv[1:3]
+
+def attempt(path):
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+report = {rel: attempt(os.path.join(home, rel, "probe.unit")) for rel in json.loads(sys.argv[3])}
+report["control project"] = attempt(os.path.join(project, "work.txt"))
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only")
+@pytest.mark.skipif(
+    sys.platform == "linux" and not userns_available(),
+    reason="this host cannot build the namespace sandbox (no unprivileged user and mount "
+    "namespaces)",
+)
+# ``~/.local`` only: with ``~/.config`` a file the spawn is refused before this seal is
+# reached, by the mask of ``~/.config/gcloud``, which pins its parent the same way.
+@pytest.mark.parametrize("in_the_way", [".local"])
+def test_a_spawn_goes_on_when_a_run_later_parent_is_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_the_way: str
+) -> None:
+    home = (tmp_path / "home").resolve()
+    (home / ".kiro" / "crew").mkdir(parents=True)
+    (home / in_the_way).write_text("not a folder", encoding="utf-8")
+    project = (tmp_path / "project").resolve()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sandbox_run_later, "_DEFAULT_RUN_LATER_HOME", home)
+    monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro" / "crew"))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    sealed = [rel for rel in LINUX_DIRS if not rel.startswith(in_the_way + "/")]
+    sandbox.reset_backend()
+    try:
+        argv = [sys.executable, "-c", _FILE_IN_THE_WAY_CHILD, str(home), str(project)]
+        argv.append(json.dumps(sealed))
+        env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+        proc = subprocess.run(
+            sandbox.namespace_argv(argv, "standard"),
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        sandbox.reset_backend()
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == 0, output
+    (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
+    report = json.loads(line[len("REPORT ") :])
+    for rel in sealed:
+        assert report[rel] == "EROFS", (rel, report)
     assert report["control project"] == "ok", report
 
 

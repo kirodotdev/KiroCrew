@@ -137,6 +137,26 @@ def _present_files(home: str, tier: str, *, namespace: bool, env: Mapping[str, s
     return [path for path in files if os.path.isfile(path) or os.path.isdir(path)]
 
 
+def _file_in_the_way(path: str) -> bool:
+    """Whether a folder above *path* exists and is not a folder (``~/.local`` a file).
+
+    The seal pins a name's parent folder before it binds the name, and a parent that is
+    a file cannot be opened as one, so that name cannot be sealed: the materialiser
+    could not create it either, and nothing can be written there. ``exists`` follows a
+    link, so a link to a folder counts as a folder, and a dangling one as absent, which
+    the seal already treats as nothing to bind.
+    """
+    parent = os.path.dirname(path)
+    while parent and parent != os.path.dirname(parent):
+        try:
+            if os.path.exists(parent) and not os.path.isdir(parent):
+                return True
+        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
+            return False
+        parent = os.path.dirname(parent)
+    return False
+
+
 def run_later_targets(
     home: str, *, namespace: bool, env: Mapping[str, str], tier: str = "standard"
 ) -> list[str]:
@@ -164,7 +184,20 @@ def run_later_targets(
             spellings.append(os.path.realpath(spelling))
         except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
             pass
-    return list(dict.fromkeys(spellings))
+    # A name with a file above it cannot be pinned, and the seal refuses the whole spawn
+    # on one it cannot pin. Nothing can be created under a file either, so drop it. The
+    # materialiser already logs the ``$HOME`` folders it could not make.
+    logged = {os.path.normpath(os.path.join(home, rel)) for rel in LINUX_RUN_LATER_DIRS}
+    kept: list[str] = []
+    for spelling in dict.fromkeys(spellings):
+        if not _file_in_the_way(spelling):
+            kept.append(spelling)
+        elif spelling not in logged:
+            logger.warning(
+                "%s is not sealed: a folder above it is not a directory",
+                safe_terminal_line(spelling),
+            )
+    return kept
 
 
 def _make_chain(home: str, rel: str) -> str | None:
