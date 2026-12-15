@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useMemo, useState, useRef, type CSSProperties } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, useRef, type CSSProperties } from 'react'
 import { Copy, Check, MessageSquare, MessageSquarePlus, WrapText } from 'lucide-react'
 import type { LineAnnotation, SelectedLineRange } from '@pierre/diffs'
 import { copyCode } from '../utils/clipboard'
@@ -31,6 +31,51 @@ const WRAPPED_SURFACE_STYLE = { '--diffs-scrollbar-gutter-override': '0px' } as 
  *  pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt), else
  *  the top of its scroller. */
 const STICKY_HEADER_STYLE: CSSProperties = { top: 'var(--mc-transcript-top-inset, 0px)' }
+
+/** The nearest ancestor that scrolls vertically, or null for the page itself. */
+function verticalScroller(el: HTMLElement): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const y = getComputedStyle(p).overflowY
+    // `hidden` too: sticky uses that box as its scrollport, as the inset reset
+    // in chat-transcript.css does.
+    if (y === 'auto' || y === 'scroll' || y === 'overlay' || y === 'hidden') return p
+  }
+  return null
+}
+
+/** Whether the block is taller than the part of its scroller the header can
+ *  stick in (the scroller's height less `--mc-transcript-top-inset`). Only
+ *  then does the header need to stick: a block that fits shows its header and
+ *  its last line together, and a sticky header on it only slides down over
+ *  its code while it scrolls past the stop line.
+ *  shortcut: a change of the inset alone (the pinned prompt card expanding)
+ *  is read at the next resize of the block or scroller, not at once; watch the
+ *  inset too if a block near the threshold is seen to stick late. */
+function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>): boolean {
+  const [tall, setTall] = useState(false)
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const scroller = verticalScroller(el)
+    const measure = () => {
+      // Read on the scroller: usePinnedPrompt writes the inset there, and
+      // chat-transcript.css resets it to 0px on any scroller inside a transcript.
+      const inset = parseFloat(getComputedStyle(scroller ?? el).getPropertyValue('--mc-transcript-top-inset')) || 0
+      const view = (scroller ? scroller.clientHeight : window.innerHeight) - inset
+      setTall(el.getBoundingClientRect().height > view)
+    }
+    measure()
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    ro?.observe(el)
+    // A scroller's resize reaches the observer; only the page itself needs the
+    // window's resize event.
+    const onWindow = !scroller || !ro
+    if (scroller) ro?.observe(scroller)
+    if (onWindow) window.addEventListener('resize', measure)
+    return () => { if (onWindow) window.removeEventListener('resize', measure); ro?.disconnect() }
+  }, [rootRef])
+  return tall
+}
 
 /** The element that scrolls the code sideways: Pierre's `[data-code]` box once
  *  the highlighter has drawn, else the plain `<pre>` standing in for it (this
@@ -290,6 +335,7 @@ export const CodeBlock = memo(function CodeBlock(
   const highlighted = useStagedMount(!complete, `cb\u0000${lang ?? ''}\u0000${code.length}\u0000${code.slice(0, 40)}`, !near)
   // Right edge only: a left fade would fade the line-number gutter.
   const fadeRight = useCodeFadeRight(nearRef, isWrapped, code)
+  const stickHeader = useTallerThanView(nearRef)
 
   // ── Line-anchored commenting (artifact pages only) ───────────────────────
   // Selection capture and highlight painting for prose live in light DOM and
@@ -381,17 +427,19 @@ export const CodeBlock = memo(function CodeBlock(
     // `pb-7` with the code body's `-mb-7`: the block keeps its height, but its
     // content box, which bounds how far the sticky header can slide, ends one
     // code line plus its bottom padding (28px) short of the bottom edge. So the
-    // header leaves with the block before it reaches the last line, and a block
-    // of one line keeps its code in view instead of the header covering it.
+    // sticky header of a tall block leaves with it before it reaches the last
+    // line.
     // In chat the line follows the message font size, and so does this reserve
     // (styles/message-font-size.css).
     <div ref={nearRef} data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
-      {/* Sticky, so the header stays in view while any part of a long block is
-          on screen. In a chat transcript it stops under the title row and the
+      {/* Sticky on a block taller than its view (useTallerThanView), so the
+          header stays in view while any part of a long block is on screen. A
+          shorter block's header scrolls with it and never covers its code.
+          In a chat transcript it stops under the title row and the
           pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt);
           elsewhere at the top of its scroller. z-[1] over the code body's own
           stacking context, and under the transcript's top overlay. */}
-      <div className="sticky z-[1] bg-bg-elevated flex items-center justify-between px-3 py-1" style={STICKY_HEADER_STYLE}>
+      <div className={`${stickHeader ? 'sticky' : 'relative'} z-[1] bg-bg-elevated flex items-center justify-between px-3 py-1`} style={stickHeader ? STICKY_HEADER_STYLE : undefined}>
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
           <button

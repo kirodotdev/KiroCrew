@@ -32,7 +32,7 @@ const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRec
 describe('CodeBlock: one sticky header carries every action', () => {
   beforeEach(() => {
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-      const h = this.classList.contains('pierre-surface') ? 900 : 0
+      const h = this.classList.contains('pierre-surface') || this.classList.contains('code-block') ? 900 : 0
       return { height: h, width: 0, top: 0, left: 0, right: 0, bottom: h, x: 0, y: 0, toJSON() {} } as DOMRect
     }
   })
@@ -57,7 +57,49 @@ describe('CodeBlock: one sticky header carries every action', () => {
     expect(block.className).not.toContain('overflow-hidden')
   })
 
-  it('stops the header one code line short of the block bottom, so a one-line block keeps its code in view', () => {
+  describe('sticks only on a block taller than its view', () => {
+    // happy-dom has no layout: each scroller states its height in `data-h`,
+    // read through `clientHeight` before the block mounts and measures.
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')!
+    beforeEach(() => {
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get(this: HTMLElement) { return Number(this.dataset.h ?? 0) },
+      })
+    })
+    afterEach(() => { Object.defineProperty(HTMLElement.prototype, 'clientHeight', original) })
+
+    const headerIn = (inset: string | undefined, h: number) => {
+      const { container } = render(
+        <div data-h={h} style={{ overflowY: 'auto', ...(inset ? { ['--mc-transcript-top-inset' as string]: inset } : {}) }}>
+          <CodeBlock code={'line one\nline two'} complete />
+        </div>,
+      )
+      return container.querySelector('.code-block')!.firstElementChild as HTMLElement
+    }
+
+    it('keeps the header of a block shorter than its scroller in the flow, so it never slides over the code', () => {
+      // The owner's phone recording: a two-line block in a transcript. A
+      // sticky header slid down over line 1 while the block scrolled past the
+      // stop line. A block that fits its view has no need to stick.
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        const h = this.classList.contains('code-block') ? 92 : 0
+        return { height: h, width: 0, top: 0, left: 0, right: 0, bottom: h, x: 0, y: 0, toJSON() {} } as DOMRect
+      }
+      const header = headerIn('56px', 600)
+      expect(header.className).not.toContain('sticky')
+      expect(header.style.top).toBe('')
+    })
+
+    it('subtracts the transcript top inset from the view', () => {
+      // A 900px block in a 1000px scroller fits; with a 150px inset only 850px
+      // is left under the stop line, so it sticks.
+      expect(headerIn(undefined, 1000).className).not.toContain('sticky')
+      expect(headerIn('150px', 1000).className).toContain('sticky')
+    })
+  })
+
+  it('stops the header one code line short of the block bottom, so a tall block keeps its last line in view', () => {
     const { container } = render(<CodeBlock code="echo hi" complete />)
     const block = container.querySelector('.code-block') as HTMLElement
     const body = block.querySelector('.pierre-surface') as HTMLElement
