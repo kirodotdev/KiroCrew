@@ -158,7 +158,7 @@ own `/api/apps/<app>/` or `/apps/<app>/` namespace):
 | `config_top_keys` | `dev_fleet` | `config/validation.py`'s unrecognized-key warning skips it |
 | `strict_internal_paths` | the five `/api/apps/dev-fleet/pod/*` verbs | folded into `dashboard.server_internal_paths._STRICT_INTERNAL_API_PATHS` |
 | `relay_credential_paths` | `/api/apps/dev-fleet/pod-token`, `/apps/dev-fleet/api/pod/token` | refused to every relayed caller by `dashboard/kiro_relay/limits.py` |
-| `owner_held_api_entries` | `=/api/apps/dev-fleet/pod-relay` | approved by the owner on the app's page, never by shipping the copy (`apps/manager_builtins.builtin_approved_grants`) |
+| `owner_held_api_entries` | `=/api/apps/dev-fleet/pod-relay` | approved by the owner on the app's page, never by shipping the copy (`apps/manager_builtins.builtin_approved_grants`); until then the app token's call answers `403 app_permission_not_approved` (`dashboard/token_auth_app_scope.app_token_path_allowed`) |
 
 `host_grants.py` is a data module, and the package `__init__` imports nothing: the
 seam is read in the MCP servers and the config loader, which must not pay for the

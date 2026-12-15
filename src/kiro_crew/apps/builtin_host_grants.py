@@ -25,7 +25,9 @@ signal.
 
 One field grants nothing and only withholds: ``owner_held_api_entries`` names exact
 ``permissions.api`` entries of the app's own copy that its owner approves, not the
-shipping (``manager.builtin_approved_grants``), as ``unattended`` and ``pods`` are.
+shipping (``manager.builtin_approved_grants``), as ``unattended`` and ``pods`` are. The
+app-token scope check refuses each until then, ahead of the app's own-namespace admit
+(:func:`held_api_entries`).
 
 ``host_grants`` is a data module by contract. The loader imports the app's package to
 reach it, so a built-in that ships one keeps its package ``__init__`` free of heavy
@@ -115,9 +117,10 @@ class HostGrants:
     relay_credential_paths: tuple[str, ...] = ()
     #: EXACT ``permissions.api`` entries of the app's copy (``=`` and a path in its own
     #: namespace) that only the owner approves, even on a built-in: shipping the copy
-    #: approves none of them (``manager.builtin_approved_grants``), and an adoption
+    #: approves none of them (``manager.builtin_approved_grants``), an adoption
     #: carries each held until the owner approves it on the app's page
-    #: (``builtin_adoption_checks.held_outside_carried``).
+    #: (``builtin_adoption_checks.held_outside_carried``), and the app's token is
+    #: refused each until then (:func:`held_api_entries`).
     owner_held_api_entries: tuple[str, ...] = ()
 
 
@@ -412,6 +415,20 @@ def owner_held_api_entries(name: str) -> frozenset[str]:
     """
     rows = [g for g in builtin_host_grants() if g.app == name]
     return frozenset(e for g in rows for e in g.owner_held_api_entries)
+
+
+def held_api_entries(name: str) -> frozenset[str]:
+    """The ``api`` entries app *name*'s live or frozen row holds for its owner, read now.
+
+    The app-token scope check refuses each to the app's token until the owner has
+    approved it (``token_auth_app_scope.app_token_path_allowed``): the shipped row's
+    (:func:`owner_held_api_entries`) and, once no wheel copy ships, the pin row's. A
+    frozen row's entries apply whatever the app's record, as they only refuse, the way
+    its relay paths do (:func:`relay_credential_paths`); a frozen read that fails names
+    none.
+    """
+    frozen = (e for g in frozen_host_grants() if g.app == name for e in g.owner_held_api_entries)
+    return owner_held_api_entries(name) | frozenset(frozen)
 
 
 def frozen_owner_held_api_entries(raw: object) -> frozenset[str]:

@@ -4189,8 +4189,10 @@ each route.
 declared `permissions.api` allowlist, `_app_owns_path` grants an app token
 implicit ownership of its own namespace on both the reverse-proxy/UI surface
 (`/apps/<name>/...`) and the per-app management surface (`/api/apps/<name>/...`),
-via a path-boundary match so `foo` cannot reach `foo-bar`. That implicit grant is
-carved back on the `/api/apps` surface for the literal first path segments that
+via a path-boundary match so `foo` cannot reach `foo-bar`. It never covers an exact
+entry a built-in's `host_grants` row holds for its owner (`owner_held_api_entries`,
+§ 34), which `app_token_path_allowed` refuses first until the owner approves it. That
+implicit grant is carved back on the `/api/apps` surface for the literal first path segments that
 resolve to a SHARED route registered before the `/api/apps/{name}` catch-all:
 `RESERVED_APP_PATH_SEGMENTS` in `token_auth_app_scope` holds `registry`, `registries`,
 `blob`, `install`, `register` and `market`, and the `/api/apps/<name>` branch of
@@ -11493,7 +11495,12 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   own namespace) that the owner approves and the shipping does not
   (`manager.builtin_approved_grants`, as for `pods`), each carried held by an adoption
   (`builtin_adoption_checks.held_outside_carried`, from `owner_held_api_entries` while the
-  copy ships and from the frozen row's object once it is gone). The loader looks for the file on disk
+  copy ships and from the frozen row's object once it is gone). The app-token scope check
+  refuses each to the app's token ahead of its own-namespace admit until the allowlist
+  read shows the owner's approval, and refuses it when that read fails
+  (`token_auth_app_scope.app_token_path_allowed`, reading `builtin_host_grants.held_api_entries`:
+  the shipped row's, or a pin row's once no wheel copy ships, whatever the record, since it
+  only refuses). The loader looks for the file on disk
   before importing, so a built-in that grants nothing is never imported, and it reads
   the rows once per process. A row may grant only its own app (`app` must be the
   package's installed name), every path must sit under that app's own

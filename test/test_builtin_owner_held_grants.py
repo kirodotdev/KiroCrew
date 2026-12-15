@@ -10,15 +10,27 @@ keeps only the owner's stored approval. The adoption swap carries every family i
 or a held entry would refuse the adoption instead of riding it held; a held ``api`` entry
 rides it by name (``held_outside_carried``). These tests pin both tuples, the union of
 the holds in one approved set, and the ``api`` hold on the record path and the frozen one.
+
+A held ``api`` entry is an exact path in the app's own namespace, which an app token
+reaches with no entry at all, so the scope check refuses it to the app's token first
+(``token_auth_app_scope.app_token_path_allowed``) until the allowlist read shows the
+owner's approval. The last tests pin that refusal for a live row and a frozen one.
 """
 
 from __future__ import annotations
 
+import json
+import types
+
+import pytest
+from aiohttp.test_utils import make_mocked_request
+
 from kiro_crew.apps import builtin_adoption_checks as checks
-from kiro_crew.apps import host_data_grants, manager
+from kiro_crew.apps import builtin_host_grants, host_data_grants, manager
 from kiro_crew.apps.builtin_adoption_baseline import deleted_copy_baseline
 from kiro_crew.apps.builtin_adoption_pins import HOST_GRANTS_KEY
 from kiro_crew.apps.point_grants import grant_source
+from kiro_crew.dashboard import token_auth
 
 ORDINARY_HOST_DATA = host_data_grants.ARTIFACTS_READ
 OWNER_ONLY_HOST_DATA = host_data_grants.EXPORT_SESSIONS_ATTACHMENTS
@@ -135,3 +147,117 @@ def test_a_frozen_copy_holds_the_api_entry_its_row_froze() -> None:
     unheld = deleted_copy_baseline(document)
     assert unheld.owner_held_api == frozenset()
     assert unheld.approved is not None and unheld.approved["api"] == api
+
+
+APP = "fixture-builtin"
+HELD_PATH = HELD_API.removeprefix("=")
+SHIPPED_PATH = SHIPPED_API.removeprefix("=")
+
+
+def _source(tmp_path, sub: str, version: str, api: list[str]):
+    src = tmp_path / sub / APP
+    src.mkdir(parents=True)
+    manifest = {
+        "name": APP,
+        "version": version,
+        "displayName": "Fixture Builtin",
+        "description": "an api entry its host-grants row holds",
+        "author": "tester",
+        "permissions": {"api": api, "events": []},
+    }
+    (src / manager.APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    return src
+
+
+@pytest.fixture(params=["live", "frozen"])
+def held_row(request, tmp_path, monkeypatch) -> list[dict]:
+    """APP installed and enabled under a fresh data home, its HELD_API waiting for the owner.
+
+    The copy declares both entries, and an update added HELD_API, so the owner has not
+    approved it. A shipped row holds it, or a pin row's once no wheel copy ships. Returns
+    the scope check's SEL rows.
+    """
+    home = tmp_path / "kirocrew-home"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    (home / "config.json").write_text(
+        json.dumps({"agent": {"apps_allow_third_party": True}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(token_auth, "_app_perms_cache", {})
+    monkeypatch.setattr(token_auth, "_app_grant_facts", {})
+    monkeypatch.setattr(token_auth, "_app_perms_denied", set())
+    assert manager.install_app(_source(tmp_path, "v1", "1.0.0", [SHIPPED_API])).ok
+    assert manager.enable_app(APP).ok
+    updated = manager.update_app(_source(tmp_path, "v2", "2.0.0", [SHIPPED_API, HELD_API]))
+    assert updated.ok, updated.error
+    row = (builtin_host_grants.HostGrants(app=APP, owner_held_api_entries=(HELD_API,)),)
+    live = request.param == "live"
+    monkeypatch.setattr(builtin_host_grants, "builtin_host_grants", lambda: row if live else ())
+    monkeypatch.setattr(builtin_host_grants, "frozen_host_grants", lambda: () if live else row)
+    rows: list[dict] = []
+    sink = types.SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+    monkeypatch.setattr(token_auth, "_sel_fn", lambda: sink)
+    return rows
+
+
+def _scope(path: str):
+    """The scope check's answer for APP's token on *path*, read fresh."""
+    token_auth._app_perms_cache.clear()
+    return token_auth._enforce_app_scope(make_mocked_request("POST", path), APP, path)
+
+
+def _refusal(response) -> dict:
+    assert response is not None
+    assert response.status == 403
+    return json.loads(response.body)
+
+
+def test_an_app_token_is_refused_the_own_namespace_entry_its_row_holds_until_the_owner_approves(
+    held_row: list[dict],
+) -> None:
+    body = _refusal(_scope(HELD_PATH))
+
+    assert body["code"] == "app_permission_not_approved"
+    assert body["pending_approval"] == [HELD_API]
+    denied = [r for r in held_row if r.get("operation") == "app_scope_check"]
+    assert [(r["caller"], r["outcome"], r["resources"]) for r in denied] == [
+        (APP, "denied", HELD_PATH)
+    ]
+
+
+def test_the_sibling_entry_the_copy_ships_is_still_admitted(held_row: list[dict]) -> None:
+    assert _scope(SHIPPED_PATH) is None
+    assert _scope(f"/api/apps/{APP}/config") is None
+    assert held_row == []
+
+
+def test_the_owner_approval_admits_the_held_entry(held_row: list[dict]) -> None:
+    assert _scope(HELD_PATH) is not None
+
+    assert manager.enable_app(APP, grants_consent={"api": [HELD_API], "events": []}).ok
+
+    assert _scope(HELD_PATH) is None
+    assert _scope(SHIPPED_PATH) is None
+
+
+@pytest.mark.parametrize("failure", ["the read raises", "no manifest is read"])
+def test_a_read_that_cannot_show_the_approval_refuses_the_held_entry(
+    held_row: list[dict], monkeypatch, failure: str
+) -> None:
+    """Fail closed: with no approval the read can show, the row's held entry is refused."""
+    assert manager.enable_app(APP, grants_consent={"api": [HELD_API], "events": []}).ok
+    assert _scope(HELD_PATH) is None
+
+    def _unreadable(*_args):
+        raise OSError("unreadable")
+
+    if failure == "the read raises":
+        monkeypatch.setattr(manager, "staged_app_grants", _unreadable)
+    else:
+        monkeypatch.setattr(manager, "get_app_manifest", lambda _name: None)
+
+    body = _refusal(_scope(HELD_PATH))
+    assert body["code"] == "app_permission_unavailable"
+    assert body["pending_approval"] == []
+    # The rest of the namespace is the app's own whatever the read says.
+    assert _scope(SHIPPED_PATH) is None
