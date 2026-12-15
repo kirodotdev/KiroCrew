@@ -1377,8 +1377,19 @@ def namespace_argv(
         prefix=f"{_SANDBOX_ARTIFACT_PREFIX}{os.getpid()}_",
         dir=run_dir,
     )
-    os.write(fd, script.encode())
-    os.close(fd)
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.atomic_write import _write_all
+
+    # A short write would leave a prefix that can still compile and exit 0 without
+    # reaching the call that runs the command, so write it all or raise.
+    try:
+        try:
+            _write_all(fd, script.encode(), Path(path))
+        finally:
+            os.close(fd)
+    except OSError:
+        os.unlink(path)
+        raise
     platform_compat.chmod_safe(path, 0o700)
 
     return [sys.executable, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
@@ -1573,8 +1584,17 @@ def sandbox_exec_argv(
         prefix=f"{_SANDBOX_ARTIFACT_PREFIX}{os.getpid()}_",
         dir=run_dir,
     )
-    os.write(fd, profile.encode())
-    os.close(fd)
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.atomic_write import _write_all
+
+    try:
+        try:
+            _write_all(fd, profile.encode(), Path(path))
+        finally:
+            os.close(fd)
+    except OSError:
+        os.unlink(path)
+        raise
     # Build env -u flags for sensitive vars present in current env. cc/strict
     # additionally scrub agent-denied credential keys (Slack tokens, owner id)
     # since config/loader_config.py seeds them into os.environ for trusted children only.
