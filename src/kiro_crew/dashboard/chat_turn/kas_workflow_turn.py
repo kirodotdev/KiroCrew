@@ -15,10 +15,10 @@ if TYPE_CHECKING:
 
 
 def _on_kiro_agent(client: Any) -> bool:
-    """Whether the claimed *client* runs on a harness that brings Kiro Agent's workflow engine.
+    """Whether a chat's session provider *client* runs on a harness with Kiro Agent's engine.
 
     The router's own reading of a chat's session (``router_base.session_binding``);
-    every other harness's turn runs no Kiro Workflows code at all.
+    every other harness's chat runs no Kiro Workflows code at all.
     """
     from kiro_crew.kas_workflows.router_base import session_binding
 

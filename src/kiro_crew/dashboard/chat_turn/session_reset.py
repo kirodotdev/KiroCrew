@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.directives import _report_unclaimed_directives
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _on_kiro_agent
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import (
         _cancel_mirror_stream_renewal,
         _stop_mirror_stream_renewal,
@@ -296,13 +297,20 @@ def _a_completion_is_queued(slot: "_ChatSlot") -> bool:
 
 
 def _session_runs_in_slot_project(state: DashboardState, slot: _ChatSlot, key: str) -> bool:
-    """Whether the live session under *key* runs in *slot*'s project; False when unknown."""
+    """Whether the live Kiro Agent session under *key* runs in *slot*'s project.
+
+    False when unknown, and for a session on any other harness: only a Kiro Agent
+    session can hold a Kiro Workflows run the teardown would stop, so every other
+    harness tears down on a project change as it always did.
+    """
     project = slot.project
     if not project:
         return False
     try:
         provider = state.sessions.get_provider(key)
-        cwd = provider.cwd if provider is not None else ""
+        if provider is None or not _on_kiro_agent(provider):
+            return False
+        cwd = provider.cwd
     except Exception:  # noqa: BLE001 -- an unreadable session keeps the reset owed
         return False
     return isinstance(cwd, str) and cwd == project
