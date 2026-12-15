@@ -285,11 +285,11 @@ def effort_left_unapplied(self: AcpProvider, stored: str) -> tuple[str, str] | N
 
 def _running_effort(provider: AcpProvider, option_id: str) -> str:
     """The advertised level the effort option *option_id*'s ``currentValue`` names, or ``""``."""
-    advertised = provider._advertised_effort_levels() or []
     for opt in provider._client.acp_config_options:
         if isinstance(opt, dict) and opt.get("id") == option_id:
             current = opt.get("currentValue")
-            return current if isinstance(current, str) and current in advertised else ""
+            offered = [entry.get("value") for entry in _dict_items(opt.get("options"))]
+            return current if isinstance(current, str) and current in offered else ""
     return ""
 
 
@@ -563,6 +563,17 @@ async def _set_effort_config_option(self: AcpProvider, level: str, *, client: An
     return applied is True
 
 
+def _forget_turn_effort(provider: AcpProvider) -> None:
+    """Drop the push :func:`apply_turn_effort` left on this process.
+
+    Called once the session's own level is written live over it: the process runs
+    the level written, so a person's next turn has nothing to put back, and the level
+    read before the push is stale.
+    """
+    provider._turn_effort_client = None
+    provider._turn_effort_restore = ""
+
+
 async def change_effort(self: AcpProvider, level: str) -> bool:
     """Change effort live for the current model. Returns True on success.
 
@@ -697,6 +708,7 @@ async def change_effort(self: AcpProvider, level: str) -> bool:
             "ACP effort live push failed (model=%s effort=%s) — rolled back", model, level
         )
         raise
+    _forget_turn_effort(self)
     if self._unbound_effort:
         # Unpinned: the next restart binds the level picked last.
         self._unbound_effort = level
@@ -784,9 +796,10 @@ async def apply_turn_effort(self: AcpProvider, level: str) -> bool:
                 client.backend,
             )
             return False
+    # A cancelled or unanswered write may already have changed the session.
+    self._turn_effort_client = client
     if not await self._set_effort_config_option(level):
         return False
-    self._turn_effort_client = client
     logger.info("ACP turn effort applied: backend=%s effort=%s", client.backend, level)
     return True
 
@@ -862,7 +875,8 @@ async def _reapply_effort_after_switch(provider: AcpProvider, model: str, carrie
         elif provider.supports_effort():
             # Live only: persisting it would overwrite the target's stored state.
             if provider.capabilities.effort_via_config_option:
-                await provider._set_effort_config_option(carried)
+                if await provider._set_effort_config_option(carried):
+                    _forget_turn_effort(provider)
             elif provider.capabilities.effort_via_slash_command:
                 await provider._client.send_command("/effort", args={"level": carried})
     except Exception:
@@ -914,6 +928,7 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
     cleared = self._effort_per_model.pop(model, None)
     if self._client.backend not in ACP_BACKENDS_KIRO_FAMILY:
         if await _clear_effort_live(self, model, cleared, every_model=every_model):
+            _forget_turn_effort(self)
             return True
         # No live "reset to default" — caller must reset the session. Scoped
         # by membership so a harness that reads neither the overlay nor the
@@ -932,6 +947,7 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
         and self.capabilities.effort_via_config_option
         and await _clear_to_engine_default(self, model, cleared, every_model=every_model)
     ):
+        _forget_turn_effort(self)
         return True
     if level:
         # Persist before pushing live, as change_effort does: the FILE is what
@@ -961,6 +977,7 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
         else:
             await self._client.send_command("/effort", args={"level": level})
         logger.info("ACP effort cleared to workspace default %s (kiro)", level)
+        _forget_turn_effort(self)
         return True
     # No default to push live — clear the overlay and let the caller reset
     # so kiro respawns at the model's built-in default. A harness that never

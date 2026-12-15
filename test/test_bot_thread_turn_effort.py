@@ -14,20 +14,23 @@ the ones that harness answers.
 
 from __future__ import annotations
 
-import inspect
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import acp_pi_backend_helpers
 import pytest
 from test_effort_not_offered_by_model import OPUS, _opus_option, _pi_provider
+from turn_harness import ScriptedProvider, TurnScript, run_turn
 
+from kiro_crew.acp.types import EVENT_COMPLETE, STOP_REASON_END_TURN, AcpEvent
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.members import DM_SLOT_MODE
 
 _no_ambient_pi_env = acp_pi_backend_helpers._no_ambient_pi_env
+
+_DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 
 BOT_LEVEL = "max"
 BACKGROUND_LEVEL = "low"
@@ -184,15 +187,34 @@ class TestTheLevelPutBack:
         provider._client.set_config_option.assert_not_awaited()
 
 
-def test_the_level_is_set_after_the_steps_that_reapply_a_stored_one() -> None:
-    """The fallback restore and model routing can re-apply a stored level, and
-    ``begin_turn`` starts the yield-free span to the stream: the push sits between."""
-    source = inspect.getsource(chat_runner._turn_dispatch_gates)
-    at = source.index("await apply_turn_kind_effort(turn)")
-    assert source.index("_probe_fallback_restore_for_slot(") < at
-    assert source.index("await _route_model_for_turn(") < at
-    assert at < source.index("begin_turn(session_key)")
-    assert "apply_turn_kind_effort" not in inspect.getsource(chat_runner._turn_dispatch_prep)
+@pytest.mark.asyncio
+async def test_a_real_turn_sets_the_level_after_the_fallback_restore_and_before_the_prompt(
+    monkeypatch,
+) -> None:
+    """The fallback restore re-applies a stored level, so the push must come after it."""
+    order: list[str] = []
+
+    async def _restore(slot, client) -> None:
+        order.append("fallback_restore")
+
+    async def _turn_kind_effort(turn) -> None:
+        order.append("turn_kind_effort")
+
+    def _setup(ctx) -> None:
+        ctx.slot._active_fallback_model = "fallback-model"
+        ctx.slot._fallback_candidate_idx = 0
+
+    monkeypatch.setattr(chat_runner, "_probe_fallback_restore_for_slot", _restore)
+    monkeypatch.setattr(chat_runner, "apply_turn_kind_effort", _turn_kind_effort)
+
+    class _Provider(ScriptedProvider):
+        def stream(self, message: str, *, allow_image: bool = True):
+            order.append("stream")
+            return super().stream(message, allow_image=allow_image)
+
+    await run_turn(TurnScript(events=[_DONE], provider=_Provider, setup=_setup))
+
+    assert order == ["fallback_restore", "turn_kind_effort", "stream"]
 
 
 class TestOnlyABotThreadsPromptTurnsAreTouched:
@@ -229,4 +251,191 @@ class TestOnlyABotThreadsPromptTurnsAreTouched:
 
         await chat_runner.apply_turn_kind_effort(_turn(_member_slot(), provider, person=False))
 
+        # Armed before the write: a refused or cancelled write may still have landed.
+        assert provider._turn_effort_client is provider._client
+
+
+def _reading_back(provider, options: list[dict]):
+    """*provider* on *options*, each model and option write landing where it reads."""
+    client = provider._client
+    client.acp_config_options = options
+
+    async def _set_option(config_id: str, value: str) -> None:
+        client.acp_config_options = [
+            {**opt, "currentValue": value} if opt.get("id") == config_id else opt
+            for opt in client.acp_config_options
+        ]
+
+    async def _set_model(model: str) -> None:
+        client._model = model
+
+    client.set_config_option = AsyncMock(side_effect=_set_option)
+    client.set_model = AsyncMock(side_effect=_set_model)
+    return provider
+
+
+def _kas_bot(workspace_default: str = ""):
+    """A KAS Bot session on the Bot's level, its model's own level ``medium``."""
+    from test_acp_kas_effort import MODEL, _kas_provider, _resumed_options
+
+    defaults = {MODEL: workspace_default} if workspace_default else None
+    provider = _kas_provider(override=BOT_LEVEL, defaults=defaults)
+    return _reading_back(provider, _resumed_options(BOT_LEVEL))
+
+
+def _claude_bot():
+    """A claude Bot session on the Bot's level, on the captured effort select."""
+    from test_claude_effort_live_clear import _captured_levels, _provider
+
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+    provider = _provider(ACP_BACKEND_CLAUDE, _captured_levels())
+    provider._effort_per_model = {provider._client._model: BOT_LEVEL}
+    values = [{"value": value, "name": value} for value in _captured_levels()]
+    option = {"id": "effort", "type": "select", "currentValue": BOT_LEVEL, "options": values}
+    return _reading_back(provider, [option])
+
+
+def _running(provider) -> str:
+    """The level the session's effort option reads."""
+    from kiro_crew.acp.types import effort_config_option_id
+
+    option_id = effort_config_option_id(provider._client.backend)
+    return next(
+        opt["currentValue"] for opt in provider._client.acp_config_options if opt["id"] == option_id
+    )
+
+
+#: Each live write of the session's own level: the session, the write, and the level
+#: the session runs once it lands. claude takes a Default live as its select's own
+#: ``default``, KAS as the model's own level or a workspace default; pi takes none, so a
+#: Default there resets the session.
+LIVE_WRITES = {
+    "default, claude's own value": (
+        _claude_bot,
+        lambda provider: provider.clear_effort(every_model=True),
+        "default",
+    ),
+    "default, the model's own level": (
+        _kas_bot,
+        lambda provider: provider.clear_effort(every_model=True),
+        "medium",
+    ),
+    "default, a workspace default": (
+        lambda: _kas_bot(workspace_default="high"),
+        lambda provider: provider.clear_effort(every_model=True),
+        "high",
+    ),
+    "a level": (_kas_bot, lambda provider: provider.change_effort("high"), "high"),
+    "a model switch": (
+        _kas_bot,
+        lambda provider: provider.set_model("claude-sonnet-5.5"),
+        BOT_LEVEL,
+    ),
+}
+
+
+class TestALiveWriteOfTheSessionsOwnLevelEndsTheTurnPush:
+    """Picking Default or a level, or a model switch that carries the level, writes the
+    session's own level live over a background turn's push. The next person's turn
+    then writes nothing, and one after a later background turn still runs at that level.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("case", sorted(LIVE_WRITES))
+    async def test_the_person_turns_after_it_run_at_the_level_written(
+        self, role_efforts, case
+    ) -> None:
+        role_efforts({"background": BACKGROUND_LEVEL})
+        session, write, own = LIVE_WRITES[case]
+        provider = session()
+        slot = _member_slot()
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
+        assert _running(provider) == BACKGROUND_LEVEL
+        await write(provider)
+        assert _running(provider) == own
+        written = _writes(provider)
+
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=True))
+        assert _writes(provider) == written
+
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=True))
+        assert _running(provider) == own
+
+
+class TestTurnEffortRestoration:
+    @pytest.mark.asyncio
+    async def test_a_kas_model_default_is_restored_after_background_turns(
+        self, tmp_path, role_efforts, monkeypatch
+    ) -> None:
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+        from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
+        from kiro_crew.providers.acp import AcpProvider
+
+        role_efforts({"background": BACKGROUND_LEVEL})
+        provider = AcpProvider(
+            acp_backend=ACP_BACKEND_KAS, work_dir=tmp_path, model="claude-opus-5.5"
+        )
+        option = {
+            "type": "select",
+            "id": "effortLevel",
+            "currentValue": "medium",
+            "options": [
+                {"value": value, "name": value}
+                for value in ("low", "medium", "high", "xhigh", "max")
+            ],
+        }
+        provider._client._acp_config_options = [option]
+
+        async def _write(option_id, value) -> None:
+            assert option_id == "effortLevel"
+            option["currentValue"] = value
+
+        monkeypatch.setattr(provider._client, "set_config_option", AsyncMock(side_effect=_write))
+        slot = _member_slot()
+        assert provider._resolve_effort() is None
+        assert provider._inherited_effort == ""
+
+        await apply_turn_kind_effort(_turn(slot, provider, person=False))
+        await apply_turn_kind_effort(_turn(slot, provider, person=False))
+        await apply_turn_kind_effort(_turn(slot, provider, person=True))
+
+        assert _writes(provider) == [BACKGROUND_LEVEL, BACKGROUND_LEVEL, "medium"]
+        assert option["currentValue"] == "medium"
+        assert provider._effort_per_model == {}
+        assert provider._turn_effort_client is None
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_background_write_keeps_the_restore_armed(
+        self, tmp_path, role_efforts
+    ) -> None:
+        import asyncio
+
+        from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
+
+        role_efforts({"background": BACKGROUND_LEVEL})
+        provider = _bot_provider(tmp_path)
+        client = provider._client
+        option = client._acp_config_options[0]
+        running = option["currentValue"]
+
+        async def _write(option_id, value) -> None:
+            assert option_id == option["id"]
+            option["currentValue"] = value
+            if value == BACKGROUND_LEVEL:
+                raise asyncio.CancelledError
+
+        client.set_config_option = AsyncMock(side_effect=_write)
+        slot = _member_slot()
+
+        with pytest.raises(asyncio.CancelledError):
+            await apply_turn_kind_effort(_turn(slot, provider, person=False))
+
+        assert provider._turn_effort_client is client
+        assert provider._turn_effort_restore == running
+        await apply_turn_kind_effort(_turn(slot, provider, person=True))
+
+        assert _writes(provider) == [BACKGROUND_LEVEL, BOT_LEVEL]
+        assert option["currentValue"] == BOT_LEVEL
         assert provider._turn_effort_client is None
