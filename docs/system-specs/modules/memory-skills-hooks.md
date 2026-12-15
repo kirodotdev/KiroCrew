@@ -2616,7 +2616,17 @@ read itself), or the vector width changed (seen by the pass), a full build runs 
 the background while the old file keeps serving. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
-the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.<random>.building` until it is adopted; starting a build first tries to remove every such file left beside
+the layout instead of one per fifth of the store. A file whose meta still reads while
+another page does not, or an index no longer matches its table (a failing disk, a torn
+copy), is found by SQLite's own check (`LayoutSidecar.find_damage`,
+`PRAGMA integrity_check`): the pass runs it once per file (its device and inode, kept by
+the pass's writes, new after an adoption), again on a forced reconcile and on a SQLite
+error in the pass, never in a read. A damaged file then reads as missing: it is rebuilt
+from the store while every route answers `building`, and one WARNING names the store,
+never its path. A check that cannot answer (a busy lock, an I/O error) finds nothing; a
+pass that fails on a file the check finds sound fails as before, as does a read of the
+damage before a pass finds it. The check reads every page: 1.8 ms for the 483 KB layout
+of 300 memories, 33-47 ms (a third of a forced pass) for the 6.3 MB one of 5,000 (warm cache, Linux x86_64). A build writes `.graph_layout.sqlite.<pid>.<random>.building` until it is adopted; starting a build first tries to remove every such file left beside
 the store, so a build that a gateway restart cut short leaves nothing behind
 (`memory_graph_service._drop_unadopted_builds`). A memory write never touches the layout, so a graph
 failure cannot fail a write. Until the first build finishes every route answers
