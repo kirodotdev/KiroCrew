@@ -43,7 +43,9 @@ _LOCK = threading.Lock()
 _JOB: list[int] = []  # the job handle once created; never closed while the gateway runs
 
 
-def _kernel32() -> Any:
+def _kernel32() -> (
+    Any
+):  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
     from ctypes import wintypes
 
     ctypes = platform_compat.ctypes
@@ -65,7 +67,9 @@ def _kernel32() -> Any:
     return kernel32
 
 
-def _job(kernel32: Any, *, create: bool) -> int | None:
+def _job(
+    kernel32: Any, *, create: bool
+) -> int | None:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
     """The job handle; created under the lock on the first ``create=True`` call."""
     with _LOCK:
         if _JOB:
@@ -84,7 +88,9 @@ def _job(kernel32: Any, *, create: bool) -> int | None:
         return _JOB[0]
 
 
-def _kill_on_close(kernel32: Any, job: int) -> bool:
+def _kill_on_close(
+    kernel32: Any, job: int
+) -> bool:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
     """Set ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` on *job*, before any member joins.
 
     The gateway holds the only handle, so its exit ends every agent process. A
@@ -127,14 +133,16 @@ def session_process_user_sid(pid: int) -> str | None:
     """
     if not platform_compat.IS_WINDOWS or type(pid) is not int or pid <= 0:
         return None
-    try:
+    try:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
         return _session_process_sids().get(pid)
     except Exception:
         logger.debug("WTS user SID read failed for pid %s", pid, exc_info=True)
         return None
 
 
-def _session_process_sids() -> dict[int, str]:
+def _session_process_sids() -> (
+    dict[int, str]
+):  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
     """``{pid: user SID}`` for this session's processes; raises ``OSError`` naming the step."""
     from ctypes import wintypes
 
@@ -199,7 +207,7 @@ def _session_process_sids() -> dict[int, str]:
         error = ctypes.get_last_error()  # type: ignore[attr-defined]
         raise OSError(error, "WTSEnumerateProcessesExW failed")
     sids: dict[int, str] = {}
-    try:
+    try:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
         rows = ctypes.cast(buffer, ctypes.POINTER(_ProcessInfoEx * count.value)).contents
         for row in rows:
             if not row.pUserSid:
@@ -241,7 +249,7 @@ def join(pid: int) -> bool:
     """
     if not platform_compat.IS_WINDOWS or type(pid) is not int or pid <= 0:
         return False
-    try:
+    try:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
         kernel32 = _kernel32()
         job = _job(kernel32, create=True)
         if job is None:
@@ -270,7 +278,7 @@ def contains(pid: int) -> bool | None:
     """
     if not platform_compat.IS_WINDOWS:
         return False
-    try:
+    try:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
         kernel32 = _kernel32()
         job = _job(kernel32, create=False)
         if job is None:

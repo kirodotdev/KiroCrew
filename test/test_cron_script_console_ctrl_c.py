@@ -52,7 +52,7 @@ def test_a_script_child_is_spawned_in_its_own_process_group(windows_group_flag):
 
     assert result == {"status": "ok"}
     # The child is also created suspended on Windows, until it joins the agent job.
-    assert seen.get("creationflags") == windows_group_flag | platform_compat.CREATE_SUSPENDED
+    assert seen.get("creationflags") == windows_group_flag | cron_script._suspended_creation_flag()
     assert seen.get("start_new_session") is True
 
 

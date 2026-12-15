@@ -66,6 +66,7 @@ from kiro_crew.cron_script_procs import (
     _kill_proc_group,
     _log_run_timings,
     _spawn_cancelled,
+    _suspended_creation_flag,
     _unregister_proc,
 )
 from kiro_crew.cron_script_redaction import (
@@ -649,8 +650,7 @@ def run_script_sandboxed(
                 # gateway's console group and die on a Ctrl+C typed there. Its own
                 # group leaves the run's end to the cron stop path. It also starts
                 # suspended until _finish_spawn puts it in the agent job. 0 on POSIX.
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
-                | platform_compat.CREATE_SUSPENDED,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | _suspended_creation_flag(),
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 # A granted child runs under -I, which ignores PYTHONUTF8. Text
                 # mode reads it in the locale's encoding outside UTF-8 mode and
@@ -1271,7 +1271,7 @@ def run_command_sandboxed(
                 env=clean_env,
                 start_new_session=True,
                 # Windows: suspended until _finish_spawn puts it in the agent job.
-                creationflags=platform_compat.CREATE_SUSPENDED,
+                creationflags=_suspended_creation_flag(),
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 # Locale decoding, on purpose: an arbitrary command writes in
                 # the host's encoding, and forcing UTF-8 with errors="replace"

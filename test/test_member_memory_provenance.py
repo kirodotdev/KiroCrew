@@ -605,12 +605,16 @@ def test_a_suspended_script_cron_child_joins_the_agent_job_before_it_runs(monkey
     assert calls == [("join", _AGENT), (expected, _AGENT)]
 
 
-def test_a_windows_script_cron_is_spawned_suspended():
-    """Both cron spawn sites pass CREATE_SUSPENDED (0 off Windows), so nothing runs before joining."""
+def test_a_windows_script_cron_is_spawned_suspended(monkeypatch):
+    """Both cron spawn sites ask for the flag that matches the containment step."""
     from kiro_crew import cron_script
 
     source = Path(cron_script.__file__).read_text(encoding="utf-8")
-    assert source.count("platform_compat.CREATE_SUSPENDED") == 2
+    assert source.count("_suspended_creation_flag()") == 2
+    monkeypatch.setattr(pc, "IS_WINDOWS", False)
+    assert cron_script._suspended_creation_flag() == 0
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    assert cron_script._suspended_creation_flag() == pc.CREATE_SUSPENDED
 
 
 def test_a_cron_child_already_gone_is_left_to_report_its_own_exit(monkeypatch):
@@ -638,6 +642,30 @@ def test_an_unconfirmed_agent_pid_that_names_no_process_is_left_to_the_handshake
         SimpleNamespace(kill=lambda: calls.append("kill")), _AGENT, label="agent"
     )
     assert calls == []
+
+
+def test_the_agent_job_fails_closed_when_windows_cannot_answer(monkeypatch):
+    """Every Windows call failing (here: no kernel32 at all) reads as refused or unknown."""
+    from conftest_resets_agent_roots import REAL_JOIN
+
+    from kiro_crew import windows_agent_job
+
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    monkeypatch.setattr(windows_agent_job, "_kernel32", Mock(side_effect=OSError("no kernel32")))
+    monkeypatch.setattr(
+        windows_agent_job, "_session_process_sids", Mock(side_effect=OSError("no wtsapi32"))
+    )
+    assert REAL_JOIN[0](70) is False
+    assert windows_agent_job.contains(70) is None
+    assert windows_agent_job.session_process_user_sid(70) is None
+
+
+@pytest.mark.parametrize("pid,alive,expected", [(70, True, True), (70, False, False)])
+def test_a_real_windows_pid_may_be_running_until_proven_gone(monkeypatch, pid, alive, expected):
+    from kiro_crew import windows_agent_job
+
+    monkeypatch.setattr(pc, "pid_exists", lambda value: alive)
+    assert windows_agent_job.may_be_running(pid) is expected
 
 
 def test_the_agent_root_roster_is_windows_only(monkeypatch):

@@ -80,6 +80,15 @@ def _begin_spawn(job_id: str | None) -> bool:
         return True
 
 
+def _suspended_creation_flag() -> int:
+    """``CREATE_SUSPENDED`` exactly when ``_finish_spawn`` will contain and resume the child.
+
+    Both read ``platform_compat.IS_WINDOWS``, so a child is never left suspended
+    with no step to resume it. 0 off Windows.
+    """
+    return platform_compat.CREATE_SUSPENDED if platform_compat.IS_WINDOWS else 0
+
+
 def _contain_suspended_child(proc: subprocess.Popen) -> None:
     """Put a suspended Windows cron child in the agent job, then resume it, or kill it."""
     from kiro_crew import windows_agent_job
