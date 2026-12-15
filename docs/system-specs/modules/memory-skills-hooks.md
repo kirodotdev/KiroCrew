@@ -5109,9 +5109,16 @@ named store's declaration and ownership, uses only an already-ready backend and
 repairs at most 16 missing vectors per memory kind using existing bulk pacing.
 Bounded cursor pages move past failed rows and wrap for retries. Later seeds,
 queued writes and model reconciliation therefore receive repair without a
-restart. Successful pages append to the resident native index instead of rebuilding and writing the entire index on every page. Shutdown stops new visits and fences late embedding commits. The loop
+restart. Successful pages append to the resident native index instead of rebuilding and writing the entire index on every page. Shutdown stops new visits and fences late embedding commits.
+Each visit first compares every open store's `-wal` and `-shm` (device and inode)
+with the files that store opened, Global once its boot migration has finished
+(no visit runs while a re-embed is active).
+When another opener's close deleted them, the
+visit logs an error, checkpoints through the store's own connection so every
+commit reaches the database, and reopens that store on the files on disk; a busy
+checkpoint keeps the store open and the next visit tries again. The loop
 waits for Global's boot migration and full repair sweep before visiting that
-store, never opens a store and adds no per-member task or model load. V1
+store, never opens a store it does not already hold and adds no per-member task or model load. V1
 retrieval, admission, decay, consolidation and capacity behavior remain
 unchanged.
 
