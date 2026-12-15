@@ -3050,6 +3050,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "decisions.nudge_wake.llm_model"
   },
   {
+    "id": "developer.pages-read-through-the-crew-api",
+    "label": "Pages read through the Crew API",
+    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
+    "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.phone-widgets",
     "label": "Phone widgets",
     "labelKey": "pages.developer.featurePreviewsTab.widgets",

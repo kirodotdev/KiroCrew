@@ -358,6 +358,35 @@
           "503": {"$ref": "#/components/responses/Error"}
         }
       }
+    },
+    "/v1/crew/owner/artifacts/{artifact_id}/versions": {
+      "get": {
+        "operationId": "get_v1_crew_owner_artifacts_artifact_id_versions",
+        "summary": "An artifact's version numbers, as GET /api/artifacts/{slug}/versions lists them",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/artifacts/{slug}/versions",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "artifact_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The versions",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerArtifactVersions"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"}
+        }
+      }
     }
   },
   "components": {
@@ -675,6 +704,14 @@
           "last_message": {"type": "string"},
           "has_dm_message": {"type": "boolean"},
           "projections": {"type": "object"}
+        }
+      },
+      "OwnerArtifactVersions": {
+        "type": "object",
+        "required": ["slug", "versions"],
+        "properties": {
+          "slug": {"type": "string"},
+          "versions": {"type": "array", "items": {"type": "integer"}}
         }
       }
     },

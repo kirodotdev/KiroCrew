@@ -11466,6 +11466,8 @@
         "bot_chat_app_tools_desc": "Apps you allow add their tools to a bot's chat, and each call follows the bot's approval setting. Untick a bot on the app's page to stop it.",
         "crew_reply_status": "Worker status under the reply",
         "crew_reply_status_desc": "One line under a conductor's latest reply says what its workers are doing. Click it to open Workers.",
+        "crew_api_data": "Pages read through the Crew API",
+        "crew_api_data_desc": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
         "chat_runtime_sharing_harness_desc": "When on, new chats on this harness share one background program. When off, each chat runs its own.",
         "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
         "conductor_worker_guidance": "Worker guidance for conductor chats",

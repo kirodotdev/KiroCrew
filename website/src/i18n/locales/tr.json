@@ -14005,6 +14005,8 @@
         "crew_oauth_desc": "Kiro Agent, Claude veya Codex gibi desteklenen bir altyapıdaki sohbetler, {{productName}} uygulamasının oturum açtığı MCP sunucularını kullanabilir. Kiro CLI sohbetleri kendi başlarına oturum açar. Sunucuları Ayarlar → Bağlantılar bölümünde bağlayın veya bağlantılarını kesin.",
         "crew_reply_status": "Yanıtın altında işçi durumu",
         "crew_reply_status_desc": "Bir şefin son yanıtının altındaki tek satır, çalışanlarının ne yaptığını söyler. Çalışanlar panelini açmak için satıra tıklayın.",
+        "crew_api_data": "Sayfaları Crew API üzerinden oku",
+        "crew_api_data_desc": "Bir yapıtın sürüm listesi Crew API üzerinden okunur. Öncekiyle aynı sürümleri gösterir. Kapalıyken her sayfa bugünkü gibi okur.",
         "dashboard_stale_fields": "Güncelliğini yitirmiş Pano alanlarını işaretle",
         "dashboard_stale_fields_desc": "Bir botun bir gündür veya alanın kendi sınırı boyunca güncellemediği alanı işaretler ve bota alanı yeniden yazmasını hatırlatır.",
         "dashboard_stale_wake": "Güncelliğini yitirmiş alanları güncellemeleri için botları uyandır",
