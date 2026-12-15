@@ -5,8 +5,8 @@ author: the owner
 created: 2026-12-15
 last-audited: 2026-12-15
 audited-at: c97315ecdd
-doc-pr: null
-implementation-prs: []
+doc-pr: 53351
+implementation-prs: [53353]
 tracking-issues: [53268]
 supersedes: []
 superseded-by: []
@@ -15,8 +15,8 @@ superseded-by: []
 # RFC: Knowledge sources for one bot, next to the Global library every bot reads
 
 Status: draft. It answers [#53268](https://github.com/kirodotdev/KiroCrew/issues/53268).
-Every code reference was read at `c97315ecdd`. One implementation
-pull request is built at the same time as this document; the measured numbers in
+Every code reference was read at `c97315ecdd`. Its implementation,
+[#53353](https://github.com/kirodotdev/KiroCrew/pull/53353), is built at the same time as this document; the measured numbers in
 section 6 come from it.
 
 ## 1. Summary
