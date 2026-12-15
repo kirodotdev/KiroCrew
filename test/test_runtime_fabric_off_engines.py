@@ -241,8 +241,10 @@ def test_off_the_embed_admission_is_mains_semaphore(monkeypatch):
     async def kind() -> type:
         return type(executors._memory_admission(asyncio.get_running_loop()))
 
-    # B=41b3bb88f3c value: type(executors._memory_admission(loop)).__name__ == "Semaphore"
-    assert asyncio.run(kind()) is asyncio.Semaphore
+    # main 05b5df611f4 value: type(executors._memory_admission(loop)).__name__ == "Admission"
+    from kiro_crew.embed_admission_wait import Admission
+
+    assert asyncio.run(kind()) is Admission
 
 
 def test_off_a_recall_query_in_a_normal_work_embeds_interactive(monkeypatch):
