@@ -5555,7 +5555,7 @@
     },
     "restartButton": {
       "apply_restart": "Anwenden & neu starten",
-      "apply_restart_hint": "Startet den Agent-Prozess hinter jedem offenen Chat neu, damit er gespeicherte Änderungen übernimmt. Deine Chats und ihr Verlauf bleiben; eine laufende Antwort bricht ab, die nächste Nachricht startet frisch. Neue Chats brauchen das nie.",
+      "apply_restart_hint": "Startet den Agent-Prozess hinter jedem offenen Chat neu, damit er gespeicherte Änderungen übernimmt. Deine Chats und ihr Verlauf bleiben; eine laufende Antwort oder ein geplanter Lauf wird zuerst abgeschlossen, und Agenten in einem Kanal starten sofort neu. Neue Chats brauchen das nie.",
       "restart_failed": "Neustart fehlgeschlagen",
       "restarting": "Wird neu gestartet…",
       "sessions_restarted_config_applied": "Sitzungen neu gestartet — Konfiguration angewendet.",
@@ -5564,8 +5564,8 @@
       "sessions_restarted_but_mcp_broker_failed_unnamed": "Sitzungen neu gestartet, aber die geteilten MCP-Server wurden nicht neu gestartet – Gateway-Logs prüfen",
       "sessions_restarted_but_mcp_sync_and_broker_failed": "Sitzungen neu gestartet, aber die MCP-Synchronisierung ist fehlgeschlagen und die geteilten MCP-Server wurden nicht neu gestartet ({{names}}) – Gateway-Logs prüfen",
       "sessions_restarted_but_mcp_sync_and_broker_failed_unnamed": "Sitzungen neu gestartet, aber die MCP-Synchronisierung ist fehlgeschlagen und die geteilten MCP-Server wurden nicht neu gestartet – Gateway-Logs prüfen",
-      "confirm": "Den Agent-Prozess hinter jedem offenen Chat neu starten, damit er gespeicherte Änderungen übernimmt? Deine Chats und ihr Verlauf bleiben; eine laufende Antwort stoppt, die nächste Nachricht beginnt neu.",
-      "beside_hint": "Startet den Agenten hinter jedem offenen Chat neu, damit gespeicherte Änderungen greifen. Chats und ihr Verlauf bleiben; eine laufende Antwort bricht ab.",
+      "confirm": "Den Agent-Prozess hinter jedem offenen Chat neu starten, damit er gespeicherte Änderungen übernimmt? Deine Chats und ihr Verlauf bleiben; eine laufende Antwort oder ein geplanter Lauf wird zuerst abgeschlossen. Agenten in einem Kanal starten sofort neu, und offene Tool-Aufrufe an geteilte MCP-Server schlagen fehl.",
+      "beside_hint": "Startet den Agenten hinter jedem offenen Chat neu, damit gespeicherte Änderungen greifen. Chats und ihr Verlauf bleiben; eine laufende Antwort oder ein geplanter Lauf wird zuerst abgeschlossen, Agenten in einem Kanal starten sofort neu und offene Tool-Aufrufe an geteilte MCP-Server schlagen fehl.",
       "restart_failed_because": "Neustart nicht möglich – {{reason}}. Warte einen Moment und drück dann noch einmal „Anwenden & neu starten“."
     },
     "runInTerminalBtn": {

@@ -5663,7 +5663,7 @@
     },
     "restartButton": {
       "apply_restart": "Appliquer et redémarrer",
-      "apply_restart_hint": "Relance le processus d'agent derrière chaque discussion ouverte pour qu'il prenne les changements enregistrés. Tes discussions et leur historique restent ; une réponse en cours s'arrête et le message suivant repart à neuf. Les nouvelles discussions n'en ont jamais besoin.",
+      "apply_restart_hint": "Relance l’agent derrière chaque discussion ouverte pour qu’il prenne en compte les changements enregistrés. Tes discussions et leur historique restent ; une réponse en cours ou une exécution planifiée se termine d’abord, et les agents d’un canal redémarrent aussitôt. Les nouvelles discussions n’en ont jamais besoin.",
       "restart_failed": "Échec du redémarrage",
       "restarting": "Redémarrage…",
       "sessions_restarted_config_applied": "Sessions redémarrées — configuration appliquée.",
@@ -5672,8 +5672,8 @@
       "sessions_restarted_but_mcp_broker_failed_unnamed": "Sessions redémarrées, mais les serveurs MCP partagés n'ont pas redémarré — vérifie les journaux de la passerelle",
       "sessions_restarted_but_mcp_sync_and_broker_failed": "Sessions redémarrées, mais la synchronisation MCP a échoué et les serveurs MCP partagés n'ont pas redémarré ({{names}}) — vérifie les journaux de la passerelle",
       "sessions_restarted_but_mcp_sync_and_broker_failed_unnamed": "Sessions redémarrées, mais la synchronisation MCP a échoué et les serveurs MCP partagés n'ont pas redémarré — vérifie les journaux de la passerelle",
-      "confirm": "Relancer l'agent derrière chaque discussion ouverte pour qu'il prenne les changements enregistrés ? Tes discussions et leur historique restent ; une réponse en cours s'arrête et le message suivant repart à zéro.",
-      "beside_hint": "Relance l’agent derrière chaque discussion ouverte pour appliquer les changements enregistrés. Les discussions et leur historique restent ; une réponse en cours s’arrête.",
+      "confirm": "Relancer l’agent derrière chaque discussion ouverte pour qu’il prenne en compte les changements enregistrés ? Tes discussions et leur historique restent ; une réponse en cours ou une exécution planifiée se termine d’abord. Les agents d’un canal redémarrent aussitôt, et les appels en cours aux serveurs MCP partagés échouent.",
+      "beside_hint": "Relance l’agent derrière chaque discussion ouverte pour appliquer les changements enregistrés. Les discussions et leur historique restent ; une réponse en cours ou une exécution planifiée se termine d’abord, les agents d’un canal redémarrent aussitôt et les appels en cours aux serveurs MCP partagés échouent.",
       "restart_failed_because": "Impossible de redémarrer — {{reason}}. Attends un instant, puis appuie à nouveau sur «Appliquer et redémarrer»."
     },
     "runInTerminalBtn": {
