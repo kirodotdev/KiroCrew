@@ -259,10 +259,10 @@ class HarnessHandle:
     worker: asyncio.subprocess.Process | None
     browser: asyncio.subprocess.Process | None
     started_at: float = field(default_factory=time.monotonic)
-    #: When a helper call through this handle last succeeded (monotonic).
-    last_ok_at: float | None = None
     #: The relay's last daemon websocket closed; with none open again, the session is dead.
     daemon_link_lost: bool = False
+    #: When a helper call through this handle last succeeded (monotonic).
+    last_ok_at: float | None = None
     #: The hostnames this browser maps to :data:`LOOPBACK_MAP_ADDRESS` itself; empty
     #: for the person's own Chrome or Edge, which Kiro launches with no flags.
     loopback_names: frozenset[str] = frozenset()
