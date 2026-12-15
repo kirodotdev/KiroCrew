@@ -7,7 +7,6 @@ through :func:`_run_jj`. ``/api/project/git`` uses it for the project chip's lab
 from __future__ import annotations
 
 import os
-import shutil
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -149,9 +148,12 @@ def _jj_executable(root: str) -> str | None:
     and an entry inside it is repository content, so a ``jj`` planted there would
     run with the gateway's reach. jj lives in ``~/.cargo/bin`` or a package
     manager prefix, never a fixed system directory, so ``PATH`` is the lookup.
+    Each entry is probed here because ``shutil.which`` on Windows searches the
+    working directory first, even when given *path*. Only ``jj.exe`` counts there:
+    a ``.cmd`` or ``.bat`` runs under ``cmd.exe``, which searches the repository first.
     """
     real_root = os.path.realpath(root)
-    outside = []
+    name = "jj.exe" if os.name == "nt" else "jj"
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if not entry or not os.path.isabs(entry):
             continue
@@ -160,8 +162,10 @@ def _jj_executable(root: str) -> str | None:
                 continue
         except ValueError:  # another drive on Windows
             pass
-        outside.append(entry)
-    return shutil.which("jj", path=os.pathsep.join(outside))
+        candidate = os.path.join(entry, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
 
 def _run_jj(

@@ -325,6 +325,27 @@ class TestProjectChipLabel:
         assert _answer(repo)["jjLabel"] == _LABEL
         assert not marker.exists()
 
+    def test_a_jj_in_the_working_directory_is_never_run_where_which_searches_it(
+        self, repo, jj, monkeypatch, tmp_path
+    ):
+        marker = tmp_path / "planted-ran"
+        clone = tmp_path / "clone"
+        clone.mkdir()
+        (clone / "jj").write_text(f"#!/bin/sh\ntouch '{marker}'\necho owned\n")
+        (clone / "jj").chmod(0o755)
+        monkeypatch.chdir(clone)
+        real_which = shutil.which
+        # CPython's which on Windows searches os.curdir ahead of the path it is given.
+        monkeypatch.setattr(
+            shutil,
+            "which",
+            lambda cmd, mode=os.F_OK | os.X_OK, path=None: real_which(
+                cmd, mode, os.pathsep.join([os.curdir, path or os.environ.get("PATH", "")])
+            ),
+        )
+        assert _answer(repo)["jjLabel"] == _LABEL
+        assert not marker.exists()
+
     @pytest.mark.parametrize(
         "breakage",
         [
@@ -426,6 +447,20 @@ class TestRunJj:
             is None
         )
         assert not jj.ran
+
+
+def test_on_windows_only_a_jj_exe_on_path_is_taken(tmp_path, monkeypatch):
+    first, second, repo = tmp_path / "first", tmp_path / "second", tmp_path / "repo"
+    for directory in (first, second, repo):
+        directory.mkdir()
+    for found in (first / "jj.CMD", second / "jj.exe"):
+        found.write_text("")
+        found.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(first), str(second)]))
+    with monkeypatch.context() as windows:
+        windows.setattr(os, "name", "nt")
+        chosen = files_mod._jj_executable(str(repo))
+    assert chosen == str(second / "jj.exe")
 
 
 def test_the_link_screen_stops_at_the_cap_without_reading_the_rest_of_the_tree(
