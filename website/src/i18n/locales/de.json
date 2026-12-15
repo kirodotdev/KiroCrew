@@ -13356,6 +13356,8 @@
         "visual_refresh_desc": "Ein neues Aussehen für das Dashboard, noch in Arbeit. Bisher ist nichts umgestaltet.",
         "worker_grill": "Kurzer Worker-Check vor einer schweren Wahl",
         "worker_grill_desc": "Vor einer schwer umkehrbaren Entscheidung kann ein conductor zwei oder drei Worker die Fakten prüfen und dir eine kurze Zusammenfassung geben lassen.",
+        "usage_limit_windows": "Zeiträume des Nutzungslimits",
+        "usage_limit_windows_desc": "Wenn ein Kiro-Nutzungslimit seinen Zeitraum nennt (5 Stunden, wöchentlich oder monatlich), zeigen, welches aufgebraucht ist und wann es zurückgesetzt wird.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Fügt unter Einstellungen > Remote-Crew bei „Crew hinzufügen“ von Kiro verwaltete entfernte Rechner hinzu. Solange du deren Firmenanmeldung nutzt, kannst du auf diesem Computer nicht mit dem Agenten chatten.",
         "app_browser_sdk": "App-Browserzugriff",

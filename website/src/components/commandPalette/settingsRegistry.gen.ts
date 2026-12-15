@@ -3149,6 +3149,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.usage-limit-windows",
+    "label": "Usage limit windows",
+    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_windows",
+    "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), show which one ran out and when it resets.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.visual-refresh",
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",

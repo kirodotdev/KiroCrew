@@ -13020,6 +13020,8 @@
         "visual_refresh_desc": "작업 중인 대시보드의 새 모습입니다. 아직 바뀐 것은 없습니다.",
         "worker_grill": "어려운 선택 전에 워커가 빠르게 점검",
         "worker_grill_desc": "되돌리기 어려운 선택 전에 conductor가 작업자 두세 명에게 사실을 확인하게 하고 짧은 요약을 건넬 수 있습니다.",
+        "usage_limit_windows": "사용 한도 기간",
+        "usage_limit_windows_desc": "Kiro 사용 한도가 기간(5시간, 주간 또는 월간)을 알려 주면, 어떤 한도를 다 썼고 언제 초기화되는지 표시합니다.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "설정 > 원격 크루의 Crew 추가에 Kiro가 관리하는 원격 머신을 더합니다. 그 회사 로그인을 쓰는 동안에는 이 컴퓨터의 에이전트와 채팅할 수 없습니다.",
         "app_browser_sdk": "앱 브라우저 접근",
