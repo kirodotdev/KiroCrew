@@ -263,7 +263,8 @@ The non-default harnesses are offered only when this build registers them. A
 host governance policy can narrow that list further, and the dashboard reports
 missing harness components with their install command. `kirocrew doctor` reports
 backend-specific setup failures. An unselectable or unrecognized value logs a
-warning and falls back to the default backend.
+warning and falls back to the governance floor: Kiro CLI on a public build, KAS
+on an LTS build.
 
 KAS is not a separate executable: Kiro Crew starts a sufficiently recent
 kiro-cli ACP relay. When Kiro Crew owns KAS authentication, the relay asks the
