@@ -1283,7 +1283,9 @@ leaves a listing that still answers 200 and a source that reads a count of 0.
 (`_classify_registry_fetch_failure` in `git_targets.py`): `dns` when the host name
 did not resolve, which is what a host behind a VPN looks like off it; `host_key`
 when ssh did not trust the server's host key; `auth` when the server refused the
-sign-in, an expired SSH certificate included; `network` when the host or a proxy
+sign-in, an expired SSH certificate included; `no_access` when the server took the
+sign-in but refused that account read access to the repository (its refusal "do not
+have sufficient permissions", which ssh relays without a `remote:` prefix); `network` when the host or a proxy
 could not be reached; `timeout` when the clone ran past `_CLONE_TIMEOUT`; and
 `other` for the rest, a repository with no index included. A private `https://github.com` source that the host's `gh` could not read either records `gh_missing`, `gh_signed_out`, `gh_no_access` or `gh_strict_mode` (`gh_credential.py`). Every class but `auth`
 reads only git's own lines, never a `remote:` line the server chose to send; the
@@ -1317,6 +1319,7 @@ leads with one remedy per cause and host, then names the registries whose apps
 are missing and the ones shown as last synced, one line each: connect to the VPN or check the
 network for `dns`, `network` and `timeout`; run `ssh <host>` once to add or fix its
 entry in `~/.ssh/known_hosts` for `host_key`; renew the git credentials for `auth`;
+ask for read access for `no_access`, naming the host whose account was refused;
 install `gh` and sign in with an account that can read the named `owner/repo` for a `gh_*` cause;
 then try again, which the marker never holds back because the store's refresh calls
 the fetch directly. The `auth` remedy names the credentials and not the gateway because

@@ -2857,6 +2857,7 @@
       "registry_host_not_found": "{{host}} could not be found for {{names}}. Connect to your VPN or check your network, then try again.",
       "registry_unreachable": "{{names}} could not be reached. Check your network, VPN or proxy, then try again.",
       "registry_host_key_untrusted": "This machine does not trust the SSH host key of {{host}}, so {{names}} could not be fetched. Run ssh {{host}} once in a terminal to add or fix its entry in ~/.ssh/known_hosts, then try again.",
+      "registry_no_access": "The account this machine uses for {{host}} has no read access to {{names}}. Ask for read access, then try again.",
       "registry_gh_missing": "{{names}} is in the private GitHub repository {{repo}}. Install the GitHub CLI (gh) on the computer that runs {{productName}} and sign in with an account that can read {{repo}}, then try again. {{productName}} uses that computer's GitHub sign-in.",
       "registry_gh_signed_out": "Sign in to the GitHub CLI (gh) on the computer that runs {{productName}}, with an account that can read {{repo}}, then try again. {{names}} is in that private repository, and {{productName}} uses that computer's GitHub sign-in.",
       "registry_gh_no_access": "The GitHub CLI (gh) sign-in on the computer that runs {{productName}} cannot read {{repo}}, so {{names}} could not be fetched. Sign in there with an account that has access, then try again.",

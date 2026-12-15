@@ -5540,6 +5540,7 @@
       "registry_host_not_found": "{{host}} non trovato per {{names}}. Connettiti alla tua VPN o controlla la rete, poi riprova.",
       "registry_unreachable": "Impossibile raggiungere {{names}}. Controlla la rete, la VPN o il proxy, poi riprova.",
       "registry_host_key_untrusted": "Questo computer non considera attendibile la chiave host SSH di {{host}}, quindi non è stato possibile recuperare {{names}}. Esegui una volta ssh {{host}} in un terminale per aggiungere o correggere la sua voce in ~/.ssh/known_hosts, poi riprova.",
+      "registry_no_access": "L'account che questo computer usa per {{host}} non ha accesso in lettura a {{names}}. Chiedi l'accesso in lettura e riprova.",
       "registry_gh_missing": "{{names}} si trova nel repository GitHub privato {{repo}}. Installa GitHub CLI (gh) sul computer che esegue {{productName}}, accedi con un account che può leggere {{repo}} e riprova. {{productName}} usa l'accesso GitHub di quel computer.",
       "registry_gh_signed_out": "Accedi a GitHub CLI (gh) sul computer che esegue {{productName}}, con un account che può leggere {{repo}}, e riprova. {{names}} si trova in quel repository privato, e {{productName}} usa l'accesso GitHub di quel computer.",
       "registry_gh_no_access": "L'accesso GitHub CLI (gh) sul computer che esegue {{productName}} non può leggere {{repo}}, quindi non è stato possibile recuperare {{names}}. Accedi lì con un account che ha accesso e riprova.",
