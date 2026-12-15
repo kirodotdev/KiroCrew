@@ -1,0 +1,2 @@
++8
+A stream that drops an over-long folded run keeps the text after the run in the same chunk (text_redaction.py), as main does for every drop; the check of the drop kind and the kept-text split account for these lines.

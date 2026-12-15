@@ -46,6 +46,7 @@ from .deny_gate_narrowing import (
 from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
 from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
+from .shell_normalizer_escapes import escape_views
 from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
@@ -666,7 +667,7 @@ def _self_protection_floor_hit(
     # git-publish anti-obfuscation branches.  Gating them on a row lookup was the
     # trap this replaces -- ``.get(rule_id)`` returning None fell through to
     # ``continue``, so deleting the row silently disabled the floor.
-    for rule_id, predicate in (
+    floors = (
         ("self-protection-restart", _argv._is_self_restart),
         ("self-protection-update", _argv._is_self_update),
         ("self-protection-gateway-restart", _argv._is_self_gateway_restart),
@@ -676,9 +677,19 @@ def _self_protection_floor_hit(
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
         ("self-protection-cron-remove", _argv._is_self_cron_remove),
-    ):
-        if predicate(lower):
-            return rule_id, None
+    )
+    # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
+    # those backslashes read as ``/``, only once the line as written refused nothing.
+    # Each escape reading of the command as submitted is judged as well (``escape_views``).
+    readings = (
+        lower,
+        _argv._with_backslash_path_separators(lower),
+        *(view.lower() for view in escape_views(raw_text)),
+    )
+    for text in dict.fromkeys(readings):
+        for rule_id, predicate in floors:
+            if predicate(text):
+                return rule_id, None
     return None
 
 

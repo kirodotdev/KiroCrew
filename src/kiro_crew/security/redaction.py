@@ -31,7 +31,7 @@ import re
 import secrets
 import sys as _sys
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.credential_patterns import (  # noqa: F401
     _HTML_REF_AMP,
@@ -162,6 +162,13 @@ _TOKEN_PARAM_EXEMPT_SUSPENDED: contextvars.ContextVar[bool] = contextvars.Contex
 _STREAM_WINDOW: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "credential_plan_stream_window", default=False
 )
+
+
+def _fold_readers() -> tuple[Callable[[str], tuple], ...]:
+    """The plan's other readings of a text, as functions (``redaction_structured.readings``)."""
+    from kiro_crew.security.redaction_structured import readings
+
+    return readings.nfkc_reading, readings.joined_reading
 
 
 def _token_param_exempt_prefixes() -> tuple[str, ...]:
@@ -574,7 +581,15 @@ def _credential_redaction_plan(
         _IGNORABLE_RE.search(text) or _IGNORABLE_RE.search(context) or _IGNORABLE_RE.search(ahead)
     )
     controls = not _STREAM_WINDOW.get() and _holds_control(text)
-    if not ignorable and not kept and not controls:
+    readers: list[Any] = [_TERMINAL_CODE_RE, _MARKED_CODE_RE, _CONTROL_RUN_RE] if controls else []
+    # shortcut: the NFKC and joined readings read the text alone, not a stream's window
+    # around it, and the readings do not compose; upgrade when the release gains the
+    # window-aware control reading main has.
+    if not text.isascii():
+        readers.append(_fold_readers()[0])
+    if "eyJ" in text:
+        readers.append(_fold_readers()[1])
+    if not ignorable and not kept and not readers:
         return plan
     unavailable = [(0, len(text), REDACTION_UNAVAILABLE_TAG)]
     view_context, view, view_armour_from = (
@@ -596,13 +611,21 @@ def _credential_redaction_plan(
             if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
                 return unavailable, view_plan[1], view_plan[2]
             plan = _with_view_plan(text, plan, view_plan)
-    if controls:
+    if readers:
         # Control codes are read past as each reader takes them: a terminal, a renderer
         # that knows only the marked codes, and a page. A printable character can
-        # belong to a control code for one reader and to the text for another.
+        # belong to a control code for one reader and to the text for another. The NFKC
+        # and joined readings (``_fold_readers``) run the same way.
         seen = {text}
-        for reader in (_TERMINAL_CODE_RE, _MARKED_CODE_RE, _CONTROL_RUN_RE):
-            reading = _control_reading(reader, text)
+        for reader in readers:
+            try:
+                reading = _control_reading(reader, text)
+            except Exception as exc:
+                return compat._fail_closed(text, exc)
+            for start, end in reading.unexamined:
+                # Only the stretch the reader did not read is replaced.
+                stop = compat._fail_closed(text, ValueError(), start, end)
+                plan = _with_view_plan(text, plan, stop, lambda offset: offset)
             if not reading.view or reading.view in seen:
                 continue
             seen.add(reading.view)
@@ -667,11 +690,15 @@ class _ControlReading(NamedTuple):
     view: str
     to_text: Callable[[int], int]
     struck: dict[int, int]
+    #: The ``(start, end)`` of each stretch of the text the reader did not read.
+    unexamined: tuple[tuple[int, int], ...] = ()
 
 
-def _control_reading(reader: re.Pattern[str], text: str) -> _ControlReading:
+def _control_reading(reader: Any, text: str) -> _ControlReading:
     """*reader*'s view of *text*: the view, the offset map and the struck pairs all come
     from the same matches, read once."""
+    if callable(reader):
+        return _ControlReading(*reader(text))
     parts, runs, struck, at = [], [], {}, 0
     for run in reader.finditer(text):
         parts.append(text[at : run.start()])

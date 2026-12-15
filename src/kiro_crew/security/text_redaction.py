@@ -617,10 +617,18 @@ class StreamRedactor:
         )
         if engine is not None and engine.tail and not anchored_value:
             commit, raw = self._buf[: engine.cut], self._buf[engine.cut :]
-            self._buf = ""
+            self._buf, done = "", False
+            seam = _submodule(_SEAM)
+            if engine.tail == seam._TAIL_NFKC:
+                # What follows a dropped folded run stays buffered, as in the drop's
+                # continuation. shortcut: the other drops still take the rest of the
+                # buffer, as on this branch before; main keeps it for every drop.
+                dropped, _, done = seam.discard_run(engine.tail, 0, raw)
+                raw, self._buf = raw[:dropped], raw[dropped:]
             out = self._redact_window(commit, raw) if commit else ""
             self._left(raw, engine.tail)
-            self._engine_tail, self._engine_pad, self._engine_seen = engine.tail, 0, engine.seen
+            self._engine_tail = "" if done else engine.tail
+            self._engine_pad, self._engine_seen = 0, engine.seen
             return out + engine.tag
         if engine is not None:
             # Snapped back like the natural cut, and out of any span the plan replaces,
