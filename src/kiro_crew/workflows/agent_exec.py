@@ -569,6 +569,18 @@ def step_gate_app_kwargs(app: str) -> dict[str, Any]:
     return {"app": app} if app else {}
 
 
+def step_gate_agent(sessions: Any, key: str, requested: Optional[str]) -> str:
+    """The agent the gate judges a step's tool calls as, so a profile bound to it applies.
+
+    The agent the live session on *key* runs, when the session manager records one: a
+    ``session=`` step can reuse a session another agent started. Otherwise the agent
+    the step asked for, or ``""`` when it names none.
+    """
+    get_agent = getattr(sessions, "get_agent", None)
+    live = get_agent(key) if callable(get_agent) else ""
+    return live if isinstance(live, str) and live else requested or ""
+
+
 def build_agent_fn(
     sessions: Any,
     *,
@@ -690,6 +702,7 @@ def build_agent_fn(
                     on_complete=stop.on_complete,
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=SessionSpecGate(provider, key),
+                    agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
                     **step_gate_app_kwargs(app),
                 )
             text = step_text(refusals, text, opts)

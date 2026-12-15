@@ -64,6 +64,7 @@ from kiro_crew.workflows.agent_exec import (
     apply_step_effort,
     step_backend_kwargs,
     step_effort_kwargs,
+    step_gate_agent,
     step_gate_app_kwargs,
     step_on_event,
     step_session_name,
@@ -107,6 +108,7 @@ async def _run_step(
     timeout: Optional[float] = None,
     stop: Optional[StepStopWatch] = None,
     app: str = "",
+    agent: str = "",
 ) -> str:
     """Stream one workflow agent step through ``provider`` and redact its output.
 
@@ -126,7 +128,9 @@ async def _run_step(
     A caller that writes the turn's usage row passes its own ``stop`` and calls
     ``stop.raise_if_interrupted()`` after that write, so a turn cut off from outside
     is still billed; without one, a cut-off turn raises here. *app* is the app a run an
-    app started belongs to, whose profile the gate judges the step's calls under.
+    app started belongs to, whose profile the gate judges the step's calls under. *agent*
+    is the step's agent (``agent_exec.step_gate_agent``), whose own profile judges them
+    when no app's does.
     """
     watch = stop if stop is not None else StepStopWatch()
     refusals: list[str] = []
@@ -139,6 +143,7 @@ async def _run_step(
         on_complete=watch.on_complete,
         on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
         spec_hooks=SessionSpecGate(provider, key),
+        agent=agent,
         **step_gate_app_kwargs(app),
     )
     text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
@@ -278,7 +283,13 @@ class _WorkflowSessionWorker:
             turn_t0=_turn_t0,
         ):
             result = await _run_step(
-                self._provider, prompt, key=self._key, timeout=timeout, stop=stop, app=self._app
+                self._provider,
+                prompt,
+                key=self._key,
+                timeout=timeout,
+                stop=stop,
+                app=self._app,
+                agent=step_gate_agent(self._sessions, self._key, self._agent),
             )
         stop.raise_if_interrupted()
         if self._memory_scope is not None:
@@ -570,7 +581,14 @@ def build_pooled_agent_fn(
                 agent=opts.get("agent") or default_agent or "",
                 turn_t0=_turn_t0,
             ):
-                result = await _run_step(provider, prompt, key=key, stop=stop, app=app)
+                result = await _run_step(
+                    provider,
+                    prompt,
+                    key=key,
+                    stop=stop,
+                    app=app,
+                    agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                )
             stop.raise_if_interrupted()
             if memory_scope is not None:
                 await memory_scope.validate()
