@@ -33,7 +33,7 @@
     "dashboard": "概览",
     "approvals": "审批",
     "approval_needed": "需要审批",
-    "approve": "批准本次",
+    "approve": "允许一次",
     "reject": "拒绝本次",
     "running": "运行中",
     "idle": "空闲",

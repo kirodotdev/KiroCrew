@@ -35,7 +35,7 @@
     "dashboard": "Vue d’ensemble",
     "approvals": "Approbations",
     "approval_needed": "Approbation requise",
-    "approve": "Approuver une fois",
+    "approve": "Autoriser une fois",
     "reject": "Refuser une fois",
     "running": "En cours",
     "idle": "Inactif",

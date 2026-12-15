@@ -66,7 +66,7 @@ describe('task dashboard input routing', () => {
     renderWithProviders(<AttentionCard item={approval} title="Backend worker" />)
     expect(decide).not.toHaveBeenCalled()
     expect(screen.getByText(/Approval required/)).toHaveTextContent('Normal')
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     await waitFor(() => expect(decide).toHaveBeenCalledWith(NATIVE_R1, 'approve'))
     expect(decide).toHaveBeenCalledTimes(1)
     expect(await screen.findByText('Your response was recorded.')).toBeInTheDocument()
@@ -83,7 +83,7 @@ describe('task dashboard input routing', () => {
   it('approves only the coordinator origin and recorded slot, not a normalized native identity', async () => {
     const decide = vi.spyOn(api, 'decideApproval').mockResolvedValue({ ok: true })
     renderWithProviders(<AttentionCard item={{ ...approval, native: false }} title="Worker" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     await waitFor(() => expect(decide).toHaveBeenCalledWith(COORDINATOR_R1, 'approve'))
     expect(decide).toHaveBeenCalledTimes(1)
   })
@@ -91,8 +91,8 @@ describe('task dashboard input routing', () => {
   it.each([true, false])('retires stale origin-bound approvals without falling back (native=%s)', async native => {
     const decide = vi.spyOn(api, 'decideApproval').mockRejectedValue(new ApiError(404, 'expired'))
     renderWithProviders(<AttentionCard item={{ ...approval, native }} title="Worker" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve once' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow once' })).not.toBeInTheDocument())
     // One decide, on the card's own origin: a refusal never retries the other.
     expect(decide).toHaveBeenCalledTimes(1)
     expect(decide).toHaveBeenCalledWith(native ? NATIVE_R1 : COORDINATOR_R1, 'approve')
@@ -102,8 +102,8 @@ describe('task dashboard input routing', () => {
   it('refuses a card whose request cannot be named, sending nothing', async () => {
     const decide = vi.spyOn(api, 'decideApproval')
     renderWithProviders(<AttentionCard item={{ ...approval, native: false, approval: { ...approval.approval!, instance: undefined } }} title="Worker" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve once' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow once' })).not.toBeInTheDocument())
     expect(decide).not.toHaveBeenCalled()
   })
 
@@ -122,9 +122,9 @@ describe('task dashboard input routing', () => {
   it('keeps a generic conflict retryable without switching origin or claiming success', async () => {
     const decide = vi.spyOn(api, 'decideApproval').mockRejectedValue(new ApiError(409, 'Conflict'))
     renderWithProviders(<AttentionCard item={{ ...approval, native: false }} title="Worker" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     await screen.findByText('Conflict')
-    expect(screen.getByRole('button', { name: 'Approve once' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
     expect(decide).toHaveBeenCalledTimes(1)
     expect(decide).toHaveBeenCalledWith(COORDINATOR_R1, 'approve')
     expect(screen.queryByText('Your response was recorded.')).not.toBeInTheDocument()
@@ -145,13 +145,13 @@ describe('task dashboard input routing', () => {
     }
     const { rerender } = renderWithProviders(card(true))
     expect(screen.getByRole('region', { name: 'Approval required' })).toHaveTextContent('coordinator command')
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve once' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow once' })).not.toBeInTheDocument())
     rerender(card(true))
-    expect(screen.queryByRole('button', { name: 'Approve once' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Allow once' })).not.toBeInTheDocument()
     rerender(card(false))
     expect(screen.getByRole('region', { name: 'Approval required' })).toHaveTextContent('native command')
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     await waitFor(() => expect(decide).toHaveBeenLastCalledWith({ origin: 'native', id: 'same', slot: 'child', mid: 'row-same' }, 'approve'))
     expect(decide).toHaveBeenCalledTimes(2)
     expect(decide.mock.calls[0][0]).toEqual({ origin: 'coordinator', id: 'same', slot: 'dashboard:child', instance: 'inst-same' })
@@ -166,7 +166,7 @@ describe('task dashboard input routing', () => {
       return <AttentionCard key={item.id} item={item} title="Worker" />
     }
     const { rerender } = renderWithProviders(card('old-row'))
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     await screen.findByText('Your response was recorded.')
     rerender(card('replacement-row'))
     fireEvent.click(screen.getByRole('button', { name: 'Reject once' }))
@@ -182,10 +182,10 @@ describe('task dashboard input routing', () => {
       approvals: [{ id: 'same', instance: 'inst-same', slot: 'dashboard:child', tool: 'coordinator tool', tool_input: 'coordinator command' }],
     }).attention
     renderWithProviders(<>{items.map(item => <AttentionCard key={item.id} item={item} title="Worker" />)}</>)
-    expect(screen.getAllByRole('button', { name: 'Approve once' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Allow once' })).toHaveLength(2)
     const nativeCard = screen.getByText('native command').closest('section')!
     const coordinatorCard = screen.getByText('coordinator command').closest('section')!
-    fireEvent.click(within(nativeCard).getByRole('button', { name: 'Approve once' }))
+    fireEvent.click(within(nativeCard).getByRole('button', { name: 'Allow once' }))
     await waitFor(() => expect(decide).toHaveBeenCalledWith({ origin: 'native', id: 'same', slot: 'child', mid: 'row-same' }, 'approve'))
     expect(decide).toHaveBeenCalledTimes(1)
     expect(within(coordinatorCard).getByRole('button', { name: 'Reject once' })).toBeEnabled()
@@ -202,7 +202,7 @@ describe('task dashboard input routing', () => {
     }).attention
     renderWithProviders(<AttentionCard item={item} title="Worker" />)
     expect(screen.getByRole('link', { name: 'Open session' })).toHaveAttribute('href', '/chat?sid=child')
-    expect(screen.queryByRole('button', { name: 'Approve once' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Allow once' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reject once' })).not.toBeInTheDocument()
     expect(screen.getByText('This view cannot verify the request. Open the session to review and respond.')).toBeVisible()
     expect(screen.queryByText(/Approval required|Permission mode:|Normal asks before tools|Only your explicit submission/)).not.toBeInTheDocument()
@@ -232,7 +232,7 @@ describe('task dashboard input routing', () => {
     let reject!: (error: Error) => void
     const approve = vi.spyOn(api, 'decideApproval').mockReturnValue(new Promise((_resolve, no) => { reject = no }))
     renderWithProviders(<AttentionCard item={approval} title="Worker" />)
-    const button = screen.getByRole('button', { name: 'Approve once' })
+    const button = screen.getByRole('button', { name: 'Allow once' })
     fireEvent.click(button)
     fireEvent.click(button)
     await waitFor(() => expect(approve).toHaveBeenCalledTimes(1))
@@ -333,8 +333,8 @@ describe('task dashboard input routing', () => {
   it('retires an expired approval without claiming it was approved or offering another submission', async () => {
     vi.spyOn(api, 'decideApproval').mockRejectedValue(new ApiError(404, 'expired'))
     renderWithProviders(<AttentionCard item={approval} title="Worker" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve once' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow once' })).not.toBeInTheDocument())
     expect(screen.queryByText('Your response was recorded.')).not.toBeInTheDocument()
     // The gone approval is status, not an error (#18203), in the sentence every
     // approval surface uses.

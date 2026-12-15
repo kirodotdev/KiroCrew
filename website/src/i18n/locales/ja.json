@@ -33,7 +33,7 @@
     "dashboard": "概要",
     "approvals": "承認",
     "approval_needed": "承認が必要",
-    "approve": "今回のみ承認",
+    "approve": "1 回のみ許可",
     "reject": "今回のみ拒否",
     "running": "実行中",
     "idle": "待機中",
