@@ -154,11 +154,20 @@ MAINS_LIST_SHAS = {
     "mcp_dashboard_tool_list": "bd66b6c5da17c182a28bdc784457e36c35ec78652a0aa2a74ac4dda992b03032",
     "mcp_work_tool_list": "f197169ff5e4552836f363d2161a7cde7e311e901a61d4822c86622a454a45f3",
 }
+#: Main's ``propose_hook`` names this platform's hook shell (``server_request._hook_shell``,
+#: cmd.exe on Windows), so its sentences are put back to the POSIX ones the digest was
+#: taken with: a no-op off Windows, and every other byte is still compared.
 _LIST_SHAS_SCRIPT = """
-import hashlib, json, importlib
+import hashlib, json, importlib, sys
+texts = {}
 for name in ("mcp_core_tool_list", "mcp_dashboard_tool_list", "mcp_work_tool_list"):
     tools = importlib.import_module("kiro_crew." + name)._list_tools()
-    print(name, hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest())
+    texts[name] = json.dumps(tools, sort_keys=True)
+from kiro_crew.mcp_tools.catalog.server_request import _hook_shell
+for name, text in texts.items():
+    for here, posix in zip(_hook_shell(sys.platform), _hook_shell("linux")):
+        text = text.replace(json.dumps(here)[1:-1], json.dumps(posix)[1:-1])
+    print(name, hashlib.sha256(text.encode()).hexdigest())
 """
 
 

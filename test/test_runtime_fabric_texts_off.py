@@ -277,7 +277,10 @@ def test_the_prompt_skills_and_docs_are_mains_byte_for_byte(rel):
     from pathlib import Path
 
     path = Path(fabric_fields.__file__).parent / rel
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
+    # A Windows checkout writes these with CRLF (no ``.gitattributes`` row keeps them LF);
+    # the digest is of git's LF bytes, which every other byte must still match.
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(data).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
 
 
 @pytest.mark.asyncio

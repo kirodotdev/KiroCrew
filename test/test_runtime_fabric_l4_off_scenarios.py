@@ -810,7 +810,11 @@ def scenario_rest(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
     cfg.agent.spawn_min_memory_gb = 0.0
     for term, auto_max in ((None, 8), (2, 8), (6, 8), (50, 8), (50, 1)):
         cfg.agent.subagent_auto_max = auto_max
-        monkeypatch.setattr(host_memory, "_host_mem_term", lambda _c, settled=False, t=term: t)
+        # Through the facade, as main's own tests patch it: the composed functions read
+        # their names from ``kiro_crew.subagent``, so a patch on the owner never reaches.
+        monkeypatch.setattr(
+            "kiro_crew.subagent._host_mem_term", lambda _c, settled=False, t=term: t
+        )
         terms.append(
             [host_memory.compute_memory_sized_parallel_cap(cfg), host_memory._auto_ceiling(cfg)]
         )
@@ -875,4 +879,19 @@ def test_the_off_family_answers_mains_value_and_reads_no_fabric_code(
         hits = _trip(trips, TRIPS[family])
         got = SCENARIOS[family](tmp_path, monkeypatch)
     assert hits == []
-    assert got == MAINS[family]
+    assert got == _mains_here(family)
+
+
+def _mains_here(family: str) -> Any:
+    """``MAINS[family]`` as main answers on this platform.
+
+    Main's gate audits a memory guard that did not run on Linux and macOS only, and
+    leaves Windows quiet (``admission/gate.py``), so there the unmeasurable start
+    logs no ``memory_check_unavailable``. Everything else is compared as recorded.
+    """
+    from kiro_crew import platform_compat
+
+    want = MAINS[family]
+    if family == "admission" and not (platform_compat.IS_LINUX or platform_compat.IS_MACOS):
+        want = {**want, "unmeasurable": {**want["unmeasurable"], "outcomes": []}}
+    return want
