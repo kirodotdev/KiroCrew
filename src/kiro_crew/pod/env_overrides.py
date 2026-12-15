@@ -27,16 +27,22 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable, Mapping
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, usage_limit_dev_fakes
 
 #: The agent binary a pod's gateway spawns (``kiro_cli.py`` reads it ahead of
 #: every install directory). Named here because it is the test seam for agent
 #: failures: a fake CLI on this path reproduces any startup error.
 KIRO_BIN_KEY = "KIROCREW_KIRO_BIN"
 
+#: The fake 402 error and fake usage answer files (``kiro_crew.usage_limit_dev_fakes``).
+FAKE_LIMIT_FILE_KEYS: tuple[str, ...] = (
+    usage_limit_dev_fakes.ENV_FAKE_402_FILE,
+    usage_limit_dev_fakes.ENV_FAKE_USAGE_FILE,
+)
+
 #: Every key ``--env`` accepts. Each must name a path to a test double and never
 #: a secret; a key added here gets a check in :func:`_check_value`.
-ALLOWED_KEYS: tuple[str, ...] = (KIRO_BIN_KEY,)
+ALLOWED_KEYS: tuple[str, ...] = (KIRO_BIN_KEY, *FAKE_LIMIT_FILE_KEYS)
 
 #: Bound on one value, so an unbounded string never reaches argv or the env file.
 MAX_VALUE_LEN = 1024
@@ -79,6 +85,11 @@ def _check_value(key: str, value: str) -> str:
             raise EnvOverrideError(f"--env {key}: {value!r} cannot be read ({exc})") from exc
         if empty:
             raise EnvOverrideError(f"--env {key}: {value!r} is an empty file")
+        return path
+    if key in FAKE_LIMIT_FILE_KEYS:
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path) or not os.path.isfile(path):
+            raise EnvOverrideError(f"--env {key}: {value!r} is not an absolute path to a file")
         return path
     return value
 

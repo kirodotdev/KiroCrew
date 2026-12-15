@@ -78,6 +78,16 @@ def test_an_unusable_kiro_bin_is_refused(tmp_path: Path) -> None:
             env_overrides.parse_assignments([entry])
 
 
+@pytest.mark.parametrize("key", env_overrides.FAKE_LIMIT_FILE_KEYS)
+def test_a_fake_limit_file_must_be_an_absolute_file(key: str, tmp_path: Path) -> None:
+    body = tmp_path / "fake.json"
+    body.write_text("{}")
+    assert env_overrides.parse_assignments([f"{key}={body}"]) == {key: str(body)}
+    for value in ("relative/fake.json", str(tmp_path / "missing.json"), str(tmp_path)):
+        with pytest.raises(env_overrides.EnvOverrideError, match="not an absolute path to a file"):
+            env_overrides.parse_assignments([f"{key}={value}"])
+
+
 def test_an_empty_kiro_bin_is_refused(tmp_path: Path) -> None:
     # Executable discovery never runs an empty file, so it could not be the child.
     empty = tmp_path / "empty-kiro-cli.py"
