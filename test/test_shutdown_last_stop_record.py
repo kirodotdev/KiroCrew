@@ -559,6 +559,80 @@ async def test_a_resumed_turn_cut_before_it_was_counted_is_not_held(stop_home):
     assert "held" not in json.loads(stop_home.path.read_text())
 
 
+class _TurnSlot(_Slot):
+    """A slot that numbers its turns as the real one does: every new task is a new
+    generation, and a retry the turn queued for itself keeps the turn's first one."""
+
+    _task = None
+
+    @property
+    def task(self):
+        return self._task
+
+    @task.setter
+    def task(self, value) -> None:
+        if value is not None and value is not self._task:
+            self._turn_generation += 1
+        self._task = value
+
+    def _turn_lineage_generation(self) -> int:
+        from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+        return _ChatSlot._turn_lineage_generation(self)
+
+    def retry_own_turn(self) -> None:
+        """The turn again as a new task, as ``queue_drain`` starts a recovery replay."""
+        lineage = self._turn_lineage_generation()
+        self.task = asyncio.get_running_loop().create_future()
+        self._turn_lineage = (self._turn_generation, lineage)
+        self._turns_started += 1
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_turn_retried_after_its_process_died_is_still_held(stop_home):
+    """The resumed turn's agent process dies and the turn retries itself as a new task.
+    That retry is the same turn: when its command restarts the service, the chat is
+    held, and the boot after resumes nothing."""
+    chat = _TurnSlot(
+        _turn_in_flight_generation=1, _turns_started=4, _turn_generation=2, _turn_lineage=(0, 0)
+    )
+    orch = _make_orchestrator()
+    orch.dashboard_state = _mock_dashboard_state()
+    orch.dashboard_state._slots = {"chat": chat}
+
+    await orch._shutdown()
+    assert await _boot(orch.dashboard_state, stop_home.started) == frozenset({"chat"})
+    chat._turns_started = 5  # the resumed turn is counted
+    chat.retry_own_turn()  # its process died; the replay takes the slot
+
+    await _stop_again(orch.dashboard_state)._shutdown()
+    assert json.loads(stop_home.path.read_text())["held"] == ["chat"]
+    assert await _boot(orch.dashboard_state, stop_home.started) is None
+
+
+@pytest.mark.asyncio
+async def test_a_persons_turn_after_a_retried_resumed_turn_is_not_held(stop_home):
+    """The retried resumed turn ended and a person sent a turn since: that turn is not
+    the resumed one, so the boot after the stop that cuts it resumes the chat."""
+    chat = _TurnSlot(
+        _turn_in_flight_generation=1, _turns_started=4, _turn_generation=2, _turn_lineage=(0, 0)
+    )
+    orch = _make_orchestrator()
+    orch.dashboard_state = _mock_dashboard_state()
+    orch.dashboard_state._slots = {"chat": chat}
+
+    await orch._shutdown()
+    assert await _boot(orch.dashboard_state, stop_home.started) == frozenset({"chat"})
+    chat._turns_started = 5
+    chat.retry_own_turn()
+    chat.task = asyncio.get_running_loop().create_future()  # the person's own turn
+    chat._turns_started += 1
+
+    await _stop_again(orch.dashboard_state)._shutdown()
+    assert "held" not in json.loads(stop_home.path.read_text())
+    assert await _boot(orch.dashboard_state, stop_home.started) == frozenset({"chat"})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("starts, held", [(True, ["chat"]), (False, [])])
 async def test_the_real_resume_run_tells_the_guard_only_a_turn_it_started(
