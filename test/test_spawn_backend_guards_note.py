@@ -142,6 +142,17 @@ async def test_a_note_a_restart_cut_off_is_written_on_the_next_run(note_on_resul
 
 
 @pytest.mark.asyncio
+async def test_a_second_line_on_one_run_lets_the_next_run_say_the_first(note_on_result):
+    """A failover hop says the line for its new backend on the same run."""
+    from kiro_crew import subagent_backend_guards as guards
+
+    hopped = await _say_on("a1")
+    await guards.say_once("reviewer", "claude", (guards.GUARD_HOOK,), "cron:job-1", hopped)
+    assert "Claude Code" in hopped.guard_note
+    assert (await _say_on("a2")).guard_note
+
+
+@pytest.mark.asyncio
 async def test_a_note_that_reached_the_parent_is_not_written_again(note_on_result):
     from kiro_crew import subagent_backend_guards as guards
 
