@@ -2,7 +2,8 @@
 
 What a card shows and checks comes from the gateway's own reads of the current state.
 These pin the small readers the card routes otherwise reach only through stubs: the
-global MCP entry a server row reads (and its fallback to the discovered servers), a
+global MCP entry a server row reads (and its fallback to the discovered servers), an
+MCP config saved with a byte-order mark reading as the same file without one, a
 scope file that cannot be decoded reading as unreadable, the registry facts an MCP
 install card displays, the server names an MCP undo plan removes, a crewmate's display
 label, a schedule's editable fields, and the preview of a cron expression that never
@@ -82,6 +83,27 @@ def test_an_ambiguous_server_key_falls_back_to_the_discovered_servers(tmp_path, 
     monkeypatch.setattr(mcp_handlers, "_config_key_for", ambiguous)
 
     assert cards._mcp_global_entry("alpha") == (False, None)
+
+
+def test_an_mcp_json_saved_with_a_byte_order_mark_reads_as_the_same_file(tmp_path, monkeypatch):
+    # PowerShell 5.1's Set-Content -Encoding UTF8 writes U+FEFF before the text.
+    entry = {"command": "x", "disabled": True}
+    text = json.dumps({"mcpServers": {"alpha": entry}})
+    marked, plain = tmp_path / "marked.json", tmp_path / "plain.json"
+    marked.write_text("\ufeff" + text, encoding="utf-8")
+    plain.write_text(text, encoding="utf-8")
+    _global_mcp_json(monkeypatch, marked)
+    _discovered(monkeypatch, "alpha")
+    monkeypatch.setattr(
+        mcp_handlers,
+        "_uninstall_scope_files",
+        lambda: [("kiroGlobal", marked), ("kirocrew", plain)],
+    )
+    monkeypatch.setattr(cards, "_mcp_value_key", lambda: b"k" * 32)
+
+    assert cards._mcp_global_entry("alpha") == (True, entry)
+    scopes = cards._mcp_scopes("alpha")
+    assert scopes["kiroGlobal"] == scopes["kirocrew"] != "unreadable"
 
 
 def test_a_server_exists_when_any_scope_holds_its_spec(monkeypatch):

@@ -57,6 +57,21 @@ TIERS = ("standard", "cc", "strict")
 
 
 @pytest.fixture(autouse=True)
+def _no_host_start_files_or_unit_links(_floor_monkeypatch):
+    """The run-later seal adds the start files the HOST's home has and the files its
+    unit links reach (``sandbox_run_later``), so the population would differ by host
+    (a developer's ``~/.config/fish/config.fish`` or ``~/.config/git/config``). Pinned
+    to none; the run-later folders themselves stay in the plan.
+    """
+    from kiro_crew import sandbox_run_later
+
+    _floor_monkeypatch.setattr(sandbox_run_later, "_present_files", lambda *_a, **_k: [])
+    _floor_monkeypatch.setattr(
+        sandbox_run_later, "run_later_link_folders", lambda *_a, **_k: ([], [], [])
+    )
+
+
+@pytest.fixture(autouse=True)
 def _plain_gateway_checkout(_floor_monkeypatch):
     """Pin the gateway checkout's git layout to one plain checkout.
 
@@ -357,6 +372,16 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.kiro/settings/mcp.json",
             # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.
             "~/.kiro/hooks",
+            # The folders a program outside the sandbox runs files from later
+            # (``sandbox_run_later``): ``~/.config`` and ``~/.local/share`` hold the
+            # user's other tools' state, which agents write.
+            "~/.config/autostart",
+            "~/.config/environment.d",
+            "~/.config/systemd",
+            "~/.config/user-tmpfiles.d",
+            "~/.local/share/dbus-1",
+            "~/.local/share/systemd",
+            "~/.local/share/user-tmpfiles.d",
             # The gateway checkout's git control files, as ``_plain_gateway_checkout``
             # pins them: they sit in the git directory beside the index, objects and
             # refs that in-sandbox commits write, so no enclosing mask can hold them.
@@ -490,6 +515,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/template-mcp-additions": "standard",
         "<crew>/token_signing.key": "standard",
         "<crew>/transfer-staging": "standard",
+        "<crew>/update-approval": "standard",
         "<crew>/update-staging": "standard",
         "<crew>/update_next_start.json": "standard",
         "<crew>/vouched-executions": "standard",
@@ -617,7 +643,7 @@ def _leaf_only_by_design(name: str) -> bool:
 
     True for a name directly under a root token and for an app-declared directory.
     """
-    if os.path.dirname(name) in ("<crew>", "~", "<isolated>"):
+    if os.path.dirname(name) in ("<crew>", "~", "<isolated>", "<xdg-config>"):
         return True
     declared = {
         *agent_readonly_dirs.declared_crew_leaves(),
@@ -661,6 +687,11 @@ def _leaf_only_names(paths: list[str]) -> dict[str, int]:
             (crew, os.path.realpath(crew), home + "/.kiro/crew", home + "/.kirocrew")
         )
     )
+    # Every test runs with ``$XDG_CONFIG_HOME`` redirected to a tmp dir, and the run-later
+    # seals spell their folders there too: a root, like ``$HOME``.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if os.path.isabs(xdg):
+        prefixes += ((os.path.normpath(xdg), "<xdg-config>"),)
     names: Counter[str] = Counter()
     for path in paths:
         key = next(

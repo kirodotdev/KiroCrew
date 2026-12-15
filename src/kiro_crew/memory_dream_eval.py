@@ -79,6 +79,26 @@ def read_labels(path: Path) -> dict[str, dict]:
     return out
 
 
+def _read_labels_for_update(path: Path) -> list:
+    """The stored label rows of *path*, as stored, for a rewrite.
+
+    ``[]`` only when the file is missing. Any other read error propagates, and a
+    file that does not parse or whose root is not an object with a ``labels`` list
+    raises ``ValueError`` naming it, so the rewrite is abandoned and the file kept.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    try:
+        raw = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"label file {path} does not parse ({exc}); not overwriting it") from exc
+    if not isinstance(raw, dict) or not isinstance(raw.get("labels"), list):
+        raise ValueError(f"label file {path} is not a labels list; not overwriting it")
+    return list(raw["labels"])
+
+
 def write_labels(
     path: Path, marks: Iterable[tuple[Mapping, str]], now: datetime | None = None
 ) -> int:
@@ -86,7 +106,9 @@ def write_labels(
 
     A new verdict for a proposal replaces its old one. Past :data:`LABELS_CAP` the
     oldest labels are dropped. Raises ``ValueError`` on a verdict outside
-    :data:`VERDICTS`, before anything is written.
+    :data:`VERDICTS`, before anything is written. A label file that cannot be read
+    or parsed raises (``OSError`` / ``ValueError``) and is left as it is; rows this
+    build does not understand are kept as stored.
     """
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -110,11 +132,18 @@ def write_labels(
     if not path.parent.exists():
         mkdirs_owner_only(path.parent)
     with open_lock_file(path.with_name(path.name + ".lock")) as fd, file_lock(fd):
-        labels = read_labels(path)
-        for item in fresh:
-            labels.pop(item["id"], None)
-            labels[item["id"]] = item
-        kept = sorted(labels.values(), key=lambda item: str(item.get("at")))[-LABELS_CAP:]
+        # The same proposal marked twice in one call keeps only its last verdict.
+        latest = {item["id"]: item for item in fresh}
+        rows = [
+            row
+            for row in _read_labels_for_update(path)
+            if not (
+                isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"] in latest
+            )
+        ]
+        rows.extend(latest.values())
+        rows.sort(key=lambda item: str(item.get("at")) if isinstance(item, dict) else "")
+        kept = rows[-LABELS_CAP:]
         atomic_write(path, json.dumps({"labels": kept}, sort_keys=True), mode=0o600)
     return len(fresh)
 

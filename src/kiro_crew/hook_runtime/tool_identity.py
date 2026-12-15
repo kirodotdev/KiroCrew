@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
+        _TOOL_REGEX_CACHE_MAX,
         _TOOL_TITLE_PREFIXES,
         CORE_MCP_SERVER,
         CU_CLASS_OBSERVE,
@@ -40,6 +41,8 @@ if TYPE_CHECKING:
         ToolHookResult,
         _bounded_pattern_search,
         _every_operation_names_a_path,
+        _tool_regex_cache,
+        _tool_regex_cache_lock,
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
@@ -260,6 +263,12 @@ class ToolCall:
     #: target, and the ``mcp-auto-deny`` tier's reading of a call with no server.
     #: Never a grant: which ``__`` ends the server is a guess.
     stated_mcp_name: str = ""
+    #: Whether the name the harness's own ``tool_call`` frame stated
+    #: (``AcpEvent.harness_tool_id``) is one of claude's file-write built-ins
+    #: (:func:`kiro_crew.agent_sdk.is_claude_file_write`). claude-agent-acp states
+    #: ``NotebookEdit`` as kind ``other`` with no diff block, so only this name puts
+    #: it before the ``spec-write-allowlist`` row. Read by that row alone; never a grant.
+    stated_file_write: bool = False
     #: The ``spawn_run`` target the governance spawn policy judges.
     spawn_target: str = ""
     #: The agent that ACTUALLY ran (``read_effective_agent``), never the slot's
@@ -302,6 +311,7 @@ class ToolCall:
         ``resolved_agent`` the event does not carry). A name that is not a field is
         a ``TypeError`` at the site, never a silently ignored keyword.
         """
+        from kiro_crew.agent_sdk import is_claude_file_write
         from kiro_crew.agent_sdk.kas_tool_view import worker_deny_records
 
         unknown = set(overrides) - set(cls.__dataclass_fields__)
@@ -349,6 +359,9 @@ class ToolCall:
             "fetch_url": proven_fetch_url(event),
             "deepseek_tool_name": getattr(event, "deepseek_tool_name", "") or "",
             "stated_mcp_name": stated_mcp_name(event),
+            "stated_file_write": is_claude_file_write(
+                _plain_str(getattr(event, "harness_tool_id", ""))
+            ),
             "spawn_target": getattr(event, "spawn_target", "") or "",
         }
         values.update(overrides)
@@ -389,6 +402,7 @@ class ToolCall:
             "fetch_url": self.fetch_url,
             "deepseek_tool_name": self.deepseek_tool_name,
             "stated_mcp_name": self.stated_mcp_name,
+            "stated_file_write": self.stated_file_write,
             "spawn_target": self.spawn_target,
         }
 
@@ -434,6 +448,23 @@ def _allowlist_patterns(value: object) -> tuple[str, ...] | None:
     if not isinstance(value, (tuple, list)):
         return ()
     return tuple(p for p in value if isinstance(p, str) and p)
+
+
+def raw_shell_commands(call: Any) -> list[str]:
+    """*call*'s own ``command``/``cmd`` argument when no shell command was recovered.
+
+    The source ``GateFacts.raw_shell_commands`` judges, shared with soft confirm
+    (``security.soft_confirm.event_command``) so the two readings cannot drift.
+    Empty for a call that names its MCP server.
+    """
+    raw_params = call.raw_params
+    commands: list[str] = []
+    if not call.command and not call.mcp_server and isinstance(raw_params, dict):
+        for key in ("command", "cmd"):
+            raw_command = raw_params.get(key)
+            if isinstance(raw_command, str) and raw_command and raw_command not in commands:
+                commands.append(raw_command)
+    return commands
 
 
 def hook_gate_kwargs(event: object, **overrides: Any) -> dict[str, Any]:
@@ -1251,6 +1282,34 @@ def _hook_tool_matches(matcher: str, tool_name: str) -> bool:
     there a ``|`` meaning would widen a saved pattern.
     """
     return any(_tool_matches(alt, tool_name) for alt in _hook_matcher_alternatives(matcher))
+
+
+def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
+    """Whether the regex *pattern* finds a match in *tool_id*, the call's stated tool id.
+
+    ``re.search`` semantics, case-sensitive, as the engine tests a hook file's
+    matcher. Run by :func:`_bounded_pattern_search`, the bounded child
+    :func:`_context_matches` also uses, so a pattern past its length cap, an invalid
+    one or one that does not finish in time counts as no match and the hook does not
+    run; that is logged. Completed answers are kept in ``_tool_regex_cache`` per
+    ``(pattern, tool_id)``, so a repeated pair starts no child.
+    """
+    key = (pattern, tool_id)
+    with _tool_regex_cache_lock:
+        cached = _tool_regex_cache.get(key)
+        if cached is not None:
+            _tool_regex_cache.move_to_end(key)
+            return cached
+    found = _bounded_pattern_search(pattern, tool_id)
+    if found is None:
+        logger.warning("Hook regex tool matcher could not be evaluated: %s", pattern[:80])
+        return False
+    with _tool_regex_cache_lock:
+        _tool_regex_cache[key] = found
+        _tool_regex_cache.move_to_end(key)
+        while len(_tool_regex_cache) > _TOOL_REGEX_CACHE_MAX:
+            _tool_regex_cache.popitem(last=False)
+    return found
 
 
 def _has_global_inline_flags(pattern: str) -> bool:

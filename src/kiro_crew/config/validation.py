@@ -103,6 +103,18 @@ _CORE_OWNED_TOP_KEYS: frozenset = frozenset({"voice_reply", "connections", "sel"
 #     GET /api/channels/presets. No SCHEMA_REGISTRY entry.
 _CORE_OWNED_TOP_LIST_KEYS: frozenset = frozenset({"channel_presets"})
 
+# Top-level config.json RECORDS this core writes for itself, as opposed to the
+# settings above that an operator writes and a core module reads. Warning
+# "unrecognized" about them is the same false positive -- the product put them
+# there -- but they are kept out of _CORE_OWNED_TOP_KEYS, whose members each
+# name a reader (test_config_core_owned_sections.py pins that). Like those, they
+# round-trip through _extra_sections (they are NOT reserved, which save() drops),
+# and they are excluded only in the shape the writer emits, a JSON object.
+#   * removedTools -- the shipped tools a person removed in the dashboard's Agent
+#     Config tab, written by dashboard/agent_admin/agent_config.py
+#     (``_record_removed_tools``, ``PUT /api/agent/config``).
+_CORE_WRITTEN_TOP_RECORD_KEYS: frozenset = frozenset({"removedTools"})
+
 #: Validation runs through the in-house Draft-07 checker (``config.schema_check``);
 #: jsonschema is not imported. Callers and tests read or patch this flag, and
 #: ``False`` turns validation off, the path the tests exercise.
@@ -120,7 +132,8 @@ MALFORMED_BACKEND_FLOOR = "\x00malformed-acp-backend"
 
 # Deprecated fields survive load and save, so repeated config reads cannot clear
 # their warning. A digest remembers each observed field value for this process
-# without retaining configured credentials in the warning registry.
+# without retaining configured credentials in the warning registry. Step 2b's
+# approve patterns are remembered here the same way.
 _REPORTED_DEPRECATED_FIELDS: set[tuple[str, bytes]] = set()
 _DEPRECATED_WARNING_LOCK = threading.Lock()
 
@@ -709,13 +722,16 @@ def validate_config_data(data: dict) -> dict:
     # otherwise lose the one warning that tells the operator it is being ignored.
     # A core-owned section whose reader keeps a list instead
     # (_CORE_OWNED_TOP_LIST_KEYS) is excluded only when its value is a list, for
-    # the same reason.
+    # the same reason. A record this core writes for itself
+    # (_CORE_WRITTEN_TOP_RECORD_KEYS) is excluded only in the object shape its
+    # writer emits.
     known_top_keys = {e.path for e in SCHEMA_REGISTRY if "." not in e.path and e.path != "*"}
     declared_app_keys = set(_APP_OWNED_TOP_KEYS)
     declared_app_keys.update(_installed_extension_config_keys())
     app_owned_sections = {k for k in declared_app_keys if isinstance(data.get(k), dict)}
     core_owned_sections = {k for k in _CORE_OWNED_TOP_KEYS if isinstance(data.get(k), dict)}
     core_owned_lists = {k for k in _CORE_OWNED_TOP_LIST_KEYS if isinstance(data.get(k), list)}
+    core_records = {k for k in _CORE_WRITTEN_TOP_RECORD_KEYS if isinstance(data.get(k), dict)}
     unknown = sorted(
         set(data.keys())
         - known_top_keys
@@ -723,6 +739,7 @@ def validate_config_data(data: dict) -> dict:
         - app_owned_sections
         - core_owned_sections
         - core_owned_lists
+        - core_records
     )
     if unknown:
         logger.warning("Config: unrecognized top-level keys: %s", ", ".join(unknown))
@@ -760,6 +777,29 @@ def validate_config_data(data: dict) -> dict:
                 entry.path,
                 entry.help,
             )
+
+    # 2b. An approve pattern in the MCP wire spelling, bare or after the ``Running: ``
+    # title prefix, grants nothing to an MCP call whose identity is verified: the gate
+    # matches those only as ``@server/tool`` or ``Running: @server/tool``
+    # (``gate_tiers._tier_operator_grants``). Warned once per pattern, like step 2.
+    hooks = data.get("hooks")
+    approve = hooks.get("auto_approve_tools") if isinstance(hooks, dict) else None
+    for pattern in approve if isinstance(approve, list) else ():
+        spelled = pattern.lower() if isinstance(pattern, str) else ""
+        if spelled.startswith("running:"):
+            spelled = spelled[len("running:") :].lstrip()
+        if not spelled.startswith("mcp__"):
+            continue
+        warning_key = ("hooks.auto_approve_tools", hashlib.sha256(repr(pattern).encode()).digest())
+        with _DEPRECATED_WARNING_LOCK:
+            if warning_key in _REPORTED_DEPRECATED_FIELDS:
+                continue
+            _REPORTED_DEPRECATED_FIELDS.add(warning_key)
+        logger.warning(
+            "Config: hooks.auto_approve_tools pattern %r never approves an MCP call whose "
+            "identity is verified; write it as '@<server>/<tool>'",
+            pattern,
+        )
 
     # 3. Normalize case-insensitive enum fields before validation
     agent = data.get("agent")

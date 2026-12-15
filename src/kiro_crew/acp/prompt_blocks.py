@@ -27,6 +27,7 @@ Wire shape (per docs/reference/kiro-cli/acp.md):
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import json
 import logging
@@ -53,10 +54,12 @@ from kiro_crew.hooks import (
 # its tests are where they have always been read from.
 from kiro_crew.image_refs import (  # noqa: F401 -- re-exported, see comment
     _MASKED,
+    _MAX_PATH_SCAN_CHARS,
     _PATH_RE,
     _POSIX_PATH_RE,
     _WINDOWS_PATH_RE,
     STRIPPED_IMAGE_MARKER,
+    last_token_path_start,
     mask_literal_spans,
     mask_user_literal_text,
     strip_image_refs,
@@ -278,8 +281,8 @@ def build_prompt_blocks(
     block, marked both places with the first name. Past ``max_prompt_image_blocks``
     blocks or ``max_prompt_image_b64_bytes`` of base64 in one prompt, a further
     picture stays a path in the text. A path written as literal text -- in
-    fenced or inline code, on a 4-space-indented line, or inside escaped
-    ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
+    fenced or inline code, on a 4-space-indented line that is not a list
+    item's content, or inside escaped ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
     nothing (:func:`~kiro_crew.image_refs.mask_literal_spans`). Each user segment
     is judged on its own, so a fence that injected text in front of it leaves
     open cannot pair with the user's next fence line.
@@ -376,19 +379,65 @@ def build_prompt_blocks(
         except Exception:  # pragma: no cover - defensive: a scan must never break a turn
             logger.debug("acp prompt: literal-span mask failed", exc_info=True)
             scan = message
-        for match in _PATH_RE.finditer(scan):
-            if _MASKED in match.group(1):
+        # The grammar's matches in text order, as a stack of (start, end, the raw
+        # of the span this one is the last token of, or None). A span's last
+        # token is pushed while the span is read, so it is read next.
+        # A picture written as a wrapped markdown destination (``![x](<...>)``)
+        # is read whole, as every destination reader does, so a grammar match
+        # inside one is only part of its name, never a reference of its own. A
+        # grammar match cannot cross the wrap's ``<`` or ``>``, so one that
+        # overlaps a wrap lies inside it.
+        wrapped = _wrapped_destinations(scan)
+        wrap_starts = [s for s, _ in wrapped]
+        wrap_ends = [e for _, e in wrapped]
+
+        def _in_wrap(offset: int) -> bool:
+            i = bisect.bisect_right(wrap_starts, offset) - 1
+            return i >= 0 and offset < wrap_ends[i]
+
+        pending: list[tuple[int, int, str | None]] = sorted(
+            [(start, end, None) for start, end in wrapped]
+            + [
+                (match.start(1), match.end(1), None)
+                for match in _PATH_RE.finditer(scan)
+                if not _in_wrap(match.start(1))
+            ]
+        )
+        pending.reverse()
+        # The spans that named a file this builder may read: the last token of
+        # such a span is part of its name, not a reference of its own.
+        read_whole: set[str] = set()
+        while pending:
+            span_start, span_end, whole = pending.pop()
+            if whole in read_whole:
+                continue
+            group = scan[span_start:span_end]
+            if _MASKED in group:
                 # Only reachable through a Windows UNC host segment, whose
                 # negated class admits the sentinel: a span touching literal
                 # text is not a reference.
                 continue
-            group = match.group(1)
-            raw = group.strip()
-            start = match.start(1) + (len(group) - len(group.lstrip()))
-            end = start + len(raw)
+            written = group.strip()
+            start = span_start + (len(group) - len(group.lstrip()))
+            end = start + len(written)
             if not _inside(user_spans, start, end):
                 continue
+            target = wrapped.get((span_start, span_end))
+            # Keyed apart from a bare match of the same text: the wrap names its
+            # decoded path, which can differ.
+            raw = written if target is None else f"<{written}>"
             candidates.append((start, end, raw))
+            if target is None:
+                target = written
+                # Prose holding a path-like word can run into a picture's path as
+                # one spaced span. The span's last token, when it is a path on its
+                # own (the reference the replay scrubber takes from the same span),
+                # is read next unless the span itself is read whole below: refused
+                # by a probe gate or naming no file, it is not. A span skipped
+                # above pushes no token.
+                last = last_token_path_start(scan, start, end)
+                if last is not None:
+                    pending.append((last, end, raw))
             if raw in seen:
                 continue
             seen.add(raw)
@@ -397,9 +446,9 @@ def build_prompt_blocks(
             # to attacker-controlled text. POSIX has no such semantics (a
             # doubled leading slash is an ordinary local path), and _PATH_RE
             # is platform-gated anyway. See kiro_crew.hooks.unc_probe_allowed.
-            if os.name == "nt" and is_unc_shape(raw) and not unc_probe_allowed(raw):
+            if os.name == "nt" and is_unc_shape(target) and not unc_probe_allowed(target):
                 continue
-            path = Path(raw)
+            path = Path(target)
             suffix = path.suffix.lower()
             suffix_mime = IMAGE_MEDIA_TYPES.get(suffix)
             if suffix_mime is None:
@@ -439,6 +488,7 @@ def build_prompt_blocks(
                     continue
             except OSError:
                 continue
+            read_whole.add(raw)
             if not agent_accepts_image:
                 # Never inlined. A bounded sniff decides whether the note is
                 # true, so the whole file is never read just to refuse it.
@@ -478,7 +528,7 @@ def build_prompt_blocks(
             if raw_digest in raw_digests:
                 # The same picture under another name: one block, marked both
                 # places -- a cap never turns a duplicate into a dropped picture.
-                markers[raw] = raw_digests[raw_digest] + _marker_path_suffix(path, raw)
+                markers[raw] = raw_digests[raw_digest] + _marker_path_suffix(path, written)
                 continue
             if sent_images is not None and sent_images.holds(raw_digest):
                 # The conversation already holds these bytes and the backend
@@ -547,7 +597,7 @@ def build_prompt_blocks(
             nth = marker_count[path.name]
             marker = f"[image: {path.name}]" if nth == 1 else f"[image: {path.name} ({nth})]"
             images.append({"type": "image", "data": data, "mimeType": out_mime})
-            markers[raw] = marker + _marker_path_suffix(path, raw)
+            markers[raw] = marker + _marker_path_suffix(path, written)
             raw_digests[raw_digest] = marker
             inlined_digests.append(raw_digest)
             prompt_b64_bytes += len(data)
@@ -629,6 +679,52 @@ def _sniffs_as_raster(path: Path) -> bool:
 #: What may follow a path inside a markdown destination: an optional closing
 #: angle bracket, an optional quoted title, then the parenthesis.
 _DESTINATION_TAIL_RE = re.compile(r">?(?:[ \t]+\"[^\"\n]*\")?\)")
+
+
+def _wrapped_destinations(scan: str) -> dict[tuple[int, int], str]:
+    """Each local picture destination written in angle form (``![x](<...>)``) in
+    *scan*, as ``(start, end)`` of the text inside the wrap -> the path it names.
+
+    Inside the wrap the whole text is the path, percent-decoded once, as
+    :func:`~kiro_crew.messaging.outbound_files.iter_image_destinations` reads it
+    for the replay scrubber and every other destination reader: ``#``, ``?`` and
+    ``%`` are name characters there (every writer wraps a path holding one),
+    while the path grammar ends a token at each. Only an image opener counts,
+    since the scrubber reads no other link, and only a wrap with no blank at
+    either end, as every writer emits it. A destination with a URL scheme, a
+    remote one, a relative one, or one that is not a picture's name is left to
+    the grammar. A bare path holding these characters is still cut at them:
+    outside a wrap nothing marks where such a path ends. An opener inside a
+    wrap already kept is part of that path's name, so the spans never overlap.
+    """
+    # Deferred: see the IMPORT RULE in kiro_crew.image_refs.
+    from kiro_crew.messaging.outbound_files import (
+        angle_wrap_close,
+        is_remote_destination,
+        iter_image_destinations,
+    )
+
+    found: dict[tuple[int, int], str] = {}
+    kept_end = 0
+    for opener, dest, _ in iter_image_destinations(scan):
+        inner = opener.end + 1
+        if not dest or scan[opener.end : inner] != "<" or inner < kept_end:
+            continue
+        close = angle_wrap_close(scan, inner, min(len(scan), inner + _MAX_PATH_SCAN_CHARS + 1))
+        if close == -1 or not _DESTINATION_TAIL_RE.match(scan, close):
+            continue
+        interior = scan[inner:close]
+        if (
+            interior
+            and interior == interior.strip()
+            and _MASKED not in interior
+            and not is_remote_destination(dest)
+            and os.path.isabs(dest)
+            and Path(dest).suffix.lower() in IMAGE_MEDIA_TYPES
+        ):
+            found[(inner, close)] = dest
+            kept_end = close
+    return found
 
 
 def _markdown_destination_close(message: str, start: int, end: int) -> int | None:

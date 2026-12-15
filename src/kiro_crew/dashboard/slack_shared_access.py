@@ -7,7 +7,11 @@ turns it on, off, and edits the list:
 * ``GET /api/slack/shared-access`` -- the switch, ``verify_with_slack``, and each
   listed id with whether it is admitted and why: ``listed`` (on the list, Slack
   not asked, the default) or, with ``verify_with_slack`` on, the name Slack gives
-  it and whether Slack confirmed it.
+  it and whether Slack confirmed it. Each listed person but the owner also
+  carries the role and name the owner stored for them and their permission lines
+  (``slack.people``, ``slack.permission_store``); ``everyone`` holds the lines
+  for every listed person and ``limits`` the size limits. A list that does not
+  load whole is sent empty with its ``ok`` flag false.
 * ``PUT /api/slack/shared-access`` -- ``{"enabled": bool}``. Turning it on also
   needs ``"confirm": true``, which the page sends only after its warning dialog.
 * ``POST /api/slack/shared-access/users`` -- ``{"user_id": "U..."}`` or
@@ -15,7 +19,14 @@ turns it on, off, and edits the list:
   member id). Refused while no owner id is saved, for the owner's own id and, with
   ``verify_with_slack`` on, unless Slack confirms the id now (same workspace as the
   bot, a person, not deactivated).
-* ``DELETE /api/slack/shared-access/users/{user_id}``.
+  A newly listed person starts as a nameless guest with no lines.
+* ``PUT /api/slack/shared-access/users/{user_id}`` -- ``{"role": "member" |
+  "guest"}`` or ``{"name": "..."}`` for one listed person. A change to
+  ``member`` also needs ``"confirm": true``, which the page sends only after its
+  confirm dialog. It writes the people record only, never config.json.
+* ``DELETE /api/slack/shared-access/users/{user_id}``. Removes access and drops
+  the person's role, name and lines too; 503 ``record_write_failed`` means access
+  is revoked but record cleanup needs a retry.
 
 Every route is the dashboard owner's (``require_owner_dashboard_request``). Writes
 are accepted only from this machine's own browser (like the rest of the Slack
@@ -30,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 from aiohttp import web
@@ -37,7 +49,7 @@ from aiohttp import web
 from kiro_crew.config.sections_slack import is_slack_user_id, shared_user_ids
 from kiro_crew.dashboard.origin import is_direct_local_request
 from kiro_crew.sel import sel
-from kiro_crew.slack import shared_access
+from kiro_crew.slack import people, permission_store, shared_access
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +83,10 @@ async def _slack_identity() -> tuple[str, str]:
 
 
 def _web_client(token: str) -> Any:
-    from slack_sdk.web.async_client import AsyncWebClient
+    from kiro_crew.slack.web_api import async_web_client, relay_mode
 
-    return AsyncWebClient(token=token, timeout=10) if token else None
+    # Relay mode needs no bot token: the client calls the relay on the host token.
+    return async_web_client(token, timeout=10) if token or relay_mode() else None
 
 
 def _user_view(verdict: shared_access.Verdict) -> dict[str, Any]:
@@ -83,6 +96,60 @@ def _user_view(verdict: shared_access.Verdict) -> dict[str, Any]:
         "confirmed": verdict.ok,
         "reason": verdict.reason,
     }
+
+
+def _person_key(user_id: str) -> str:
+    return people.person_key(people.CHANNEL_SLACK, user_id)
+
+
+def _listed_view(user_ids: list[str]) -> Any:
+    """A config on which every id in *user_ids* counts as listed, also while the switch is off.
+
+    The records' look-ups read a role only for a person on the list of a config
+    whose switch is on. The page shows and sets roles before the owner turns
+    sharing on, so it asks them with the live list and the switch taken as on.
+    """
+    shared = SimpleNamespace(enabled=True, user_ids=list(user_ids))
+    return SimpleNamespace(slack=SimpleNamespace(shared_access=shared))
+
+
+def _stored_people(user_ids: list[str], owner_id: str) -> tuple[dict[str, dict], dict]:
+    """What the two records hold for the page: each person's keys, and the ``everyone`` block.
+
+    The owner's own id has no role and gets no keys. Reads files: call off the loop.
+    """
+    view = _listed_view(user_ids)
+    everyone = permission_store.everyone_lines()
+    by_id: dict[str, dict] = {}
+    for user_id in user_ids:
+        person = people.resolve(view, _person_key(user_id))
+        if person is None or shared_access.is_owner_id(user_id, owner_id):
+            continue
+        lines = permission_store.lines_for(view, _person_key(user_id))
+        by_id[user_id] = {
+            "role": person.role,
+            "stored_name": person.name,
+            "lines": list(lines.own),
+            # shortcut: while the everyone list does not load, a person's own bad
+            # list is not marked; it is once the everyone list loads again. Both
+            # bad at once takes two hand edits, as no write stores a bad list.
+            "lines_ok": lines.checkable or everyone is None,
+        }
+    return by_id, {"lines": list(everyone or ()), "ok": everyone is not None}
+
+
+def _reset_person(user_id: str, *, fresh: bool) -> str:
+    """Drop *user_id*'s role, name and lines; *fresh* leaves a new guest entry.
+
+    Answers ``people.WRITE_FAILED`` when a write failed, else ``people.OK``: an
+    unreadable record already reads as a guest with no lines.
+    """
+    key = _person_key(user_id)
+    answers = (
+        people.add_person(key) if fresh else people.remove_person(key),
+        permission_store.set_lines(key, ()),
+    )
+    return people.WRITE_FAILED if people.WRITE_FAILED in answers else people.OK
 
 
 async def api_shared_access_get(request: web.Request) -> web.Response:
@@ -108,12 +175,21 @@ async def api_shared_access_get(request: web.Request) -> web.Response:
             return _user_view(verdict)
 
     users = await asyncio.gather(*(_one(uid) for uid in shared.user_ids))
+    stored, everyone = await asyncio.to_thread(_stored_people, list(shared.user_ids), owner_id)
     return web.json_response(
         {
             "enabled": shared.enabled,
             "verify_with_slack": verify,
-            "users": list(users),
+            "users": [{**user, **stored.get(user["user_id"], {})} for user in users],
             "read_only": bool(_write_refusal(request)),
+            "everyone": everyone,
+            "limits": {
+                "name": people.NAME_MAX,
+                "person_lines": permission_store.PERSON_LINES_MAX,
+                "person_chars": permission_store.PERSON_CHARS_MAX,
+                "everyone_lines": permission_store.EVERYONE_LINES_MAX,
+                "everyone_chars": permission_store.EVERYONE_CHARS_MAX,
+            },
         }
     )
 
@@ -310,6 +386,13 @@ async def api_shared_access_add(request: web.Request) -> web.Response:
     )
     if not verdict.ok:
         return _deny(caller, op, f"Slack did not confirm {user_id}", code=verdict.reason)
+    # A person new to the list starts as a guest with no lines, whatever an
+    # earlier listing left behind. Written before the list, while nothing reads it.
+    if user_id not in _live_shared().user_ids:
+        if await asyncio.to_thread(_reset_person, user_id, fresh=True) != people.OK:
+            return _deny(
+                caller, op, "could not save; retry", code="record_write_failed", status=503
+            )
 
     def _add(section: dict) -> None:
         if user_id not in section["user_ids"]:
@@ -354,10 +437,88 @@ async def api_shared_access_remove(request: web.Request) -> web.Response:
     shared_access.forget(user_id)
     if not _live_matches(stored):
         return _not_applied(caller, op)
+    # Access stays revoked even if cleanup needs another attempt.
+    if await asyncio.to_thread(_reset_person, user_id, fresh=False) == people.WRITE_FAILED:
+        return _deny(
+            caller,
+            op,
+            "The person is off the list, but their saved role, name or lines"
+            " could not be cleared; retry.",
+            code="record_write_failed",
+            status=503,
+        )
     sel().log_api_access(
         caller=caller, operation=op, outcome="ok", source="dashboard", resources=user_id
     )
     return web.json_response({"ok": True})
+
+
+async def api_shared_access_person(request: web.Request) -> web.Response:
+    """PUT /api/slack/shared-access/users/{user_id} -- one listed person's role or name."""
+    caller = request.get("user", "dashboard")
+    op = "slack.shared_access.set_person"
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    gate_refusal = await require_owner_dashboard_request(request, op)
+    if gate_refusal is not None:
+        return gate_refusal
+    refusal = _write_refusal(request)
+    if refusal:
+        return _deny(caller, op, refusal, code="write_refused", status=403)
+    user_id = request.match_info.get("user_id", "")
+    if not is_slack_user_id(user_id):
+        return _deny(caller, op, "invalid user ID", code=shared_access.REASON_MALFORMED)
+    try:
+        body = await request.json()
+    except Exception:
+        return _deny(caller, op, "invalid JSON", code="invalid_json")
+    fields = body if isinstance(body, dict) else {}
+    if ("role" in fields) == ("name" in fields):
+        return _deny(caller, op, "send one of role or name", code="invalid_change")
+    role: str = ""
+    name: str = ""
+    if "role" in fields:
+        raw_role = fields["role"]
+        if not isinstance(raw_role, str) or raw_role not in people.ROLES:
+            return _deny(caller, op, "role must be member or guest", code="invalid_role")
+        if raw_role == people.ROLE_MEMBER and fields.get("confirm") is not True:
+            return _deny(caller, op, "making a member needs confirm", code="confirm_required")
+        role = raw_role
+    else:
+        raw_name = fields["name"]
+        if not isinstance(raw_name, str) or (raw_name != "" and people.name_problem(raw_name)):
+            return _deny(caller, op, "that name cannot be stored", code="invalid_name")
+        name = raw_name
+    _, owner_id = await _slack_identity()
+    listed = list(_live_shared().user_ids)
+    if user_id not in listed or shared_access.is_owner_id(user_id, owner_id):
+        return _deny(caller, op, f"{user_id} is not on the list", code="not_listed", status=404)
+
+    def _write() -> tuple[str, people.Person | None]:
+        view, key = _listed_view(listed), _person_key(user_id)
+        person = people.resolve(view, key)
+        # The entry the look-up reads: the person's own, or the one theirs points at.
+        target = person.key if person else key
+        if role:
+            answer = people.set_role(target, role)
+        else:
+            answer = people.set_name(target, name)
+        return answer, people.resolve(view, key)
+
+    answer, person = await asyncio.to_thread(_write)
+    if answer != people.OK or person is None:
+        status = 503 if answer == people.WRITE_FAILED else 409
+        return _deny(caller, op, "the change was not saved", code=f"record_{answer}", status=status)
+    sel().log_api_access(
+        caller=caller,
+        operation=op,
+        outcome="ok",
+        source="dashboard",
+        resources=f"{user_id} role={role}" if role else f"{user_id} name",
+    )
+    return web.json_response(
+        {"ok": True, "user_id": user_id, "role": person.role, "stored_name": person.name}
+    )
 
 
 def register(app: web.Application) -> None:
@@ -365,4 +526,5 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/slack/shared-access", api_shared_access_get)
     app.router.add_put("/api/slack/shared-access", api_shared_access_put)
     app.router.add_post("/api/slack/shared-access/users", api_shared_access_add)
+    app.router.add_put("/api/slack/shared-access/users/{user_id}", api_shared_access_person)
     app.router.add_delete("/api/slack/shared-access/users/{user_id}", api_shared_access_remove)

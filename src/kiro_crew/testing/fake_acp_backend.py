@@ -504,10 +504,18 @@ def _update(session_id: str, update: dict[str, Any]) -> None:
     _notify("session/update", {"sessionId": session_id, "update": update})
 
 
-def _error(req_id: Any, code: int = ERROR_CODE, message: str = ERROR_MESSAGE) -> None:
+def _error(
+    req_id: Any,
+    code: int = ERROR_CODE,
+    message: str = ERROR_MESSAGE,
+    data: dict[str, Any] | None = None,
+) -> None:
     global _TURN
     _TURN = None  # a failed turn is not kept
-    _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    _send({"jsonrpc": "2.0", "id": req_id, "error": error})
 
 
 def _custom_agents(params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1017,29 +1025,54 @@ def _script() -> Any:
 def _send_scripted(req_id: Any, session_id: str, reply: Any) -> None:
     """Stream one ``scripted_replies.ScriptedReply``, then its result or error."""
     if reply.error is not None:
-        _error(req_id, message=reply.error)
+        code = ERROR_CODE if reply.error_code is None else reply.error_code
+        _error(req_id, code=code, message=reply.error, data=reply.error_data)
         return
     for tool in reply.tools:
         tool_call_id = f"fake-script-tool-{next(_SCRIPT_TOOL_IDS)}"
-        _update(
-            session_id,
-            {
-                "sessionUpdate": "tool_call",
-                "toolCallId": tool_call_id,
-                "title": tool.title,
-                "kind": tool.kind,
-                "status": "pending",
-                "rawInput": tool.input,
-            },
-        )
-        _update(
-            session_id,
-            {
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": tool_call_id,
-                "status": tool.status,
-            },
-        )
+        call: dict[str, Any] = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": tool_call_id,
+            "title": tool.title,
+            "kind": tool.kind,
+            "status": "pending",
+            "rawInput": tool.input,
+        }
+        if tool.name:
+            # Where kiro-cli names its own tool: the tool_call frame alone.
+            call["_meta"] = {"kiro": {"toolName": tool.name}}
+        _update(session_id, call)
+        status = tool.status
+        if tool.ask:
+            _send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": _PERMISSION_REQ_ID,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": session_id,
+                        "toolCall": {
+                            "toolCallId": tool_call_id,
+                            "title": tool.title,
+                            "kind": tool.kind,
+                        },
+                        "options": [
+                            {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                            {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                        ],
+                    },
+                }
+            )
+            if _permission_status(session_id) == "failed":
+                status = "failed"
+        done: dict[str, Any] = {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tool_call_id,
+            "status": status,
+        }
+        if tool.output is not None:
+            done["rawOutput"] = tool.output
+        _update(session_id, done)
     for start in range(0, len(reply.text), _SCRIPT_CHUNK_CHARS):
         _update(
             session_id,

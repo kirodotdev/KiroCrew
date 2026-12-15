@@ -455,10 +455,21 @@ def test_a_destination_key_an_in_block_include_sets_counts_for_that_block(config
     assert ssh_config_route.route_is_not_self(HOST) is False
 
 
-@pytest.mark.parametrize(("mode", "backend"), [("off", "namespace"), ("auto", "none")])
-def test_no_sandbox_to_confine_ssh_g_is_not_cleared(config_dir, ssh_g, mode, backend):
-    ssh_g.mode = mode
-    ssh_g.backend = backend
+def test_with_the_sandbox_off_the_proof_reads_and_runs_at_the_agents_tier(config_dir, ssh_g):
+    # Sandbox off: the agent's own commands run unconfined and read ~/.ssh, so the
+    # proof reads and runs ssh -G through the same chokepoint at that tier.
+    (config_dir / "config").write_text("Host *.example\n  ProxyCommand nc %h %p\n")
+    ssh_g.mode = "off"
+    ssh_g.backend = "none"
+    ssh_g.stdout = _effective(hostname=HOST, proxycommand="nc %h %p")
+    assert ssh_config_route.route_is_not_self(HOST) is True
+    assert ssh_g.calls and ssh_g.reads
+    assert set(ssh_g.read_modes) == {"off"}
+
+
+def test_no_backend_for_the_asked_tier_is_not_cleared(config_dir, ssh_g):
+    ssh_g.mode = "auto"
+    ssh_g.backend = "none"
     ssh_g.stdout = _effective()
     assert ssh_config_route.route_is_not_self(HOST) is False
     assert ssh_g.wraps == []

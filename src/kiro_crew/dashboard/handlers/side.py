@@ -893,10 +893,12 @@ async def _run_side_turn(
             # Same vocabulary as the composer footer
             # (``pages.chat.sideChat.context_only_tools_unavailable`` on a
             # read-only harness, ``…_backend`` elsewhere): the strings describe one
-            # boundary and must not drift.
+            # boundary and must not drift. The read-only reply also gives the
+            # reason, as the boundary prompt asks the model to.
             response_text = (
                 (
-                    "Side Chat is read-only: lookups work here, but changes don't. "
+                    "Side Chat is read-only: lookups work here, but changes don't, "
+                    "because Side Chat has no approval prompt. "
                     "Use the main chat to take action."
                 )
                 if tools_available

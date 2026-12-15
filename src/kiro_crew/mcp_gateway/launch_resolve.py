@@ -24,6 +24,7 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
+from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway.launch_approval import (
     LaunchApprovals,
     ResolvedLaunch,
@@ -59,6 +60,7 @@ def rewrite_kwargs(cfg: KiroCrewConfig, stub_servers: frozenset[str]) -> dict[st
     # Deferred: ``config.loader`` imports the rewriter's path helpers.
     from kiro_crew.config.loader import _session_work_dir
     from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.mcp_gateway.backend import _windows_work_dir
     from kiro_crew.mcp_gateway.folder_use import edition_folder_free
     from kiro_crew.mcp_gateway.rewriter import default_socket_path, resolve_overlay_dir
 
@@ -70,7 +72,7 @@ def rewrite_kwargs(cfg: KiroCrewConfig, stub_servers: frozenset[str]) -> dict[st
         "mate_source_dir": mate_agents_dir(),
         "overlay_dir": resolve_overlay_dir(cfg_gw.overlay_dir),
         "socket_path": Path(cfg_gw.socket_path) if cfg_gw.socket_path else default_socket_path(),
-        "work_dir": _session_work_dir(None),
+        "work_dir": _windows_work_dir() if platform_compat.IS_WINDOWS else _session_work_dir(None),
         "sandbox_mode": cfg.agent.sandbox,
         "approval_mode": cfg.agent.approval_mode,
         "stub_servers": stub_servers,

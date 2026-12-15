@@ -518,9 +518,16 @@ nothing to recover and re-acquires on its next turn, which drops a dead runtime 
 the way past. A sub-agent run parked on a wait cannot: nothing restarts an `AcpRuntime`
 under it, so the sub-agent reaper asks that run's own handle each sweep and ends the run
 ([subagent.md](subagent.md), *Transient Retry (mid-stream 5xx) and dependency waits*).
-There is deliberately no observer registry: a notification channel
-with no subscriber is a mechanism whose first real consumer would have to redesign
-it.
+
+One layer is pushed the death: `runtime_death.subscribe(listener)` calls the
+listener with `(runtime, death)` after each `announce`, once the record is stored.
+Its one consumer is the dashboard's Kiro Workflows reconnect
+(`dashboard/kas_workflow_triggers`), which acts on a crash (`expected` False)
+only, because a workflow run lives in its chat's process and can lose it while
+no turn is in flight on it, so no tenant's poisoned queue would report it. A
+listener runs inside the death path: it schedules its
+work and returns, and never awaits there. One that raises is logged and skipped,
+and the record stays readable. `subscribe` returns the unsubscribe.
 
 A shared death still has to bound recovery, so it is counted per session
 (`note_shared_death` / `clear_shared_deaths`) as the substitute ceiling for the
@@ -542,8 +549,15 @@ Its contract:
   already spent.
 - **Hand-over at the limit.** At the threshold the caller performs the actuator
   the counter stood in for (the same reset the breaker performs) rather than
-  charging the session; the streak is cleared after that hand-over returns, and on
-  any landed turn. Nothing refunds a charge.
+  charging the session; the streak is cleared after that hand-over returns. A
+  session key's streak is also cleared on any landed turn. A cron agent run's
+  streak is not: apart from the hand-over, it clears only at the gate verdict of
+  a clean run the engine did not stop early, before the delivery. A landed run
+  with a call security-blocked while another ran, with no call approved and
+  some refused another way, or with a call lost to a refused spec hook, moves
+  neither counter, so it leaves the streak as it is. A command or script job
+  clears its streak beside `record_success` on its own successful outcomes.
+  Nothing refunds a charge.
 - **Keys.** A session's own key; a cron job's streak is keyed `cron:<job.id>`.
 - **Table bounds.** At most `_SHARED_STREAK_MAX_KEYS` (512) keys, evicting the
   least recently touched; a key longer than 256 characters is stored as a
@@ -558,7 +572,10 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_a_shared_runtimes_death_is_nobodys_single_failure`,
 `test_co_tenancy_is_read_before_the_dead_flag_flips`,
 `test_the_death_is_announced_exactly_once`,
-`test_a_tenant_asks_by_handle_never_by_pid`.
+`test_a_tenant_asks_by_handle_never_by_pid`; the subscriber by
+`test_runtime_death_subscribe.py` (`test_a_subscriber_hears_each_death_once`,
+`test_a_failing_subscriber_breaks_nothing`,
+`test_an_unsubscribed_listener_hears_nothing`).
 
 ## Reconciliation: the kernel against the registry
 
@@ -801,9 +818,10 @@ answering, and every caller that reaches it at all is warned. It never raises: a
 identity source that can raise turns a resolvable session into a crashed tool call.
 
 **The mapping** — `session_pid_sig` publishes `session_pid_<pid>.txt` with a
-`session_pid_<pid>.sig` MAC sidecar keyed by the agent-unreadable SEL trust root
-with the pid bound into the MAC. The `.txt` carries a `tenants=<n>` line and one
-`tenant=<key>` line per member.
+`session_pid_<pid>.sig` MAC sidecar keyed by a subkey of the SEL trust root
+with the pid bound into the MAC. The root key is refused to the agent's file
+tools and `VISIBLE` to a sandboxed shell, the residual `AGENTS.md` carries.
+The `.txt` carries a `tenants=<n>` line and one `tenant=<key>` line per member.
 
 Read it through the mapping readers, not the string ones. `read_session_pid_mapping`
 (lenient) and `verify_session_pid_mapping` (MAC-verified) return a

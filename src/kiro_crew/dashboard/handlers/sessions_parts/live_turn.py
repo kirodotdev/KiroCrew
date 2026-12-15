@@ -20,6 +20,7 @@ from kiro_crew import session_directive
 from kiro_crew.agent_sdk.mcp_problems import mcp_server_state
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard.body_numbers import body_int
+from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
     internal_memory_scope,
@@ -31,8 +32,8 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
     _audit_app_denial,
     _sel,
 )
-from kiro_crew.dashboard.interaction_coordinator import _slot_decision
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.interaction_coordinator import _slot_decision, is_override_record
+from kiro_crew.dashboard.state import DashboardState, _displaying_slot
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -135,14 +136,68 @@ async def _resolve_app_approval(
     return _app_not_found(request_app, "approval_resolve", f"approval={approval_id}", reason)
 
 
+def _refuse_override_answer(
+    request: web.Request, state: DashboardState, approval_id: str, action: str
+) -> web.Response | None:
+    """Refuse an answer a coordinator deny-rule override card may not take, else ``None``.
+
+    The same rule the slot approve route holds for a chat's own override card
+    (``slot_approval``): the card is answered by an override action or a
+    rejection, and its allow comes only from the machine owner's own dashboard
+    session (not a Shared Crew teammate, an app, an internal caller or a relayed
+    pane, whose allow would outlive its one call), named by the card's
+    coordinator target (slot and instance).
+    """
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    record = (getattr(state, "_pending_approvals", None) or {}).get(approval_id)
+    card = is_override_record(record)
+    wants = action in DENY_OVERRIDE_ACTIONS
+    if not (card or wants):
+        return None
+    code, status = "", 409
+    # A record that is gone (answered, expired) goes on to the route, which
+    # replays its settled decision or answers 404; only a live plain card refuses.
+    if wants and record is not None and not card:
+        code = "deny_override_not_offered"
+    elif card and action == "approve":
+        code = "deny_override_card_answer"
+    elif wants and (
+        request.get("app")
+        or request.get("internal_auth") is True
+        or relayed_by_pane(request)
+        or not is_host_owner_dashboard_request(request)
+    ):
+        code, status = "deny_override_owner_only", 403
+    elif wants and request.query.get("origin") != "coordinator":
+        code, status = "deny_override_instance_required", 400
+    if not code:
+        return None
+    try:
+        _sel().log_api_access(
+            caller=str(request.get("user") or "dashboard"),
+            operation=f"tool_approval:{action}",
+            outcome="denied",
+            resources=approval_id,
+            error=code,
+        )
+    except Exception:
+        logger.warning("SEL audit failed for refused deny override %s", approval_id, exc_info=True)
+    return web.json_response({"error": code, "code": code}, status=status)
+
+
 async def api_approval_resolve(request: web.Request) -> web.Response:
     """POST /api/approvals/{id}/{action} — approve, reject, or reject_once."""
     state: DashboardState = request.app["state"]
     approval_id = request.match_info["id"]
     action = request.match_info["action"]
-    if action not in ("approve", "reject", "reject_once"):
+    if action not in ("approve", "reject", "reject_once", *DENY_OVERRIDE_ACTIONS):
         return web.json_response({"error": "invalid action"}, status=400)
     request_app = str(request.get("app") or "")
+    refused = _refuse_override_answer(request, state, approval_id, action)
+    if refused is not None:
+        return refused
     if request_app:
         return await _resolve_app_approval(request, state, request_app, approval_id, action)
     # Deciding runs (or refuses) an action on the owner's machine with the owner's
@@ -203,10 +258,15 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "invalid response_id", "code": "invalid_response_id"}, status=400
             )
+        allow = action == "approve" or action in DENY_OVERRIDE_ACTIONS
         decision = (
-            "approved"
-            if action == "approve"
-            else "rejected_once" if action == "reject_once" else "rejected"
+            action
+            if action in DENY_OVERRIDE_ACTIONS
+            else (
+                "approved"
+                if action == "approve"
+                else "rejected_once" if action == "reject_once" else "rejected"
+            )
         )
         pending = state._pending_approvals.get(approval_id)
         # No await between checking the record and resolving its state-only future.
@@ -220,7 +280,7 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
             reply = None
         elif current == instance:
             reply = shared_decisions.resolve_state_approval(
-                state, request, approval_id, action == "approve", decision, response_id
+                state, request, approval_id, allow, decision, response_id
             )
         elif pending is not None or settled_coordinator_target(state, approval_id) != (
             slot,
@@ -624,10 +684,10 @@ def _subagent_activity_at(
     return latest
 
 
-def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
+def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
     """Why this sleep should return early, or None to keep sleeping.
 
-    Exactly two reasons, and the narrowness is the design:
+    Exactly three reasons, and the narrowness is the design:
 
     ``"user"``
         The End-wait button parked an explicit request naming this ``wait_id``,
@@ -640,6 +700,19 @@ def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
         tool call is the absence of one, so without this the user's correction
         sits in the backend's steer queue until the sleep elapses — up to the
         tool's 1800s ceiling — while the agent sleeps through it.
+
+    ``"queued"``
+        The slot's queue holds an entry no earlier sleep in this turn has
+        already ended for. A queued entry (a cron or build notice, a sub-agent
+        completion, a message sent in queue mode) reaches the agent only once
+        its turn ends, and a sleeping turn cannot end, so the agent would sleep
+        through the very result it is waiting for. Only an entry the turn's
+        end may start counts (``turn_end_starts``, the drain's own rule), so a
+        card held for a person or behind running sub-agents does not end a
+        sleep for a message that will not come. Each entry ends one sleep:
+        the ids are remembered in ``slot._wait_queue_seen`` until the turn
+        ends, so a model that calls `wait` again sleeps normally rather than
+        getting a `wait` that returns instantly.
 
     "After this sleep began" is decided by comparing the provider's steer stamp
     against the reading taken when this sleep was minted, so the handler reads
@@ -668,7 +741,22 @@ def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
         # Not the sleep this slot is tracking (contested identity, stale ping).
         return None
     steered_at = _provider_steer_stamp(provider)
-    return "steer" if steered_at > slot._wait_steer_baseline else None
+    if steered_at > slot._wait_steer_baseline:
+        return "steer"
+    return "queued" if _queued_ids(state, slot) - slot._wait_queue_seen else None
+
+
+def _queued_ids(state, slot) -> frozenset[str]:
+    from kiro_crew.dashboard.chat_runner import turn_end_starts
+
+    return turn_end_starts(state, slot)
+
+
+def _forget_wait(slot) -> None:
+    slot._wait_state = None
+    slot._end_wait_request = None
+    slot._wait_last_ping = 0.0
+    slot._wait_steer_baseline = 0.0
 
 
 def _provider_steer_stamp(provider: Any) -> float:
@@ -697,15 +785,12 @@ def _service_wait_ping(
     """Track an in-flight `wait` sleep and hand back any early-end request.
 
     Mutates ``reply`` in place, adding ``end_wait`` when the sleep should return
-    early (see :func:`_wait_end_reason`). Silent no-op when the calling session
-    has no dashboard tab (a Slack/cron session can call `wait` too — it just has
-    nothing to render a countdown on).
+    early (see :func:`_wait_end_reason`). The sleep is tracked on the tab showing
+    the calling session, so a result tab, whose name is not its key's fold, is
+    found too. Silent no-op when no tab shows the session (a Slack/cron session
+    can call `wait` too — it just has nothing to render a countdown on).
     """
-    # Function-local, as it was in the one module.
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-    slot_name = dashboard_slot_key(session_key)
-    slot = state.get_slot(slot_name) if slot_name else None
+    slot = _displaying_slot(state, session_key)
     if slot is None:
         return
     now = time.time()
@@ -721,10 +806,7 @@ def _service_wait_ping(
         # Only the wait that owns the state may retire it, so a late final ping
         # from a previous sleep cannot blank the countdown of the current one.
         if slot._wait_state and slot._wait_state.get("wait_id") == wait_id:
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             state.push_slots_update()
         return
     # ── Ambiguous-identity guard ──
@@ -753,20 +835,14 @@ def _service_wait_ping(
         # the wrong sleep. Re-detection closed it again a ping later, so the
         # attribution flapped open every window instead of staying shut.
         if slot._wait_state is not None or slot._end_wait_request is not None:
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             state.push_slots_update()
         return
     prev = slot._wait_state
     if prev and prev.get("wait_id") != wait_id:
         if now - slot._wait_last_ping < window:
             slot._wait_contested = True
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             logger.info("two concurrent waits share session %s; countdown suppressed", session_key)
             state.push_slots_update()
             return
@@ -801,21 +877,22 @@ def _service_wait_ping(
         # Heartbeat only. Held OFF the wire payload so the deadline the browser
         # counts down against stays byte-identical between pushes.
         slot._wait_last_ping = now
-    reason = _wait_end_reason(slot, wait_id, provider)
+    reason = _wait_end_reason(state, slot, wait_id, provider)
     if reason is not None:
         ended_by = getattr(slot, "_end_wait_by", "") if reason == "user" else ""
         # Consume exactly once. Leaving it set would make the NEXT wait in this
         # session return instantly, which is the failure mode a session-scoped
         # boolean flag would have had.
-        slot._end_wait_request = None
-        slot._wait_state = None
-        slot._wait_last_ping = 0.0
-        slot._wait_steer_baseline = 0.0
+        _forget_wait(slot)
+        if reason == "queued":
+            slot._wait_queue_seen = slot._wait_queue_seen | _queued_ids(state, slot)
         reply["end_wait"] = wait_id
         # Advisory, for the tool's result text only: a tool that predates this
         # field honours ``end_wait`` alone exactly as before.
         if ended_by:
             reply["end_wait_by"] = ended_by
+        if reason == "queued":
+            reply["end_wait_reason"] = reason
         logger.info("wait ending early for %s (reason=%s)", session_key, reason)
         state.push_slots_update()
 

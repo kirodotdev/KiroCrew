@@ -238,7 +238,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "_ChatSlot, str], Coroutine[Any, Any, None]]', state: "
         "'DashboardState', *, extra_meta: 'dict[str, Any] | None' = None, "
         "relay_meta: 'dict[str, Any] | None' = None, author: 'dict[str, Any] | None' = None, "
-        "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False) -> 'bool'",
+        "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False, "
+        "behind_waiting: 'bool' = False) -> 'bool'",
     ),
     "flush_deferred_notes": (
         "function",
@@ -461,6 +462,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_binding": ("type", "kiro_crew.dashboard.transcript_binding.TranscriptBinding"),
     "_batch_rejected": ("value", "False"),
     "_batch_rejected_cause": ("value", "''"),
+    "_background_waits": ("value", "0"),
     "_buffers": ("type", "kiro_crew.dashboard.slot_buffers.SlotBufferCoordinator"),
     "_carried_ttft_clock": ("value", "None"),
     "_prev_turn_ctx_used": ("value", "0"),
@@ -502,6 +504,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_disk_meta_key": ("value", "''"),
     "_disk_older_count": ("value", "0"),
     "_disk_older_durable_count": ("value", "0"),
+    "_disk_older_generation": ("value", "0"),
     "_disk_tail_ts": ("value", "None"),
     "_disk_window_len": ("value", "0"),
     "_dismissed_hydrated": ("value", "True"),
@@ -554,6 +557,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_hook_continuation_depth": ("value", "0"),
     "_human_seen": ("value", "False"),
     "_infra_retries": ("value", "0"),
+    "_kas_observing": ("value", "False"),
     "_last_enqueue_ts": ("value", "''"),
     "_last_stop_reason": ("value", "''"),
     "_last_turn_auth_required": ("value", "False"),
@@ -687,6 +691,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_steer_rpc_in_flight": ("value", "set()"),
     "_native_steer_in_flight": ("value", "set()"),
     "_steer_segment_cut": ("value", "None"),
+    "_notice_segment_cut": ("value", "None"),
     "_compact_command_turn": ("value", "False"),
     "_steer_send_ids": ("value", "{}"),
     "_steer_user_origin": ("value", "{}"),
@@ -742,7 +747,11 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_deny_waivers": ("value", "set()"),
     "_turn_admission_reserved": ("value", "False"),
     "_turn_channel_narrowed": ("value", "False"),
+    "_turn_foreign_steered": ("value", "False"),
+    "_turn_mode_opener": ("value", "False"),
+    "_others_wrote": ("value", "False"),
     "_turn_channel_origin": ("value", "False"),
+    "_turn_run_from_channel": ("value", "False"),
     "_turn_generation": ("value", "0"),
     "_turn_lineage": ("type", "builtins.tuple"),
     "_turn_in_flight_generation": ("value", "0"),
@@ -768,6 +777,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_unstarted_generation": ("value", "-1"),
     "_wait_contested": ("value", "False"),
     "_wait_last_ping": ("value", "0.0"),
+    "_wait_queue_seen": ("value", "frozenset()"),
     "_wait_state": ("value", "None"),
     "_wait_steer_baseline": ("value", "0.0"),
     "_wake_starting_task": ("value", "None"),

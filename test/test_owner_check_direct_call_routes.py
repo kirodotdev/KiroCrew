@@ -112,6 +112,12 @@ _ROUTES: list[tuple[Handler, str, str, str]] = [
     (slack_shared_access.api_shared_access_put, "PUT", "owner", "slack.shared_access.switch"),
     (slack_shared_access.api_shared_access_add, "POST", "owner", "slack.shared_access.add"),
     (slack_shared_access.api_shared_access_remove, "DELETE", "owner", "slack.shared_access.remove"),
+    (
+        slack_shared_access.api_shared_access_person,
+        "PUT",
+        "owner",
+        "slack.shared_access.set_person",
+    ),
     (remote_routes.api_devices, "GET", "owner", "connected_computers.devices"),
     (remote_routes.api_device_revoke, "POST", "owner", "connected_computers.revoke"),
     (remote_routes.api_device_remove, "POST", "owner", "connected_computers.remove"),

@@ -51,10 +51,10 @@ A crew entry is written by one of:
 | `patrol` | A patrol pass. |
 | `gateway` | The gateway itself. |
 | `crew:<name>` | A named crew, writing into its own crew log. |
-| `app:<name>` | A named app, writing only its own `app:<name>/…` types. The member kind also accepts this guest form under the same namespace rule. |
+| `app:<name>` | A named app, writing only its own `app:<name>/…` types. The member and session kinds also accept this guest form under the same namespace rule. |
 
 `dashboard` and `patrol` are crew-side values: a session entry is written with
-`gateway` or `acp` and nothing else.
+`gateway`, `acp` or an app's own `app:<name>` source.
 
 A guest's own name is its write permission. A `crew:<name>` writer may write
 crew-owned types into that crew's crew log; an `app:<name>` writer is confined to its

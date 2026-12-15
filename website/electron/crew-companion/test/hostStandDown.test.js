@@ -59,7 +59,8 @@ test("the built-in record keeps its three states", async () => {
   const row = (enabled) => ({ name: "crew-companion", enabled, origin: "builtin", manifest: { name: "crew-companion" } });
   assert.equal(await stateFor([row(true)]), "enabled");
   assert.equal(await stateFor({ apps: [row(false)] }), "disabled");
-  assert.equal(await stateFor([]), "unknown", "absent is not disabled");
+  assert.equal(await stateFor([]), "absent", "absent is not disabled");
+  assert.equal(await stateFor({ unexpected: true }), "unknown", "nor is a shape it cannot read");
   // Another app's block says nothing about the companion's.
   assert.equal(await stateFor([{ name: "other", enabled: true, manifest: { desktop: DESKTOP } }, row(true)]), "enabled");
 });

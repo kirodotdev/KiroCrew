@@ -6,6 +6,7 @@ gate, write through the store off the event loop, audit and broadcast the change
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from aiohttp import web
@@ -363,7 +364,9 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
             )
             # 200 OK signals "bumped existing"; the create path below returns 201.
             _notify_artifact_update(state, art.slug, art.version)
-            return _json_response(_serialize(art, include_content=True), status=200)
+            return _json_response(
+                await asyncio.to_thread(_serialize, art, include_content=True), status=200
+            )
     merr = _validate_inbound_webapp_metadata(body)
     if merr:
         _audit(tool="artifact_save", request=request, outcome="denied", error=merr)
@@ -512,7 +515,7 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
     # Report a de-duplicated slug to the CLI and the MCP tool, both of which are
     # HTTP clients and so cannot see the store's log line. Create-only: the value
     # describes this call, and a GET or LIST would carry it empty forever.
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     payload["slug_collided_with"] = _collision_report(art)
     # Theme-contrast verdict for the clients, same relay pattern as
     # ``slug_collided_with``: computed once here at the convergence point so
@@ -975,7 +978,7 @@ async def api_artifact_update(request: web.Request) -> web.Response:
                 await publish_sync.push_version_by_slug(art.slug)
             except Exception as exc:  # noqa: BLE001 - best-effort egress
                 logger.info("auto-sync push after snapshot failed for %s: %s", art.slug, exc)
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     # Same relay as the save path's ``theme_contrast_warning``: a
     # content-carrying update gets the verdict computed here at the
     # convergence point, so the CLI's PATCH hears it too. Unlike save, PATCH never

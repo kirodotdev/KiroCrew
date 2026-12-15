@@ -308,7 +308,7 @@ describe('pluginRefusalCopy', () => {
 
   it.each([
     ['root_gateway', /^Start .+ from a regular account instead of root, then re-check\.$/],
-    ['strict_policy', /^Install it where only root can change the file and its folders, at a path with no symbolic links, then re-check\./],
+    ['strict_policy', /^A program in \/usr\/local\/bin is used only if its path there goes through no symbolic link, and only root can change it and every folder above it\. An administrator has to set that up; then re-check\.$/],
     ['world_writable', /^Uninstall it, .+ then install it again with AWS’s own installer and re-check\. Do not make it pass by changing its permissions: it may have been changed\.$/],
     ['other_owner', /^Install a copy with AWS’s own installer, then re-check\. .+ runs that copy only if it and every folder above it belong to root or to the account that runs .+\. If a folder such as \/usr\/local\/bin belongs to the other account, an administrator must make root its owner first\. The guide shows how\.$/],
     ['', /^Fix the file’s ownership or permissions, then re-check\./],
@@ -428,15 +428,17 @@ describe('RemoteCrewPanel env-var AWS credentials', () => {
     return (await screen.findByText('AWS credentials', { selector: ANSWERED })).closest('li') as HTMLElement
   }
 
-  it('leads with the profile to create and puts the CLI’s own error under it', async () => {
+  it('leads with the profile to create and folds the CLI’s own error behind Details', async () => {
     const row = await credentialsRow(failed({ env_credentials: true }))
     const lead = within(row).getByText(envCredentialsSentence())
     expect(lead).toHaveTextContent(/^Create an AWS profile: run aws configure sso or aws configure in a terminal/)
     expect(lead).not.toHaveTextContent(/Partial credentials/)
     const notice = lead.closest('[role="alert"]') as HTMLElement
     expect(notice).not.toBeNull()
-    const raw = within(notice).getByText(PARTIAL)
-    expect(raw.className).toMatch(/\bfont-mono\b/)
+    expect(within(row).queryByText(PARTIAL)).toBeNull()
+    await userEvent.setup().click(within(row).getByRole('button', { name: 'Details' }))
+    // Under the sentence, outside the alert: the step leads and the raw text reads as a detail.
+    expect(notice.contains(within(row).getByText(PARTIAL))).toBe(false)
   })
 
   it('still shows the CLI’s error as the failure when the credentials are not env vars', async () => {
@@ -529,6 +531,12 @@ describe('RemoteCrewPanel plugin row when the plugin is installed but its folder
     expect(pluginLeftOffSentence(PREFLIGHT_OK)).toBeNull()
     // A plugin that is missing or refused has its own wording.
     expect(pluginLeftOffSentence({ ...LEFT_OFF, session_manager_plugin: false })).toBeNull()
+  })
+
+  it('names the strict check’s rules, not other accounts, when that check is on', () => {
+    expect(pluginLeftOffSentence({ ...LEFT_OFF, session_manager_plugin_left_off_code: 'strict_policy' })).toBe(
+      `Ask the administrator of the computer that runs Kiro Crew to make ${FOLDER}, every folder above it and the aws and session-manager-plugin in it changeable only by root, with no symbolic links. Folder check: ${REASON}.`,
+    )
   })
 
   it('shows the sentence on the row and still counts the plugin as installed', async () => {

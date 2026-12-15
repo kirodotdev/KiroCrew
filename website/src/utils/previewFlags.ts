@@ -249,6 +249,16 @@ export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 
 /**
+ * Installed Apps on the Crew API: an App the owner turns on gets its own Crew API
+ * grant, with the `permissions.crewApi` scopes the owner approved. Server-only: the
+ * gateway reads `dashboard.feature_previews.installed_app_crew_api` on each enable,
+ * token exchange and request (`kiro_crew/apps/crew_api_grant.py`), so nothing in the
+ * dashboard reads this key. Default OFF, and OFF is every App as before: no grant is
+ * made, and an existing one's token is refused.
+ */
+export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
+
+/**
  * Worker grill: a conductor may offer to let two or three workers grill a costly
  * choice before it picks a path, answer a pick with a `[GRILL: {...}]` card line,
  * and dispatch one moderator worker that runs the fast talk
@@ -259,6 +269,16 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
  * discussion unasked.
  */
 export const PREVIEW_WORKER_GRILL = `${PREVIEW_FLAG_PREFIX}worker-grill`
+
+/**
+ * Usage limit windows: a Kiro usage limit that names its window (5-hour, weekly or
+ * monthly) shows which one ran out and when it resets, on the limit's error card
+ * and in the usage readout (`kiro_crew/usage_limit_contract.py`). Server-only: the
+ * gateway reads `dashboard.feature_previews.usage_limit_windows` through
+ * `usage_limit_windows_on`, and the dashboard renders what the gateway sends.
+ * Default OFF, and OFF is every limit and usage reading as before.
+ */
+export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-windows`
 
 /**
  * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
@@ -340,6 +360,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,
+  PREVIEW_INSTALLED_APP_CREW_API,
   PREVIEW_WORKER_GRILL,
   PREVIEW_CONDUCTOR_WORKER_GUIDANCE,
   PREVIEW_APP_BROWSER_SDK,
@@ -347,6 +368,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_WIDGETS,
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
+  PREVIEW_USAGE_LIMIT_WINDOWS,
 ]
 
 /**

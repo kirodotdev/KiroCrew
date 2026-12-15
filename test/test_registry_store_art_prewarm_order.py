@@ -53,6 +53,19 @@ def _cloned(calls: list[dict[str, Any]]) -> list[str]:
     return [c["git_url"].rsplit("/", 1)[-1].removesuffix(".git") for c in calls]
 
 
+def _record_pulls(monkeypatch) -> list[str]:
+    """Record each row as a worker takes it off the queue, before any await, so the
+    list is the queue order whatever the worker count."""
+    pulled: list[str] = []
+
+    async def _fetch(entry, registry_name):
+        pulled.append(entry["name"])
+        return True
+
+    monkeypatch.setattr(reg_mod, "_fetch_owner_tier_store_assets", _fetch)
+    return pulled
+
+
 def _has_art(row: dict[str, Any]) -> bool:
     path = _store_art_cache_path(row, "ui/icon.svg")
     return path is not None and path.is_file()
@@ -311,6 +324,46 @@ class TestBudgetCancelledRowsLast:
         assert await _prewarm_owner_tier_store_assets(reg, rows) == 3
 
         assert _cloned(calls) == ["app-01", "app-00", "app-02"]
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_installed_row_goes_ahead_of_the_untried_rows(self, monkeypatch):
+        """With four workers, a cancelled installed row is cloned right after the
+        unmarked installed row and before every untried row: its clone is the only
+        reader of a release, so queued behind a long cold index the app reads as
+        current for several fresh fetches."""
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_CONCURRENCY", 4)
+        rows = _rows(6)
+        for row in rows[4:]:
+            reg_mod._write_installed_manifest_cache(row, MANIFEST_ONE)
+        reg_mod._write_prewarm_budget_mark(rows[5])
+        pulled = _record_pulls(monkeypatch)
+
+        assert await _prewarm_owner_tier_store_assets(reg, rows) == 6
+
+        assert pulled == ["app-04", "app-05", "app-00", "app-01", "app-02", "app-03"]
+
+    @pytest.mark.asyncio
+    async def test_cancelled_installed_rows_ahead_of_untried_rows_leave_one_worker(
+        self, monkeypatch
+    ):
+        """At most one fewer cancelled installed row than there are workers goes ahead
+        of the untried rows, oldest mark first, so a set of hanging installed clones
+        always leaves a worker for the rest. The others wait behind untried rows."""
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_CONCURRENCY", 3)
+        rows = _rows(5)
+        for age, row in zip((30, 20, 10), rows[2:], strict=True):
+            reg_mod._write_installed_manifest_cache(row, MANIFEST_ONE)
+            reg_mod._write_prewarm_budget_mark(row)
+            path = reg_mod._prewarm_budget_mark_path(row)
+            at = path.stat().st_mtime - age
+            os.utime(path, (at, at))
+        pulled = _record_pulls(monkeypatch)
+
+        assert await _prewarm_owner_tier_store_assets(reg, rows) == 5
+
+        assert pulled == ["app-02", "app-03", "app-00", "app-01", "app-04"]
 
     @pytest.mark.asyncio
     async def test_an_outer_cancel_marks_no_row(self, monkeypatch):

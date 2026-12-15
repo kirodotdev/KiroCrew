@@ -493,14 +493,21 @@ def _doctor_lts_sign_in(issues: list[str]) -> None:
 
     Prints nothing in an ``oss`` build. A plain read of both stores (no refresh, no
     network); a refusal is a blocking issue, because the build will not start on it.
+    A vault a sandbox hides from this shell is a skip instead (an agent's shell).
     """
     from kiro_crew import edition
 
     if not edition.is_lts():
         return
     from kiro_crew import lts_sign_in
+    from kiro_crew.doctor_checks import confinement, render
 
     line = lts_sign_in.describe()
+    hidden = confinement._crew_vault_hidden() if line.startswith("❌") else None
+    if hidden:
+        # The sandbox hides the vault from this shell: not a refusal to count.
+        render._print_confined_skip("sign-in", hidden)
+        return
     print(f"  sign-in:     {line}")
     if line.startswith("❌"):
         issues.append(f"LTS sign-in: {line[2:].strip()}")

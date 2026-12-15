@@ -217,8 +217,8 @@ def open_member_database(
     """Open a canonically admitted member store without creating or migrating it.
 
     A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index
-    once, and one made before incarnation tokens gains their table once. A file in
-    WAL on a network filesystem moves out of WAL, as in ``sqlite_wal.enable_wal``.
+    once, and one made before incarnation tokens gains their table once. The file
+    keeps its journal mode.
     """
     store = _member_store(path, member_id=member_id, store_id=store_id, **vector_options)
     store.init()
@@ -550,9 +550,9 @@ def apply_consolidation(
     replayed span (which returns the stored receipt) logs nothing twice.
 
     *lesson_dedup_mode* is ``memory.member_lesson_dedup``
-    (:mod:`kiro_crew.memory_lesson_dedup`): a lesson that is a textual copy of a
-    live one is counted, and under ``enforce`` not written; every new lesson row
-    is queued for the vector step the embedding backfill runs.
+    (:mod:`kiro_crew.memory_lesson_dedup`): under ``enforce`` a lesson that is a
+    textual copy of a live one is counted and not written, and every new lesson
+    row is queued for the vector step the embedding backfill runs.
 
     *session_key* and the first and last rows of *messages* are stored as each
     written record's position (:mod:`kiro_crew.memory_record_position`), in a
@@ -791,10 +791,9 @@ def apply_consolidation(
                 if dedup.mode != lesson_dedup.MODE_OFF:
                     leader = lesson_dedup.text_leader_in_transaction(self, key, value)
                     if leader is not None:
-                        dedup.fold(lesson_dedup.STEP_TEXT, key, leader)
-                        if dedup.mode == lesson_dedup.MODE_ENFORCE:
-                            receipt["lessons_merged"] = receipt.get("lessons_merged", 0) + 1
-                            continue
+                        dedup.fold(lesson_dedup.STEP_TEXT)
+                        receipt["lessons_merged"] = receipt.get("lessons_merged", 0) + 1
+                        continue
                 existed = (
                     self.db.execute(
                         "SELECT 1 FROM semantic_memory WHERE key=? AND is_deleted=0", (key,)
@@ -812,9 +811,7 @@ def apply_consolidation(
                 ):
                     receipt["lessons"] += 1
                     fresh["directive"].append(key)
-                    # A textual copy shadow already counted is not queued again,
-                    # so shadow counts what enforce would fold, once.
-                    if existed is None and leader is None and dedup.mode != lesson_dedup.MODE_OFF:
+                    if existed is None and dedup.mode != lesson_dedup.MODE_OFF:
                         new_lessons.append(key)
                     if facets:
                         self.db.execute(
@@ -834,9 +831,7 @@ def apply_consolidation(
             if dedup.mode != lesson_dedup.MODE_OFF:
                 dedup.count("lessons", receipt["lessons"] + receipt.get("lessons_merged", 0))
                 lesson_dedup.remember_pending_in_transaction(self.db, new_lessons)
-                lesson_dedup.record_in_transaction(
-                    self.db, dedup, session_key=session_key, kept=new_lessons
-                )
+                lesson_dedup.record_in_transaction(self.db, dedup)
             record_position.record_in_transaction(
                 self.db,
                 record_position.span_position(session_key=session_key, messages=messages),

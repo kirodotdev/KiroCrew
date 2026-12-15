@@ -1,8 +1,13 @@
 """CoreGraphics windows in :mod:`kiro_crew.computer_use.macos_ffi`.
 
-The on-screen window list (the package's one app and pid resolution), a pid's executable
-path through ``proc_pidpath``, and the in-process capture of one window: the CoreGraphics
-image, the ImageIO JPEG encode, the JPEG size check and the default spool directory.
+The on-screen window list (the package's one app and pid resolution), one window's
+identity read by id, whether this process has a GUI session at all and whether that
+session's screen is locked, a pid's executable path through ``proc_pidpath``, the
+bounds of the display under a point, the process facts the responsible-app reading
+needs (the process table, a pid's parent and flags, and macOS's responsibility record),
+and the in-process capture of one window: the CoreGraphics image, the blank-frame check
+over its pixels, the ImageIO JPEG encode, the JPEG size check and the default spool
+directory.
 
 :mod:`kiro_crew.computer_use.macos_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -14,14 +19,20 @@ import ctypes
 import os
 import struct
 import tempfile
+from contextlib import contextmanager
 from ctypes import c_double, c_int32, c_uint32, c_void_p
-from typing import Any
+from typing import Any, Iterator
 
+from kiro_crew.computer_use import blank_frame
+from kiro_crew.computer_use.blank_frame import NO_ALPHA, BlankFrame, PixelLayout
+from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.macos_ffi_bind import (
     CG_BOUNDS_H,
     CG_BOUNDS_W,
     CG_BOUNDS_X,
     CG_BOUNDS_Y,
+    CG_DISPLAYS_PER_POINT,
+    CG_WINDOW_ALPHA,
     CG_WINDOW_BOUNDS,
     CG_WINDOW_LAYER,
     CG_WINDOW_NAME,
@@ -32,24 +43,32 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     IO_KEY_MAX_PIXEL_SIZE,
     K_CF_NUMBER_DOUBLE,
     K_CF_NUMBER_SINT32,
+    K_CG_ERROR_SUCCESS,
     K_CG_NULL_WINDOW_ID,
     K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
     K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
     K_CG_WINDOW_LIST_INCLUDING_WINDOW,
     K_CG_WINDOW_LIST_ON_SCREEN_ONLY,
+    PROC_BSDSHORTINFO_FLAGS_OFFSET,
+    PROC_BSDSHORTINFO_PPID_OFFSET,
+    PROC_BSDSHORTINFO_SIZE,
     PROC_PIDPATH_MAX,
+    PROC_PIDT_SHORTBSDINFO,
     UTI_JPEG,
     CGPoint,
     CGRect,
     CGSize,
     WindowInfo,
     _frameworks,
+    cg_session_dictionary_function,
     logger,
+    responsible_pid_function,
     type_ids,
 )
 from kiro_crew.computer_use.macos_ffi_cf import (
     _cf_type_dict,
     cf_array_items,
+    cf_bool_value,
     cf_is,
     cf_number_double,
     cf_number_int,
@@ -84,27 +103,64 @@ def window_list() -> list[WindowInfo]:
         out: list[WindowInfo] = []
         dict_type = type_ids().dictionary
         for entry in cf_array_items(info):
-            if not cf_is(entry, dict_type):
-                continue
-            window_id = _dict_int(entry, CG_WINDOW_NUMBER)
-            pid = _dict_int(entry, CG_WINDOW_OWNER_PID)
-            if window_id is None or pid is None:
-                continue
-            out.append(
-                WindowInfo(
-                    window_id=window_id,
-                    pid=pid,
-                    owner_name=_dict_str(entry, CG_WINDOW_OWNER_NAME),
-                    title=_dict_str(entry, CG_WINDOW_NAME),
-                    layer=_dict_int(entry, CG_WINDOW_LAYER) or 0,
-                    bounds=_dict_bounds(entry),
-                )
-            )
+            window = _window_info(entry) if cf_is(entry, dict_type) else None
+            if window is not None:
+                out.append(window)
         return out
     finally:
         # The window list is a "Copy" API: we own the array and must release it,
         # even if a malformed entry raised on the way through.
         libs.cf.CFRelease(info)
+
+
+def _window_info(entry: Any) -> "WindowInfo | None":
+    """One window dictionary as a :class:`WindowInfo`; ``None`` without an id and a pid."""
+    window_id = _dict_int(entry, CG_WINDOW_NUMBER)
+    pid = _dict_int(entry, CG_WINDOW_OWNER_PID)
+    if window_id is None or pid is None:
+        return None
+    return WindowInfo(
+        window_id=window_id,
+        pid=pid,
+        owner_name=_dict_str(entry, CG_WINDOW_OWNER_NAME),
+        title=_dict_str(entry, CG_WINDOW_NAME),
+        layer=_dict_int(entry, CG_WINDOW_LAYER) or 0,
+        bounds=_dict_bounds(entry),
+        alpha=_dict_float(entry, CG_WINDOW_ALPHA),
+    )
+
+
+def window_identity(window_id: int) -> "WindowIdentity | None":
+    """One window's owner pid, layer and bounds as they are now, or ``None``.
+
+    ``CGWindowListCreateDescriptionFromArray`` describes exactly the ids it is handed,
+    on screen or not, so a capture re-checks its one window without listing them all.
+    The id goes in a CFArray of raw ``CGWindowID`` values with no callbacks, the shape
+    the call reads. ``None`` when the window is gone, the entry names another id, or its
+    owner or bounds cannot be read: a capture is checked against a window that was read,
+    never a guessed one. Both arrays follow the Create Rule and are released here.
+    """
+    libs = _frameworks()
+    wanted = int(window_id)
+    ids = (c_void_p * 1)(wanted)
+    request = c_void_p(libs.cf.CFArrayCreate(None, ids, 1, None))
+    if not request:
+        return None
+    try:
+        described = c_void_p(libs.cg.CGWindowListCreateDescriptionFromArray(request))
+    finally:
+        libs.cf.CFRelease(request)
+    if not described:
+        return None
+    try:
+        dict_type = type_ids().dictionary
+        for entry in cf_array_items(described):
+            window = _window_info(entry) if cf_is(entry, dict_type) else None
+            if window is not None and window.window_id == wanted and window.bounds is not None:
+                return WindowIdentity(pid=window.pid, layer=window.layer, bounds=window.bounds)
+        return None
+    finally:
+        libs.cf.CFRelease(described)
 
 
 def _dict_int(entry: Any, key: str) -> "int | None":
@@ -183,7 +239,152 @@ def executable_path(pid: int) -> str:
     return buf.value.decode("utf-8", "replace")
 
 
+def display_bounds_at(x: float, y: float) -> "tuple[float, float, float, float] | None":
+    """``(left, top, width, height)`` of the display holding ``(x, y)``, or ``None``.
+
+    ``CGGetDisplaysWithPoint`` for the display id, then ``CGDisplayBounds`` for its rect,
+    in the same top-left global coordinates as the window list's bounds. ``None`` when
+    the call fails, when no display holds the point, or when the rect is empty. The
+    real-pointer guard refuses on ``None``: it needs this rect to identify the Dock's
+    backing window and to keep a click out of a display corner.
+    """
+    libs = _frameworks()
+    display = c_uint32(0)
+    count = c_uint32(0)
+    err = int(
+        libs.cg.CGGetDisplaysWithPoint(
+            CGPoint(float(x), float(y)),
+            CG_DISPLAYS_PER_POINT,
+            ctypes.byref(display),
+            ctypes.byref(count),
+        )
+    )
+    if err != K_CG_ERROR_SUCCESS or int(count.value) < 1:
+        return None
+    rect = libs.cg.CGDisplayBounds(int(display.value))
+    width, height = float(rect.size.width), float(rect.size.height)
+    if width <= 0.0 or height <= 0.0:
+        return None
+    return (float(rect.origin.x), float(rect.origin.y), width, height)
+
+
+#: The most pids :func:`all_pids` reads. A Mac runs a thousand or two; the cap bounds
+#: the buffer whatever the first count call answers.
+MAX_LISTED_PIDS = 16384
+
+
+def all_pids() -> list[int]:
+    """Every pid in the process table through ``proc_listallpids``, or ``[]``.
+
+    The first call with no buffer answers the count; the buffer is sized with room for
+    processes started in between and capped at :data:`MAX_LISTED_PIDS`.
+    """
+    libs = _frameworks()
+    count = int(libs.proc.proc_listallpids(None, 0))
+    if count <= 0:
+        return []
+    capacity = min(count + 64, MAX_LISTED_PIDS)
+    buf = (ctypes.c_int * capacity)()
+    filled = int(libs.proc.proc_listallpids(buf, ctypes.sizeof(buf)))
+    return [int(pid) for pid in buf[: max(0, min(filled, capacity))] if pid > 0]
+
+
+def process_parent_and_flags(pid: int) -> tuple[int, int] | None:
+    """``(ppid, flags)`` of *pid* from ``PROC_PIDT_SHORTBSDINFO``, or ``None``.
+
+    The short form answers for a process another user owns, which the full BSD info
+    flavor refuses. ``None`` for a dead pid or a short read.
+    """
+    libs = _frameworks()
+    buf = ctypes.create_string_buffer(PROC_BSDSHORTINFO_SIZE)
+    written = int(
+        libs.proc.proc_pidinfo(int(pid), PROC_PIDT_SHORTBSDINFO, 0, buf, PROC_BSDSHORTINFO_SIZE)
+    )
+    if written != PROC_BSDSHORTINFO_SIZE:
+        return None
+    (ppid,) = struct.unpack_from("<I", buf.raw, PROC_BSDSHORTINFO_PPID_OFFSET)
+    (flags,) = struct.unpack_from("<I", buf.raw, PROC_BSDSHORTINFO_FLAGS_OFFSET)
+    return int(ppid), int(flags)
+
+
+def responsible_pid(pid: int) -> int:
+    """The pid macOS records as responsible for *pid*, or ``-1``.
+
+    ``-1`` when the lookup is missing on this macOS or the record cannot be read (a
+    dead pid, or a process another user owns).
+    """
+    lookup = responsible_pid_function()
+    if lookup is None:
+        return -1
+    answer = int(lookup(int(pid)))
+    return answer if answer > 0 else -1
+
+
 # ── CoreGraphics + ImageIO: in-process window capture ──
+
+
+#: The session dictionary's key for a locked screen. It is not in Apple's public
+#: headers, so ``test_computer_use_skylight`` pins it to this one file.
+_SESSION_SCREEN_LOCKED_KEY = "CGSSessionScreenIsLocked"
+
+
+@contextmanager
+def _session_dictionary() -> Iterator["c_void_p | None"]:
+    """This process's GUI session dictionary for the block, released after it.
+
+    ``CGSessionCopyCurrentDictionary`` is a Create-Rule copy. Yields ``None`` when this
+    macOS has no such symbol, and a NULL ``c_void_p`` for a caller outside a Quartz GUI
+    session, the documented answer there.
+    """
+    copy = cg_session_dictionary_function()
+    if copy is None:
+        yield None
+        return
+    ref = c_void_p(copy())
+    try:
+        yield ref
+    finally:
+        if ref:
+            _frameworks().cf.CFRelease(ref)
+
+
+def session_dictionary_present() -> "bool | None":
+    """Whether CoreGraphics gives this process a GUI session dictionary.
+
+    ``True`` when it returns one, ``False`` on NULL, ``None`` when this macOS has no
+    such symbol. Raises when the frameworks cannot load, which the caller reads as
+    unknown too.
+    """
+    with _session_dictionary() as ref:
+        return None if ref is None else bool(ref)
+
+
+def session_screen_locked() -> "bool | None":
+    """Whether this process's GUI session says its screen is locked.
+
+    Read from the session dictionary on every call, because the Mac can be locked or
+    unlocked at any moment. The value is read as a CFBoolean or a CFNumber, so either
+    way of storing it reads the same: ``True`` for true or nonzero, ``False`` for false
+    or zero and when the key is absent (macOS sets it while the screen is locked).
+    ``None`` when there is no dictionary to read or the value has another type. Raises
+    when the frameworks cannot load.
+    """
+    with _session_dictionary() as ref:
+        if not ref:
+            return None
+        with cf_string(_SESSION_SCREEN_LOCKED_KEY) as key:
+            if not key:
+                return None
+            # Get Rule: the value belongs to the dictionary, which is alive until the
+            # outer block ends, after both reads below.
+            value = _frameworks().cf.CFDictionaryGetValue(ref, key)
+        if not value:
+            return False
+        flag = cf_bool_value(value)
+        if flag is not None:
+            return flag
+        number = cf_number_double(value)
+        return None if number is None else number != 0
 
 
 def preflight_screen_capture() -> bool:
@@ -194,6 +395,104 @@ def preflight_screen_capture() -> bool:
     prompt.
     """
     return bool(_frameworks().cg.CGPreflightScreenCaptureAccess())
+
+
+# ``CGBitmapInfo`` fields (CGImage.h): the alpha info, the float flag, the byte order and
+# the pixel format.
+_CG_ALPHA_INFO_MASK = 0x1F
+_CG_FLOAT_COMPONENTS = 0x100
+_CG_BYTE_ORDER_MASK = 0x7000
+_CG_BYTE_ORDER_32_LITTLE = 0x2000
+_CG_BYTE_ORDER_32_BIG = 0x4000
+_CG_PIXEL_FORMAT_MASK = 0xF0000
+#: Alpha infos whose alpha or spare byte comes first in component order (premultiplied
+#: first, first, none-skip-first), and last (premultiplied last, last, none-skip-last).
+_CG_ALPHA_FIRST = frozenset({2, 4, 6})
+_CG_ALPHA_LAST = frozenset({1, 3, 5})
+#: The two whose byte is spare rather than coverage (none-skip-last, none-skip-first).
+_CG_ALPHA_SKIPPED = frozenset({5, 6})
+_CG_BITS_PER_COMPONENT = 8
+_CG_BITS_PER_PIXEL = 32
+
+
+def _pixel_layout(
+    *,
+    width: int,
+    height: int,
+    stride: int,
+    bits_per_component: int,
+    bits_per_pixel: int,
+    bitmap_info: int,
+) -> "PixelLayout | None":
+    """Where a CGImage's colour bytes sit, or ``None`` for a layout the check does not read.
+
+    Only 8-bit integer components packed four to a 32-bit pixel are read; 16-bit or
+    float components, another pixel format or a pixel without an alpha or spare byte
+    are not guessed at: the check reads nothing, and :func:`capture_window_jpeg`
+    encodes such a frame unchecked. The alpha info says whether
+    that byte comes first or last in component order, and a 32-bit little-endian byte
+    order reverses the four bytes in memory, so the usual window capture
+    (premultiplied first, little-endian) is B, G, R, A in memory. A spare byte is left
+    out like any padding; a real alpha byte tells the check which pixels show nothing.
+    """
+    alpha_info = bitmap_info & _CG_ALPHA_INFO_MASK
+    order = bitmap_info & _CG_BYTE_ORDER_MASK
+    if (
+        bits_per_component != _CG_BITS_PER_COMPONENT
+        or bits_per_pixel != _CG_BITS_PER_PIXEL
+        or bitmap_info & (_CG_FLOAT_COMPONENTS | _CG_PIXEL_FORMAT_MASK)
+        or order not in (0, _CG_BYTE_ORDER_32_LITTLE, _CG_BYTE_ORDER_32_BIG)
+        or alpha_info not in _CG_ALPHA_FIRST | _CG_ALPHA_LAST
+    ):
+        return None
+    alpha_leads = (alpha_info in _CG_ALPHA_FIRST) != (order == _CG_BYTE_ORDER_32_LITTLE)
+    alpha_at = 0 if alpha_leads else _CG_BITS_PER_PIXEL // 8 - 1
+    return PixelLayout(
+        width=width,
+        height=height,
+        stride=stride,
+        bytes_per_pixel=_CG_BITS_PER_PIXEL // 8,
+        colour_offset=1 if alpha_leads else 0,
+        alpha_offset=NO_ALPHA if alpha_info in _CG_ALPHA_SKIPPED else alpha_at,
+    )
+
+
+def _image_has_content(image: c_void_p) -> "bool | None":
+    """Whether a captured CGImage shows anything; ``None`` when its pixels cannot be read.
+
+    The pixels are read in place from the CFData ``CGDataProviderCopyData`` returns,
+    through a view over its bytes, so the frame is not copied again into Python, and a
+    copy shorter than the layout says cannot be read. The CFData is released before
+    returning; the provider is the image's own.
+    """
+    libs = _frameworks()
+    layout = _pixel_layout(
+        width=int(libs.cg.CGImageGetWidth(image)),
+        height=int(libs.cg.CGImageGetHeight(image)),
+        stride=int(libs.cg.CGImageGetBytesPerRow(image)),
+        bits_per_component=int(libs.cg.CGImageGetBitsPerComponent(image)),
+        bits_per_pixel=int(libs.cg.CGImageGetBitsPerPixel(image)),
+        bitmap_info=int(libs.cg.CGImageGetBitmapInfo(image)),
+    )
+    if layout is None:
+        return None
+    provider = libs.cg.CGImageGetDataProvider(image)
+    if not provider:
+        return None
+    pixels = c_void_p(libs.cg.CGDataProviderCopyData(provider))
+    if not pixels:
+        return None
+    try:
+        length = int(libs.cf.CFDataGetLength(pixels))
+        address = ctypes.cast(libs.cf.CFDataGetBytePtr(pixels), c_void_p).value
+        if length <= 0 or length < layout.stride * layout.height or not address:
+            return None
+        # ``cast("B")``: a ctypes array's view has the format ``<B``, which cannot be
+        # indexed; ``B`` reads the same bytes as plain ints.
+        view = memoryview((ctypes.c_ubyte * length).from_address(address)).cast("B")
+        return blank_frame.has_content(view, layout)
+    finally:
+        libs.cf.CFRelease(pixels)
 
 
 def capture_window_jpeg(window_id: int, *, max_px: int, quality: float) -> tuple[bytes, int, int]:
@@ -208,6 +507,11 @@ def capture_window_jpeg(window_id: int, *, max_px: int, quality: float) -> tuple
 
     A null ``CGRect`` (all zeros) means "the window's own bounds", which is what
     keeps the capture scoped to ONE window rather than to the screen.
+
+    The image's pixels are checked before anything is encoded (:mod:`blank_frame`): a
+    frame in one colour, or fully transparent, raises :class:`BlankFrame`. One whose
+    pixels cannot be read (a layout the check does not know, no pixel copy) is encoded
+    as it is: the check drops a frame only on evidence that it shows nothing.
 
     Every CF/CG object is released in a ``finally`` — **including when
     ``Finalize`` returns False.** That branch is the easy one to get wrong: an
@@ -232,6 +536,11 @@ def capture_window_jpeg(window_id: int, *, max_px: int, quality: float) -> tuple
     num_max: "c_void_p | None" = None
     num_quality: "c_void_p | None" = None
     try:
+        shows = _image_has_content(image)
+        if shows is None:
+            logger.debug("the blank check could not read the pixels of window %s", window_id)
+        elif not shows:
+            raise BlankFrame
         data = c_void_p(libs.cf.CFDataCreateMutable(None, 0))
         if not data:
             return b"", 0, 0

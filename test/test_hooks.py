@@ -666,6 +666,8 @@ class TestHookGateKwargs:
         # Derived, not verbatim: ``stated_mcp_name`` keeps this id's tool name
         # only when it is ``mcp__...``.
         "stated_mcp_name": "harness_tool_id",
+        # Derived, not verbatim: ``is_claude_file_write`` reads this id.
+        "stated_file_write": "harness_tool_id",
         "spawn_target": "spawn_target",
     }
 
@@ -736,6 +738,7 @@ class TestHookGateKwargs:
             "fetch_url": "",
             "deepseek_tool_name": "read",
             "stated_mcp_name": "mcp__ops__delete",
+            "stated_file_write": False,
             "spawn_target": "helper",
         }
         assert set(kwargs) == set(self.EVENT_FIELD_BY_KWARG)
@@ -780,6 +783,7 @@ class TestHookGateKwargs:
             "fetch_url": "",
             "deepseek_tool_name": "",
             "stated_mcp_name": "",
+            "stated_file_write": False,
             "spawn_target": "",
         }
         noisy = hook_gate_kwargs(
@@ -898,12 +902,21 @@ class TestHookGateKwargs:
         # from an MCP name is filled from an id of its own.
         mcp_probe = SimpleNamespace(**{**vars(probe), "harness_tool_id": "claude#mcp__srv__tool"})
         assert ToolCall.from_event(mcp_probe).stated_mcp_name == "mcp__srv__tool"
+        write_probe = SimpleNamespace(**{**vars(probe), "harness_tool_id": "claude#NotebookEdit"})
+        assert ToolCall.from_event(write_probe).stated_file_write is True
         blank = ToolCall(title="")
         unfilled = [
             field.name
             for field in dataclasses.fields(ToolCall)
             if field.name
-            not in ("title", "resolved_agent", "served_agent", "app_run", "stated_mcp_name")
+            not in (
+                "title",
+                "resolved_agent",
+                "served_agent",
+                "app_run",
+                "stated_mcp_name",
+                "stated_file_write",
+            )
             and getattr(call, field.name) == getattr(blank, field.name)
         ]
         assert unfilled == [], f"ToolCall fields no event attribute fills: {unfilled}"
@@ -947,6 +960,8 @@ class TestHookGateKwargs:
                 assert got[kwarg] == probe.raw_tool_params["url"]
             elif kwarg == "stated_mcp_name":
                 assert got[kwarg] == ""  # the probe's id names a fetch
+            elif kwarg == "stated_file_write":
+                assert got[kwarg] is False  # the probe's id names a fetch
             else:
                 assert got[kwarg] == f"<{attr}>", kwarg
 

@@ -15,6 +15,7 @@ import sys
 import threading
 from itertools import islice
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -347,7 +348,7 @@ def test_posix_dead_holder_contention_is_retried(tmp_path, monkeypatch):
         "pid_liveness",
         lambda _pid: platform_compat.PID_DEAD,
     )
-    monkeypatch.setattr(gateway_lock.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(gateway_lock, "time", SimpleNamespace(sleep=lambda _seconds: None))
     monkeypatch.setattr(GatewayLock, "_acquire_home_anchor", lambda _self: os.dup(0))
 
     lock = GatewayLock(tmp_path).acquire()
@@ -1451,7 +1452,7 @@ class TestTheLockFileIsARegularFile:
         monkeypatch.setattr(
             "kiro_crew.gateway_lock.platform_compat.open_create_no_reparse", vanished
         )
-        monkeypatch.setattr("kiro_crew.gateway_lock.time.sleep", lambda _s: None)
+        monkeypatch.setattr("kiro_crew.gateway_lock.time", SimpleNamespace(sleep=lambda _s: None))
         with pytest.raises(GatewayLockError, match="replaced faster than it can be locked"):
             GatewayLock(tmp_path).acquire()
         assert len(opens) == _IDENTITY_ATTEMPTS

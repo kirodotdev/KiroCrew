@@ -994,6 +994,41 @@ class TestDiscordStreaming:
         assert "| Provider |" not in client.final()
 
     @pytest.mark.asyncio
+    async def test_a_streaming_table_is_rendered_once_per_run(self, monkeypatch: Any) -> None:
+        # Rows only extend a pending table, so rendering the whole buffer again for
+        # each chunk costs event-loop time that grows with the table and shows nothing.
+        async def stream(table: str) -> tuple[FakeDiscordClient, DiscordRenderer, int]:
+            client = FakeDiscordClient()
+            renderer = DiscordRenderer(client, "chan", DISCORD_CAPABILITIES, session_key="sk")
+            render = renderer.render_tables_for_target_with_metadata
+            calls: list[str] = []
+
+            def counted(text: str, **kwargs: Any) -> tuple[str, bool]:
+                calls.append(text)
+                return render(text, **kwargs)
+
+            monkeypatch.setattr(renderer, "render_tables_for_target_with_metadata", counted)
+            rows_at = table.index("| Provider 000")
+            await renderer.on_text_chunk(table[:rows_at])
+            for start in range(rows_at, len(table), 40):
+                await renderer.on_text_chunk(table[start : start + 40])
+            return client, renderer, len(calls)
+
+        short_table = _expanding_wide_table(20)
+        client, renderer, short_calls = await stream(short_table)
+        _, _, long_calls = await stream(_expanding_wide_table(200))
+        assert short_calls == long_calls
+        assert client.delivered() == []
+
+        # A blank line, then prose in a later chunk, still ends the run and shows it
+        # converted before the prose streams on.
+        for chunk in ("\n", "\n", "Done."):
+            await renderer.on_text_chunk(chunk)
+        frame = client.delivered()[-1]
+        assert "**Provider 019**" in frame and frame.endswith("\n\nDone.")
+        assert "| OAuth app |" not in frame
+
+    @pytest.mark.asyncio
     async def test_conversion_happens_before_the_length_rotation(self) -> None:
         # Cards are longer than the pipes they replace, so converting only at
         # the send seam could seal a message past Discord's hard 2000-char cap.

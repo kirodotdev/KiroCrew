@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from kiro_crew.dashboard import side_context as sc
+from kiro_crew.dashboard import side_prompts
 from kiro_crew.dashboard.side_state import SideState
 
 
@@ -215,3 +218,29 @@ def test_side_prompt_names_no_shell_on_a_read_only_session_without_one():
     assert "git status" not in prompt
     assert "Never claim that a tool is unconfigured" in prompt
     assert "use the main chat to take action" in prompt
+
+
+@pytest.mark.parametrize(
+    "posture",
+    [
+        {},
+        {"shell_available": False},
+        {"shell_available": False, "file_reads_available": False},
+        {"shell_available": False, "searches_available": False},
+    ],
+    ids=["shell", "no_shell", "listing", "file_reads"],
+)
+def test_every_read_only_boundary_says_why_changes_go_to_the_main_chat(posture):
+    """A bare "use the main chat" reads to the user as a setting left off."""
+    boundary = side_prompts.side_boundary_prompt(**posture)
+
+    assert "use the main chat to take action" in boundary
+    assert "Side Chat has no approval prompt" in boundary
+    assert "no setting turns that on" in boundary
+
+
+def test_no_tools_boundary_names_the_backend_not_the_approval_prompt():
+    """With no tools at all lookups fail too: the approval prompt is not the cause."""
+    boundary = side_prompts.side_boundary_prompt(tools_available=False)
+
+    assert "no approval prompt" not in boundary

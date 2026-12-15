@@ -50,6 +50,7 @@ from kiro_crew.acp.client import (
     resolve_usable_model,
 )
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.mcp_gateway import agent_socket
 
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only APIs (os.kill, /proc, ps, AF_UNIX sockets)"
@@ -276,17 +277,69 @@ class TestResolveSshAuthSock:
         try:
             os.utime(old, (1_000_000, 1_000_000))
             os.utime(new, (2_000_000, 2_000_000))
-            monkeypatch.setattr(
-                acp_client,
-                "glob",
-                types.SimpleNamespace(glob=lambda pattern: [str(old), str(new)]),
-            )
+            self._scan_as_linux(monkeypatch, [old, new])
             env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
             _resolve_ssh_auth_sock(env)
         finally:
             for s in socks:
                 s.close()
         assert env["SSH_AUTH_SOCK"] == str(new)
+
+    @staticmethod
+    def _scan_as_linux(monkeypatch, paths) -> None:
+        # The Linux scan, over *paths*. tmp_path can be longer than ``sun_path``;
+        # the length rule is not what these tests pin, so it is lifted.
+        monkeypatch.setattr(acp_client.sys, "platform", "linux")
+        monkeypatch.setattr(agent_socket, "_SUN_PATH_MAX", 4096)
+        monkeypatch.setattr(
+            acp_client, "glob", types.SimpleNamespace(glob=lambda pattern: [str(p) for p in paths])
+        )
+
+    @staticmethod
+    def _private_dir(tmp_path, name: str, mode: int = 0o700):
+        folder = tmp_path / name
+        folder.mkdir()
+        folder.chmod(mode)
+        return folder
+
+    def test_a_newer_socket_in_a_folder_others_can_write_is_skipped(self, tmp_path, monkeypatch):
+        own = self._private_dir(tmp_path, "own") / "agent.1"
+        shared = self._private_dir(tmp_path, "shared", 0o777) / "agent.2"
+        socks = [
+            self._bind_under(tmp_path, monkeypatch, f"{p.parent.name}/{p.name}")
+            for p in (own, shared)
+        ]
+        try:
+            os.utime(own, (1_000_000, 1_000_000))
+            os.utime(shared, (2_000_000, 2_000_000))
+            self._scan_as_linux(monkeypatch, [own, shared])
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            _resolve_ssh_auth_sock(env)
+        finally:
+            for s in socks:
+                s.close()
+        assert env["SSH_AUTH_SOCK"] == str(own)
+
+    def test_a_socket_another_user_owns_is_skipped(self, tmp_path, monkeypatch):
+        theirs = self._private_dir(tmp_path, "theirs") / "agent.1"
+        with self._bind_under(tmp_path, monkeypatch, "theirs/agent.1"):
+            other_uid = os.stat(theirs).st_uid + 1
+            self._scan_as_linux(monkeypatch, [theirs])
+            monkeypatch.setattr(os, "geteuid", lambda: other_uid)
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            _resolve_ssh_auth_sock(env)
+        assert env == {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+
+    def test_a_socket_gone_since_the_glob_is_skipped(self, tmp_path, monkeypatch):
+        live = self._private_dir(tmp_path, "own") / "agent.1"
+        with self._bind_under(tmp_path, monkeypatch, "own/agent.1"):
+            self._scan_as_linux(monkeypatch, [live.with_name("agent.2"), live])
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            try:
+                _resolve_ssh_auth_sock(env)
+            except FileNotFoundError as exc:
+                pytest.fail(f"a socket gone since the glob was raised: {exc}")
+        assert env["SSH_AUTH_SOCK"] == str(live)
 
     def test_darwin_uses_launchd_pattern(self, tmp_path, monkeypatch):
         seen: list[str] = []

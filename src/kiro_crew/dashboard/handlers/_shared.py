@@ -209,6 +209,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _agents_loading_skill_indexed,
         _alias_leaves,
         _build_agent_match_index,
+        _collect_skills_in_view,
         _expand_agent_globs,
         _expand_resource_uri,
         _fold_leaf,
@@ -223,6 +224,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _row_is_editable,
         _row_rank,
         _skill_file_identity,
+        _skill_root_is_sensitive,
         _warn_skills_outside_roots,
         annotate_skills_with_agents,
         collect_skills_blocking,
@@ -230,6 +232,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         skill_rows_for_globs,
     )
     from kiro_crew.dashboard.handlers._shared_skill_roots import (  # noqa: F401
+        _LISTING_VIEW,
         LEAF_SYMLINK_PREFIX,
         _canonical_skill_roots,
         _declared_app_skill_dirs,
@@ -241,8 +244,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _path_identity,
         _resolve_package_skill_path,
         _resolve_skill_root,
+        _resolve_whole,
         _resolved_set,
+        _ResolveView,
         fold_package_keys,
+        listing_resolve,
+        one_listing_view,
         package_root_qualifier,
         resolved_skill_file,
     )

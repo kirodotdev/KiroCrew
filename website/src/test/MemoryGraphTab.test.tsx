@@ -1846,7 +1846,10 @@ describe('the memory graph over every memory', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     await waitFor(() => expect(g.view.k).toBeGreaterThan(k0))
     const kIn = g.view.k
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    // The camera moves in its frame; zoom out turns on in the render that follows it.
+    const zoomOut = screen.getByRole('button', { name: 'Zoom out' })
+    await waitFor(() => expect(zoomOut.getAttribute('aria-disabled')).toBeNull())
+    fireEvent.click(zoomOut)
     await waitFor(() => expect(g.view.k).toBeLessThan(kIn))
     const canvas = screen.getByTestId('memory-graph-canvas')
     fireEvent.keyDown(canvas, { key: '+' })

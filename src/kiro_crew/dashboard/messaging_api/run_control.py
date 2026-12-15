@@ -399,6 +399,10 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             status=503,
         )
     agent_id = request.match_info["agent_id"]
+    from kiro_crew.dashboard import deny_override
+
+    # Read before the handler awaits anything, as the spawn route reads it.
+    keeps_following = deny_override.steer_keeps_following(request, state)
     try:
         body = await request.json()
     except Exception:
@@ -420,6 +424,8 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
     if mode == "follow_up":
         ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
+        if not keeps_following:
+            deny_override.stop_following_chat_mode(state, agent_id)
         ok, detail = await state.subagents.steer_run(agent_id, message)
     if not ok:
         if detail == "not_found":
@@ -978,6 +984,8 @@ async def _retry_failed_run(
                 # the parent's record is gone and admission cannot read it.
                 _depth=getattr(old, "depth", None),
                 _root_session_key=getattr(old, "root_session_key", None),
+                # And what a person approved for that backend (``subagent_backend_guards``).
+                _guard_consent=getattr(old, "guard_consent", None),
                 **({"_preassigned_id": run_id} if run_id else {}),
             )
         import contextlib

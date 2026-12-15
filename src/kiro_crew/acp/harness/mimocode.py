@@ -184,12 +184,21 @@ def _mimocode_tested_label() -> str:
 
 
 def _mimocode_readback_remedy() -> str:
-    """What an operator does when the harness's config cannot be read back at all."""
+    """What an operator does when the harness's config cannot be read back at all.
+
+    Like opencode's, the gateway's read-back carries Crew's seeded permission, a
+    scrubbed environment and the sandbox wrap, so a plain terminal run can pass where
+    it failed: the remedy says so and offers a retry in place first.
+    """
     return (
-        f"Run '{MIMO_BIN} {' '.join(_MIMOCODE_CONFIG_READBACK_ARGS)}' in the "
-        "session's working directory to see what fails -- it prints the resolved config "
-        "unmasked, provider keys included, so keep its output private -- and reinstall "
-        f"with '{MIMO_INSTALL_COMMAND}' if the command itself is broken."
+        "Kiro Crew runs this check with its own permission settings in "
+        f"{_ENV_MIMOCODE_CONFIG_CONTENT}, a cleaned environment and, when one is on, "
+        "its sandbox, so a plain run in a terminal can pass where this one failed. "
+        "Send the message again to retry. If it keeps failing, run "
+        f"'{MIMO_BIN} {' '.join(_MIMOCODE_CONFIG_READBACK_ARGS)}' in the session's "
+        "working directory -- it prints the resolved config unmasked, provider keys "
+        f"included, so keep its output private -- and reinstall with '{MIMO_INSTALL_COMMAND}' "
+        "if that command fails too."
     )
 
 
@@ -198,6 +207,17 @@ def _mimocode_version_remedy() -> str:
     return (
         f"Install a tested release with '{MIMO_INSTALL_COMMAND}', or set "
         f"{_MIMOCODE_LAUNCH.bin_env_var} to a binary of version {_mimocode_tested_label()}."
+    )
+
+
+def _mimocode_version_check_remedy() -> str:
+    """What an operator does when the version check itself did not finish."""
+    return (
+        "Kiro Crew runs this check with a time limit and, when one is on, its sandbox, "
+        "so it can fail on a busy computer even when a tested release is installed. "
+        "Send the message again to retry. If it keeps failing, run "
+        f"'{MIMO_BIN} {' '.join(_MIMOCODE_VERSION_ARGS)}' and install a tested release "
+        f"with '{MIMO_INSTALL_COMMAND}' if that command fails too."
     )
 
 
@@ -230,29 +250,29 @@ def _mimocode_reported_version(session: ProcessSession, argv: list[str]) -> tupl
     """Run the sandbox-wrapped version child and answer the version it reports.
 
     Blocking, so callers run it off the loop. Its environment is the read-back's
-    (same foreign binary, same trust level) with no config seed. ``None`` for any
-    failure (no run, non-zero exit, no readable version), which the caller refuses.
+    (same foreign binary, same trust level) with no config seed. ``None`` when the
+    child exited 0 with no readable version. A child that would not start, ran out
+    of time or exited non-zero raises ``OSError`` or ``SubprocessError``: the check
+    did not finish, which says nothing about the installed version. The caller
+    refuses both.
     """
     env = _mimocode_child_env(session)
     _apply_mimocode_env(env)
-    try:
-        # In its own process group, so a timeout ends everything the probe started.
-        completed = platform_compat.run_killing_tree_on_timeout(
-            argv,
-            cwd=session._spawn_work_dir,
-            env=env,
-            start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_MIMOCODE_VERSION_TIMEOUT_S,
-        )
-    except (OSError, subprocess_mod.SubprocessError):
-        return None
+    # In its own process group, so a timeout ends everything the probe started.
+    completed = platform_compat.run_killing_tree_on_timeout(
+        argv,
+        cwd=session._spawn_work_dir,
+        env=env,
+        start_new_session=platform_compat.IS_POSIX,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_MIMOCODE_VERSION_TIMEOUT_S,
+    )
     if completed.returncode != 0:
-        return None
+        raise subprocess_mod.CalledProcessError(completed.returncode, argv)
     return _parse_mimocode_version(completed.stdout)
 
 
@@ -281,8 +301,15 @@ async def _mimocode_version_refusal(
         extra_expose_files=expose,
         _prepare=wrap_argv,
     )
+    line = _mimocode_tested_label()
     try:
         reported = await asyncio.to_thread(_mimocode_reported_version, session, version_argv)
+    except (OSError, subprocess_mod.SubprocessError):
+        return (
+            "Kiro Crew could not finish checking MiMo Code's version, so it cannot "
+            f"confirm it is the tested {line} release",
+            _mimocode_version_check_remedy(),
+        )
     finally:
         # The same contract as the read-back's artifact: wrap_argv leaves a
         # launcher file the child consumes at exec, reclaimed as soon as the
@@ -291,7 +318,6 @@ async def _mimocode_version_refusal(
             await asyncio.to_thread(launch_mod._unlink_readback_launcher, cleanup)
     if reported == _MIMOCODE_TESTED_VERSION:
         return "", ""
-    line = _mimocode_tested_label()
     if reported is None:
         return (
             "MiMo Code did not report a readable version, so Kiro Crew cannot confirm "
@@ -1081,10 +1107,15 @@ class MimoCodeLaunch(ProcessAdapter):
             # ``--version``. The refusal says what happened: the binary is
             # outside the tested line, and everything below was never measured
             # against it. Same type, so ``ensure_ready`` still catches it and the
-            # failed spawn's cleanup runs the same way with it.
+            # failed spawn's cleanup runs the same way with it. User-worded and
+            # non-transient, like Copilot CLI's version refusal, so every chat
+            # surface shows the reason and the remedy instead of its generic
+            # retry text: a respawn probes the same binary and refuses again.
             raise AcpToolGateUnroutable(
                 f"{acp_tool_gate.label_for(self.backend)} launch refused: "
-                f"{version_issue}. {version_remedy}"
+                f"{version_issue}. {version_remedy}",
+                transient=False,
+                user_worded=True,
             ) from None
         # The routing seed, and the READ-BACK that is what this harness's Routing
         # member promises. OFF-LOOP: the read-back spawns a short-lived child, and a

@@ -51,8 +51,9 @@ _CODE_INVALID_JSON = "invalid_json"
 _CODE_INVALID_PATH = "invalid_project_path"
 _CODE_INVALID_PROFILE = "invalid_aws_profile"
 
-#: Health words the chip renders. ``expired`` is an SSO profile whose sign-in no
-#: longer resolves (``aws sso login`` fixes it); ``unavailable`` is any other
+#: Health words the chip renders. ``expired`` is a profile that does not resolve
+#: and whose sign-in is one that runs out: an SSO profile (``aws sso login`` fixes
+#: it) or an ``aws login`` one (``aws login`` does); ``unavailable`` is any other
 #: profile that does not resolve; ``ok`` resolved.
 STATUS_OK = "ok"
 STATUS_EXPIRED = "expired"
@@ -133,7 +134,8 @@ async def _profile_status(profile: str) -> str:
     The profile's region and sign-in kind come from the account policy an app
     provides through the ``aws_account_policy`` seam (the aws-control app's). With
     none, the probe runs in the default region and a failed probe is reported as
-    ``unavailable``, because nothing can say the sign-in is an SSO one that expired.
+    ``unavailable``, because nothing can say the sign-in is one that expired (an
+    SSO or an ``aws login`` one).
 
     The whole check runs inside :data:`_STATUS_BUDGET_SECS`; past it the answer is
     ``unavailable``. The probe gets the budget too, so its CLI child is ended at it.

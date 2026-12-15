@@ -51,6 +51,8 @@ from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.dashboard.handlers import files as files_mod
 from kiro_crew.testing.wait import finished
 
+pytestmark = pytest.mark.usefixtures("in_process_path_resolution")
+
 # ``api_file_raw`` and ``api_file_download`` open with ``os.O_NOFOLLOW``, which
 # only exists on POSIX; the whole code path is unreachable on Windows.
 posix_only = pytest.mark.skipif(
@@ -104,11 +106,8 @@ def _get_app(route: str, handler) -> web.Application:
 # endpoints, so it exercises a native Windows path on Windows and a POSIX one
 # elsewhere. That works because `_FS_PATH_PATTERN` in validation.py -- the
 # syntax gate FILE_READ_SCHEMA / FILE_WRITE_SCHEMA pin `path` to -- admits the
-# `C:` drive prefix and the backslash separator alongside the POSIX shapes.
-# Before it did, a Windows `tmp_path` like
-# `C:\Users\runneradmin\AppData\Local\Temp\pytest-...` 400'd as "invalid input"
-# ahead of every branch under test, so these three classes were skipped on
-# win32 and the endpoints had no Windows coverage at all.
+# `C:` drive prefix and the backslash separator alongside the POSIX shapes; without
+# that, a Windows `tmp_path` is "invalid input" ahead of every branch under test.
 class TestFileRead:
     @pytest.fixture(autouse=True)
     def _redaction_on(self, tmp_path, _floor_monkeypatch):
@@ -1737,9 +1736,9 @@ class TestDashboardConfigPut:
                 assert (await resp.json())["code"] == code, field
 
     @pytest.mark.asyncio
-    async def test_default_approval_mode_takes_normal_or_reads_only(self, config_client_app):
+    async def test_default_approval_mode_takes_a_start_mode_only(self, config_client_app):
         async with TestClient(TestServer(config_client_app)) as client:
-            for bad in ("trust", "yolo", "", 1, None):
+            for bad in ("yolo", "trust_all", "", 1, None):
                 resp = await client.put(
                     "/api/dashboard/config", json={"default_approval_mode": bad}
                 )
@@ -1815,7 +1814,7 @@ class TestDashboardConfigPut:
             "restore_window_minutes": 30,
             "merge_queued_messages": True,
             "default_memory_mode": "temporary",
-            "default_approval_mode": "trust_reads",
+            "default_approval_mode": "trust",
             "widget_density": "less",
             "verbosity": "answer_only",
             "quick_send": True,

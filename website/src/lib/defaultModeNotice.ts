@@ -2,7 +2,7 @@
  *
  * `POST /api/chat/slots` answers `default_mode_refused: "policy"` beside the slot
  * when the owner's stored start mode (`dashboard.default_approval_mode`) is Reads
- * and the `approval_modes` policy keeps the new chat on Normal. Like
+ * or Trust and the `approval_modes` policy keeps the new chat on Normal. Like
  * `session_folder_notice` (lib/sessionFolderNotice), it describes this create,
  * not the slot, so the API client takes it off the payload and announces it on
  * `window`, where the App shell shows it. Only the first refusal of a page load is

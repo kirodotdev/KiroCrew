@@ -245,6 +245,11 @@ class TestSelfProtectionFlagInterposition:
         # regex: it has no argv-floor twin, and the ownership grab it refuses is
         # real (see ``mcp_cron`` and the cron-store keystone notes).
         "self-protection-cron-adopt": "kirocrew {flags} cron adopt",
+        # The interpreter twin of the grants-approve floor: the words as argv literals.
+        "self-protection-grants-approve-argv": (
+            'python -c "import subprocess; '
+            "subprocess.run(['kirocrew', '{flags}', 'grants', 'approve', 'greq_1'])\""
+        ),
         # Keys on the flag LITERAL itself (plain substring), so interposed
         # flags anywhere in the command cannot separate the anchor from the
         # token the rule matches — the flag IS the token.
@@ -278,6 +283,7 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-cloud": "kirocrew {flags} cloud destroy",
         "self-protection-skills-authority-retire": "kirocrew {flags} skills authority-retire",
         "self-protection-cron-remove": "kirocrew {flags} cron remove job-1",
+        "self-protection-grants-approve": "kirocrew {flags} grants approve greq_1",
         "self-protection-service-manager": "systemctl {flags} stop kirocrew",
     }
     _FLAGS = ("-v", "-vv", "--verbose", "--no-jail", "-v --no-jail")
@@ -439,6 +445,7 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-cloud": ["cloud", "destroy"],
         "self-protection-skills-authority-retire": ["skills", "authority-retire"],
         "self-protection-cron-remove": ["cron", "remove"],
+        "self-protection-grants-approve": ["grants", "approve"],
     }
 
     # The ungated floors whose program is not the product CLI, as (program, words). The
@@ -572,6 +579,7 @@ class TestSelfProtectionFlagInterposition:
         assert security._is_self_gateway_restart("kirocrew -\\v gateway restart")
         assert security._is_self_cloud_destructive("kirocrew -\\v cloud destroy")
         assert security._is_self_skills_authority_retire("kirocrew -\\v skills authority-retire")
+        assert security._is_self_grants_approve("kirocrew -\\v grants \\resume g_1")
         assert security._is_self_cron_remove("kirocrew -\\v cron remove job-1")
         assert security._is_dev_mode_out_of_root_confirm(
             "kirocrew app dev x --confirm-out-of-install-'root'"
@@ -1592,10 +1600,10 @@ class TestUserPatternExactSemantics:
     The forward-only fragment matcher commits to each fragment's first match and
     cannot backtrack across a ``.*`` gap, so a pattern with an ambiguous group
     before a gap (``(ab|a).*b``) — or any backtracking-dependent construct — would
-    UNDER-match and let a denied command run. All user patterns therefore route
-    to the bounded whole-regex engine (exact semantics, ReDoS-safe via
-    ``is_safe_user_regex``); only the RE2-authored, parity-tested built-ins use
-    the fast fragment path.
+    UNDER-match and let a denied command run. Such a user pattern routes to the
+    bounded whole-regex engine (exact semantics, ReDoS-safe via
+    ``is_safe_user_regex``); the parity-tested built-ins, and a user pattern with
+    fixed text before each gap, use the fast fragment path.
     """
 
     def test_alternation_before_gap_matches(self):
@@ -1618,15 +1626,15 @@ class TestUserPatternExactSemantics:
         assert is_denied("ab", denied_regexes=[pattern]) is not None
         assert is_denied("xyz", denied_regexes=[pattern]) is None
 
-    def test_user_pattern_always_bounded_even_if_fragmentable(self):
-        # Even a pattern the fragment splitter COULD handle is routed to the
-        # exact engine when it is not a built-in — no reliance on the splitter's
-        # fidelity for user input.
+    def test_user_pattern_with_fixed_text_gaps_takes_the_exact_walk(self):
+        # Fixed-width text before the gap makes the walk exact, so the user
+        # pattern is matched over the whole input and still matches its example.
         from kiro_crew.security import _DenyMatcher
 
-        m = _DenyMatcher(r"curl.*evil")  # simple, fragmentable, but user-supplied
-        assert m._bounded is True
+        m = _DenyMatcher(r"curl.*evil")
+        assert m._bounded is False
         assert m.match("curl http://evil") is True
+        assert m.match("evil curl") is False
 
     def test_builtins_keep_fragment_fast_path(self):
         # A representative non-alternation built-in stays on the linear fragment

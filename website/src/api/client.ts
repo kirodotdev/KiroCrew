@@ -15,9 +15,10 @@
  * those modules own are re-exported below, so every import path is unchanged.
  */
 import { installSessionExpiryHandler } from './sessionExpirySignal'
-import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal } from './apiError'
+import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
+import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
   STALE_OWNER_SESSION_CODE,
   installStaleOwnerHandler,
@@ -140,6 +141,10 @@ export type {
   CredentialRedactionState,
   McpBodyFieldRow,
   McpBodyFieldsData,
+  SoftConfirmAllow,
+  SoftConfirmAllowScope,
+  SoftConfirmData,
+  SoftConfirmRow,
   SafetySwitchKey,
   SafetySwitchesState,
   DeniedCommandsData,
@@ -992,9 +997,9 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
     ? signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))
     : authRequired
       ? signInSentence(i18nT('api.client.session_expired_sign_in_again'))
-      : edgeChallengeMessage(edgeOutcome)
+      : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
         || friendlyErrText(r.status, errText)
-        || statusErrText(r.status, errText)
+        || statusErrText(r.status, errText))
   const code = parseErrorCode(errText)
   // One specific denial on one endpoint is a DESIGNED, benign signal rather than a
   // failure worth showing the user — a disabled optional feature answering its own
@@ -1547,20 +1552,29 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
   const refused = isRead ? refusedReads.get(input) : undefined
   if (refused && Date.now() - refused.at < REFUSAL_KEEP_MS) return Promise.resolve(refused.response.clone())
   if (refused) refusedReads.delete(input)
-  // Forward with the SAME argument shape the caller used: a raw read written on
-  // `fetch('/api/…')` with no init must stay a one-argument call, because adding
-  // a second `undefined` is a wire change the transport-contract tests pin (and
-  // keeping the shapes identical means this wrapper is observable only on the
-  // rejection path it exists for).
+  const sentIn = transportEpoch()
+  const sent: { held: boolean; at: number; probe: { done: () => void } | null } = { held: false, at: Date.now(), probe: null }
+  // Forward with the caller's argument shape (transport-contract tests pin it). While the gateway
+  // is unreachable (api/transportHealth), a read the gate admits is answered with the last
+  // refusal, journaled as if sent, until the shared retry time; then one read probes.
   const generation = callerGeneration
-  const start = () => (init === undefined ? send(input) : send(input, init))
+  const start = () => {
+    const hold = isRead ? holdRead(input) : null
+    if (hold && 'held' in hold) { sent.held = true; return hold.held }
+    sent.probe = hold
+    sent.at = Date.now()
+    return init === undefined ? send(input) : send(input, init)
+  }
   // A read takes its turn among the reads that are out, so they cannot hold every
-  // connection the browser has to the gateway; a write goes straight out, and a
-  // retryable one is re-sent if the tunnel edge throttled it (reads retry in the QueryClient).
+  // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
   const request = isRead
     ? gatedRead(input, init?.signal, start)
     : retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal })
-  return request.then((r) => (isRead ? keepIfRefused(input, r, generation) : r)).catch((error: unknown) => {
+  return request.then(async (r) => {
+    if (!sent.held) await noteTransportResponse(input, r, sent.at, sentIn, isRead).catch(() => {})
+    return isRead ? keepIfRefused(input, r, generation) : r
+  }).catch((error: unknown) => {
+    if (!sent.held) noteTransportRejection(input, error, sent.at, sentIn)
     if (!isDeliberateAbort(error)) {
       const report = recordTransportRejection({
         message: error instanceof Error ? error.message : String(error),
@@ -1571,7 +1585,7 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
       if (report && typeof error === 'object' && error !== null) attachReport(error as object, report)
     }
     throw error
-  })
+  }).finally(() => sent.probe?.done())
 }
 
 /**
@@ -1658,73 +1672,20 @@ installApiTransport({
   request: (input, init) => jfetch(input, init),
 })
 
-// The Kiro credit-usage wire payload and the view model normalized from it stay
-// defined here, side by side: `KiroAccountModal` and `api/kiroUsage.ts` read
-// them from this module, and `./client/telemetry` imports them as types.
-export interface KiroBonusCreditGrantPayload {
-  name: string
-  used: number
-  total: number
-  days_left?: number
-}
-
-export interface KiroUsagePayload {
-  available?: boolean
-  /**
-   * Why usage is unavailable when `available` is false (`signin_required`,
-   * `account_unproven` when the account is named but its reading could not be
-   * tied to it, `api_key` when the sessions run on a `KIRO_API_KEY` whose balance
-   * cannot be read, or `plan_without_limit` when the account's plan reports no
-   * credit limit); absent when the gateway simply holds no reading.
-   */
-  reason?: string
-  /** With `reason: signin_required`: the API refused a credential it was shown. */
-  credential_rejected?: boolean
-  credits_used?: number
-  credits_covered?: number
-  credits_overage?: number
-  credits_plan?: number
-  resets?: string
-  plan?: string
-  cost_usd?: number
-  overage_rate?: number | string
-  bonus_credits?: KiroBonusCreditGrantPayload[]
-  stale?: boolean
-  account?: string
-  email?: string
-  account_type?: string
-  start_url?: string
-}
-
-/** `POST /api/sessions/usage/refresh` — the GET envelope plus the declined-scrape marker. */
-export interface KiroUsageRefreshResponse {
-  usage?: KiroUsagePayload
-  skipped?: 'scrape_parked'
-  retry_after?: number
-}
-
-export interface KiroBonusCreditGrant {
-  name: string
-  used: number
-  total: number
-  daysLeft?: number
-}
-
-export interface KiroCreditUsage {
-  used: number
-  limit: number
-  overage: number
-  resets?: string
-  plan?: string
-  costUsd?: number
-  overageRate?: number
-  bonusCredits: KiroBonusCreditGrant[]
-  stale: boolean
-  account?: string
-  email?: string
-  accountType?: string
-  startUrl?: string
-}
+// The Kiro credit-usage wire payload and its view model live in
+// `./kiroUsageTypes`; `KiroAccountModal`, `api/kiroUsage.ts` and
+// `./client/telemetry` read them from this module.
+export type {
+  KiroBonusCreditGrant,
+  KiroBonusCreditGrantPayload,
+  KiroCreditUsage,
+  KiroUsageBar,
+  KiroUsagePackPayload,
+  KiroUsagePayload,
+  KiroUsageRefreshResponse,
+  KiroUsageWindow,
+  KiroUsageWindowPayload,
+} from './kiroUsageTypes'
 
 // Every endpoint owner under `./client/` is built on this one transport: the
 // helper objects just installed as the blessed `apiTransport`, plus the recovery

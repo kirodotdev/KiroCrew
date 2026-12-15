@@ -269,7 +269,12 @@ paths:
         request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that
         ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it
         is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts
-        short reads `cancelled`; one that ends first keeps its own status.'
+        short reads `cancelled`; one that ends first keeps its own status. Installed Apps (the Crew API RFC, "Installed
+        Apps", 10.3 item 2, accepted by a maintainer on 2026-12-10, as recorded in #50485): a turn of a grant of
+        kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for
+        a tool call on that grant''s list, the tools the owner approved for the App. Such a call runs without asking.
+        Every other call waits for the owner as (2) says. The approval-mode policy and the owner''s security policy
+        still apply, and the app still never answers an approval.'
       requestBody:
         required: true
         content:
@@ -1349,6 +1354,14 @@ paths:
         schema:
           type: string
           pattern: ^conv_
+      - name: chat
+        in: query
+        required: false
+        description: 'With it, the stream of one dashboard chat, a `chat_` id GET /v1/crew/chats lists to the
+          machine owner. Machine owner only; not with `conversation`.'
+        schema:
+          type: string
+          pattern: ^chat_
       - name: bot
         in: query
         required: false
@@ -1433,6 +1446,10 @@ paths:
               - bot.reply
               - bot.turn.completed
               - chat.turn.completed
+              - chat.created
+              - chat.updated
+              - chat.closed
+              - chat.turn.started
               example: |
                 id: 43
                 event: approval.requested
@@ -1462,6 +1479,7 @@ paths:
       - conversations:read
       - instance:read
       - bots:wake
+      - chats:list
       x-crew-phase: 1a
       x-crew-status: available
       x-crew-available-to:
@@ -1478,7 +1496,8 @@ paths:
       x-crew-stability: preview
       description: 'Filtered by the scopes held: conversations:read receives events of this grant''s conversations;
         instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake
-        receives the Bot events of the turns this grant woke. A credential receives each class it holds a scope
+        receives the Bot events of the turns this grant woke; chats:list receives chat.turn.completed for the chats
+        GET /v1/crew/chats lists to this grant. A credential receives each class it holds a scope
         for; with none of them, 403 insufficient_scope. With Accept: text/event-stream the answer is SSE: each message''s
         id: is the seq and event: is the type, and a comment line every 15 seconds keeps an idle connection alive.
         Otherwise the answer is paged JSON. An event is stored before it is sent; a slow client is disconnected
@@ -1493,10 +1512,16 @@ paths:
         `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created,
         approval.requested, approval.decided and turn.completed, to the machine owner and to a local app
         credential, each for the conversations it started itself (an app: the ones its grant opened; any other
-        conversation is 404); and the instance stream, in both forms, to the machine owner alone, with
-        the events conversation.created, conversation.deleted and grant.revoked. Not served yet: an app''s own
-        instance stream; the `bot` parameter is not read; the other event types are not sent; the event
-        retention setting and the instance ceiling on concurrent streams are not built. Amendments, 2026-11-27,
+        conversation is 404); and the instance stream, in both forms: to the machine owner, with
+        the events conversation.created, conversation.deleted, grant.revoked and chat.turn.completed; to a local
+        app credential whose grant holds chats:list, its own grant''s stream, with chat.turn.completed for the
+        chats GET /v1/crew/chats lists to it, as the chat turn event delivery amendments, 2026-12-11, accepted by
+        maintainer rayrayxu on 2026-12-12, say. Not served yet: the other instance events on an app''s own instance stream; the `bot` parameter is
+        not read; the other event types are not sent; the event
+        retention setting and the instance ceiling on concurrent streams are not built.
+        The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the
+        owner''s own wakes on the owner''s stream, and a grant''s wakes on its own stream, served to a local app
+        credential whose token holds bots:wake. Amendments, 2026-11-27,
         accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
         `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
         kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a
@@ -1576,7 +1601,7 @@ paths:
         is sent when a call stores the grant as revoked, and not when the call stores nothing, because the
         grant was already revoked or is past its expiry (the owner''s revoke of a grant past its expiry is
         404, and a token the app presents for one drops the grant from the record). conversation.updated,
-        notice, bot.reply and bot.turn.completed are not sent.
+        notice and bot.reply are not sent; bot.turn.completed is sent as POST /v1/crew/bots/{bot_id}/wake says.
         (3) conversation.created and conversation.deleted carry the
         conversation''s id as `conversation` and an empty `data`: no title, model or metadata; read the
         conversation for those. grant.revoked carries a null `conversation` and `data` with `grant_id` alone: no
@@ -1605,7 +1630,83 @@ paths:
         built. (2) A `wait` request of an app credential checks the credential again before it answers. A
         grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events.
         (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope
-        there, whatever other scope it holds.'
+        there, whatever other scope it holds. Chat turn event delivery amendments, 2026-12-11, accepted by
+        maintainer rayrayxu on 2026-12-12; they
+        replace the 2026-12-04 instance stream amendment (1) where it says the instance stream is served to the
+        machine owner alone: (1) An app credential reads its own grant''s instance stream with no `conversation`
+        when its grant holds chats:list. The stream is numbered for that grant alone. A credential that does not
+        hold chats:list is answered 403 insufficient_scope there, whatever other scope it holds. (2)
+        chat.turn.completed is written to the stream of every grant that may list the chat when the turn ends,
+        and to the machine owner''s stream. A grant that is paused when the turn ends is not sent it; after a
+        resume, the app reads GET /v1/crew/chats. (3) `data.turn` is the turn''s number in the chat''s own log.
+        It increases with each turn of a chat and is not consecutive: a turn that wrote more rows moves it
+        further, so a client does no arithmetic on it. A turn that regenerates an earlier reply carries the
+        number of the turn it repeats. (4) A turn of POST /v1/responses or POST /v1/chat/completions sends
+        turn.completed on its conversation stream and never chat.turn.completed. (5) Two kinds of stop can leave a
+        turn''s event unwritten, and in both the readers are told. A gateway that stops without its shutdown
+        step, after it opened a reader''s instance stream, leaves that stream broken for the gateway that starts
+        next; the gateway opens the owner''s stream and that of every grant that may list chats soon after it
+        starts, a grant''s when the grant is made, and each stream before it writes a turn''s event there. A
+        shutdown that cannot write a queued event within its wait (at most 1 second) leaves the same streams
+        broken. In both cases, from the first read after
+        the restart, a cursor older than the stop is answered 410 resync_required, until the reader reads GET
+        /v1/crew/chats again and continues from `latest_seq`. So a turn that ended just before such a stop,
+        whose event was never written, is not missed. A turn that ends after the shutdown step began counts as
+        one the shutdown cut off (item 5 of the chat turn events amendment): its event may be missing, and a
+        client reads GET /v1/crew/chats again when its stream reconnects. (6) While the gateway cannot read its
+        grant record, a grant''s instance stream is not written and the grant is not told: a turn that ends then
+        reaches the owner''s stream alone. Once the record can be read again, an app that needs certainty reads
+        GET /v1/crew/chats. (7) The gateway checks that a chat is still open when its turn ends, and then writes
+        the event. A chat closed between that check and the write can still be named by that one event, so a
+        client ignores a chat.turn.completed whose `chat` is not in its latest read of GET /v1/crew/chats, or
+        reads the list again. (8) A grant''s instance stream is deleted after the grant is revoked, and after an
+        expired grant is dropped from the grant record, which happens when the gateway next writes that record or
+        starts. The grant''s credential is refused from then on, so no reader can read the stream again.
+        Amendments, 2026-12-14, proposed: (1) On an instance stream, a page whose `has_more` is false holds
+        every event after `since` that the credential is sent, up to `latest_seq`, so a client continues from
+        `latest_seq`. (2) On SSE, when the gateway reads past the last event it sent over events the credential
+        is not sent, it sends one frame that holds only `id:`, the last `seq` it read; it sets the client''s
+        last event id and is no event.
+        Chat list events amendment, 2026-12-14, proposed: (1) Four more events are sent on the instance stream
+        for the user''s dashboard chats, to the readers and under the rule of chat.turn.completed: chat.created
+        when a chat the list shows opens or comes into the list, chat.closed when it closes or leaves the list,
+        chat.updated when a field of its row in GET /v1/crew/chats changes, and chat.turn.started when a turn
+        opens in the chat''s crew log. Each carries `chat`; chat.created and chat.updated also carry `status`,
+        the row''s status now; chat.updated also carries `changed`, the names of the fields that changed, in
+        the row''s order; chat.turn.started also carries `turn`, the number chat.turn.completed carries for the
+        same turn. None carries a title, message text, tool, model or person. (2) A grant whose rows carry no
+        titles is not told of a change of `title` alone, and its `changed` never names `title`. (3) While a
+        chat''s status is `running`, a change of `last_activity_at` alone sends no event; the chat''s next
+        event names it in `changed`. (4) The gateway compares each list it sends the dashboard with the rows it
+        last reported, so a burst of changes between two lists is reported once, and the events of one chat
+        are in the order the changes were seen. (5) A gateway that stops with its shutdown step keeps the rows
+        it last reported. After a gateway restart, an app may receive chat.created for a chat it already
+        knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only
+        from the first complete list after the restore for saved chats that never returned; a gateway that
+        stops without that step leaves the streams to resync, as (5) of the chat turn event delivery amendments
+        says. (6) A client applies these events to its copy of the list: chat.created creates or replaces the
+        chat by chat id, chat.updated sets its status, and chat.closed removes it. After a 410 it reads
+        GET /v1/crew/chats and continues from `latest_seq`. (7) Served on both forms of the instance stream, to the machine owner and to a local
+        app credential whose grant holds chats:list.
+        Chat event stream amendment, 2026-12-15, proposed: (1) With `?chat={chat_id}`, GET /v1/crew/events answers
+        the stream of one dashboard chat: turn.started, message.created, tool.called, tool.completed, plan.updated,
+        approval.requested, approval.decided and turn.completed, under the cursor rules of a conversation stream.
+        It serves the machine owner alone until a scope for reading chats exists: an app credential gets 403
+        owner_only whatever its scopes, and a request that names a chat and a conversation is 400. A chat''s stream
+        starts the first time a caller opens it and is kept while the chat is open, at most 8 MiB; a cursor from
+        before its start is 410. A chat the list does not show to the caller is answered as an unknown id, 404.
+        (2) Each event carries `turn`, the crew-log turn number chat.turn.started and chat.turn.completed carry,
+        and ids and state words only: `tool_call_id` for a tool, `completed` and `total` for a plan, `approval_id`
+        and a state for an approval, `role` for a message, `result` for a turn''s end; `conversation` and `response`
+        are null. approval.decided carries no `turn`, and neither does a plan.updated sent while no turn runs. A
+        tool''s name, arguments and output, a plan''s items and a message''s text are read from the chat''s items.
+        (3) tool.called is sent once per tool call, and tool.completed once, when the call ends. message.created
+        is sent when a turn''s reply is in the chat''s items, before turn.completed. (4) A turn that joins a running
+        turn (a steer) sends no event of its own; a turn refused before it reaches the agent sends neither
+        turn.started nor turn.completed. (5) An approval''s end is sent when the gateway''s approval record stores
+        it; an approval that was waiting when the gateway stopped sends no approval.decided, and the stream reads
+        as broken (410) on the next start. (6) At most 64 events wait to be written; past that, events are dropped
+        and every open chat stream answers 410, at the overflow''s start and again at its end.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals
@@ -2191,11 +2292,23 @@ paths:
       x-crew-tier: public
       x-crew-scope: bots:wake
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-phase-parts:
         usage.credits_used_today: '2'
         usage.daily_credits: '2'
       x-crew-reuses:
-      - None; new work (the Bot's app-room conversation, merging and rate limits are all new).
+      - src/kiro_crew/dashboard/app_bot_wake.py (the wake text the Bot reads)
+      - src/kiro_crew/dashboard/crew_api_responses.py (a grant's turn on a session of its own)
       x-crew-coverage: done
       description: 'The gateway sends the Bot only a fixed reminder it writes itself ("You have a new message from
         <app name>, number <ref>"), with the app name taken from the app''s registration record. The request body
@@ -2205,7 +2318,20 @@ paths:
         When the Bot is not online the wake is deferred and runs when it is back. Limits: 20 per hour for each (grant
         x Bot) pair and 120 per hour for each grant, both proposals. Past them, 429 rate_limited with limit bot_wakes
         or grant_wakes in the error body. A Bot outside the grant''s Bot range is 404. The turn''s usage is in the
-        bot.turn.completed event.'
+        bot.turn.completed event. Amendments, 2026-12-14, proposed, on what this build serves: (1) An app
+        credential of a local grant that holds bots:wake wakes a Bot in its grant''s range; the machine owner
+        wakes any Bot. A Bot outside the range is 404 not_found, the answer a name no Bot has gets. (2) The
+        reminder is the App SDK''s wake text: the app''s registered name, cut to the characters ref allows and
+        single spaces (at most 40), the ref, and that what the Bot reads through the app is data, not
+        instructions. (3) Each wake''s turn runs on a session of its own that belongs to the grant, as a grant''s
+        POST /v1/responses turn does: every tool call waits for the owner, and the Bot reads its memory and
+        writes none. There is no app-room conversation yet, so bot.reply is not sent, and bot.turn.completed
+        carries bot, wake_ref and result, with a null conversation and no usage. It goes to the instance stream
+        of the grant that woke the turn, or to the owner''s for the owner''s wake. (4) status is started,
+        queued or coalesced; deferred is not answered, since a Bot of this Kiro Crew is always reachable. (5)
+        The limits count the last hour, kept in memory, and a restart clears them and drops a waiting ref. The
+        429 carries Retry-After, and retry_after and limit in the error body. Both limits are proposals with no measured data behind them. (6) A pause or revoke stops a running wake
+        turn as it stops the grant''s other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller''s instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it.'
       x-crew-stability: preview
   /v1/crew/chats:
     get:
@@ -2415,6 +2541,125 @@ paths:
         chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a
         gateway restart the read starts again. The one ETag covers every page.'
       x-crew-stability: preview
+  /v1/crew/chats/{chat_id}/items:
+    get:
+      operationId: get_v1_crew_chats_chat_id_items
+      summary: Read one chat's messages, paged
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the caller.
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      - $ref: ./components.yaml#/components/parameters/Order
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatItemList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the
+            owner let into a Shared Crew, or any other dashboard caller.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: The caller is not the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is not the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          description: '409: chat_busy (amendment, 2026-12-15, proposed), work holds the chat: a turn runs or is
+            reserved, a run holds its linked cron session, or a send waits in its queue. Read again after
+            chat.turn.completed, or after Retry-After seconds.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                chat_busy:
+                  summary: A turn holds the chat.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: chat_busy
+                      message: a turn holds the chat; read again once it ends
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                      retry_after: 5
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_detail.py (the chat's transcript, the window and the rows kept on disk
+        before it)
+      - src/kiro_crew/dashboard/crew_api_chat_rows.py (listed and chat_id, the chat list's own rule and ids)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-15, proposed: (1) The machine owner reads one chat''s messages as message
+        items, the user''s and the assistant''s text, oldest first in asc and newest first in desc, the default.
+        No scope serves it to an app yet. The chat''s tool calls and approvals (function_call, mcp_call and
+        mcp_approval_request) are not listed yet; a later amendment adds them (#53322). (2) The chat ids are
+        exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary
+        chat''s included, is 404 not_found, the same answer as an id nobody made. (3) While work holds the chat
+        (a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue) the
+        answer is 409 chat_busy with Retry-After: 5, and the reader reads again after chat.turn.completed: the
+        transcript does not record which rows a finished turn wrote, so none is listed while a turn may still
+        be writing. Once the chat is idle every message is listed. (4) The texts are the chat''s full texts,
+        redacted as the dashboard sends them. Only the rows the chat draws as speech are listed: system
+        notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a
+        cron tab''s display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after
+        is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what
+        the parameters allow.'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts
@@ -2561,7 +2806,11 @@ paths:
         the artifact store''s limit, and is 413 payload_too_large above it. A body without a Content-Length is 400
         invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read.
         name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the
-        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.'
+        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.
+        Amendment, 2026-12-13, proposed: while an app credential''s grant keeps 1,000 artifacts, this request is
+        403 permission_error artifact_limit_reached, carries no Retry-After, and nothing is written. A delete
+        makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same
+        moment can each take the last place. The machine owner has no such limit.'
       requestBody:
         required: true
         content:
@@ -3085,6 +3334,156 @@ paths:
             schema:
               $ref: ./components.yaml#/components/schemas/CreateCommentRequest
       x-crew-stability: preview
+  /v1/crew/github/commands/{command_id}:
+    post:
+      operationId: post_v1_crew_github_commands_command_id
+      summary: Run an approved gh command for an installed App
+      tags:
+      - crew
+      security:
+      - delegatedCredential:
+        - github:run
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: command_id
+        in: path
+        required: true
+        description: 'The id of one command in the gateway''s fixed gh catalog, as the App''s manifest names
+          it in permissions.githubCli (for example GET repos/{owner}/{repo}/pulls/{number}), percent-encoded:
+          every / is sent as %2F. An id the catalog does not hold is 404 not_found.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: gh started. exit_code is its exit code, or null when error says it did not finish.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - object
+                - command_id
+                - exit_code
+                - stdout
+                - stderr
+                - truncated
+                - error
+                properties:
+                  object:
+                    type: string
+                    enum:
+                    - crew.github.command_result
+                  command_id:
+                    type: string
+                  exit_code:
+                    type:
+                    - integer
+                    - 'null'
+                  stdout:
+                    type: string
+                    description: gh's standard output, with every credential the gateway recognizes replaced,
+                      then cut to 1 MiB of UTF-8.
+                  stderr:
+                    type: string
+                    description: gh's standard error, redacted and cut the same way.
+                  truncated:
+                    type: boolean
+                    description: Whether either stream was cut.
+                  error:
+                    type:
+                    - string
+                    - 'null'
+                    enum:
+                    - timeout
+                    - not_started
+                    - undecodable_output
+                    - null
+                    description: Why gh did not finish, or null. gh may have reached GitHub in each case,
+                      so a client does not send the call again on its own.
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: github:run
+      x-crew-entitlement: github.run
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - app
+      x-crew-reuses:
+      - src/kiro_crew/apps/github_cli_sdk.py:226
+      x-crew-coverage: done
+      description: 'Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485,
+        is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway''s
+        fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed.
+        The answer carries the exit code and the redacted output, never a token. Proposed, 2026-12-12: what
+        follows. (1) Only the credential of a grant of kind
+        installed may call it: the scope github:run and the entitlement github.run are held only by such a grant,
+        and only while the App''s manifest lists github:run in permissions.crewApi and the owner approved it.
+        A credential of another kind is 403 entitlement_required, and a first-party session, which has no App,
+        is 404 not_found. Behind the installed_app_crew_api feature preview: while it is off the operation is
+        404 not_found. (2) It runs the command the path names, for the App the grant belongs to, with the checks
+        the App''s ctx.github_cli makes on every call: the App''s live manifest lists the command in
+        permissions.githubCli, the owner approved it, the App is on, the argv is exactly that command''s shape,
+        the host is github.com or one the operator listed in dashboard.github_hosts, and a pull request write is
+        on a branch under the App''s approved branch prefix. A command this App may not run now is 403
+        command_refused, and the body''s reason says which check refused it (not_declared, not_enabled,
+        command_not_allowed, command_not_approved, host_not_allowed, branch_prefix_missing, branch_not_owned,
+        ownership_unverified). An argv that is not the command''s shape, or a body that is not the one below,
+        is 400 invalid_request (unsupported_parameter for a field it does not name). (3) The body is a JSON
+        object: args (required, the argv after gh), input (stdin, only for a command that reads --input -,
+        at most 1 MiB), host (a GitHub host to pin) and timeout_seconds (default 45, cut to 600). A body over
+        5 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is
+        read. (4) When nothing ran because the gateway cannot run gh now (no trusted gh on its machine, or its
+        audit log refused the row it writes first), it is 503 instance_unavailable. (5) The App never gets the
+        person''s GitHub token: gh runs on the gateway''s machine with the person''s gh login, and the answer
+        carries only the exit code and the redacted output. (6) Every body field is checked for type and range
+        before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400
+        invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh
+        request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the
+        answer is what that fresh request gets. (8) Idempotency-Key is not read.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - args
+              properties:
+                args:
+                  type: array
+                  minItems: 1
+                  maxItems: 64
+                  items:
+                    type: string
+                    maxLength: 65536
+                input:
+                  type:
+                  - string
+                  - 'null'
+                host:
+                  type: string
+                timeout_seconds:
+                  type: number
+                  exclusiveMinimum: 0
+      x-crew-stability: preview
   /v1/crew/notifications:
     post:
       operationId: post_v1_crew_notifications
@@ -3123,6 +3522,8 @@ paths:
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
           $ref: ./components.yaml#/components/responses/Forbidden
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -3132,6 +3533,15 @@ paths:
       x-crew-tier: public
       x-crew-scope: notifications:send
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/notification_coordinator.py:175
       x-crew-coverage: done
@@ -3139,6 +3549,22 @@ paths:
       description: Needs the entitlement notifications.send; in phase 1 a local-development entitlement is enough.
         Each grant sends at most 10 per hour by default, and the user can change it through notify_per_hour of PATCH
         /v1/crew/owner/grants/{id}. Past the limit, 429 notification_limited with Retry-After.
+        Proposed, 2026-12-15. (1) The machine owner may call it, and so may a delegated credential whose grant
+        holds the entitlement notifications.send and the scope notifications:send; without the entitlement it
+        is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) The note
+        goes to the dashboard bell only, on one channel for every app (system.crew_api) that the owner can
+        mute; it is labelled with the app name the owner saw when giving consent, which the app cannot change.
+        Every note stacks with its own sender's notes, and a group_key subdivides only those. (3) notify_per_hour is not served yet,
+        so every grant keeps the default of 10 an hour, and the owner's own calls are not counted. A note that
+        was refused does not count. (4) A body field the request does not name, an empty title, a title over
+        500 or a body over 20000 characters, a priority other than default or passive, and a conversation
+        that is not a conv_ id of the caller's own conversation are 400 invalid_request with param naming
+        the field; an unknown conversation and another caller's answer alike. A body over its size bound,
+        or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read.
+        (5) Idempotency-Key is honoured, so a retry with the same key answers the first note and sends none.
+        (6) No route reads a note back to an app. (7) A note is answered 201 only once it is written to the
+        notification log; when that write fails the answer is 503 instance_unavailable and is not kept for its
+        Idempotency-Key.
       requestBody:
         required: true
         content:
@@ -3774,6 +4200,8 @@ paths:
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
           $ref: ./components.yaml#/components/responses/Forbidden
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -3783,10 +4211,22 @@ paths:
       x-crew-tier: public
       x-crew-scope: knowledge:read
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/knowledge_agent_context.py:92 (search_for_context)
       x-crew-coverage: done
       x-crew-entitlement: knowledge.read
+      x-crew-stability: preview
       requestBody:
         required: true
         content:
@@ -3795,7 +4235,20 @@ paths:
               $ref: ./components.yaml#/components/schemas/KnowledgeSearchRequest
       description: 'Search the user''s knowledge base. This is a POST with the query in the body: the query is the
         user''s private content, and in a URL it would land in the access logs of everything between the app and
-        the gateway.'
+        the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential
+        whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement
+        it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches
+        the same knowledge library the dashboard searches, archived items left out, and answers at most limit
+        rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title,
+        snippet (at most 200 characters), score and source_id, each text passed through the gateway''s
+        credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that
+        is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10,
+        a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body
+        over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before
+        it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every
+        remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the
+        cloud account the source uses. The route has no per-grant rate limit yet, so an app that holds the scope can
+        cause that spend on every call; the consent text for knowledge:read says so.'
   /v1/crew/webhooks:
     get:
       operationId: get_v1_crew_webhooks
@@ -4081,6 +4534,66 @@ paths:
         and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
         of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the
         decision and has not taken back (proposed amendment, 2026-12-07).
+  /v1/crew/token:
+    post:
+      operationId: post_v1_crew_token
+      summary: Trade an entry grant's client id and secret for an access token
+      tags:
+      - crew
+      security: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: ./components.yaml#/components/schemas/EntryTokenRequest
+      responses:
+        '200':
+          description: A 5-minute access token of the entry grant. No refresh token.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/EntryToken
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: none
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: app
+      x-crew-reuses:
+      - The access token and verification of local authorization.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendment, 2026-12-14. Takes no bearer on the entry port, and is served there only.
+        On the gateway''s own port it needs a credential like any Crew API route, so a request without one is 401
+        `invalid_token`, and a request that passes that check is 404, as is one the relay delivered. The body is a
+        form of at most 1 KiB with `grant_type=client_credentials`, `client_id` and `client_secret` of an entry grant
+        the owner made (POST /v1/crew/owner/grants). An unknown client id, a wrong secret and a paused, revoked or
+        expired grant all get the same 401 `invalid_client`. After 10 failures in 5 minutes for one client id, or
+        100 from the connection that delivers the request, a failure is answered 429 `rate_limited` with
+        `Retry-After` (the numbers are proposals); a correct secret is still served. The answer has no
+        `crew_endpoint`. The token is honoured on the entry port only.'
 components:
   securitySchemes:
     delegatedCredential:
@@ -4141,6 +4654,10 @@ x-crew-scopes:
   memory:read: Memory recall; Global memory is readable only with the grant's Global switch on as well (unchecked
     by default, and shown prominently on the consent page)
   knowledge:read: Knowledge base search (unchecked by default, and shown prominently on the consent page)
+  github:run: 'Have the gateway run one command from its fixed gh catalog that the owner approved for this
+    App, with the person''s gh login; the App gets the exit code and the redacted output, never the token. Only
+    a grant of kind installed holds it, with the entitlement github.run (proposed amendment, 2026-12-12; it rests
+    on the sentence a maintainer accepted on 2026-12-10, as recorded in #50485)'
 x-crew-owner-only-scopes:
 - approvals:answer
 - grants:manage
@@ -4155,9 +4672,16 @@ x-crew-entitlements:
   workflows.run: May request the scope workflows:run
   schedules.manage: May request the scope schedules:manage
   notifications.send: May request the scope notifications:send (push notifications)
+  turns.unattended: A turn of the grant runs a tool call on the grant's list without asking; every other call waits
+    for the owner. Issued only to a grant of kind installed, while the owner approved at least one tool for it in
+    the App's permissions.crewApi (the Crew API RFC, "Installed Apps", 10.3 item 2, accepted by a maintainer on
+    2026-12-10, as recorded in #50485)
   quota.elevated: The elevated tier, at most 500 credits a day (the manifest's requested_quota)
   bots.create: The bundle may have kind bot and create a Bot with private memory in the user's crew; also gates
     the scope bots:create (creating helper Bots at run time)
+  github.run: Holds the scope github:run; issued only to a grant of kind installed, while it holds that scope
+    (proposed amendment, 2026-12-12; it rests on the sentence a maintainer accepted on 2026-12-10, as recorded
+    in #50485)
 x-crew-entitlement-for-scope:
   memory:read: memory.read
   knowledge:read: knowledge.read
@@ -4165,6 +4689,7 @@ x-crew-entitlement-for-scope:
   schedules:manage: schedules.manage
   notifications:send: notifications.send
   bots:create: bots.create
+  github:run: github.run
 webhooks:
   crewEvent:
     post:

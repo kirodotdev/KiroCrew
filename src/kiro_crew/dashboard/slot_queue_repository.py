@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
+from kiro_crew.history_derivation import TRANSCRIPT_HEADER_MAX_BYTES
 from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
@@ -40,13 +41,23 @@ MAX_LIVE_QUEUE_ENTRIES = 50
 #: first: an over-cap queue keeps the entries closest to delivery.
 MAX_DURABLE_QUEUE_ENTRIES = 32
 
-#: Byte budget for the whole serialized ``queued_prompts`` value. The metadata
-#: line is ONE json line every reader of the session parses, so an unbounded
-#: set of long prompts would make it expensive for every reader rather than
-#: only for the queue. Entries are admitted front-first until the budget is
-#: spent; a prompt is never truncated, because a shortened prompt replayed as
-#: the user's own words is worse than one reported as not carried.
-MAX_DURABLE_QUEUE_BYTES = 256_000
+#: Byte budget for the whole serialized ``queued_prompts`` value. It rides the
+#: ONE metadata line, which export, pins and ``/note`` read only up to
+#: ``TRANSCRIPT_HEADER_MAX_BYTES`` and treat as unreadable past it, so the budget
+#: keeps the queue alone under that ceiling with 16 KiB left for the line's other
+#: fields and a pin, the reserve ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES`` keeps
+#: for the in-flight prompt copy. Entries are admitted front-first until the budget
+#: is spent; a prompt is never truncated, because a shortened prompt replayed as the
+#: user's own words is worse than one reported as not carried.
+MAX_DURABLE_QUEUE_BYTES = TRANSCRIPT_HEADER_MAX_BYTES - 16 * 1024
+
+#: Bytes of queued prompts a restore admits (:func:`sanitize_restored_queue`). Wider
+#: than the writer's budget because a line can carry a queue saved under a larger
+#: one: an entry the writer would not keep still comes back live, its card marked as
+#: not surviving a restart (:func:`refused_durable_ids`), and the restore leaves the
+#: slot owing the save that keeps what fits (:func:`restored_queue_signature`). It is
+#: the bound on what one line can make the process retain.
+MAX_RESTORED_QUEUE_BYTES = 256_000
 
 #: How many raw entries a restore INSPECTS, as distinct from how many it keeps.
 #: A retention cap bounds this gateway's own writes; it does not bound a line
@@ -426,6 +437,21 @@ def queue_persist_signature(entries: list[dict[str, Any]]) -> str:
 EMPTY_QUEUE_SIGNATURE = queue_persist_signature([])
 
 
+def restored_queue_signature(source: list[dict[str, Any]]) -> str:
+    """The queue witness a restore stamps for a slot whose durable source is *source*.
+
+    ``""`` when the writer keeps fewer of *source*'s entries than it counts as
+    candidates, which is a line carrying a queue saved under a larger budget than
+    the writer's: ``""`` never equals a queue's signature, so
+    ``queue_persist_pending`` is true and the first flush rewrites the line with the
+    part that fits. Otherwise the signature of what the writer keeps, so the restore
+    owes no write and the first flush re-persists only a queue that changed. Both
+    halves come from one read of *source* (:func:`durable_queue_view`).
+    """
+    kept, candidates = durable_queue_view(source)
+    return "" if len(kept) < candidates else queue_persist_signature(kept)
+
+
 def _restored_source_channels(item: dict[str, Any]) -> tuple[str, ...]:
     """The source-channel restriction of a persisted entry.
 
@@ -505,17 +531,17 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     for. The rest of ``meta`` rides along, because it carries the sender's own
     plumbing (``sendId``, attachments) that decides nothing about audience.
 
-    Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries and
-    :data:`MAX_DURABLE_QUEUE_BYTES` of serialized content, the SAME two ceilings
-    the persist path admits, costed against the SAME key projection — because the
-    writer's bounds only bound what this gateway wrote, and the line it reads back
-    can have been edited or corrupted to carry more. Whatever is admitted here is
-    retained in the live slot, re-projected to every websocket client and
-    re-serialized by every later save, so an unbounded read would let one
-    hand-edited line cost the process memory and work forever, not just once at
-    parse time. An entry that does not fit is dropped whole: a truncated prompt
-    handed back as the user's own words is worse than one reported as not
-    carried.
+    Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries, the SAME count cap the
+    persist path admits, and :data:`MAX_RESTORED_QUEUE_BYTES` of serialized
+    content, a byte ceiling at least the writer's, costed against the SAME key
+    projection — because the writer's bounds only bound what this gateway wrote,
+    and the line it reads back can have been edited or corrupted to carry more.
+    Whatever is admitted here is retained in the live slot, re-projected to every
+    websocket client and re-serialized by every later save, so an unbounded read
+    would let one hand-edited line cost the process memory and work forever, not
+    just once at parse time. An entry that does not fit is dropped whole: a
+    truncated prompt handed back as the user's own words is worse than one
+    reported as not carried.
 
     A third ceiling, :data:`MAX_DURABLE_QUEUE_SCAN`, bounds how much of the raw
     value is INSPECTED at all: the caller that applies a restored session runs on
@@ -538,7 +564,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     )
 
     entries: list[dict[str, Any]] = []
-    budget = MAX_DURABLE_QUEUE_BYTES
+    budget = MAX_RESTORED_QUEUE_BYTES
     skipped = 0
     # Bound the READ, not only the retention: see MAX_DURABLE_QUEUE_SCAN. The
     # unscanned tail is counted as skipped rather than dropped quietly, so the
@@ -657,7 +683,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
             # (:data:`_DURABLE_QUEUE_KEYS`, which has no ``kind``), not against
             # the entry handed back. Charging the reader for a key the writer
             # never emitted makes the reader's budget the smaller of the two, and
-            # a queue persisted just under the ceiling would then drop its tail
+            # a queue persisted just under this ceiling would then drop its tail
             # on the way back in — losing a prompt that WAS durably written,
             # which is the one outcome this whole value exists to prevent.
             cost = len(json.dumps({k: v for k, v in entry.items() if k in _DURABLE_QUEUE_KEYS}))
@@ -1172,6 +1198,7 @@ class SlotQueueRepository:
             from kiro_crew.dashboard.chat_utils import MCP_APP_MESSAGE_KIND
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
+                CARRIED_USER_SEGMENT_META_KEY,
                 GATEWAY_PROMPT_INJECT_KINDS,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
@@ -1241,6 +1268,7 @@ class SlotQueueRepository:
                 # And they are the editor's own, so a picture they name attaches.
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
                 item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
+                item["meta"].pop(CARRIED_USER_SEGMENT_META_KEY, None)
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

@@ -55,6 +55,8 @@ _TO_DICT_KEYS = (
     "welcome_message",
     "running",
     "admission_queued",
+    # The running turn still waits for a background-turn permit.
+    "background_queued",
     # Epoch seconds the running run started, for the chat's live clock.
     "run_started_ts",
     "wake_starting",
@@ -85,6 +87,7 @@ _TO_DICT_KEYS = (
     "needs_input",
     "needs_full_chat",
     "interrupted",
+    "has_conversation",
     "interrupted_stale",
     "interrupted_by_sign_in",
     "stop_state",

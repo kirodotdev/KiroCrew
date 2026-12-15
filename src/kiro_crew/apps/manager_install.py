@@ -93,6 +93,8 @@ from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from kiro_crew.apps.backend_runtime.provisioning import _PinnedDir
     from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 
@@ -168,6 +170,7 @@ def install_app(
     market_source: str = "",
     source_commit: str = "",
     agent_tools_consent: list[str] | tuple[str, ...] = (),
+    held_consent: Mapping[str, list[str]] | None = None,
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -188,6 +191,11 @@ def install_app(
     listed. Only those the manifest declares are approved; every other declared
     tool waits for the owner on the app's page, so an install no card preceded
     approves none.
+
+    ``held_consent`` is the ``pods`` and ``api`` entries that card listed and the
+    owner's click sent back (``builtin_owner_held.card_consent``). A built-in's held
+    entries among them count as the owner's approval; with none, its held entries wait
+    for the owner on the app's page (``builtin_owner_held.record_consent``).
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -569,6 +577,7 @@ def install_app(
     try:
         prior_grants_text = _approved_grants_snapshot(name)
         prior_startup_text = protected_app_state.read_startup_text(name)
+        prior_held_text = protected_app_state.owner_held_snapshot(name)
     except (OSError, ValueError) as exc:
         return AppResult(
             ok=False,
@@ -580,6 +589,11 @@ def install_app(
         declared = grant_source(manifest)
         grants = _consented_grant_entries(declared)
         grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.builtin_owner_held import record_consent
+
+        # Before the set, as the page's approval: only what this install's card listed.
+        record_consent(name, grants, held_consent or {}, replace=True)
         _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
@@ -593,9 +607,10 @@ def install_app(
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
+            protected_app_state.restore_owner_held(name, prior_held_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
-        except OSError as undo_exc:
+        except (OSError, ValueError) as undo_exc:
             logger.error("Failed to undo the install record of app %s: %s", name, undo_exc)
         # The record's write asked for a refresh that may have read it; ask again.
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh
@@ -834,11 +849,13 @@ def update_app(
             )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.builtin_adoption_checks import held_outside_carried
+        from kiro_crew.apps.builtin_host_grants import owner_held_api_entries
 
         # The held entries an adoption may not carry, from the one answer the adoption
         # check reads too, so the check and the swap agree on one tree.
         adoption_held = held_outside_carried(
-            _held_back_entries(approved_grants, grant_source(manifest))
+            _held_back_entries(approved_grants, grant_source(manifest)),
+            baseline.owner_held_api if baseline is not None else owner_held_api_entries(name),
         )
         if widened_session_approval or any(adoption_held.values()):
             return AppResult(
@@ -1163,6 +1180,12 @@ def update_app(
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
+    # The record write inside the swap left the Crew API grant alone (the approved
+    # set reads as empty while the swap is open); narrow it now, on the live manifest.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    crew_api_grant.after_record_write(name, meta.enabled)
     # Ensure data directory exists
     app_data_dir(name)
     # An adoption runs on the boot path before ``register_builtin_apps``, which

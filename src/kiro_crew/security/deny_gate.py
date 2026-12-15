@@ -47,6 +47,7 @@ from .deny_gate_narrowing import (
 from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
 from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
+from .shell_normalizer_escapes import escape_views
 from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
@@ -432,7 +433,7 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
 # ``print('<name>'); log('<verb>')``, which mints nothing.
 _INTERP_BINDING_RE = re.compile(r"\b([a-z_]\w*)\s*=\s*('[^']*'|\"[^\"]*\")")
 _INTERP_IDENT_RE = re.compile(r"\b[a-z_]\w*\b")
-_INTERP_ROW_NEEDS = "crew"  # every alternative of both rows needs it: without it, no copy is built
+_INTERP_ROW_NEEDS = "crew"  # every alternative of every row needs it: without it, no copy is built
 
 
 # ``"<name> %s" % "<verb>"`` -- printf-style formatting is the same evasion as adjacent
@@ -680,10 +681,17 @@ def _self_protection_floor_hit(
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
         ("self-protection-cron-remove", _argv._is_self_cron_remove),
+        ("self-protection-grants-approve", _argv._is_self_grants_approve),
     )
     # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
     # those backslashes read as ``/``, only once the line as written refused nothing.
-    for text in dict.fromkeys((lower, _argv._with_backslash_path_separators(lower))):
+    # Each escape reading of the command as submitted is judged as well (``escape_views``).
+    readings = (
+        lower,
+        _argv._with_backslash_path_separators(lower),
+        *(view.lower() for view in escape_views(raw_text)),
+    )
+    for text in dict.fromkeys(readings):
         for rule_id, predicate in floors:
             if predicate(text):
                 return rule_id, None
@@ -737,6 +745,7 @@ def is_denied(
     denied_regexes: list[str] | None = None,
     reason_notes: dict[str, str] | None = None,
     waived: "frozenset[str]" = frozenset(),
+    rm_floor: bool = True,
 ) -> str | None:
     """Check tool name against the built-in/effective + extra deny patterns.
 
@@ -817,6 +826,10 @@ def is_denied(
             and evaluation continues, so any other rule the command meets still
             refuses.  A failed audit keeps the refusal.  Empty by default: every
             caller but the dashboard's override path passes nothing.
+        rm_floor: Whether the always-on root/home rm floor reads *tool_name*. A
+            caller passes ``False`` only for a string it proved is a document body,
+            not a command line: the floor has no override, so a page that quotes
+            ``rm -rf /`` would be refused with no way out. The rows still read it.
 
     Returns:
         Denial reason string (mentioning the matched pattern), or
@@ -918,10 +931,10 @@ def is_denied(
     git_tar_pattern = _rules._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-git-tar-self")
     regex_patterns = [p for p in regex_patterns if p != git_tar_pattern]
     # An interpreter CONCATENATES adjacent string literals, so ``'p'+'kill -f <name>'``
-    # is one command by the time it reaches the sink.  The two interpreter rules are
-    # therefore also matched against a copy with those joins collapsed.  Scoped to those
-    # two patterns on purpose: collapsing text for all the other rules would change
-    # inputs they were never measured against.
+    # is one command by the time it reaches the sink.  The interpreter rules
+    # (``_INTERPRETER_RULE_IDS``) are therefore also matched against a copy with those
+    # joins collapsed.  Scoped to those patterns on purpose: collapsing text for all the
+    # other rules would change inputs they were never measured against.
     collapsed = _collapse_percent_format(_rules._LITERAL_CONCAT_RE.sub("", lower))
     joined = _inline_interpreter_bindings(collapsed) if _INTERP_ROW_NEEDS in collapsed else lower
     if joined != lower:
@@ -929,8 +942,13 @@ def is_denied(
             if interpreter_pattern not in _rules._INTERPRETER_RULE_PATTERNS:
                 continue
             try:
-                # Never waived: both interpreter rules are self-guard rules.
-                if re.search(interpreter_pattern, joined, re.IGNORECASE):
+                # Never waived: every interpreter rule is a self-guard rule.  The grants
+                # row is matched in code; its pattern never matches as a regex.
+                if (
+                    _rules._grants_argv_hit(joined)
+                    if interpreter_pattern == _rules._GRANTS_ARGV_PATTERN
+                    else re.search(interpreter_pattern, joined, re.IGNORECASE)
+                ):
                     _emit_deny_event(tool_name, interpreter_pattern, lower)
                     return _reason(interpreter_pattern)
             except re.error:  # pragma: no cover - patterns are validated at load
@@ -1064,6 +1082,18 @@ def is_denied(
     floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
     if floor_hit is None:
         floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
+    if (
+        floor_hit is not None
+        and floor_hit[0] == "sandbox-escape-ssh-self"
+        and floor_hit[1] in shipped
+    ):
+        # The owner's tunnel-port list (``ssh_forwarded_ports``), never a waiver. Only
+        # a shipped-only row is narrowed: an operator's own copy of its regex stays.
+        floor_hit, exempted = _submodule("ssh_forwarded_ports").lift_floor_hit(
+            tool_name, lower, floor_hit, floor_enabled
+        )
+        if exempted is not None:
+            all_patterns = [p for p in all_patterns if p != (exempted, True)]
     if floor_hit is not None:  # never waived: a self-guard rule (``_DenyWaiver``)
         rule_id, floor_pattern = floor_hit
         # The kill floor derives its matched target's offsets so the diagnostic
@@ -1094,13 +1124,34 @@ def is_denied(
             span=span,
         )
 
+    # ── Recursive-force rm floor against the root or home dir itself (always on) ──
+    # Runs before the pattern passes, so a rm row that is turned on never offers a
+    # waiver for a command this floor refuses anyway. It reads every rm argv for
+    # recursive + force in any spelling against the root or home dir itself, only
+    # when the text could hold an rm at all, so a command with none is never
+    # refused by it. Its ids are self-guard keys: no row switch and no waiver reach it.
+    _rm = _submodule("rm_floor")
+    if rm_floor and _rm._can_fire(tool_name):
+        note = _rm._RM_UNGATED_FLOOR_NOTE
+        try:
+            rm_targets = _rm._rm_wipe_targets_nested(tool_name)
+        except Exception as exc:  # incl. RecursionError
+            # Fail closed for a command naming rm as a word; letters inside
+            # another word (``--format``) are not a command the floor reads.
+            logger.warning("rm floor could not read the command: %r", exc)
+            rm_targets = set(_rm.RM_UNGATED_FLOOR_IDS) if _rm._names_rm_word(tool_name) else set()
+            note = _rm._RM_FLOOR_UNREAD_NOTE
+        for kind in sorted(rm_targets & _rm.RM_UNGATED_FLOOR_IDS.keys()):
+            floor_id = _rm.RM_UNGATED_FLOOR_IDS[kind]
+            # The raw input, not ``lower``: see the audit note below.
+            _emit_deny_event(tool_name, floor_id, tool_name)
+            return _reason(floor_id, note, rule=floor_id, component="argv-floor")
     # ── Pattern passes (shared with the synthesized tier's ``segments=True``) ──
     # The shipped ``rm -rf /.*`` and ``rm -rf ~.*`` rows match every path under the root
     # or home. They read a view where each plain ``rm`` of scratch entries only
     # (``rm -rf /tmp/build``, ``rm -rf ~/.cache/pip``) is blanked, so they still judge
     # every other rm and every other mention of the text. An operator's own copy of
     # either pattern is not shipped-only and keeps reading the full text.
-    _rm = _submodule("rm_floor")
     rm_rows = [
         (pattern, True)
         for _rule_id, pattern in _rm._RM_FLOOR_BY_KIND.values()
@@ -1126,32 +1177,6 @@ def is_denied(
         )
     if pattern_denial is not None:
         return pattern_denial
-    # ── Recursive-force rm floor (argv-structural, UNION with the regex) ──
-    # Runs only after the regex tier cleared every view, so whatever a rm row
-    # already refused keeps its refusal text and event. It reads every rm argv
-    # for recursive + force in any spelling against the root or home dir itself,
-    # only for a row still in the effective set, and only when the text could
-    # hold an rm at all, so a command with none is never refused by it.
-    rm_enabled = {
-        kind: rule for kind, rule in _rm._RM_FLOOR_BY_KIND.items() if rule[1] in regex_patterns
-    }
-    if rm_enabled and _rm._can_fire(tool_name):
-        note = _rm._RM_FLOOR_NOTE
-        try:
-            rm_targets = _rm._rm_wipe_targets_nested(tool_name)
-        except Exception as exc:  # incl. RecursionError
-            # Fail closed for a command naming rm as a word; letters inside
-            # another word (``--format``) are not a command the floor reads.
-            logger.warning("rm floor could not read the command: %r", exc)
-            rm_targets = set(rm_enabled) if _rm._names_rm_word(tool_name) else set()
-            note = _rm._RM_FLOOR_UNREAD_NOTE
-        for kind in sorted(rm_targets & rm_enabled.keys()):
-            rule_id, pattern = rm_enabled[kind]
-            if waive(pattern):
-                continue
-            # The raw input, not ``lower``: see the audit note below.
-            _emit_deny_event(tool_name, pattern, tool_name)
-            return _reason(pattern, note, rule=rule_id, component="argv-floor")
     # ── Argv rules (chmod/chown: mode 777, system dirs; dd: raw disk output) ──
     # Read from the raw input: paths and modes are case-sensitive.
     # A waived row leaves the set and the rest are asked again, so a second row the
@@ -1547,6 +1572,9 @@ def _emit_deny_exception_event(
     tool_name: str,
     deny_pattern: str,
     mechanism: str = "_DENY_EXCEPTIONS",
+    *,
+    extra: "dict[str, str] | None" = None,
+    critical: bool = False,
 ) -> bool:
     """Emit an SEL audit event when a deny exception is applied.
 
@@ -1560,8 +1588,15 @@ def _emit_deny_exception_event(
     exists for.  The default keeps the glob path's historical value.
 
     While :func:`would_deny` decides, the log is built but nothing is written, so an
-    exception is granted only if the log can be built.
+    exception is granted only if the log can be built. *extra* adds metadata keys,
+    such as the rule id and port of an owner-listed tunnel port. *critical* writes
+    the event synchronously through ``SecurityEventLog.log(critical=True)``, so a
+    failed append returns False instead of being queued or dropped.
     """
+    metadata = {"deny_pattern": deny_pattern, "mechanism": mechanism, **(extra or {})}
+    resources = f"deny_pattern={deny_pattern}"
+    if extra and "port" in extra:
+        resources += f" port={extra['port']}"
     try:
         sel = SecurityEventLog()
         if _AUDIT_MUTED.get():
@@ -1576,9 +1611,10 @@ def _emit_deny_exception_event(
                 source="security",
                 operation=tool_name,
                 outcome="allowed",
-                resources=f"deny_pattern={deny_pattern}",
-                metadata={"deny_pattern": deny_pattern, "mechanism": mechanism},
-            )
+                resources=resources,
+                metadata=metadata,
+            ),
+            **({"critical": True} if critical else {}),
         )
         return True
     except Exception:

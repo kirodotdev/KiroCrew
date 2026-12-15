@@ -21,7 +21,6 @@ schema/validation.
 
 from __future__ import annotations
 
-import logging
 import math
 from typing import Any
 
@@ -100,9 +99,12 @@ from kiro_crew.config.sections import (
     EXTRACTION_POOL_SIZE_MIN,
     FOLDER_INGEST_CHUNK_BUDGET_MAX,
     IMPORT_CHUNK_BUDGET_MAX,
+    SLACK_TRANSPORT_RELAY,
+    SLACK_TRANSPORT_SOCKET,
     SWEEP_CHUNK_BUDGET_MAX,
     THRESHOLD_PCT_MIN,
     CodeChannelDefaultsConfig,
+    ComputerUseLiveConfig,
     DiscordConfig,
     FeishuConfig,
     IMessageConfig,
@@ -165,8 +167,6 @@ from kiro_crew.stt.limits import MIN_PARTIAL_INTERVAL_MS as _STT_MIN_PARTIAL_INT
 from kiro_crew.stt.limits import MIN_SILENCE_MS as _STT_MIN_SILENCE_MS
 from kiro_crew.stt.limits import MIN_TIMEOUT_SECS as _STT_MIN_TIMEOUT_SECS
 from kiro_crew.work_vocab import WORK_MAX_DEPTH_MAX, WORK_MAX_DEPTH_MIN, coerce_dispatch_tags
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 # ---------------------------------------------------------------------------
 # Service sections (DTOs in ``config.service_sections``).
@@ -306,9 +306,10 @@ def _work_ledger_max_depth(work_ledger_data: dict) -> int:
     raw = work_ledger_data["max_depth"]
     depth = _safe_int(raw, -1)  # -1 is below the floor, so an unreadable value is refused
     # Refused, not clamped: a clamped cap would read as configured while allowing a
-    # different number of levels. The default applies and the log says why.
+    # different number of levels. The default applies and the log says why, once per
+    # disk read of the config files: ``load()`` runs this on every call.
     if isinstance(raw, bool) or not (WORK_MAX_DEPTH_MIN <= depth <= WORK_MAX_DEPTH_MAX):
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: work_ledger.max_depth %r is not an integer from %d to %d; using %d",
             raw,
             WORK_MAX_DEPTH_MIN,
@@ -330,20 +331,21 @@ def _history_idle_hours(section: SectionReader) -> float:
     Consumers multiply it by 3600, so a stored string repeats and ``None`` raises.
     A number read from an older file (``"3"`` included) is kept; one that is not a
     positive finite number takes the default, and a positive one below
-    ``HISTORY_IDLE_HOURS_MIN`` is raised to it. Either change is logged.
+    ``HISTORY_IDLE_HOURS_MIN`` is raised to it. Either change is logged once per disk
+    read of the config files, since ``load()`` runs this on every call.
     """
     raw = section.get("history_idle_hours")
     default = float(section.default("history_idle_hours"))
     hours = _safe_float(raw, -1.0)  # -1 is below zero, so an unreadable value is refused
     if hours <= 0:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: memory.history_idle_hours %r is not a positive number; using %s",
             raw,
             default,
         )
         return default
     if hours < HISTORY_IDLE_HOURS_MIN:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: memory.history_idle_hours %r is below %s; using %s",
             raw,
             HISTORY_IDLE_HOURS_MIN,
@@ -374,6 +376,10 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         ollama_url=section.read("ollama_url", _safe_str),
         ollama_model=section.read("ollama_model", _safe_str),
         ollama_allow_remote=section.read("ollama_allow_remote", _safe_bool),
+        ollama_auth=section.read("ollama_auth", _safe_str),
+        ollama_aws_region=section.read("ollama_aws_region", _safe_str),
+        ollama_aws_service=section.read("ollama_aws_service", _safe_str),
+        ollama_aws_profile=section.read("ollama_aws_profile", _safe_str),
         embedding_threads=section.read("embedding_threads", _safe_int, 1, 256),
         # 0 is the documented "inherit embedding_threads" sentinel, so the
         # floor is 0 rather than 1 — clamping it to 1 would erase a
@@ -457,6 +463,13 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
     )
 
 
+def coerce_extraction_pool_size(raw: object, default: int) -> int:
+    """``knowledge.extraction_pool_size`` clamped to 1..10; the extraction pool reads it here."""
+    return max(
+        EXTRACTION_POOL_SIZE_MIN, _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX)
+    )
+
+
 def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
     section = SectionReader(KnowledgeConfig, knowledge_data)
     return KnowledgeConfig(
@@ -499,12 +512,7 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
-            "extraction_pool_size",
-            lambda raw, default: max(
-                EXTRACTION_POOL_SIZE_MIN,
-                _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX),
-            ),
-            unclamped=_safe_nonnegative_int,
+            "extraction_pool_size", coerce_extraction_pool_size, unclamped=_safe_nonnegative_int
         ),
         extraction_effort=coerce_effort(section.get("extraction_effort")),
     )
@@ -785,7 +793,8 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
     names where a credential is and never holds one, so a value that is not
     secret://NAME or an absolute path is dropped, and the warning does not repeat
     it. Imported here, not at module load, so config load pulls in no relay
-    client code while both are empty.
+    client code while both are empty. Each warning is logged once per disk read of the
+    config files, since ``load()`` runs this on every call.
     """
     url = str(section.get("relay_viewer_cps_url") or "").strip()
     ref = str(section.get("relay_viewer_credential") or "").strip()
@@ -794,12 +803,12 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
 
         problem = lease_url_problem(url) if url else None
         if problem is not None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_cps_url ignored: %s",
                 problem.replace("lease service", "control plane"),
             )
         if ref and credential_reference_problem(ref) is not None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_credential ignored: it must be secret://NAME or the "
                 "absolute path of a file holding the credential, never the credential itself"
             )
@@ -815,7 +824,7 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
         from kiro_crew.auth.login.endpoints import OIDC_SCOPE_PREFIX_RE
 
         if OIDC_SCOPE_PREFIX_RE.fullmatch(prefix) is None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_oidc_scope_prefix ignored: it must be lower-case "
                 "letters and underscores"
             )
@@ -852,6 +861,9 @@ def _build_computer_use_config(computer_use_data: dict) -> ComputerUseConfig:
         # Default False: a missing or unparseable value must mean "do not
         # draw on the operator's screen", never the reverse.
         cursor_motion=section.read("cursor_motion", _safe_bool),
+        # Default False for the same reason: an unreadable value sends the whole tree.
+        refresh_diff=section.read("refresh_diff", _safe_bool),
+        live=ComputerUseLiveConfig.from_raw(computer_use_data.get("live")),
     )
 
 
@@ -894,6 +906,12 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         use_tunnel_url=bool(section.get("use_tunnel_url")),
         show_thinking=bool(section.get("show_thinking")),
         show_timing_footer=bool(section.get("show_timing_footer")),
+        # Anything but the literal "relay" is the Crew's own socket, as before.
+        transport=(
+            SLACK_TRANSPORT_RELAY
+            if section.get("transport") == SLACK_TRANSPORT_RELAY
+            else SLACK_TRANSPORT_SOCKET
+        ),
         dm_single_session=bool(section.get("dm_single_session")),
         # Default True: a missing or non-boolean value keeps the built-in page.
         home_tab_builtin=section.read("home_tab_builtin", _safe_bool),

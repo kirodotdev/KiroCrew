@@ -773,6 +773,9 @@ class TestDoctor:
         monkeypatch.setattr(shutil, "which", fake_which)
         monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
         monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: True)
+        # The plugin line's gateway check runs the gateway's own sweep, which looks
+        # aws up by name; this test is about the aws line's probe.
+        monkeypatch.setattr(cli_cloud, "_plugin_left_off_without_install_dirs", lambda: None)
         monkeypatch.setattr(
             cli_cloud.iam,
             "reachability_check",
@@ -863,7 +866,7 @@ class TestDoctor:
             ("other_owner", "Install a copy with AWS's own installer, then rerun."),
             ("world_writable", "and rerun. Do not make it pass by changing its permissions"),
             ("root_gateway", "Start the gateway from a regular account instead of root"),
-            ("strict_policy", "Install it where only root can change the file"),
+            ("strict_policy", "Under the strict check, a program in /usr/local/bin is used"),
         ],
     )
     def test_doctor_reports_a_refused_aws_cli_as_refused_not_missing(

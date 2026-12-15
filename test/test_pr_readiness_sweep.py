@@ -810,11 +810,11 @@ def test_the_open_pr_scan_has_no_silent_ceiling(script: str) -> None:
 def test_every_open_pull_request_is_scanned_across_pages(tmp_path: Path, script: str) -> None:
     """Nothing past the first page is dropped.
 
-    The scan pages 25 pull requests at a time -- measured, not tidy: with each
-    PR's rollup contexts attached, 100 and 50 per page both answered HTTP 504.
-    Here 30 PRs are open and all five stale ones live on the SECOND page, so a
+    The scan pages 12 pull requests at a time -- measured, not tidy: with each
+    PR's rollup contexts attached, 25 and more per page answered HTTP 504.
+    Here 30 PRs are open and all five stale ones live on the LAST page, so a
     scan that stopped after one page would rescue none of them and report a
-    plausible-looking 25.
+    plausible-looking 12.
     """
     from datetime import datetime, timedelta, timezone
 
@@ -876,6 +876,7 @@ def test_every_open_pull_request_is_scanned_across_pages(tmp_path: Path, script:
             "STATUS_CONTEXT": "PR Readiness",
             "STALE_MINUTES": "15",
             "MAX_DISPATCH": "200",
+            "GITHUB_OUTPUT": str(work / "github-output"),
         },
         text=True,
         encoding="utf-8",
@@ -1035,6 +1036,7 @@ def test_dispatch_is_oldest_stale_first(tmp_path: Path, script: str) -> None:
             "STATUS_CONTEXT": "PR Readiness",
             "STALE_MINUTES": "15",
             "MAX_DISPATCH": "200",
+            "GITHUB_OUTPUT": str(work / "github-output"),
         },
         text=True,
         encoding="utf-8",
@@ -1116,6 +1118,16 @@ def test_a_failed_read_is_not_treated_as_unpublished(runner: Runner) -> None:
     assert "Scanning 0 open pull request(s)" in runner.last_stdout
     assert "::warning::" in runner.last_stderr
     assert "the walk ends here" in runner.last_stderr
+
+
+def test_the_sweep_outputs_how_many_pull_requests_it_scanned(runner: Runner) -> None:
+    """The "Start the next sweep" step runs only when this count is above zero.
+    A scan that read nothing still succeeds, in a minute or two, so a chain on
+    it would restart the sweep back to back for as long as GraphQL fails."""
+    runner.sweep(state="pending", status_at="2020-01-01T00:00:00Z")
+    assert runner.last_output == "scanned=1\n"
+    runner.sweep(state=None, pr_updated_at="2026-08-17T14:20:00Z", graphql_read_fails=True)
+    assert runner.last_output == "scanned=0\n"
 
 
 # ── The disposition-comment freeze (the verdict depends on comment bytes) ─

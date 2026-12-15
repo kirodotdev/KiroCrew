@@ -218,9 +218,9 @@ SPAWN_STOP_SCHEMA = ToolSchema(
 SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
     tool_name="spawn_sub_agents",
     fields=[
-        # Each item is a dict with prompt (required, max MAX_MEDIUM_STRING) and
-        # agent_or_mode (optional, max MAX_SHORT_STRING). Per-field validation
-        # enforced in handler (no item_schema support in FieldSpec).
+        # Each item is a dict with prompt (required, max MAX_LONG_STRING) and
+        # agent_or_mode (optional, max MAX_SHORT_STRING). Per-field validation is
+        # in the handler: an item_schema would refuse the other keys it drops.
         FieldSpec(
             "agents",
             list,
@@ -276,7 +276,10 @@ LEARN_ADD_SCHEMA = ToolSchema(
 LEARN_REMOVE_SCHEMA = ToolSchema(
     tool_name="learn_remove",
     fields=[
-        FieldSpec("query", str, required=True, max_len=MAX_SHORT_STRING),
+        # Bounded by the stored value, as learn_update's rule is: a lesson
+        # learn_list shows can be longer than learn_add's rule cap, and the
+        # whole of its text has to be able to name it.
+        FieldSpec("query", str, required=True, max_len=MAX_MEDIUM_STRING),
         # Same shape as learn_add's repo_scope: the delete selector names the
         # same stored identity the write path created, so the two share one
         # pattern. The pattern check skips an empty string, which is the

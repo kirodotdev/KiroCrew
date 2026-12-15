@@ -44,10 +44,12 @@ NPM = "https://registry.npmjs.org/"
 class Pin(NamedTuple):
     """One watched pin. Two pins of one harness share a `row`.
 
-    `key` is a top-level Python name, a JSON dependency, or `""` for a one-line file.
+    `key` is a top-level Python name, a JSON dependency, or `""` for a one-line file. A
+    Python name holding a pip requirement (`name==X`) pins the release after `==`.
     `ci` is `bot` when the Real Adapter Contract lane installs the package from its npm
     manifest, `lane` when the lane runs it from another pin, else `""`.
-    `url` is the release list: `""` its npm entry, `github:<owner>/<repo>` its GitHub releases.
+    `url` is the release list: `""` its npm entry, `github:<owner>/<repo>` its GitHub
+    releases, or a URL: a PyPI project's JSON (`_PYPI`), the ACP registry, a manifest.
     """
 
     row: str
@@ -68,6 +70,8 @@ _PI = "@earendil-works/pi-coding-agent"
 _GOOSE = "github:aaif-goose/goose"
 _REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
 _KIRO = "https://prod.download.cli.kiro.dev/stable/latest/manifest.json"
+_PYPI = "https://pypi.org/pypi/{}/json"
+_STRANDS_LOCK = "test/real_adapters/strands-requirements"
 
 PINS: tuple[Pin, ...] = (
     Pin("node", "node", PIN_PATH, PIN_NAME, url="https://nodejs.org/dist/index.json"),
@@ -80,6 +84,15 @@ PINS: tuple[Pin, ...] = (
     Pin("deepseek", "@deepseek-ai/dsh", _TURN, "DEEPSEEK_DSH_TESTED_VERSION", "bot"),
     Pin("copilot", "@github/copilot", _LAUNCH, "COPILOT_VERIFIED_VERSION"),
     Pin("strands", "@strands-agents/cli", _LAUNCH, "STRANDS_VERIFIED_VERSION", "bot"),
+    # The Python packages the CLI's project worker imports, installed by the lane from
+    # the hash lock beside its npm manifest.
+    *(
+        Pin("strands", name, _LAUNCH, key, "lane", _PYPI.format(name))
+        for name, key in (
+            ("strands-harness", "STRANDS_PYTHON_REQUIREMENT"),
+            ("strands-agents", "STRANDS_AGENTS_REQUIREMENT"),
+        )
+    ),
     # Its only pin is the tested line, so a release inside that line is not newer.
     Pin("mimocode", "@mimo-ai/cli", _ACP + "harness/mimocode.py", "_MIMOCODE_TESTED_VERSION"),
     Pin("antigravity", "antigravity-acp", _AGY, "ANTIGRAVITY_VERIFIED_VERSION", url=_REGISTRY),
@@ -101,6 +114,7 @@ _MOVES = {
     "claude": ("packaging/acp-adapters/package.json",),
     "goose": ("test/real_adapters/goose.json", _ACP + "client_goose_session.py"),
     "deepseek": (_LAUNCH,),
+    "strands": (_STRANDS_LOCK + ".in", _STRANDS_LOCK + ".txt"),
     "kiro-cli": ("packaging/kiro-cli-sha256", "src/kiro_crew/cloud/templates/kirocrew-ec2.yaml"),
 }
 
@@ -212,6 +226,8 @@ def read_pin(root: Path, pin: Pin) -> str:
         value = json.loads(text)["dependencies"][pin.key]
     elif pin.key:
         value = top_level(text, pin.key)
+        if isinstance(value, str) and "==" in value:
+            value = value.rpartition("==")[2].strip()
     if isinstance(value, tuple):
         value = ".".join(str(number) for number in value)
     if not isinstance(value, str) or not value:
@@ -228,6 +244,12 @@ def listed_releases(pin: Pin, doc: Any) -> dict[str, str] | str:
             entry["tagName"].removeprefix("v"): entry["publishedAt"]
             for entry in doc
             if not entry["isDraft"] and not entry["isPrerelease"]
+        }
+    if "releases" in doc:  # PyPI: a release dates from its first file not yanked
+        return {
+            version: min(file["upload_time_iso_8601"] for file in kept)
+            for version, files in doc["releases"].items()
+            if (kept := [file for file in files if not file.get("yanked")])
         }
     if "agents" in doc:  # the ACP registry
         return str(next(a["version"] for a in doc["agents"] if a["id"] == pin.package))

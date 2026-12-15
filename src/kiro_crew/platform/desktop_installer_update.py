@@ -20,8 +20,9 @@ desktop install updates from its gateway"):
   in the scope the install was made in, checks the installed version, writes a
   result record, and starts the gateway again with the arguments it had.
 
-Nothing here runs while a gateway serves: the hand-off happens at the start a
-person caused (decision entry "updates never restart a running gateway"). Every
+Nothing here runs while a gateway serves: the hand-off happens at the next
+start, one a person caused or the overnight update's one restart (decision
+entry "a headless Windows desktop install updates overnight"). Every
 check fails closed: an error leaves the old install in place, and the helper's
 own failure is reported at the next start as ``pending_apply_error``.
 """
@@ -580,8 +581,12 @@ def verify_digest(path: Path, release: FeedRelease) -> None:
 
 #: Reads the signature of the file in $env:KC_SIG_PATH. The path travels in the
 #: environment, never in the script text, so no path can break the quoting.
+#: In Constrained Language Mode, which refuses the GetNameInfo call here and the
+#: installer helper's calls too, it prints only the language mode.
 _SIGNATURE_SCRIPT = (
     "$ErrorActionPreference='Stop';"
+    "$m=[string]$ExecutionContext.SessionState.LanguageMode;"
+    "if($m -ne 'FullLanguage'){@{language_mode=$m}|ConvertTo-Json -Compress;exit 0};"
     "$s=Get-AuthenticodeSignature -LiteralPath $env:KC_SIG_PATH;"
     "$n='';if($s.SignerCertificate){$n=$s.SignerCertificate.GetNameInfo('SimpleName',$false)};"
     "[pscustomobject]@{status=[string]$s.Status;signer=$n;"
@@ -620,6 +625,14 @@ def read_signature(path: Path) -> dict[str, Any]:
         result = None
     if proc.returncode != 0 or not isinstance(result, dict):
         raise DesktopUpdateError(ERR_SIGNATURE, "The signature could not be read.")
+    mode = result.get("language_mode")
+    if mode:
+        raise DesktopUpdateError(
+            ERR_SIGNATURE,
+            f"Windows PowerShell runs in {mode} mode on this computer. The update from the"
+            " gateway needs FullLanguage, and nothing was installed. Open the desktop app:"
+            " its own updater installs updates. Or install the new version by hand.",
+        )
     return result
 
 
@@ -1160,6 +1173,41 @@ class Prepared:
     app_exe: str = APP_EXECUTABLES[0]
 
 
+def local_checks(
+    running_version: str,
+    *,
+    scope_entries: Callable[[], list[tuple[str, str, str]]] = _uninstall_entries,
+    is_admin: Callable[[], bool] = _is_admin,
+) -> tuple[Path, str, tuple[str, ...], str]:
+    """The refusals :func:`prepare` makes before it reads the feed. BLOCKING.
+
+    Returns ``(root, channel, publishers, scope)``; raises on any refusal. The
+    overnight update asks it before it arms anything, so a night never restarts
+    the gateway for an update its next start is sure to refuse.
+    """
+    if not _on_windows():
+        raise DesktopUpdateError(ERR_NOT_WINDOWS, "This update path runs on Windows only.")
+    root = install_dir()
+    if root is None:
+        raise DesktopUpdateError(ERR_NO_INSTALL, "The desktop install directory was not found.")
+    if externally_managed(root):
+        raise DesktopUpdateError(
+            ERR_EXTERNALLY_MANAGED,
+            "This install is managed externally (it carries an EXTERNALLY-MANAGED marker): "
+            "update it the way its owner provides.",
+        )
+    refusal = source_refusal()
+    if refusal:
+        raise DesktopUpdateError(ERR_SOURCE, refusal)
+    channel = desktop_channel(running_version)
+    if channel is None:
+        raise DesktopUpdateError(ERR_FEED, "This install follows no desktop release channel.")
+    publishers = pinned_publishers(root)
+    scope = install_scope(root, entries=scope_entries)
+    require_rights(scope, is_admin=is_admin)
+    return root, channel, publishers, scope
+
+
 async def prepare(
     running_version: str,
     *,
@@ -1175,26 +1223,9 @@ async def prepare(
     exactly it, so a channel switch or a feed change after the arm installs
     nothing the person was not shown.
     """
-    if not _on_windows():
-        raise DesktopUpdateError(ERR_NOT_WINDOWS, "This update path runs on Windows only.")
-    root = await asyncio.to_thread(install_dir)
-    if root is None:
-        raise DesktopUpdateError(ERR_NO_INSTALL, "The desktop install directory was not found.")
-    if await asyncio.to_thread(externally_managed, root):
-        raise DesktopUpdateError(
-            ERR_EXTERNALLY_MANAGED,
-            "This install is managed externally (it carries an EXTERNALLY-MANAGED marker): "
-            "update it the way its owner provides.",
-        )
-    refusal = await asyncio.to_thread(source_refusal)
-    if refusal:
-        raise DesktopUpdateError(ERR_SOURCE, refusal)
-    channel = await asyncio.to_thread(desktop_channel, running_version)
-    if channel is None:
-        raise DesktopUpdateError(ERR_FEED, "This install follows no desktop release channel.")
-    publishers = await asyncio.to_thread(pinned_publishers, root)
-    scope = await asyncio.to_thread(lambda: install_scope(root, entries=scope_entries))
-    require_rights(scope, is_admin=is_admin)
+    root, channel, publishers, scope = await asyncio.to_thread(
+        local_checks, running_version, scope_entries=scope_entries, is_admin=is_admin
+    )
     release = await fetch_feed(channel)
     if expected_version is not None and release.version != expected_version:
         raise DesktopUpdateError(
@@ -1282,6 +1313,7 @@ __all__ = [
     "helper_script",
     "install_dir",
     "install_scope",
+    "local_checks",
     "parse_feed",
     "pinned_publishers",
     "prepare",

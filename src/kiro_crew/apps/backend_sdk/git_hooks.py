@@ -10,14 +10,15 @@ stop submodule recursion. Put them before the subcommand.
 
 The names are listed by running git, and that git runs inside the gateway's OS sandbox
 at the tier the caller asks for, through the same chokepoint as :func:`run_sandboxed`,
-so the scan reaches nothing the real call would not. The private module's unsandboxed
-default runner and its ``runner`` and ``spawn_argv`` parameters each choose what runs
-outside that chokepoint, which is the gateway's decision for its own calls, so none of
-them is offered. ``git`` (seam level 70) is: it picks only which program the sandboxed
-listing runs, never where or how, so a caller whose real call runs a git by absolute
-path lists the hooks with that same git. It must be the absolute path of an existing
-regular executable file. Use these for a git call you run sandboxed at the same
-``mode`` and ``env``, with the same ``git``.
+so the scan reaches nothing the real call would not. The private module's ``runner`` and
+``spawn_argv`` parameters each choose what runs outside that chokepoint, which is the
+gateway's decision for its own calls, so neither is offered here. Its default runner, for
+a git the caller runs in its own process, is offered only as
+``git_hook_disable_args_unsandboxed`` (seam level 98). ``git`` (seam level 70) is: it
+picks only which program the sandboxed listing runs, never where or how, so a caller
+whose real call runs a git by absolute path lists the hooks with that same git. It must
+be the absolute path of an existing regular executable file. Use these for a git call
+you run sandboxed at the same ``mode`` and ``env``, with the same ``git``.
 """
 
 from __future__ import annotations

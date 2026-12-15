@@ -205,6 +205,12 @@ def run(args):
         argv, refused = _tool_argv.resolve(args)
         if refused:
             return refused
+        if "-z" in args:
+            # Bytes, and stdout unstripped: text mode turns a CR inside a name into a
+            # newline, and a strip drops a space the first name starts with.
+            raw = subprocess.run(argv, capture_output=True)
+            out = raw.stdout.decode("utf-8", "replace")
+            return raw.returncode, out, raw.stderr.decode("utf-8", "replace").strip()
         p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return p.returncode, p.stdout.strip(), p.stderr.strip()
     except OSError as exc:
@@ -1023,8 +1029,13 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
             raise EnvError("cannot count commits between the tested base and " + base_ref)
         commits = int(out or "0")
 
+        # Every listing covers the whole tree with root-relative names, wherever the
+        # caller stands: from a subdirectory, a ``diff.relative=true`` config cuts a
+        # diff down to that directory, and ``ls-tree`` without ``--full-tree`` lists
+        # only that directory.
         rc, out, _ = _run(
-            ["git", "diff", "--name-only", "--no-renames", "-z", tested_base, base_head]
+            ["git", "diff", "--name-only", "--no-relative", "--no-renames", "-z"]
+            + [tested_base, base_head]
         )
         if rc != 0:
             raise EnvError("cannot list the files {} gained since the tested base".format(base_ref))
@@ -1039,6 +1050,7 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
                     "git",
                     "diff",
                     "--name-only",
+                    "--no-relative",
                     "--no-renames",
                     "-z",
                     "{}...{}".format(base_ref, head_sha),
@@ -1048,12 +1060,12 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
                 raise EnvError("cannot list this branch's own changed files")
             mine = _nul_paths(out)
 
-        rc, out, _ = _run(["git", "ls-tree", "-r", "-z", "--name-only", base_head])
+        rc, out, _ = _run(["git", "ls-tree", "--full-tree", "-r", "-z", "--name-only", base_head])
         if rc != 0:
             raise EnvError("cannot list the files of " + base_ref)
         base_files = _nul_paths(out)
         facts = tree_facts([*base_files, *moved, *mine])
-        rc, out, _ = _run(["git", "ls-tree", "-r", "-z", "--name-only", head_sha])
+        rc, out, _ = _run(["git", "ls-tree", "--full-tree", "-r", "-z", "--name-only", head_sha])
         if rc != 0:
             raise EnvError("cannot list the files of " + head_sha[:12])
         on_base, on_head = set(base_files), set(_nul_paths(out))

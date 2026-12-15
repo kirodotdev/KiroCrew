@@ -23,6 +23,7 @@ import { patchPromptAbove } from '../api/promptAbove'
 import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
+import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
 import type { Notification, TodoList, McpSessionReport } from '../types'
 import { i18nT } from '../i18n/t'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
@@ -50,6 +51,7 @@ import { createFoldWatch, FOLD_HELLO_FRAME, type FoldWatch } from './websocket/f
 import { applySlotFoldFrame, readSlotFoldFrame, resetWorkDeltaBases, SLOT_DELTA_FRAME, type SlotFoldFrame, type SlotFoldOutcome } from './websocket/workDelta'
 import { appWatchedSlots, noteAppSlotChanged, noteAppSlotFrame, onAppWatchedSlotsChange } from '../utils/appSlotPush'
 import { catchupSlots, createChunkWatch, type ChunkWatch } from './websocket/chunkWatch'
+import { spawnApprovalParts } from '../utils/spawnApprovalText'
 import { SilenceWatchdog, type SilenceWatchdogHost } from '../utils/socketSilenceWatchdog'
 import { decodeFrame } from './websocket/frames'
 import { useStreamBuffers } from './websocket/streamBuffers'
@@ -83,6 +85,7 @@ import { attachFocusRelay, focusedSlotForCurrentSurface, recordShown } from './w
 import { emitAppReload, emitChannelEvent, emitComputerUseFrame, emitCronHistory, emitResumeAllDone } from './websocket/browserEvents'
 import { createReconnectSnapshotWait, runFirstConnect, runReconnectCatchUp, type ReconnectSnapshotWait } from './websocket/reconnectCatchUp'
 import { browserLiveStore } from './useBrowserLive'
+import { computerUseLiveStore } from './useComputerUseLive'
 import { applySharedCrewFrame, onSharedCrewSocketOpen, setSharedCrewSender } from './sharedCrew/sharedCrewSocket'
 import { batchedUnlessOpen } from '../lib/streamBatch'
 import { ackRead } from '../lib/readOutbox'
@@ -214,7 +217,7 @@ export function useWebSocket() {
             slot, role: 'permission',
             content: `[${a.source || 'agent'}] ${a.tool || 'Unknown'}`,
             ts: String(a.ts || Date.now() / 1000),
-            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}) },
+            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}), ...coordinatorDenyOverrideMeta(a) },
           }))
         }
       })
@@ -233,6 +236,9 @@ export function useWebSocket() {
       slotList.resetForConnection()
       // A new socket starts unwatched; the gateway's hello re-sends the set.
       foldWatchRef.current?.reset()
+      // The desktop view's live stream: a later socket asks a watching panel to join
+      // again, so the gateway tells it the stream's state again.
+      computerUseLiveStore.opened()
       // The gateway scopes stream frames per socket, so a new one starts empty.
       chunkWatchRef.current?.onOpen()
       // A fold revision is minted by the gateway process that folded, so numbers
@@ -301,17 +307,19 @@ export function useWebSocket() {
       // user's real sessions, runs or notices. The socket stays open only so
       // the frame never shows a disconnected state.
       if (isLookPreviewFrame()) return
-      // The one binary family: a live-browser screencast frame (owner sockets
-      // only). It never touches the JSON router, the store or React: the
-      // live-browser store acks it, keeps it for Replay and paints it.
+      // The binary family: a live frame (owner sockets only), for the desktop
+      // view or the live-browser card by its header type. It never touches the
+      // JSON router, the store or React: each live store paints and acks it.
       if (e.data instanceof ArrayBuffer) {
-        browserLiveStore.applyBinary(e.data)
+        if (!computerUseLiveStore.applyBinary(e.data)) browserLiveStore.applyBinary(e.data)
         return
       }
       if (typeof Blob !== 'undefined' && e.data instanceof Blob) {
         // A socket that ignored `binaryType` (a test double, an old shim):
         // still a frame, read asynchronously.
-        e.data.arrayBuffer().then((buf) => browserLiveStore.applyBinary(buf), () => {})
+        e.data.arrayBuffer().then((buf) => {
+          if (!computerUseLiveStore.applyBinary(buf)) browserLiveStore.applyBinary(buf)
+        }, () => {})
         return
       }
       try {
@@ -334,6 +342,7 @@ export function useWebSocket() {
           case 'shared_crew.typing_lease':
           case 'shared_crew.memory_change':
           case 'shared_crew.people':
+          case 'shared_crew.kept_draft_refused':
             applySharedCrewFrame(queryClient, data)
             break
           case 'slots_diff':
@@ -552,7 +561,7 @@ export function useWebSocket() {
                 role: 'permission',
                 content: `[${data.source || 'agent'}] ${data.tool || 'Unknown'}`,
                 ts: String(data.ts || Date.now() / 1000),
-                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}) },
+                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}), ...coordinatorDenyOverrideMeta(data) },
               }))
               // For spawn approvals, create a pending subagent entry instead of a toolLog approval.
               // Require an explicit slot from the event: falling back to activeSlot would
@@ -562,7 +571,8 @@ export function useWebSocket() {
               if (rid?.startsWith('spawn:')) {
                 if (data.slot) {
                   const agentId = rid.replace('spawn:', '')
-                  dispatch(sseSubagentPending({ slot: data.slot, id: agentId, task: (data.tool as string || '').replace('spawn_run(', '').replace(/\)$/, ''), approval_id: rid }))
+                  const { task, reason } = spawnApprovalParts(data.tool as string || '')
+                  dispatch(sseSubagentPending({ slot: data.slot, id: agentId, task, ...(reason ? { reason } : {}), approval_id: rid }))
                   if (target) dispatch(setSubagentApprovalTarget({ slot: data.slot, id: agentId, approval_target: target }))
                 }
               } else if (data.source !== 'subagent') {
@@ -1246,6 +1256,10 @@ export function useWebSocket() {
           case 'computer_use_frame':
             emitComputerUseFrame(data)
             break
+          case 'computer_use_live':
+            // The desktop view's live stream state (owner sockets only).
+            computerUseLiveStore.applyEvent(data)
+            break
           case 'browser_live':
             // The live-browser card's state (owner sockets only). The store
             // checks every field; the card reads it through useBrowserLive.
@@ -1256,7 +1270,10 @@ export function useWebSocket() {
     }
 
     ws.onclose = (ev) => {
-      if (socket.wsRef.current === ws) reconnectSnapshot.disarm()
+      if (socket.wsRef.current === ws) {
+        reconnectSnapshot.disarm()
+        computerUseLiveStore.reset()
+      }
       socket.handleClose(ws, dispatch, voice.releaseVoiceOnSocketLoss, connect, ev?.code, ev?.reason, ev?.wasClean)
     }
 

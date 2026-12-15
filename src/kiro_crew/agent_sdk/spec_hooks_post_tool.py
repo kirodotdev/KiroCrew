@@ -13,7 +13,7 @@ there.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import NamedTuple, Sequence
 
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 
@@ -111,4 +111,31 @@ def post_tool_identity(
         tool_identity=identity if isinstance(identity, str) and identity else base.tool_identity,
         mcp_server=server if isinstance(server, str) and server else base.mcp_server,
         requested=bool(stated) and getattr(event, "kind", "") == EVENT_PERMISSION_REQUEST,
+    )
+
+
+#: The prefix of a :func:`unmet_post_tool_matcher_key`.
+_UNMET_POST_TOOL_KEY_PREFIX = "hooks.postToolUse["
+
+
+def unmet_post_tool_matcher_key(matcher: str) -> str:
+    """The spec key that names a ``postToolUse`` *matcher* no built-in tool meets.
+
+    For :attr:`TurnSpecHooks.lost`, so a subagent, task-runner or cron turn names
+    it in the notice it already gives for such keys (:func:`spec_keys_notice`),
+    which says it with :func:`unmet_post_tool_matchers_sentence`.
+    """
+    return f"{_UNMET_POST_TOOL_KEY_PREFIX}{matcher}]"
+
+
+def unmet_post_tool_matchers_sentence(agent: str, matchers: Sequence[str]) -> str:
+    """The notice sentence for ``postToolUse`` *matchers* no built-in tool meets.
+
+    The hooks are not said to have no effect: an MCP tool with the same name still
+    meets them (:func:`post_tool_matchers_no_builtin_meets`).
+    """
+    return (
+        f"Agent {agent} has postToolUse hooks for {', '.join(matchers)}. No built-in "
+        "tool on this backend has that name, so these hooks run only after a call to "
+        "an MCP tool with the same name."
     )

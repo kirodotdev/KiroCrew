@@ -166,6 +166,10 @@ async def _call_on_own_session(sessions: Any, prompt: str, model: str) -> str:
     leave third-party evidence in the history the next title or summary reads. So
     the call opens a tool-less session, streams under ``REJECT_ALL``, then releases
     AND destroys it so no process survives the call.
+
+    The prompt is sent text-only: it quotes evidence nobody vetted, so a picture
+    path inside it is text to judge, never a file to attach, the same rule the
+    shared-runtime call follows.
     """
     from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 
@@ -185,7 +189,11 @@ async def _call_on_own_session(sessions: Any, prompt: str, model: str) -> str:
     )
     try:
         return await stream_and_collect(
-            provider, prompt, approval_policy=ToolApprovalPolicy.REJECT_ALL, on_chunk=_bound
+            provider,
+            prompt,
+            approval_policy=ToolApprovalPolicy.REJECT_ALL,
+            on_chunk=_bound,
+            allow_image=False,
         )
     finally:
         try:

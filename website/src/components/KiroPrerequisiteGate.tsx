@@ -791,13 +791,15 @@ function OtherCodingAgents({
       && !workloadPodNoSandbox(status, configuredProbe.id)))
   const [picked, setPicked] = useState<string | null>(null)
   // Resolved every render, like Settings → Agent Harness's highlight: the list arrives
-  // after first paint, so seeding state would pin the choice to a guess.
+  // after first paint, so seeding state would pin the choice to a guess. With
+  // none configured, picked or able to start, no row is selected: preselecting
+  // one that cannot start offers a Use button the user cannot press.
   const shownId =
     picked !== null && others.some(b => b.id === picked)
       ? picked
       : others.some(b => b.id === configuredOther)
         ? configuredOther
-        : (others.find(b => configuredBackendCanStart(status, b))?.id ?? others[0]?.id ?? '')
+        : (others.find(b => configuredBackendCanStart(status, b))?.id ?? '')
   const shown = others.find(b => b.id === shownId)
 
   const switchMut = useMutation({
@@ -1125,7 +1127,7 @@ function OtherCodingAgents({
  * configured backend. The effect never auto-retries; only this button does, so
  * the one-POST-per-flip behaviour is preserved.
  */
-function SetupMarkerWriteNotice({
+export function SetupMarkerWriteNotice({
   failed,
   retrying,
   message,
@@ -1139,11 +1141,13 @@ function SetupMarkerWriteNotice({
   const [dismissed, setDismissed] = useState(false)
   // A dismissal answers the failure the user saw, not every future one, so a
   // genuinely NEW failure re-opens the notice — `failed` only goes false→true
-  // on a fresh error (a retry that failed again). A re-render with the same
-  // error does not, so a dismissed notice stays dismissed.
-  useEffect(() => {
+  // on a fresh error (a retry that failed again). The reset is set while
+  // rendering, so a Dismiss made once that render commits is not undone.
+  const [wasFailed, setWasFailed] = useState(failed)
+  if (wasFailed !== failed) {
+    setWasFailed(failed)
     if (failed) setDismissed(false)
-  }, [failed])
+  }
   if (!failed || dismissed) return null
   return (
     // The wrapper spans the viewport but is click-through (`pointer-events-none`)

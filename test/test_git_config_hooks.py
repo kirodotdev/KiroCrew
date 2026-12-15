@@ -303,14 +303,33 @@ async def test_the_sandboxed_scan_works_without_a_trusted_git(
 # ── dev_fleet ──
 
 
-def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path) -> None:
+def _unwrap_the_hook_scan(monkeypatch) -> None:
+    """Run the backend SDK's hook-name scan, which Dev Fleet's ``_run_cmd`` calls, with
+    no OS sandbox around its listing git, as on a host with no sandbox backend.
+
+    The scan stays real (its git check, its listing, its refusals); only the wrapper at
+    the chokepoint the SDK reads at call time is left out, so these tests answer the
+    same on a runner that cannot sandbox."""
+    from kiro_crew import sandbox
+
+    def unwrapped(argv, mode="standard", *, env=None, **_kw):
+        return list(argv), dict(env if env is not None else os.environ), None
+
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", unwrapped)
+
+
+def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path, monkeypatch) -> None:
     from kiro_crew.apps.builtins.dev_fleet import runtime
 
+    _unwrap_the_hook_scan(monkeypatch)
     _plant(repo, tmp_path / "marker")
+    # The SDK's scan takes the git by its absolute path, as `_run_cmd` resolves it.
+    git = shutil.which("git")
+    assert git
     assert runtime._with_config_hooks_off(["npm", "ci"], str(repo)) == ["npm", "ci"]
-    via_cwd = runtime._with_config_hooks_off(["git", "fetch"], str(repo))
+    via_cwd = runtime._with_config_hooks_off([git, "fetch"], str(repo))
     assert via_cwd == [
-        "git",
+        git,
         "-c",
         "hook.pwn.enabled=false",
         "-c",
@@ -319,8 +338,6 @@ def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path) -> None:
         "fetch.recurseSubmodules=false",
         "fetch",
     ]
-    git = shutil.which("git")
-    assert git
     via_dash_c = runtime._with_config_hooks_off([git, "-C", str(repo), "remote"], None)
     assert via_dash_c[1:3] == ["-c", "hook.pwn.enabled=false"]
 
@@ -334,14 +351,15 @@ async def test_dev_fleet_run_cmd_carries_the_disable(
     # A fresh trusted-bin cache: `_run_cmd` resolves the bare `git` through it, and an
     # entry another test in this worker left behind would decide the lookup instead.
     monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
+    _unwrap_the_hook_scan(monkeypatch)
     _plant(repo, tmp_path / "marker")
     seen: list[list[str]] = []
 
-    def capture(cmd, *a, **kw):
+    async def capture(cmd, *a, **kw):
         seen.append(list(cmd))
         raise RuntimeError("captured")
 
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", capture)
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", capture)
     rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
     assert rc == -1 and "captured" in err
     assert seen and "hook.pwn.enabled=false" in seen[0]
@@ -353,9 +371,14 @@ async def test_dev_fleet_run_cmd_refuses_on_scan_failure(repo: Path, monkeypatch
 
     # A fresh trusted-bin cache, as in the test above.
     monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
+    _unwrap_the_hook_scan(monkeypatch)
     with (repo / ".git" / "config").open("a") as fh:
         fh.write('[hook "a=b"]\n\tcommand = true\n')
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", lambda *a, **k: pytest.fail("spawned"))
+
+    async def never(*a, **k):
+        pytest.fail("spawned")
+
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", never)
     rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
     assert rc == -1 and "hook" in err
 

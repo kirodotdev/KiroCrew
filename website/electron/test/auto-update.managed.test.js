@@ -394,6 +394,24 @@ test("managed check(): overlapping calls share ONE run and emit ONE verdict", as
   assert.strictEqual(states.filter((s) => s.state === "found").length, 1);
 });
 
+test("managed check(): a full check during an installed-only look still runs in full", async (t) => {
+  const { deps, states } = makeDeps({
+    externallyManaged: { managedBy: "m", updateCommand: "apply", checkCommand: "check" },
+  });
+  // The installed-only look finds nothing local (exit 1); the full check that
+  // follows finds a newer version remotely.
+  let runs = 0;
+  const { commands, optsList, restore } = stubSpawn(() => (++runs === 1 ? { code: 1 } : { code: 0, out: "2.0.0" }));
+  t.after(restore);
+  const u = initAutoUpdate(deps);
+  await Promise.all([u.check({ installedOnly: true }), u.check()]);
+  assert.deepStrictEqual(commands, ["check", "check"], "the full check must not join the local-only look");
+  assert.strictEqual(optsList[0].env.KIROCREW_UPDATE_CHECK_SCOPE, "installed");
+  assert.strictEqual(optsList[1].env.KIROCREW_UPDATE_CHECK_SCOPE, undefined);
+  assert.strictEqual(states.at(-1).state, "found");
+  assert.strictEqual(states.at(-1).version, "2.0.0");
+});
+
 test("managed check(): a check finishing after Download keeps the ready state", async (t) => {
   const { deps, states } = makeDeps({
     externallyManaged: { managedBy: "m", updateCommand: "apply", checkCommand: "check" },
@@ -1145,6 +1163,36 @@ test("managed command env is CONSTRUCTED: nothing the shell reads as code is inh
   assert.match(src, /shell: managedShell\(\)/, "spawn must take its shell from managedShell()");
   assert.match(src, /System32\\\\cmd\.exe`/, "managedShell() must pin the system cmd.exe on win32");
   assert.strictEqual(optsList[0].cwd, "/");
+});
+
+// On Windows the PATH and the SystemRoot a marker command runs under are the
+// Windows directory the kernel names, never a SystemRoot the user's own
+// environment points elsewhere.
+test("on Windows the managed PATH and SystemRoot ignore a planted SystemRoot", async (t) => {
+  const fs = require("node:fs");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const origRoot = process.env.SystemRoot;
+  t.after(() => {
+    Object.defineProperty(process, "platform", platform);
+    if (origRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = origRoot;
+  });
+  const { deps } = makeDeps({
+    externallyManaged: { managedBy: "m", updateCommand: "/usr/bin/apply", checkCommand: "/usr/bin/check" },
+  });
+  const { optsList, restore } = stubSpawn({ code: 0, out: "1.5.0.5" });
+  t.after(restore);
+  const u = initAutoUpdate(deps);
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  process.env.SystemRoot = "C:\\Planted";
+  const realpath = fs.realpathSync.native;
+  t.mock.method(fs.realpathSync, "native",
+    (p) => (p === "\\\\?\\GLOBALROOT\\SystemRoot" ? "\\\\?\\D:\\Windows" : realpath(p)));
+  await u.check();
+  Object.defineProperty(process, "platform", platform);
+  assert.strictEqual(optsList.length, 1, "the check shelled exactly one command");
+  assert.strictEqual(optsList[0].env.PATH, "D:\\Windows\\System32;D:\\Windows");
+  assert.strictEqual(optsList[0].env.SystemRoot, "D:\\Windows");
 });
 
 // ---------------------------------------------------------------------------

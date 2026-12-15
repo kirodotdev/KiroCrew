@@ -70,6 +70,10 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("dashboard/channel_handoff.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
     ("dashboard/chat_delivery.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
     ("dashboard/chat_turn/deny_chokepoints.py", "ACP_BACKENDS_STEER"): 2,
+    # A batch guard refusal is taken over only where no refusal steer told the model,
+    # the capability deny_chokepoints.py reads above. No handshake field states it:
+    # the mid-turn steer line's field is the steering request (claude, codex), not this one.
+    ("dashboard/chat_turn/tool_approval.py", "ACP_BACKENDS_STEER"): 1,
     ("dashboard/chat_turn/slash_commands.py", "ACP_BACKENDS_COMPACT"): 1,
     ("deny_notice.py", "ACP_BACKENDS_STEER"): 1,
     ("providers/acp.py", "ACP_BACKENDS_COMPACT"): 2,
@@ -89,6 +93,10 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("acp/launch_tuning.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("config/loader_config.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
     ("dashboard/handlers/agents.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 2,
+    # The spawn route takes a provider-qualified id from the backends whose models
+    # the picker lists, by the models route's own test above. That is a fact of
+    # the id's spelling; no handshake field states it, and Strands advertises none.
+    ("dashboard/messaging_api/spawn.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("llm_helpers_parts/model_fallback.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("providers/acp_lifecycle.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
     ("providers/acp.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,

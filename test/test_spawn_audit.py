@@ -30,7 +30,7 @@ fetches (``source_providers._run_json``) — are routed through
 ``sandboxed_spawn_argv`` and MUST stay routed (see
 ``test_agent_influenced_sites_are_routed``).
 
-The remaining unrouted spawns, the rows of the two ``BENIGN_SPAWNS`` tables, are pre-existing and
+The remaining unrouted spawns, the rows of the ``BENIGN_SPAWNS`` tables, are pre-existing and
 fall into these groups, none of which is the finding's agent-influenced-spawn vector:
 
 * Operator-invoked CLI / setup / doctor / self-update (fixed argv against our
@@ -183,12 +183,15 @@ _SPAWN_NAMES = {
 # it to ``sandboxed_spawn_argv`` so this indirection cannot weaken the gate.
 # ``redeem_sandboxed_plan`` is the backend SDK's ``spawn_limited``: it starts only
 # a plan ``sandboxed_argv_async`` issued from the chokepoint's own answer, which
-# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins.
+# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins. A call of
+# ``sandboxed_argv_async`` itself is routed by the same pin: an app that unpacks the
+# plan and starts it under its own resource limits still spawns the chokepoint's argv.
 _ROUTED_TOKENS = (
     "sandboxed_spawn_argv",
     "wrap_argv",
     "_prepare_sandboxed_spawn",
     "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 # Token marking a routed function as also applying a kernel resource ceiling
@@ -252,9 +255,13 @@ PREEXEC_EXEMPT: frozenset[str] = frozenset(
 # steered by the LLM/agent before listing it. See the module docstring for the
 # category breakdown and follow-up hardening candidates.
 #
-# The rows live in two tables by the path they key on: a spawn under
-# ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``, any
-# other in ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS``.
+# The rows live in tables by the path they key on: a spawn under
+# ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``; a
+# computer-use, speech or voice spawn in
+# ``spawn_audit_desktop_spawns.BENIGN_DESKTOP_SPAWNS``; an ``acp/``, ``agent_sdk/``
+# or kiro-cli probe spawn in ``spawn_audit_agent_spawns.BENIGN_AGENT_SPAWNS``; any
+# other in ``spawn_audit_helpers.BENIGN_OTHER_SPAWNS``.
+# ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` joins the last three.
 BENIGN_SPAWNS: frozenset[str] = BENIGN_PACKAGE_SPAWNS | BENIGN_APP_SPAWNS
 
 # Caller-confinement spawns, kept apart from ``BENIGN_SPAWNS`` because a row here is
@@ -672,6 +679,7 @@ _CGROUP_TOKENS = (
     "sandboxed_spawn_argv",
     "_prepare_sandboxed_spawn",
     "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 
@@ -786,7 +794,8 @@ def test_the_limited_spawn_only_redeems_a_chokepoint_plan():
     back, and only ``issue_sandboxed_plan`` fills that registry. So the one function
     that calls ``issue_sandboxed_plan`` must be ``sandboxed_argv_async``, and it must
     call the chokepoint itself: then the token in a spawning function still means the
-    argv came out of ``sandboxed_spawn_argv``.
+    argv came out of ``sandboxed_spawn_argv``, and so does a call of
+    ``sandboxed_argv_async`` whose plan the caller starts itself.
     """
 
     def calls_issuer(node: ast.AST) -> bool:

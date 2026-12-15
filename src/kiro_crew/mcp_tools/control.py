@@ -40,6 +40,7 @@ from kiro_crew.mcp_tools.control_parts.directive import (
     chat_tag,
     nothing_to_do,
     reset_conversation,
+    section_marker,
     set_project,
     suggest_followup,
 )
@@ -264,7 +265,9 @@ class _WaitStep(DeferredTool):
             # read from a reply that named this wait, so it cannot describe
             # someone else's sleep.
             return self._finish(
-                ended_early=True, ended_by=str(reply.get("end_wait_by") or "")[:128]
+                ended_early=True,
+                ended_by=str(reply.get("end_wait_by") or "")[:128],
+                queued=reply.get("end_wait_reason") == "queued",
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -305,7 +308,14 @@ class _WaitStep(DeferredTool):
             outcome="success",
         )
 
-    def _finish(self, *, ended_early: bool, ended_by: str, process_exited: bool = False) -> str:
+    def _finish(
+        self,
+        *,
+        ended_early: bool,
+        ended_by: str,
+        process_exited: bool = False,
+        queued: bool = False,
+    ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
         waited = max(0.0, mcp_core.time.monotonic() - self.started)
@@ -319,6 +329,12 @@ class _WaitStep(DeferredTool):
             return (
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
                 f"{elapsed}. Resuming: {self.reason_safe}"
+            )
+        if ended_early and queued:
+            return (
+                f"Wait ended early after {elapsed}: a message is queued for this session. "
+                "It reaches you only after this turn ends, so end the turn instead of "
+                f"waiting again. Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
@@ -689,6 +705,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "reset_conversation": reset_conversation,
     "chat_tag": chat_tag,
     "chat_rename": chat_rename,
+    "section_marker": section_marker,
     "suggest_followup": suggest_followup,
 }
 
@@ -809,6 +826,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         MONITOR_WATCH_SCHEMA,
         NOTHING_TO_DO_SCHEMA,
         RESET_CONVERSATION_SCHEMA,
+        SECTION_MARKER_SCHEMA,
         SET_PROJECT_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
         validate_judge_spec,

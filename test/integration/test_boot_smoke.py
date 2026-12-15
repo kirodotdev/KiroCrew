@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover -- Windows has no resource module
 
 
 def _signal_handlers() -> dict[int, object]:
-    return {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    return {sig: signal.getsignal(sig) for sig in harness.SHUTDOWN_SIGNALS}
 
 
 def _process_is_clean() -> bool:
@@ -605,6 +605,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.apps.dev_mode", "_dev_apps_cache"): "keyed cache",
     ("kiro_crew.apps.manager_builtins", "_orphaned_builtins_cache"): "keyed cache",
     ("kiro_crew.autonudge", "_MAINTENANCE_LOCKS"): "keyed cache",
+    ("kiro_crew.memory_stores", "_DECLARED_MEMO"): "keyed; rewritten after a late config migrate",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_cache"): "keyed cache",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_ts"): "keyed cache",
     ("kiro_crew.mcp_discovery_probe_state", "_probe_cache"): "keyed cache",

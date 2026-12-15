@@ -155,6 +155,32 @@ def _app_sources_dir() -> Path:
     return config_dir() / "app-sources"
 
 
+def checkout_write_carveout(checkout: Path) -> tuple[str, ...]:
+    """The ``extra_writable_dirs`` a sandboxed step needs to write the checkout *checkout*.
+
+    ``app-sources`` is read-only inside the OS sandbox, so the installer's sandboxed git,
+    build and install-script steps re-open ONE checkout, never the whole root. *checkout*
+    may be the checkout or a directory inside it (a build in a subdirectory): the answer
+    is always the checkout, the directory directly under the root. It must be an existing
+    real directory (the sandbox plan refuses anything else); a path outside the root, a
+    temp clone for example, needs no carve-out.
+    """
+    root = _app_sources_dir()
+    # Canonical on both sides: a build directory arrives resolved (``_contained_join``)
+    # while the root keeps the data home's spelling, which differs under a symlinked
+    # home. A checkout that is itself a link resolves outside the root and is refused.
+    try:
+        parts = Path(os.path.realpath(checkout)).relative_to(os.path.realpath(root)).parts
+    except ValueError:
+        return ()
+    if not parts:
+        return ()
+    top = root / parts[0]
+    if top.is_symlink() or not top.is_dir():
+        return ()
+    return (str(top),)
+
+
 def app_source_dir(name: str) -> Path:
     """Return ~/.kiro/crew/app-sources/{name}/ — persistent clone directory.
 

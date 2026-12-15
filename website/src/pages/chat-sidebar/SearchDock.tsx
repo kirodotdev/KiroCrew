@@ -8,7 +8,7 @@
  *  writes and order, create, rename, title, peer sessions). */
 import { Fragment, useId, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff } from 'lucide-react'
+import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff, Loader2 } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
 import FolderGlyph from '../../components/FolderGlyph'
 import { useQuery } from '@tanstack/react-query'
@@ -123,6 +123,7 @@ export const FILTER_LABEL_KEY: Record<SessionFilterKey, string> = {
   running: 'pages.chatSidebar.filter_running',
   pinned: 'pages.chatSidebar.filter_pinned',
   recent: 'pages.chatSidebar.filter_recent',
+  cron: 'pages.chatSidebar.filter_cron',
   crew: 'pages.chatSidebar.filter_crew',
 }
 export const FILTER_DESCRIPTION_KEY: Record<SessionFilterKey, string> = {
@@ -130,8 +131,13 @@ export const FILTER_DESCRIPTION_KEY: Record<SessionFilterKey, string> = {
   running: 'pages.chatSidebar.filter_running_description',
   pinned: 'pages.chatSidebar.filter_pinned_description',
   recent: 'pages.chatSidebar.filter_recent_description',
+  cron: 'pages.chatSidebar.filter_cron_description',
   crew: 'pages.chatSidebar.filter_crew_description',
 }
+
+/** The status chips drawn in a row of their own above the shared status-chip row,
+ *  which holds the first four and must not grow (max-two-buttons-per-row). */
+const OWN_ROW_CHIPS: ReadonlySet<SessionFilterKey> = new Set(['cron', 'crew'])
 
 /** Sort options, in menu order. The label lives in `SORT_LABEL_KEY`. */
 const SORT_OPTIONS: { value: SortKey }[] = [
@@ -244,7 +250,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     closeRefused, columnsError, columnsFailed, columnsReady, creatorFilter, commitRecentAmount, conductorView, connected, cycleLane, dismissSortError,
     dismissUnfiledAboveFoldersError, dispatch,
     filterCounts, filterHiddenFolders, filterSortOpen, filtersPaused, pausedFilters, flatLaneActive, folderActionError, groupByKind, toggleGroupByKind,
-    folderFilterRows, folderOfflineNotice, folderReorderHint, folderReorderHintRef, folderRowsDrawn, folderSortMode,
+    folderFilterRows, folderOfflineNotice, gatewayConnecting, folderReorderHint, folderReorderHintRef, folderRowsDrawn, folderSortMode,
     folderSortMut, folderSortRead, folders, foldersError, foldersFailed, foldersShelved,
     hasRemoteExecutedRow, hiddenFilters, hiddenFolderCount, instanceSessions, isMobile, lane,
     laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, nextLane, pinnedOrderError, prStatusRefreshError,
@@ -385,7 +391,10 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   // filter is on. With no such chat, on a gateway without Crew Mode
                   // included, the menu reads as it does today.
                   // In a build without conductor mode (LTS) the row is never offered.
-                  if (filterDef.key === 'crew' && (!crewModeEnabled() || (!active && slotCount === 0))) return null
+                  // The Scheduled jobs row follows the same rule: offered once a job's
+                  // chat is listed, and kept while its show-only or hide is on.
+                  if (filterDef.key === 'crew' && (!crewModeEnabled() || (!active && !hidden && slotCount === 0))) return null
+                  if (filterDef.key === 'cron' && !active && !hidden && slotCount === 0) return null
                   const isRecent = filterDef.key === 'recent'
                   if (isRecent) {
                     // The window picker is a NESTED FLYOUT on a wide viewport and
@@ -555,7 +564,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     : i18nT('pages.chatSidebar.filter_hide_named', { filter: filterLabel })
                   // "In progress" gets a named "Not in progress" row instead of the
                   // hover-only EyeOff button, so hiding running sessions is discoverable
-                  // without hovering. Unread and Pinned keep the EyeOff. The row stays
+                  // without hovering. Unread, Pinned, Scheduled jobs and Conductor mode keep the EyeOff. The row stays
                   // in the menu while show-only is on, so the menu keeps its shape:
                   // toggleHideFilter clears show-only and toggleFilter drops the hide,
                   // so one click moves between the two.
@@ -1259,9 +1268,28 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           </div>
         )
       })()}
-      {SESSION_FILTERS.some(filterDef => filterDef.key !== 'crew' && activeFilters.has(filterDef.key)) && (
+      {/* The Scheduled jobs chip in its own row too, for the same reason. */}
+      {activeFilters.has('cron') && (() => {
+        const slotCount = filterCounts['cron'] ?? 0
+        const filterLabel = i18nT(FILTER_LABEL_KEY['cron'])
+        const pausedLabel = searchPausedLabel('cron')
+        return (
+          <div className="px-3 pb-1">
+            <FilterChip
+              testId="filter-chip-cron"
+              label={`${filterLabel}${slotCount > 0 && !pausedLabel ? ` (${slotCount})` : ''}`}
+              color="var(--info)"
+              pause={chipPause('cron', filterLabel)}
+              pausedLabel={pausedLabel}
+              clearLabel={i18nT('pages.chatSidebar.clear_named_filter', { filter: filterLabel })}
+              onClear={() => toggleFilter('cron')}
+            />
+          </div>
+        )
+      })()}
+      {SESSION_FILTERS.some(filterDef => !OWN_ROW_CHIPS.has(filterDef.key) && activeFilters.has(filterDef.key)) && (
         <div className={FILTER_CHIP_ROW_CLS}>
-          {SESSION_FILTERS.filter(filterDef => filterDef.key !== 'crew' && activeFilters.has(filterDef.key)).map(filterDef => {
+          {SESSION_FILTERS.filter(filterDef => !OWN_ROW_CHIPS.has(filterDef.key) && activeFilters.has(filterDef.key)).map(filterDef => {
             const slotCount = filterCounts[filterDef.key] ?? 0
             const filterLabel = i18nT(FILTER_LABEL_KEY[filterDef.key])
             // The label goes in as-is. It used to be `.toLowerCase()`d to read as
@@ -1416,12 +1444,16 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         *  `role="status"` so it is announced without an alert's interrupt. */}
       {folderOfflineNotice && (
         <div role="status" className="mx-2 mt-2 shrink-0 rounded-lg border border-border bg-bg-elevated px-3 py-2 flex items-start gap-2 text-[13px] text-muted" data-testid="folder-action-offline">
-          <WifiOff size={14} className="mt-[2px] shrink-0" aria-hidden="true" />
+          {/* Refused while the first socket is still opening, it says what the
+            *  top bar says; once that socket fails, the stored outage sentence. */}
+          {gatewayConnecting
+            ? <Loader2 size={14} className="mt-[2px] shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            : <WifiOff size={14} className="mt-[2px] shrink-0" aria-hidden="true" />}
           {/* Same wrapping row as the notice beside it: at sidebar width an
             *  inline dismiss squeezed the sentence to a word per line. */}
           <div className="min-w-0 flex-1 flex flex-wrap items-start gap-x-2 gap-y-1">
             <div className="min-w-0 grow basis-[12rem] whitespace-pre-wrap" style={{ overflowWrap: 'anywhere' }}>
-              {folderOfflineNotice}
+              {gatewayConnecting ? i18nT('app.gateway_connecting') : folderOfflineNotice}
             </div>
           </div>
           <IconButton

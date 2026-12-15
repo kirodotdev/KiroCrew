@@ -13,6 +13,8 @@ import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../compone
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
 import type { AgentToolGrant } from '../components/appstore/agentTools'
+// The App page's Crew API rows use the trust prompt's plain scope lines.
+export { CrewApiScopeList, crewApiScopeLine } from '../components/appstore/crewApiScopes'
 
 export { browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities }
 export { default as AppDetailAgentTools } from './AppDetailAgentTools'
@@ -177,6 +179,11 @@ export function SlackStaged() {
 /** The reconsent line for a held-back `permissions.pods`. */
 export function PodsStaged() {
   return <div className="text-[13px]" data-testid="pods-staged">{i18nT('pages.appDetailPage.grants_reconsent_pods')}</div>
+}
+
+/** The reconsent line for a held-back `permissions.pullRequests`. */
+export function PullRequestsStaged() {
+  return <div className="text-[13px]" data-testid="pull-requests-staged">{i18nT('pages.appDetailPage.grants_reconsent_pull_requests')}</div>
 }
 
 /**

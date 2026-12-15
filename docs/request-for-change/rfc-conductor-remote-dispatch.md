@@ -374,15 +374,17 @@ peer's current snapshot:
 | `open_workers` | peer slots bound to a `hub:` mailbox item and not closed |
 | `tags` | `work_ledger.remote_dispatch_tags`: the operator's own words, each 1-32 of `a-z0-9_-`, not starting with `_` or `-`, with a letter, so no path, dotted host or bare account number fits |
 | `logins` | §4: `{"gh": "valid"}` and the like, for `gh`, `glab` and `az`; `unknown` while a first check runs; a tool whose check cannot tell is absent. On `GET api/chat/headroom` only, and left out when the read carries `logins=0`, which the hub sends unless the item's `requires.logins` is set, so no create and no other placement waits on a login check |
+| `skills`, `mcp_servers` | the names of the user's own skills and switched-on MCP servers (no built-in or app one), a name the redactors would change dropped. On `GET api/chat/headroom` with `setup=1` only, which `crew_list` sends and placement never does |
+| `mcp` | each of `mcp_servers` mapped to `connected`, `failed` or `unknown` from the peer's last MCP probe, which a probe over 10 minutes old refreshes first (at most 3 s wait). Only beside `setup=1` with `mcp=1`, which `crew_list` sends for `mcp: true` |
 | `measured_at` | the peer's clock |
 
 **Read before the first create.** A new read-only route
 `GET api/chat/headroom` returns the same snapshot. It lives under the existing
 `api/chat` proxy row, so it needs no new proxy prefix. Owner token, as the rest
 of `api/chat`; the reply runs `_redact_peer_payload`. It carries numbers and
-status words only.
+status words only, plus, on a `setup=1` read, the skill and MCP server names above.
 
-**`crew_list`, the conductor's roster.** A read-only MCP tool, `crew_list` (`mcp_crew_list.py`, served by `GET /api/session-control/crews` in `dashboard/handlers/remote_crew_list.py`), answers one row per registered crew before any create: id, name, `crew_state`, version and `version_match`, the headroom snapshot, `open_workers`, `tags`, the open bindings this hub holds there (`bound_here`, placement's reservations), and the agent and model names from the crew's capabilities. It takes the `crew=` verbs' gates in their order and makes only the peer reads placement and the crew window already make. `logins: true` adds each crew's login states (`?logins=1` on the headroom read); a plain read never waits on a login check. It is a snapshot; the peer gate still decides.
+**`crew_list`, the conductor's roster.** A read-only MCP tool, `crew_list` (`mcp_crew_list.py`, served by `GET /api/session-control/crews` in `dashboard/handlers/remote_crew_list.py`), answers one row per registered crew before any create: id, name, `crew_state`, version and `version_match`, the headroom snapshot, `open_workers`, `tags`, the open bindings this hub holds there (`bound_here`, placement's reservations), and the agent and model names from the crew's capabilities. It takes the `crew=` verbs' gates in their order and makes only the peer reads placement and the crew window already make. `logins: true` adds each crew's login states (`?logins=1` on the headroom read); a plain read never waits on a login check. Each row also names the crew's own skills and MCP servers (`setup=1` on the same read), and `mcp: true` adds each server's state (`mcp=1`). It is a snapshot; the peer gate still decides.
 
 **Reservation ledger on the hub.** The hub keeps the latest snapshot per crew in
 memory and refreshes it from every create reply and from `api/chat/headroom`

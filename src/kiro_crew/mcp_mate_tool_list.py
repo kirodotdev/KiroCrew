@@ -159,7 +159,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "Ask the user to change how your own chat approves tools: normal (look "
                 "things up on your own, ask before anything else), trust_reads (also "
                 "search your memory, past chats, skills and knowledge library on your "
-                "own) or trust (act without asking). " + _CARD_NOTE
+                "own) or trust (act without asking). On the Kiro CLI and KAS, a tool "
+                "your agent pre-approves runs without asking in every mode. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -181,9 +182,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "the MCP registry. Call it when a piece of work needs something your "
                 "worker reports it does not have. It changes nothing; when it names "
                 "the addition the work needs, call request_capabilities with it "
-                "straight away: the card is how the user is asked. While your Dynamic "
-                "capabilities (a Preview) is off it answers only your worker's server "
-                "names, or for a query a yes or no with the matches."
+                "straight away: the card is how the user is asked."
             ),
             "inputSchema": {
                 "type": "object",
@@ -202,10 +201,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "worker gets it: one already running is reloaded with it, conversation kept. "
                 "Any other change is draft "
                 "{operations: [{section, id, action, value?}], enroll?} in the shape "
-                "get_member_capabilities (kirocrew-guide) returns for you. While your "
-                "Dynamic capabilities (a Preview) is off, the first call shows the user "
-                "a card asking to turn it on instead, and your request follows once they "
-                "do; after a Not now it answers in words. " + _CARD_NOTE
+                "get_member_capabilities (kirocrew-guide) returns for you. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -456,7 +452,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "query keeps only rows containing those words. Use it when the user "
                 "asks you to review or "
                 "clean up your memory, then propose the cleanup with "
-                "propose_memory_changes."
+                "propose_memory_changes. To send some to another bot, pass their "
+                "kinds and ids to propose_change with kind memory.send."
             ),
             "inputSchema": {
                 "type": "object",
@@ -488,7 +485,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "memory that changes before Apply is left as it is. It puts one card "
                 "in this chat. Reply with one short line saying how many changes you "
                 "put on the card for the user to review, then end your turn. The "
-                "outcome is given to you at the start of your next turn. " + _STALE_CARD_NOTE
+                "outcome is given to you at the start of your next turn. To copy "
+                "memories to another bot instead, use propose_change with kind "
+                "memory.send. " + _STALE_CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -531,13 +530,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
 
 
 def _list_tools() -> list[dict[str, Any]]:
-    """Unconditional: reaching this process means a spec granted the set.
-
-    Dynamic capabilities is per crewmate
-    (``kiro_crew.crewmate_dynamic_capabilities``) and read at each capability
-    tool's route, not here: a pooled server serves many crewmates and caches a
-    session's tool policy, so a cut in the list would outlive a Turn on.
-    """
+    """Unconditional: reaching this process means a spec granted the set."""
     return _tool_definitions()
 
 

@@ -10,48 +10,60 @@ and the backend reads pointer state through core's ``GET /api/gateway/live-targe
 and holds removal leases through its lease route, with its App Kit token.
 
 These tests pin the copy's side of that boundary: the in-gateway namespace serves only
-the pod token and the release worktree, the backend never serves a pointer route, its
-client speaks the core routes, and a broker outage is a loud refusal on the destructive
-paths rather than a silent "nothing is live". The core routes themselves are pinned by
-``test_gateway_cutover_routes.py``.
+the pod token, the release worktree, the pod buttons and the backend's pod relay, each
+behind its own gate; the backend never serves a pointer route, its client speaks the
+core routes, the gateway's lease registry is the one those routes hold, and a broker
+outage is a loud refusal on the destructive paths rather than a silent "nothing is
+live". The core routes themselves are pinned by ``test_gateway_cutover_routes.py``,
+and the removal leases by ``test_dev_fleet_gateway_removal_leases.py``.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
-import importlib
 import inspect
 import json
-import sys
-import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from dev_fleet_host_fixtures import audit_rows_fixture  # noqa: F401 - fixture
 
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.builtins.dev_fleet import gateway_routes, live, pointer_broker, server
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import await_until
+
+#: The copy's tree: ``app.json``, ``skills/`` and the modules, side by side.
+_COPY = Path(live.__file__).parent
 
 
 class TestRegistration:
-    def test_dev_fleet_is_a_builtin_with_in_gateway_routes(self) -> None:
-        """The ``BUILTIN_NAMES`` loop is what mounts ``register_routes`` at startup; the
-        package hook composes the agent pod routes with these gateway routes, so what is
-        pinned is that a call through the PACKAGE mounts every gateway route."""
+    def test_the_hook_routes_carry_every_gateway_route(self) -> None:
+        """``backend.hooks.routes`` is what mounts these routes in the gateway; the hook
+        composes the agent pod routes with these gateway routes, so what is pinned is
+        that the hook hands the registry every gateway route, made relative."""
+        from kiro_crew.apps.builtins.dev_fleet import gateway_hooks
+
         assert "dev_fleet" in BUILTIN_NAMES
-        mod = importlib.import_module("kiro_crew.apps.builtins.dev_fleet")
-        via_package = web.Application()
-        mod.register_routes(via_package)
+        manifest = json.loads((_COPY / "app.json").read_text("utf-8"))
+        assert manifest["backend"]["hooks"]["routes"] == "gateway_hooks:register_routes"
+        mounted = {
+            (r.method, "/api/apps/dev-fleet" + r.path) for r in gateway_hooks.register_routes(None)
+        }
         direct = web.Application()
         gateway_routes.register_routes(direct)
-        mounted = {(r.method, r.resource.canonical) for r in via_package.router.routes()}
-        expected = {(r.method, r.resource.canonical) for r in direct.router.routes()}
+        expected = {
+            (r.method, r.resource.canonical) for r in direct.router.routes() if r.method != "HEAD"
+        }
         assert expected <= mounted, sorted(expected - mounted)
 
-    def test_register_routes_mounts_exactly_the_two(self) -> None:
-        """No cutover, restart, pointer read or lease of its own: those are core's."""
+    def test_register_routes_mounts_exactly_these(self) -> None:
+        """No cutover, restart, pointer read or lease of its own: those are core's.
+        The pod buttons and the backend's pod relay run here because a pod is a user
+        service the sandboxed backend cannot reach."""
         app = web.Application()
         gateway_routes.register_routes(app)
         mounted = sorted(
@@ -59,8 +71,62 @@ class TestRegistration:
         )
         assert mounted == [
             ("POST", "/api/apps/dev-fleet/create-release-worktree"),
+            ("POST", "/api/apps/dev-fleet/pod-down"),
+            ("POST", "/api/apps/dev-fleet/pod-relay"),
+            ("POST", "/api/apps/dev-fleet/pod-restart"),
             ("POST", "/api/apps/dev-fleet/pod-token"),
+            ("POST", "/api/apps/dev-fleet/pod-up"),
         ]
+
+    @pytest.mark.asyncio
+    async def test_the_startup_hook_makes_sure_the_record_exists(self, monkeypatch) -> None:
+        """``backend.hooks.on_startup`` runs the pod trust baseline, so a first write that
+        did not land is tried again before a pod start can read the record. The hook
+        builds the gateway's thread pool first (stubbed here, so the test leaves no
+        worker thread behind for a later fork)."""
+        from kiro_crew.apps.builtins.dev_fleet import gateway_hooks, pod_trust, thread_pool
+
+        manifest = json.loads((_COPY / "app.json").read_text("utf-8"))
+        assert manifest["backend"]["hooks"]["on_startup"] == "gateway_hooks:on_startup"
+        calls: list[str] = []
+
+        async def _baseline() -> None:
+            calls.append("baseline")
+
+        monkeypatch.setattr(thread_pool, "start_blocking_executor", lambda: calls.append("pool"))
+        monkeypatch.setattr(pod_trust, "ensure_baseline", _baseline)
+        assert await gateway_hooks.on_startup(None) is None
+        assert calls == ["pool", "baseline"]
+
+    def test_the_app_keeps_no_lease_registry_of_its_own(self) -> None:
+        """An agent's pod start runs in the gateway and must see the leases the backend
+        takes on core's lease route, so the registry is that route's own and the copy
+        holds none: the start reserves through the App Kit context instead.
+
+        The holder's side of a lease is core's own ``gateway_cutover.leases`` here, an
+        owner of the ``live`` facade, so a registry name ``live`` serves is that module's
+        object; what is pinned is that no module of the copy binds one of its own, and
+        that the acquisition is not reachable through the facade at all.
+        """
+        from kiro_crew.gateway_cutover import leases as gateway_leases
+
+        names = {"_REMOVAL_LEASES", "_POD_STARTS", "acquire_removal_lease"}
+        bound = []
+        for path in sorted(_COPY.rglob("*.py")):
+            tree = ast.parse(path.read_text("utf-8"), filename=str(path))
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    targets = {node.name}
+                elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    nodes = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    targets = {t.id for t in nodes if isinstance(t, ast.Name)}
+                else:
+                    continue
+                bound += [f"{path.relative_to(_COPY)}:{n}" for n in sorted(targets & names)]
+        assert bound == []
+        assert live._REMOVAL_LEASES is gateway_leases._REMOVAL_LEASES
+        assert live._POD_STARTS is gateway_leases._POD_STARTS
+        assert not hasattr(live, "acquire_removal_lease")
 
     def test_the_backend_no_longer_serves_the_pointer_routes(self) -> None:
         """The sandboxed backend must not carry a route that touches the pointer."""
@@ -74,10 +140,16 @@ class TestRegistration:
 # --- a gateway stand-in: the token middleware's contract, not its implementation ---
 
 
+#: The one Security Event Log row mounting the routes leaves on a fresh data home: the
+#: empty pod-trust baseline, written through the app's sealed record.
+_BASELINE_WRITE = ("app:dev-fleet", "dev-fleet.sealed_record.write", "allowed")
+
+
 def _make_app(*, principal_app: str | None, user: str = "owner", owner_id: str = "owner"):
     """An aiohttp app with the routes mounted and ``request['app']`` / ``request['user']``
     pre-stamped the way ``token_auth_middleware`` does: ``""`` for a dashboard user,
-    the app name for an app token, ABSENT when unauthenticated."""
+    the app name for an app token, ABSENT when unauthenticated. Mounting them writes the
+    pod-trust baseline (:data:`_BASELINE_WRITE`)."""
 
     @web.middleware
     async def _stamp(request: web.Request, handler):
@@ -100,25 +172,20 @@ def _make_app(*, principal_app: str | None, user: str = "owner", owner_id: str =
 
 @pytest.fixture
 def enabled(monkeypatch):
-    monkeypatch.setattr(gateway_routes, "is_app_enabled", lambda name: name == "dev-fleet")
+    """The app is on, read through the context's own ``lifecycle`` for its own name."""
+    monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: name == "dev-fleet")
 
 
 @pytest.fixture
-def recorded(monkeypatch):
-    """Record the repository discovery and silence the audit sink."""
+def recorded(monkeypatch, audit_rows):
+    """Record the repository discovery and keep the audit rows off the real log."""
     calls: dict[str, Any] = {}
 
     async def _ensure():
         calls["discovered"] = True
 
     monkeypatch.setattr(gateway_routes.repository, "ensure_main_repo_discovered", _ensure)
-    monkeypatch.setattr(gateway_routes, "sel", lambda: _NullSel())
     return calls
-
-
-class _NullSel:
-    def log_api_access(self, **kwargs):
-        pass
 
 
 async def _client(app) -> TestClient:
@@ -129,18 +196,12 @@ async def _client(app) -> TestClient:
 
 class TestADisabledApp:
     @pytest.mark.asyncio
-    async def test_disabled_app_has_no_routes(self, recorded, monkeypatch) -> None:
+    async def test_disabled_app_has_no_routes(self, recorded, audit_rows, monkeypatch) -> None:
         """A disabled app answers 404 on every gateway route — and each such answer is a
         refused access, so it leaves the same SEL record every other denial here does
         (an authenticated caller probing a disabled app is exactly what an audit reads)."""
-        monkeypatch.setattr(gateway_routes, "is_app_enabled", lambda name: False)
-        rows: list[dict] = []
-
-        class _Sel:
-            def log_api_access(self, **kw):
-                rows.append(kw)
-
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
+        monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: False)
+        rows = audit_rows
         client = await _client(_make_app(principal_app=""))
         try:
             r = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
@@ -150,22 +211,29 @@ class TestADisabledApp:
         finally:
             await client.close()
         assert [(r["operation"], r["outcome"], r["resources"]) for r in rows] == [
-            ("dev_fleet_gateway_route_disabled", "denied", "/api/apps/dev-fleet/pod-token"),
+            (*_BASELINE_WRITE[1:], "dev-fleet.record.json bytes=2"),
             (
-                "dev_fleet_gateway_route_disabled",
+                "dev-fleet.dev_fleet_gateway_route_disabled",
+                "denied",
+                "/api/apps/dev-fleet/pod-token",
+            ),
+            (
+                "dev-fleet.dev_fleet_gateway_route_disabled",
                 "denied",
                 "/api/apps/dev-fleet/create-release-worktree",
             ),
         ]
+        assert {(r["caller"], r["source"]) for r in rows} == {("app:dev-fleet", "app")}
         assert "discovered" not in recorded
 
 
 class TestThePodTokenRoute:
-    """``POST pod-token`` mints in the gateway, for the dashboard owner only.
+    """``POST pod-token`` mints through the gateway's ``ctx.pods``, for the machine
+    owner only.
 
-    The pod's ``/api/token/local`` refuses a caller outside the gateway's own
-    namespaces, so the sandboxed backend can never mint; and the backend's app
-    token is readable by its build children, so it must buy no mint here either.
+    The backend's app token is readable by its build children, so the app's owner gate
+    refuses every app token; the seam gates the request again and mints for the host
+    owner alone, so a Shared Crew member who is not the host owner is refused as well.
     """
 
     @pytest.fixture
@@ -174,7 +242,7 @@ class TestThePodTokenRoute:
 
         calls: list[str] = []
 
-        async def _pod_token(name):
+        async def _pod_token(name, request):
             calls.append(name)
             return {"ok": True, "token": "SECRET", "url": "http://127.0.0.1:9/?token=SECRET"}
 
@@ -228,22 +296,17 @@ class TestThePodTokenRoute:
             await client.close()
 
     @pytest.mark.asyncio
-    async def test_the_audit_row_never_carries_the_token(self, minted, monkeypatch) -> None:
-        rows: list[dict] = []
-
-        class _Sel:
-            def log_api_access(self, **kw):
-                rows.append(kw)
-
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
+    async def test_the_audit_row_never_carries_the_token(self, minted, audit_rows) -> None:
+        rows = audit_rows
         client = await _client(_make_app(principal_app=""))
         try:
             resp = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
             assert resp.status == 200
         finally:
             await client.close()
-        assert [(r["operation"], r["outcome"]) for r in rows] == [
-            ("dev_fleet_pod_token", "success")
+        assert [(r["caller"], r["operation"], r["outcome"]) for r in rows] == [
+            _BASELINE_WRITE,
+            ("app:dev-fleet", "dev-fleet.dev_fleet_pod_token", "success"),
         ]
         assert "SECRET" not in json.dumps(rows)
 
@@ -251,7 +314,7 @@ class TestThePodTokenRoute:
     async def test_an_unconfigured_checkout_is_a_409(self, enabled, recorded, monkeypatch) -> None:
         from kiro_crew.apps.builtins.dev_fleet import worktree_ops
 
-        async def _raise(name):
+        async def _raise(name, request):
             raise gateway_routes.repository.RepoNotConfigured("no checkout configured")
 
         monkeypatch.setattr(worktree_ops, "_pod_token", _raise)
@@ -262,6 +325,311 @@ class TestThePodTokenRoute:
             assert (await resp.json())["code"] == "repo_not_configured"
         finally:
             await client.close()
+
+    @pytest.mark.asyncio
+    async def test_pod_token_refuses_a_shared_crew_member(
+        self, enabled, recorded, monkeypatch, tmp_path
+    ) -> None:
+        """A member the app's owner gate lets in is still no host owner: the real seam
+        refuses with no pod config read and nothing minted."""
+        from unittest.mock import AsyncMock
+
+        from kiro_crew.apps import pods_sdk
+        from kiro_crew.apps.builtins.dev_fleet import repository, worktree_ops
+        from kiro_crew.pod import runtime as rt
+        from kiro_crew.pod.config import PodConfig
+        from kiro_crew.shared_crew import teammate_access
+
+        reached: list[str] = []
+
+        def _never(*_a: Any, **_k: Any) -> Any:
+            reached.append("mint")
+            raise AssertionError("the seam reached the mint")
+
+        monkeypatch.setattr(teammate_access, "teammate_passes_owner_gate", lambda _r: True)
+        monkeypatch.setattr(pods_sdk, "grant_refusal", lambda _app: "")
+        monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            repository, "_find_worktree", AsyncMock(return_value=({"path": str(tmp_path)}, None))
+        )
+        monkeypatch.setattr(PodConfig, "load", _never)
+        monkeypatch.setattr(rt, "mint_token", _never)
+        client = await _client(_make_app(principal_app="", user="member", owner_id="owner"))
+        try:
+            resp = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
+            assert resp.status == 403
+            body = await resp.json()
+            assert body["ok"] is False and body["code"] == "not_owner"
+            assert "token" not in body
+        finally:
+            await client.close()
+        assert reached == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("code", "status"),
+        [
+            ("not_declared", 403),
+            ("not_approved", 403),
+            ("not_enabled", 403),
+            ("invalid_argument", 400),
+            ("checkout_mismatch", 409),
+            ("no_request", 403),
+            ("app_token", 403),
+            ("not_owner", 403),
+            ("ownership_unproven", 409),
+            ("pod_failed", 409),
+        ],
+    )
+    async def test_each_mint_refusal_answers_its_code_and_status(
+        self, enabled, recorded, monkeypatch, tmp_path, code, status
+    ) -> None:
+        """The seam's code reaches the page as it is, with the status ``pods_seam`` gives."""
+        from unittest.mock import AsyncMock
+
+        from kiro_crew.apps.builtins.dev_fleet import pods_seam, repository, worktree_ops
+        from kiro_crew.apps.pods_sdk import AppPodFailed, AppPodRefused
+
+        error = AppPodFailed("no answer") if code == "pod_failed" else AppPodRefused(code)
+
+        class _Seam:
+            Refused, Failed = AppPodRefused, AppPodFailed
+
+            async def mint_token(self, name, *, expected_checkout, request):
+                raise error
+
+        monkeypatch.setattr(pods_seam, "seam", lambda: _Seam())
+        monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            repository, "_find_worktree", AsyncMock(return_value=({"path": str(tmp_path)}, None))
+        )
+        client = await _client(_make_app(principal_app=""))
+        try:
+            resp = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
+            assert resp.status == status
+            assert await resp.json() == {
+                "ok": False,
+                "code": code,
+                "error": pods_seam.failure(error)["error"],
+            }
+        finally:
+            await client.close()
+
+
+#: Each fleet-row pod button, and the operation its owner-gate denial is audited under.
+_POD_BUTTONS = {
+    "up": "dev_fleet_page_pod_up",
+    "restart": "dev_fleet_page_pod_restart",
+    "down": "dev_fleet_page_pod_down",
+}
+_RELAY = "/api/apps/dev-fleet/pod-relay"
+#: A call the relay carries: the backend's pod listing.
+_READ = {"args": ["ls", "--json"], "timeout": 30}
+
+
+@pytest.fixture
+def owner_denials(monkeypatch) -> list[dict]:
+    """Every row the host's owner gate (``require_owner_dashboard_request``) writes."""
+    rows: list[dict] = []
+
+    class _Log:
+        def log_api_access(self, **kw: object) -> None:
+            rows.append(kw)
+
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Log())
+    return rows
+
+
+def _gate_rows(rows: list[dict]) -> list[dict]:
+    """The owner gate's own denials among *rows*."""
+    return [r for r in rows if r.get("resources") == "non_owner_block"]
+
+
+class TestThePodButtonsAndTheRelayAreGated:
+    """The fleet row's Up, Restart and Down (``pod-up``, ``pod-restart``, ``pod-down``)
+    run a checkout's code outside the sandbox, so each is the dashboard owner's alone:
+    every app token is refused, Dev Fleet's own included, because that token is readable
+    by every build child in the backend's namespace; and with the owner's enable gone
+    (the host-exec grant a disable removes) none runs, for anyone. ``pod-relay`` runs
+    only the backend's pod reads and pinned stops (``pod_cli.relayable``), so Dev
+    Fleet's own token may call it beside the owner; another app's may not, and a call
+    it does not carry is a 400 with nothing run. Every request meets the host's real
+    owner gate and enable reads, through the context the suite binds."""
+
+    @pytest.fixture
+    def verbs(self, monkeypatch, recorded) -> list[tuple[str, dict[str, Any]]]:
+        """The owner's enable stands, and each button's verb records the call it got."""
+        from kiro_crew.apps.builtins.dev_fleet import agent_pod_api
+
+        monkeypatch.setattr(
+            "kiro_crew.apps.host_exec_grants.host_exec_granted", lambda name: name == "dev-fleet"
+        )
+        calls: list[tuple[str, dict[str, Any]]] = []
+        # The page's Restart has a verb of its own: the agent tool's refuses on Windows.
+        responses = {
+            "up": "pod_up_response",
+            "restart": "page_pod_restart_response",
+            "down": "pod_down_response",
+        }
+        for verb, attr in responses.items():
+
+            async def _respond(body: dict[str, Any], verb: str = verb) -> web.Response:
+                calls.append((verb, body))
+                return web.json_response({"ok": True})
+
+            monkeypatch.setattr(agent_pod_api, attr, _respond)
+        return calls
+
+    @pytest.fixture
+    def spawned(self, monkeypatch, enabled, recorded) -> list[tuple[list[str], int]]:
+        """The app is on, and the relay's pod CLI call records what it would run."""
+        from kiro_crew.apps.builtins.dev_fleet import pod_cli
+
+        calls: list[tuple[list[str], int]] = []
+
+        async def _here(args: list[str], *, timeout: int) -> tuple[int, str, str]:
+            calls.append((args, timeout))
+            return 0, "[]", ""
+
+        monkeypatch.setattr(pod_cli, "spawn_here", _here)
+        return calls
+
+    @staticmethod
+    async def _post(path: str, body: dict[str, Any], **app: Any) -> tuple[int, dict[str, Any]]:
+        client = await _client(_make_app(**app))
+        try:
+            resp = await client.post(path, json=body)
+            return resp.status, await resp.json()
+        finally:
+            await client.close()
+
+    async def _press(self, verb: str, **app: Any) -> tuple[int, dict[str, Any]]:
+        return await self._post(f"/api/apps/dev-fleet/pod-{verb}", {"name": "wt-a"}, **app)
+
+    # -- the pod buttons --
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verb", list(_POD_BUTTONS))
+    async def test_the_owner_presses_each_pod_button(self, verbs, owner_denials, verb) -> None:
+        status, body = await self._press(verb, principal_app="")
+        assert (status, body) == (200, {"ok": True})
+        assert verbs == [(verb, {"worktree": "wt-a"})]
+        assert _gate_rows(owner_denials) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verb", list(_POD_BUTTONS))
+    async def test_a_non_owner_is_refused_each_pod_button(self, verbs, owner_denials, verb) -> None:
+        status, _body = await self._press(verb, principal_app="", user="guest", owner_id="owner")
+        assert status in (401, 403)
+        assert verbs == []
+        assert [(r["operation"], r["outcome"]) for r in _gate_rows(owner_denials)] == [
+            (f"dev-fleet.{_POD_BUTTONS[verb]}", "denied")
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verb", list(_POD_BUTTONS))
+    @pytest.mark.parametrize("principal", ["dev-fleet", "md-notebook"])
+    async def test_every_app_token_is_refused_each_pod_button(
+        self, verbs, owner_denials, verb, principal
+    ) -> None:
+        """Dev Fleet's own token as much as another app's, told the actual reason."""
+        status, body = await self._press(verb, principal_app=principal)
+        assert (status, body["code"]) == (403, "forbidden")
+        assert body["error"] == gateway_routes._APP_TOKEN_REFUSAL
+        assert verbs == []
+        assert [(r["operation"], r["app"]) for r in _gate_rows(owner_denials)] == [
+            (f"dev-fleet.{_POD_BUTTONS[verb]}", principal)
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verb", list(_POD_BUTTONS))
+    @pytest.mark.parametrize("principal", ["", "dev-fleet"])
+    async def test_a_disabled_app_refuses_each_pod_button(
+        self, verbs, owner_denials, monkeypatch, verb, principal
+    ) -> None:
+        """No grant, no pod: refused for the owner too, before the owner gate is asked."""
+        monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda name: False)
+        status, body = await self._press(verb, principal_app=principal)
+        assert (status, body["code"]) == (403, "app_not_enabled")
+        assert verbs == []
+        assert _gate_rows(owner_denials) == []
+
+    # -- the backend's pod relay --
+
+    @pytest.mark.asyncio
+    async def test_the_relay_admits_dev_fleets_own_token(self, spawned, owner_denials) -> None:
+        """Its own token never meets the owner gate: nothing it relays starts a pod."""
+        status, body = await self._post(_RELAY, _READ, principal_app="dev-fleet")
+        assert (status, body) == (200, {"rc": 0, "stdout": "[]", "stderr": ""})
+        assert spawned == [(["ls", "--json"], 30)]
+        assert _gate_rows(owner_denials) == []
+
+    @pytest.mark.asyncio
+    async def test_the_relay_admits_the_owner(self, spawned, owner_denials) -> None:
+        status, body = await self._post(_RELAY, _READ, principal_app="")
+        assert (status, body["rc"]) == (200, 0)
+        assert spawned == [(["ls", "--json"], 30)]
+        assert _gate_rows(owner_denials) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("principal", "user"), [("md-notebook", "owner"), ("", "guest")], ids=["app", "human"]
+    )
+    async def test_the_relay_refuses_another_apps_token_and_a_non_owner(
+        self, spawned, owner_denials, principal, user
+    ) -> None:
+        status, _body = await self._post(_RELAY, _READ, principal_app=principal, user=user)
+        assert status in ((403,) if principal else (401, 403))
+        assert spawned == []
+        assert [(r["operation"], r["app"]) for r in _gate_rows(owner_denials)] == [
+            ("dev-fleet.dev_fleet_pod_relay", principal)
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("principal", ["dev-fleet", ""])
+    @pytest.mark.parametrize(
+        ("args", "timeout"),
+        [
+            (["up", "wt-a", "--json"], 60),
+            (["restart", "wt-a", "--json"], 60),
+            (["token", "wt-a"], 30),
+            (["down", "wt-a", "--json"], 60),
+            (["ls", "--json"], 0),
+        ],
+        ids=["up", "restart", "token", "unpinned-down", "no-timeout"],
+    )
+    async def test_a_call_the_relay_does_not_carry_is_a_400_with_nothing_run(
+        self, spawned, principal, args, timeout
+    ) -> None:
+        status, body = await self._post(
+            _RELAY, {"args": args, "timeout": timeout}, principal_app=principal
+        )
+        assert (status, body["code"]) == (400, "not_relayable")
+        assert spawned == []
+
+    @pytest.mark.asyncio
+    async def test_a_disabled_app_has_no_relay(self, spawned, monkeypatch) -> None:
+        monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: False)
+        status, body = await self._post(_RELAY, _READ, principal_app="dev-fleet")
+        assert (status, body["code"]) == (404, "app_not_enabled")
+        assert spawned == []
+
+
+#: A ``service`` object as Kiro Crew's ``GET /api/gateway/live-target`` answers it.
+_SERVICE = {
+    "manager": "systemd",
+    "active": True,
+    "start_id": "123456789",
+    "reason": None,
+    "manual_restart_command": "kirocrew restart",
+}
+_PARSED_SERVICE = live.GatewayService(
+    manager="systemd",
+    active=True,
+    start_id="123456789",
+    reason=None,
+    manual_restart_command="kirocrew restart",
+)
 
 
 class TestTheBackendClient:
@@ -285,7 +653,13 @@ class TestTheBackendClient:
             if request.query.get("token") not in tokens:
                 return web.json_response({"error": "bad"}, status=403)
             return web.json_response(
-                {"ok": True, "live": "/wt/live", "staged": None, "staged_cancel_available": False}
+                {
+                    "ok": True,
+                    "live": "/wt/live",
+                    "staged": None,
+                    "staged_cancel_available": False,
+                    "service": _SERVICE,
+                }
             )
 
         app = web.Application()
@@ -303,7 +677,8 @@ class TestTheBackendClient:
             )
             first = await broker(False)
             second = await broker(False)
-            assert first == second == live.PointerState("/wt/live", None, False)
+            expected = live.PointerState("/wt/live", None, False, service=_PARSED_SERVICE)
+            assert first == second == expected
             assert seen["exchanges"] == 1
             assert len(seen["gets"]) == 1, "the second read must come from the cache"
             fresh = await broker(True)
@@ -380,9 +755,119 @@ class TestTheBackendClient:
         with pytest.raises(live.PointerUnavailable, match="live_verified"):
             pointer_broker._parse_state({"live": "/wt/live", "live_verified": "no"})
 
+    def test_parse_state_reads_the_service_object(self) -> None:
+        state = pointer_broker._parse_state({"live": "/wt/live", "service": dict(_SERVICE)})
+        assert state.service == _PARSED_SERVICE
+
+        manual = {
+            **_SERVICE,
+            "manager": None,
+            "active": False,
+            "start_id": None,
+            "reason": "the gateway does not run as a systemd --user service",
+        }
+        state = pointer_broker._parse_state({"live": None, "service": manual})
+        assert state.service == live.GatewayService(
+            manager=None,
+            active=False,
+            start_id=None,
+            reason="the gateway does not run as a systemd --user service",
+            manual_restart_command="kirocrew restart",
+        )
+
+    def test_parse_state_without_a_service_object(self) -> None:
+        assert pointer_broker._parse_state({"live": "/wt/live"}).service is None
+
+    @pytest.mark.parametrize(
+        "service",
+        [
+            None,
+            "active",
+            ["systemd"],
+            {**_SERVICE, "manager": 1},
+            {**_SERVICE, "active": "yes"},
+            {**_SERVICE, "active": None},
+            {**_SERVICE, "start_id": 123456789},
+            {**_SERVICE, "reason": ["manual"]},
+            {**_SERVICE, "manual_restart_command": None},
+            {k: v for k, v in _SERVICE.items() if k != "active"},
+        ],
+    )
+    def test_parse_state_with_a_malformed_service_object(self, service: object) -> None:
+        """A service object of another shape is an unknown service, never an outage: the
+        live and staged rows the removal guards read keep working."""
+        state = pointer_broker._parse_state(
+            {"live": "/wt/live", "staged": "/wt/next", "service": service}
+        )
+        assert state.service is None
+        assert (state.live, state.staged) == ("/wt/live", "/wt/next")
+
+
+class TestThePinnedGatewaysServiceObject:
+    """The ``service`` object of the pinned Kiro Crew crosses the broker as it answers it.
+
+    Calls the pinned gateway's own ``gateway_service_facts.facts()``, the function its
+    pointer route answers ``service`` with, with its probes stubbed, and reads the dict
+    through ``_parse_state``. The stubs name private names of the pinned commit on
+    purpose: a pin move that renames them fails here first.
+    """
+
+    @staticmethod
+    def _stub_probes(monkeypatch, *, backend: object, status: str, start_id: str | None) -> None:
+        from kiro_crew import gateway_service_facts
+        from kiro_crew.gateway_cutover import service
+
+        async def _status() -> str:
+            return status
+
+        async def _start_id() -> str | None:
+            return start_id
+
+        monkeypatch.setattr(gateway_service_facts, "_VERDICT", None)
+        monkeypatch.setattr(gateway_service_facts, "_VERDICT_INFLIGHT", None)
+        monkeypatch.setattr(service, "_gateway_backend", lambda: backend)
+        monkeypatch.setattr(service, "_foreground_backend", lambda: None)
+        monkeypatch.setattr(service, "_live_user_unit_status", _status)
+        monkeypatch.setattr(service, "_cached_gateway_start_id", _start_id)
+
+    @pytest.mark.asyncio
+    async def test_a_manual_restart_crosses_with_its_reason(self, monkeypatch) -> None:
+        from kiro_crew import gateway_service_facts
+
+        self._stub_probes(monkeypatch, backend=None, status="no_systemd", start_id="123")
+        facts = await gateway_service_facts.facts()
+
+        state = pointer_broker._parse_state({"live": None, "service": facts})
+        assert state.service is not None
+        assert state.service.active is False
+        assert state.service.manager is None
+        assert state.service.start_id == "123"
+        assert state.service.reason == facts["reason"]
+        assert isinstance(state.service.reason, str) and state.service.reason
+        assert state.service.manual_restart_command == "kirocrew restart"
+
+    @pytest.mark.asyncio
+    async def test_an_automatic_restart_crosses_with_its_manager(self, monkeypatch) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew import gateway_service_facts
+
+        backend = SimpleNamespace(kind="systemd")
+        self._stub_probes(monkeypatch, backend=backend, status="ok", start_id="987654321")
+        facts = await gateway_service_facts.facts()
+
+        state = pointer_broker._parse_state({"live": "/wt/main", "service": facts})
+        assert state.service == live.GatewayService(
+            manager="systemd",
+            active=True,
+            start_id="987654321",
+            reason=None,
+            manual_restart_command="kirocrew restart",
+        )
+
 
 class TestLiveModuleSeam:
-    """``live`` answers locally in the gateway and through the provider in the backend."""
+    """``live`` reads the pointer through the backend's provider, and refuses without one."""
 
     @pytest.mark.asyncio
     async def test_reads_route_through_the_installed_provider(self, monkeypatch) -> None:
@@ -396,35 +881,44 @@ class TestLiveModuleSeam:
         try:
             assert await live._live_worktree_path(fresh=True) == "/wt/a"
             assert await live._staged_target_resolved() == "/wt/b"
-            assert await live._staged_cancel_available() is True
+            assert (await live.pointer_state()).staged_cancel_available is True
             assert live._POINTER_PROVIDER is not None
         finally:
             live.install_pointer_provider(None)
         assert calls == [True, False, False]
 
     @pytest.mark.asyncio
-    async def test_make_live_refuses_to_run_in_the_backend(self, monkeypatch) -> None:
-        async def provider(fresh: bool) -> live.PointerState:
-            raise AssertionError("must not be consulted")
+    async def test_refuses_without_a_provider_and_never_reads_the_file(self, monkeypatch) -> None:
+        """A process with no provider (the gateway, which reads no pointer) is refused as
+        an outage, never answered from the pointer file in the provider's place."""
+        from kiro_crew.service import live_target
 
-        live.install_pointer_provider(provider)
-        try:
-            result = await live.make_live("/wt/x")
-            assert result == {
-                "ok": False,
-                "code": "wrong_process",
-                "error": result["error"],
-            }
-            assert "gateway process" in result["error"]
-        finally:
-            live.install_pointer_provider(None)
+        def _no_read(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("the pointer file must not be read")
 
-    @pytest.mark.asyncio
-    async def test_local_reads_when_no_provider(self, monkeypatch, tmp_path) -> None:
+        for name in ("pointer_path", "read_target", "read_target_reason", "read_previous_target"):
+            monkeypatch.setattr(live_target, name, _no_read)
         assert live._POINTER_PROVIDER is None
-        monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-        assert live._staged_target() is None
-        assert await live._staged_target_resolved() is None
+        for read in (live.pointer_state, live._live_worktree_path, live._staged_target_resolved):
+            with pytest.raises(live.PointerUnavailable, match="no live-target provider"):
+                await read()
+
+    def test_no_backend_module_imports_the_pointer_file_reader(self) -> None:
+        """Only Kiro Crew reads ``live_target.json``: no module of the copy imports
+        ``kiro_crew.service.live_target``, so neither process of this app can."""
+        root = _COPY
+        offenders = []
+        for path in sorted(root.rglob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text("utf-8"), filename=str(path))):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+                else:
+                    continue
+                if "kiro_crew.service.live_target" in names:
+                    offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+        assert offenders == []
 
 
 def test_pointer_state_payload_is_json_shaped() -> None:
@@ -435,556 +929,26 @@ def test_pointer_state_payload_is_json_shaped() -> None:
         "staged_cancel_available": False,
         "previous": None,
         "live_verified": True,
+        "service": None,
     }
 
 
-@pytest.fixture
-def clean_leases(monkeypatch):
-    live._REMOVAL_LEASES.clear()
-    live._LEASE_LOSS_EVENTS.clear()
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
-    yield
-    live._REMOVAL_LEASES.clear()
-    live._LEASE_LOSS_EVENTS.clear()
-
-
-class TestRemovalLeasesInTheGateway:
-    """Gateway-held CAPABILITIES replace a shared lock file: nothing a sandboxed child
-    can unlink, recreate, or name by path decides whether a cutover and a removal
-    exclude each other."""
-
-    def test_a_lease_is_a_token_and_is_released_by_it(self, clean_leases) -> None:
-        token = live.acquire_removal_lease("/wt/a")
-        assert isinstance(token, str) and len(token) >= 24
-        assert live.removal_in_progress() is True
-        assert live.removal_in_progress() is True
-        live.release_removal_lease(token)
-        assert live.removal_in_progress() is False
-        live.release_removal_lease(token)  # idempotent
-
-    def test_a_forged_release_is_a_no_op(self, clean_leases) -> None:
-        """Knowing the PATH (or holding the shared app credential) is not enough: only
-        the capability returned at acquisition releases the lease."""
-        token = live.acquire_removal_lease("/wt/a")
-        live.release_removal_lease("/wt/a")
-        live.release_removal_lease("not-the-token")
-        assert live.removal_in_progress() is True
-        live.release_removal_lease(token)
-        assert live.removal_in_progress() is False
-
-    def test_renewal_extends_and_a_lapsed_lease_refuses_renewal(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        token = live.acquire_removal_lease("/wt/a")
-        assert token is not None
-        live._REMOVAL_LEASES[token].expires_at = time.monotonic() + 0.5
-        assert live.renew_removal_lease(token) is True
-        assert live._REMOVAL_LEASES[token].expires_at > time.monotonic() + 1
-        live._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1  # TTL passed
-        assert live.renew_removal_lease(token) is False, (
-            "a holder that fell behind must learn the lease is lost, even while the "
-            "grace barrier still blocks cutovers"
-        )
-
-    def test_a_lapsed_lease_keeps_blocking_for_the_grace_barrier(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        """A lease that expired WITHOUT release means its holder may be inside the
-        uninterruptible git mutation with no way to be told; cutovers and restarts
-        stay excluded for the mutation timeout plus margin, then the barrier lifts."""
-        token = live.acquire_removal_lease("/wt/a")
-        assert token is not None
-        live._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1
-        assert live.removal_in_progress() is True
-        assert live.removal_in_progress() is True
-        live._REMOVAL_LEASES[token].expires_at = (
-            time.monotonic() - live._REMOVAL_LEASE_GRACE_SECS - 1
-        )
-        assert live.removal_in_progress() is False
-        assert token not in live._REMOVAL_LEASES
-
-    def test_release_ends_the_barrier_early(self, clean_leases) -> None:
-        token = live.acquire_removal_lease("/wt/a")
-        assert token is not None
-        live._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1
-        assert live.removal_in_progress()
-        live.release_removal_lease(token)
-        assert not live.removal_in_progress()
-
-    def test_grace_covers_the_git_mutation_timeout(self) -> None:
-        """The barrier shields a mutation only while the mutation cannot outlive it:
-        pinned against the REAL `git worktree remove` timeout, so a future bump there
-        cannot silently reopen the overlap window."""
-        from kiro_crew.apps.builtins.dev_fleet import worktree_ops
-
-        assert (
-            live._REMOVAL_LEASE_GRACE_SECS
-            >= worktree_ops._GIT_WORKTREE_REMOVE_TIMEOUT_SECS + live._REMOVAL_LEASE_RENEW_SECS
-        )
-
-    @pytest.mark.asyncio
-    async def test_no_lease_while_a_cutover_holds_the_lock(self, clean_leases) -> None:
-        async with live._MAKE_LIVE_LOCK:
-            assert live.acquire_removal_lease("/wt/a") is None
-        assert live.acquire_removal_lease("/wt/a") is not None
-
-    def test_outstanding_leases_are_capped_and_the_cap_is_a_refusal(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        """The app token that leases is readable by every build child in the backend's
-        namespace, so a child looping on acquire must not grow the gateway's lease table
-        without bound (each entry outlives its TTL by the grace barrier). At the cap the
-        acquisition is refused — the ordinary ``busy`` answer — and recovers once a lease
-        is released or its barrier passes."""
-        cap = live._REMOVAL_LEASE_MAX_OUTSTANDING
-        tokens = [live.acquire_removal_lease(f"/wt/{i}") for i in range(cap)]
-        assert all(tokens)
-        assert live.acquire_removal_lease("/wt/overflow") is None
-        assert len(live._REMOVAL_LEASES) == cap, "the refusal must not mint a token"
-        live.release_removal_lease(tokens[0])
-        assert live.acquire_removal_lease("/wt/again") is not None
-        assert live.acquire_removal_lease("/wt/overflow") is None
-        # Expiry past the grace barrier frees the slots too.
-        far = time.monotonic() + live._REMOVAL_LEASE_TTL_SECS + live._REMOVAL_LEASE_GRACE_SECS + 1
-        monkeypatch.setattr(live.time, "monotonic", lambda: far)
-        assert live.acquire_removal_lease("/wt/late") is not None
-
-    def test_the_cap_exceeds_the_parallel_prune_width(self) -> None:
-        from kiro_crew.apps.builtins.dev_fleet import worktree_ops
-
-        assert live._REMOVAL_LEASE_MAX_OUTSTANDING >= 4 * worktree_ops._PRUNE_CONCURRENCY
-
-    def test_no_lease_once_a_cutover_has_committed(self, clean_leases, monkeypatch) -> None:
-        monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", True)
-        assert live.acquire_removal_lease("/wt/a") is None
-
-    @pytest.mark.asyncio
-    async def test_make_live_refuses_busy_while_a_removal_is_leased(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        async def _inner(*a, **k):
-            raise AssertionError("must not run while a removal is leased")
-
-        monkeypatch.setattr(live, "_make_live_inner", _inner)
-        live.acquire_removal_lease("/wt/victim")
-        result = await live.make_live("/wt/other")
-        assert result["ok"] is False and result["code"] == "busy"
-
-    @pytest.mark.asyncio
-    async def test_dry_run_ignores_leases(self, clean_leases, monkeypatch) -> None:
-        async def _inner(path, dry_run=False, expected_staged=None, *, undo=False):
-            return {"ok": True, "dry_run": dry_run}
-
-        monkeypatch.setattr(live, "_make_live_inner", _inner)
-        live.acquire_removal_lease("/wt/victim")
-        assert await live.make_live("/wt/other", dry_run=True) == {"ok": True, "dry_run": True}
-
-    @pytest.mark.asyncio
-    async def test_gateway_local_removal_lease_context(self, clean_leases) -> None:
-        async with live.removal_lease("/wt/a") as granted:
-            assert granted.granted is True and granted.refusal is None
-            assert live.removal_in_progress()
-            assert live.removal_lease_lost("/wt/a") is False
-        assert not live.removal_in_progress()
-        assert "/wt/a" not in live._LEASE_LOSS_EVENTS
-
-
-class TestRemovalLeasesFromTheBackend:
-    """The heartbeat is driven by a real 20 ms interval, so these tests wait for the
-    renewals or the loss they assert on, never for a fixed span of wall clock: a loaded
-    runner (or Windows' coarse timer) fits fewer ticks into any span."""
-
-    @staticmethod
-    def _install(acquire, renew, release):
-        live.install_removal_lease_client((acquire, renew, release))
-
-    @pytest.mark.asyncio
-    async def test_lease_goes_through_the_installed_client(self, clean_leases) -> None:
-        calls: list[tuple[str, str]] = []
-
-        async def acquire(path: str) -> str | None:
-            calls.append(("acquire", path))
-            return "cap-1"
-
-        async def renew(token: str) -> bool:
-            calls.append(("renew", token))
-            return True
-
-        async def release(token: str) -> None:
-            calls.append(("release", token))
-
-        self._install(acquire, renew, release)
-        try:
-            async with live.removal_lease("/wt/a") as granted:
-                assert granted.granted is True and granted.refusal is None
-                assert not live._REMOVAL_LEASES, "the backend must not touch gateway state"
-        finally:
-            live.install_removal_lease_client(None)
-        assert calls == [("acquire", "/wt/a"), ("release", "cap-1")]
-
-    @pytest.mark.asyncio
-    async def test_the_heartbeat_renews_with_the_capability(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        monkeypatch.setattr(live, "_REMOVAL_LEASE_RENEW_SECS", 0.02)
-        renewals: list[str] = []
-        third_renewal = asyncio.Event()
-
-        async def acquire(path: str) -> str | None:
-            return "cap-hb"
-
-        async def renew(token: str) -> bool:
-            renewals.append(token)
-            if len(renewals) >= 3:
-                third_renewal.set()
-            return True
-
-        async def release(token: str) -> None:
-            pass
-
-        self._install(acquire, renew, release)
-        try:
-            async with live.removal_lease("/wt/a") as granted:
-                assert granted
-                await await_until(third_renewal, what="the third lease renewal")
-                assert live.removal_lease_lost("/wt/a") is False
-        finally:
-            live.install_removal_lease_client(None)
-        assert len(renewals) >= 3 and set(renewals) == {"cap-hb"}
-
-    @pytest.mark.asyncio
-    async def test_a_refused_renewal_marks_the_lease_lost(self, clean_leases, monkeypatch) -> None:
-        """The removal checks this at its mutation boundary and refuses to start."""
-        monkeypatch.setattr(live, "_REMOVAL_LEASE_RENEW_SECS", 0.02)
-
-        async def acquire(path: str) -> str | None:
-            return "cap-lost"
-
-        async def renew(token: str) -> bool:
-            return False
-
-        async def release(token: str) -> None:
-            pass
-
-        def lease_lost() -> bool:
-            return live.removal_lease_lost("/wt/a")
-
-        self._install(acquire, renew, release)
-        try:
-            async with live.removal_lease("/wt/a") as granted:
-                assert granted
-                await async_wait_until(lease_lost)
-        finally:
-            live.install_removal_lease_client(None)
-
-    @pytest.mark.asyncio
-    async def test_a_transient_renewal_outage_is_not_a_loss(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        monkeypatch.setattr(live, "_REMOVAL_LEASE_RENEW_SECS", 0.02)
-        failures: list[str] = []
-
-        async def acquire(path: str) -> str | None:
-            return "cap-flaky"
-
-        async def renew(token: str) -> bool:
-            failures.append(token)
-            raise live.PointerUnavailable("blip")
-
-        def third_failure_or_loss() -> bool:
-            # Stop at whichever comes first: a regression that loses the lease on the
-            # first failure then fails fast at the assertion below, not at the bound.
-            return len(failures) >= 3 or live.removal_lease_lost("/wt/a")
-
-        async def release(token: str) -> None:
-            pass
-
-        self._install(acquire, renew, release)
-        try:
-            async with live.removal_lease("/wt/a") as granted:
-                assert granted
-                await async_wait_until(
-                    third_failure_or_loss, describe=lambda: f"{len(failures)} failed renewals"
-                )
-                assert live.removal_lease_lost("/wt/a") is False
-        finally:
-            live.install_removal_lease_client(None)
-
-    @pytest.mark.asyncio
-    async def test_a_refused_lease_is_not_released(self, clean_leases) -> None:
-        calls: list[str] = []
-
-        async def acquire(path: str) -> str | None:
-            return None
-
-        async def renew(token: str) -> bool:
-            return True
-
-        async def release(token: str) -> None:
-            calls.append(token)
-
-        self._install(acquire, renew, release)
-        try:
-            async with live.removal_lease("/wt/a") as granted:
-                assert granted.granted is False and granted.refusal == "busy"
-        finally:
-            live.install_removal_lease_client(None)
-        assert calls == []
-
-    @pytest.mark.asyncio
-    async def test_a_broker_outage_is_not_granted(self, clean_leases) -> None:
-        async def acquire(path: str) -> str | None:
-            raise live.PointerUnavailable("down")
-
-        async def renew(token: str) -> bool:
-            raise AssertionError("never renewed what was never granted")
-
-        async def release(token: str) -> None:
-            raise AssertionError("never released what was never granted")
-
-        self._install(acquire, renew, release)
-        try:
-            async with live.removal_lease("/wt/a") as granted:
-                assert granted.granted is False and granted.refusal == "unavailable"
-        finally:
-            live.install_removal_lease_client(None)
-
-    @pytest.mark.asyncio
-    async def test_unconfigured_lease_client_refuses(self) -> None:
-        acquire, renew, release = pointer_broker.unconfigured_lease_client("no port")
-        for call in (acquire("/wt/a"), renew("t"), release("t")):
-            with pytest.raises(live.PointerUnavailable, match="no port"):
-                await call
-
-    @pytest.mark.asyncio
-    async def test_broker_client_round_trips_the_lease_routes(self, clean_leases) -> None:
-        seen: list[tuple[str, dict]] = []
-
-        async def token(request: web.Request):
-            return web.json_response({"token": "t1"})
-
-        async def lease(request: web.Request):
-            body = await request.json()
-            seen.append((request.method, body))
-            if request.method == "POST":
-                busy = body["path"] == "/wt/busy"
-                return web.json_response(
-                    {"ok": True, "granted": not busy, "token": None if busy else "cap-9"}
-                )
-            if request.method == "PUT":
-                return web.json_response({"ok": True, "renewed": body["token"] == "cap-9"})
-            return web.json_response({"ok": True})
-
-        app = web.Application()
-        app.router.add_post("/api/apps/dev-fleet/token", token)
-        for method in ("POST", "PUT", "DELETE"):
-            app.router.add_route(method, pointer_broker.LEASE_ROUTE, lease)
-        client = await _client(app)
-        try:
-            broker = pointer_broker.GatewayPointerBroker(
-                origin=f"http://127.0.0.1:{client.server.port}", app_secret="s3cret"
-            )
-            assert await broker.acquire_removal_lease("/wt/a") == "cap-9"
-            assert await broker.acquire_removal_lease("/wt/busy") is None
-            assert await broker.renew_removal_lease("cap-9") is True
-            assert await broker.renew_removal_lease("stale") is False
-            await broker.release_removal_lease("cap-9")
-            await broker.aclose()
-        finally:
-            await client.close()
-        assert seen == [
-            ("POST", {"path": "/wt/a"}),
-            ("POST", {"path": "/wt/busy"}),
-            ("PUT", {"token": "cap-9"}),
-            ("PUT", {"token": "stale"}),
-            ("DELETE", {"token": "cap-9"}),
-        ]
-
-
-class TestThePreSpawnGate:
-    """The point of no return: ``_run_cmd`` evaluates ``pre_spawn`` AFTER sandbox
-    preparation and immediately before the child is spawned, and a refusal never
-    spawns (and cleans up the prepared launcher)."""
-
-    @pytest.mark.asyncio
-    async def test_run_cmd_refuses_without_spawning_and_unlinks_the_launcher(
-        self, monkeypatch, tmp_path
-    ) -> None:
-        from kiro_crew.apps.builtins.dev_fleet import runtime
-
-        launcher = tmp_path / "launcher.sh"
-        launcher.write_text("#!/bin/sh\n", encoding="utf-8")
-        order: list[str] = []
-
-        async def _prep(prepare, *, executor=None):
-            order.append("prepare")
-            return (["/bin/true"], {}, str(launcher))
-
-        async def _spawn(*a, **k):
-            order.append("spawn")
-            raise AssertionError("must not spawn after a refused gate")
-
-        async def _gate() -> str | None:
-            order.append("gate")
-            return "refusing: the gateway could not confirm that no cutover overlaps this removal"
-
-        monkeypatch.setattr(runtime, "shielded_prepare_off_loop", _prep)
-        monkeypatch.setattr(runtime, "create_subprocess_limited", _spawn)
-        monkeypatch.setattr(runtime, "_trusted_bin", lambda name: "/bin/true")
-        rc, out, err = await runtime._run_cmd(["true"], pre_spawn=_gate)
-        assert (rc, out) == (-1, "")
-        assert err.startswith("refusing: the gateway could not confirm")
-        assert order == ["prepare", "gate"], "the gate must run after preparation, never before"
-        assert not launcher.exists(), "a refused gate must not leak the prepared launcher"
-
-    @pytest.mark.asyncio
-    async def test_run_cmd_proceeds_when_the_gate_allows(self, monkeypatch, tmp_path) -> None:
-        from kiro_crew.apps.builtins.dev_fleet import runtime
-
-        order: list[str] = []
-        # sys.executable exists on every CI platform; /bin/true does not (macOS
-        # has /usr/bin/true, Windows has neither).
-        argv = [sys.executable, "-c", "pass"]
-
-        async def _prep(prepare, *, executor=None):
-            order.append("prepare")
-            return (list(argv), {}, None)
-
-        async def _gate() -> str | None:
-            order.append("gate")
-            return None
-
-        monkeypatch.setattr(runtime, "shielded_prepare_off_loop", _prep)
-        monkeypatch.setattr(runtime, "_trusted_bin", lambda name: sys.executable)
-        rc, _out, _err = await runtime._run_cmd(list(argv), pre_spawn=_gate)
-        assert rc == 0
-        assert order == ["prepare", "gate"]
-
-    @pytest.mark.asyncio
-    async def test_confirm_is_an_explicit_renewal(self, clean_leases) -> None:
-        renewals: list[str] = []
-
-        async def acquire(path: str) -> str | None:
-            return "cap-c"
-
-        async def renew(token: str) -> bool:
-            renewals.append(token)
-            return True
-
-        async def release(token: str) -> None:
-            pass
-
-        live.install_removal_lease_client((acquire, renew, release))
-        try:
-            assert await live.confirm_removal_lease("/wt/a") is False, "no lease held yet"
-            async with live.removal_lease("/wt/a"):
-                assert await live.confirm_removal_lease("/wt/a") is True
-                assert renewals == ["cap-c"]
-            assert await live.confirm_removal_lease("/wt/a") is False, "released"
-        finally:
-            live.install_removal_lease_client(None)
-
-    @pytest.mark.asyncio
-    async def test_confirm_fails_closed_on_refusal_or_outage_and_marks_loss(
-        self, clean_leases
-    ) -> None:
-        answers: list = [False]
-
-        async def acquire(path: str) -> str | None:
-            return "cap-d"
-
-        async def renew(token: str) -> bool:
-            a = answers.pop(0)
-            if isinstance(a, Exception):
-                raise a
-            return a
-
-        async def release(token: str) -> None:
-            pass
-
-        live.install_removal_lease_client((acquire, renew, release))
-        try:
-            async with live.removal_lease("/wt/a"):
-                assert await live.confirm_removal_lease("/wt/a") is False
-                assert live.removal_lease_lost("/wt/a") is True
-            answers[:] = [live.PointerUnavailable("down")]
-            async with live.removal_lease("/wt/b"):
-                assert await live.confirm_removal_lease("/wt/b") is False
-                assert live.removal_lease_lost("/wt/b") is True
-        finally:
-            live.install_removal_lease_client(None)
-
-    @pytest.mark.asyncio
-    async def test_a_full_ttl_of_unreachable_renewals_is_a_loss(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        """An unreachable gateway has let the lease lapse after one TTL; the holder
-        must not keep believing in it just because the failures were 'transient'."""
-        monkeypatch.setattr(live, "_REMOVAL_LEASE_RENEW_SECS", 0.02)
-        monkeypatch.setattr(live, "_REMOVAL_LEASE_TTL_SECS", 0.08)
-
-        renew_times: list[float] = []
-
-        async def acquire(path: str) -> str | None:
-            return "cap-e"
-
-        async def renew(token: str) -> bool:
-            renew_times.append(time.monotonic())
-            raise live.PointerUnavailable("down for good")
-
-        async def release(token: str) -> None:
-            pass
-
-        started = time.monotonic()
-
-        def lost_or_well_past_the_ttl() -> bool:
-            # A heartbeat that never gives up keeps renewing; two TTLs of failures
-            # end the wait so the check below, not the wait, reports it.
-            past = bool(renew_times) and renew_times[-1] - started >= 0.16
-            return live.removal_lease_lost("/wt/a") or past
-
-        live.install_removal_lease_client((acquire, renew, release))
-        try:
-            async with live.removal_lease("/wt/a"):
-                await async_wait_until(lost_or_well_past_the_ttl)
-                assert live.removal_lease_lost("/wt/a") is True
-                assert await live.confirm_removal_lease("/wt/a") is False
-        finally:
-            live.install_removal_lease_client(None)
-
-
 class TestFleetViewDegradesWithRowsDuringAnOutage:
-    @pytest.mark.asyncio
-    async def test_gateway_service_reason_treats_an_unavailable_pointer_as_unknown(
-        self, monkeypatch
-    ) -> None:
-        """The advisory hint must not raise out of a payload field: an outage would
-        otherwise collapse `/api/fleet` to an error instead of rows without badges."""
-
-        async def _inactive():
-            return False
-
-        async def _status():
-            return "no_user_unit"
-
-        async def provider(fresh: bool) -> live.PointerState:
-            raise live.PointerUnavailable("down")
-
-        monkeypatch.setattr(live, "_gateway_service_active", _inactive)
-        monkeypatch.setattr(live, "_live_user_unit_status", _status)
-        live.install_pointer_provider(provider)
-        try:
-            reason = await live._gateway_service_reason()
-        finally:
-            live.install_pointer_provider(None)
+    def test_gateway_service_reason_treats_an_unavailable_pointer_as_unknown(self) -> None:
+        """An outage is "unknown", not "no worktree": it reads as manual with its own
+        reason and no hint, and no payload field raises out of it."""
+        reason = live._gateway_service_reason(None)
         assert isinstance(reason, str) and reason
+        assert "could not be read" in reason
         assert "does not belong to any known worktree" not in reason
+        assert live._gateway_service_active(None) is False
+        assert live._manual_restart_command(None) is None
 
     @pytest.mark.asyncio
     async def test_fleet_payload_takes_one_pointer_snapshot(self, monkeypatch) -> None:
         """All three pointer-derived fields come from ONE broker read, so a gateway that
-        goes away mid-build cannot fail a later field (the cancel-availability probe
-        would be a second, unguarded read)."""
+        goes away mid-build cannot fail a later field (a second read for any of them
+        would be unguarded)."""
         from kiro_crew.apps.builtins.dev_fleet import fleet_state
 
         calls: list[bool] = []
@@ -997,13 +961,6 @@ class TestFleetViewDegradesWithRowsDuringAnOutage:
                 live="/wt/live", staged="/wt/staged", staged_cancel_available=True
             )
 
-        seen: dict = {}
-
-        async def _cancel_probe():
-            seen["probed"] = True
-            raise AssertionError("cancel availability must come from the snapshot")
-
-        monkeypatch.setattr(live, "_staged_cancel_available", _cancel_probe)
         live.install_pointer_provider(provider)
         try:
             src = inspect.getsource(fleet_state._build_fleet)
@@ -1013,6 +970,14 @@ class TestFleetViewDegradesWithRowsDuringAnOutage:
         # and the cancel flag is taken from that snapshot rather than probed again.
         assert src.count("live.pointer_state()") == 1
         assert "pointer.staged_cancel_available" in src
+        # The service facts come from that snapshot too, and from no stand-in.
+        assert "read_pointer = pointer if live_state_known else None" in src
+        for field in (
+            "_gateway_service_active",
+            "_gateway_service_reason",
+            "_manual_restart_command",
+        ):
+            assert f"live.{field}(read_pointer)" in src, field
         assert "await live._staged_cancel_available()" not in src
         assert "await live._live_worktree_path()" not in src
         assert "await live._staged_target_resolved()" not in src
@@ -1030,7 +995,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
     """
 
     @pytest.fixture
-    def _action(self, monkeypatch):
+    def _action(self, monkeypatch, audit_rows):
         import kiro_crew.apps.builtins.dev_fleet.release_worktree as release_worktree
 
         calls: dict[str, Any] = {}
@@ -1051,7 +1016,6 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
 
         monkeypatch.setattr(release_worktree, "create_release_worktree", _create)
         monkeypatch.setattr(gateway_routes.repository, "ensure_main_repo_discovered", _ensure)
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _NullSel())
         return calls
 
     @pytest.mark.asyncio
@@ -1111,7 +1075,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
 
     @pytest.mark.asyncio
     async def test_a_request_cancelled_mid_checkout_still_leaves_its_audit_record(
-        self, enabled, _action, monkeypatch
+        self, enabled, _action, audit_rows, monkeypatch
     ) -> None:
         """A gateway restart or shutdown cancels this handler. The checkout settles before
         the cancellation lands (``_run_uninterruptible``), so the tree can exist with no
@@ -1122,11 +1086,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
         import kiro_crew.apps.builtins.dev_fleet.release_worktree as release_worktree
         from kiro_crew.apps.builtins.dev_fleet import runtime
 
-        records: list[dict[str, Any]] = []
-
-        class _Sel:
-            def log_api_access(self, **kw):
-                records.append(kw)
+        records = audit_rows
 
         async def _owner(_request, _operation):
             return None
@@ -1144,8 +1104,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
             await runtime._run_uninterruptible(_checkout())
             return {"ok": True, "ref": "refs/tags/v0.12.0"}
 
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
-        monkeypatch.setattr(gateway_routes, "require_owner_dashboard_request", _owner)
+        monkeypatch.setattr(gateway_routes, "require_owner", _owner)
         monkeypatch.setattr(release_worktree, "create_release_worktree", _create)
         request = make_mocked_request("POST", "/api/apps/dev-fleet/create-release-worktree")
         request["app"] = ""
@@ -1159,15 +1118,17 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
             await await_until(handler, what="the cancelled handler to settle")
 
         assert settled == ["checked out"], "the checkout settles before the cancellation lands"
-        audited = [r for r in records if r["operation"] == "dev_fleet_create_release_worktree"]
+        audited = [
+            r for r in records if r["operation"] == "dev-fleet.dev_fleet_create_release_worktree"
+        ]
         assert len(audited) == 1, records
         assert audited[0]["outcome"] == "cancelled"
-        assert audited[0]["caller"] == "owner"
+        assert audited[0]["caller"] == "app:dev-fleet"
 
     @pytest.mark.asyncio
     async def test_a_disabled_app_has_no_create_route(self, _action, monkeypatch) -> None:
         """Like every builtin route: the app being off is a 404, not a live endpoint."""
-        monkeypatch.setattr(gateway_routes, "is_app_enabled", lambda name: False)
+        monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: False)
         client = await _client(_make_app(principal_app=""))
         try:
             resp = await client.post("/api/apps/dev-fleet/create-release-worktree", json={})

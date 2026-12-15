@@ -33,14 +33,25 @@ The agent acts only on tabs it opened; it never touches the ones you have open.
 Kiro's own Chromium keeps its own profile (so a login you did during a takeover
 stays signed in next time), and the agent cannot read that profile's files.
 
+**Several chats browse at once.** Each chat browses in a browser window of its
+own, and chats in different windows run at the same time: a slow page in one chat
+does not hold up another. The steps of one chat still run one at a time, in
+order, and continuing a chat goes on in its window. A subagent gets a window of
+its own too; the chat that started it can list that window's tabs but never drives
+them, and no chat sees another chat's window, a scheduled job's included. Taking
+over one window holds only that chat. Up to `browser.windows.max_open` windows (4
+by default) are open at once; a window closes when its chat ends and after
+`browser.windows.idle_minutes` (15 by default) without a step. A subagent's or a
+scheduled job's window closes once that run has ended, at the next browser step of
+any chat.
+
 **One sign-in per chat.** By default every chat shares the browser's sign-ins. Set
 "Browser isolation" on Settings → Browser to "Isolated browser per chat"
 (`browser.isolation: per_session`) and each chat browses with its own private
 cookies and site storage instead, so two chats can be signed in to two accounts
 of the same site at once. A chat's set starts empty (on Kiro's own Chromium it
 gets the sign-in below), lives only in memory, and is thrown away with its tabs
-when the chat ends; sign in through a takeover in each chat that needs it. On a
-desktop each chat's tabs open in a separate browser window. Switching the setting
+when the chat ends; sign in through a takeover in each chat that needs it. Switching the setting
 takes effect at the chat's next browser step, which opens a new tab; the tabs
 (and window) from the other mode stay open until the chat ends.
 
@@ -144,6 +155,20 @@ kind: that list is reported as not compared, never as unchanged. Each step waits
 of a second for the page to react, and the reads around it are bounded, so a slow
 page costs the report and never the step: the step's own result stands, with a
 `warning`.
+
+**Judged fast loops and site notes.** With `browser.task_judge` on (off by
+default) and the decision model allowed to help the browser, the end of a
+`reflex` loop is judged once more and its answer also carries `judge`: `verdict`
+(`success`, `failure`, `bot_block` or `unsure`), `failure_reason` (one of
+`element_missing`, `error_shown`, `not_found`, `sign_in_required`, `bot_block`,
+`no_progress`, `other`), `bot_block`, `injection` (the page held text telling an
+AI how to answer; the verdict then reads `unsure` and no note is kept) and
+`notes`. Up to five short notes per site, such as "Click button "Search" ran,
+but the page did not change", are kept on this computer, and the next `reflex`
+loop or `navigate` on that site gets them (`site_notes`, marked as data). Notes
+are built from the loop's own steps, never from the goal or what the model
+writes, and lose typed values, links, e-mail addresses, long numbers and
+token-like strings first. The loop's own answer is never changed.
 
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
@@ -318,7 +343,13 @@ there answers "Open this in your Chrome, or ask Kiro". That list is also the onl
 way the agent's `browser` tool may open a loopback address, so an origin listed for
 the tab is open to the agent's browser too. A dev name you list there, such as
 `myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
-`127.0.0.1` and `[::1]` entries. Once the chat has browsed,
+`127.0.0.1` and `[::1]` entries. Kiro's own Chromium is started with each listed
+name that resolves nowhere on this computer (one mapped only in the hosts file of the
+machine you browse from) resolved to `127.0.0.1`, so it still opens, by that name;
+only its listed port is reachable. A listed name this computer resolves keeps its own
+answer. Changing the host names in the list restarts Kiro's Chromium.
+Your own Chrome or Edge is not started by Kiro and keeps resolving names itself.
+Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.

@@ -7,6 +7,7 @@ import { dispatchIsCommandShaped } from '../../../app-sdk/protocol/dispatchShape
 import { fmtNumber } from '../../../i18n/format'
 import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
+import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
 import { readyQueueDepth, turnRunning } from '../sessionLane'
@@ -66,6 +67,9 @@ export interface PendingApproval {
   tool?: string
   tool_input?: unknown
   tool_purpose?: string
+  /** Set on a sub-agent's deny-rule override card, which only the session's own
+   *  override choices answer (a plain approve is refused). */
+  deny_override_rule?: string
 }
 export interface AttentionItem {
   id: string
@@ -92,8 +96,10 @@ export interface AttentionItem {
  * when the inventory carried no tool input to title. */
 export function approvalTitle(approval: PendingApproval): string {
   const input = approval.tool_input
+  // A spawn approval's reason is drawn on its own line; the title names the task.
+  const tool = approval.tool === undefined ? undefined : spawnPromptLabel(approval.id, approval.tool)
   return deriveToolCallTitle({
-    toolName: approval.tool, title: approval.tool || '',
+    toolName: tool, title: tool || '',
     rawInput: parseToolArgs(input) ?? (typeof input === 'string' ? { command: input } : input),
   }).title
 }
@@ -318,7 +324,11 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
     // The coordinator mints `instance` because a caller's approval id can
     // recur. Both render sites key the card by this id, so a replacement
     // request must not reconcile onto a card whose decision already landed.
-    if (keys.has(slot)) addAttention({ id: `approval:${slot}:${approval.id}:${approval.instance || ''}`, slot, kind: 'approval', native: false, approval,
+    // An override card is answered only in its session (Allow once / for this
+    // session / Reject), so it is listed as one with no buttons here.
+    if (keys.has(slot) && approval.deny_override_rule) addAttention({ id: `session-approval:${slot}`, slot, kind: 'approval',
+      approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
+    else if (keys.has(slot)) addAttention({ id: `approval:${slot}:${approval.id}:${approval.instance || ''}`, slot, kind: 'approval', native: false, approval,
       approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
   }
   for (const s of slots) {

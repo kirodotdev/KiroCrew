@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Mapping, Optional
 
 from aiohttp import web
 
+from kiro_crew import github_runner
 from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam
 from kiro_crew.cloud import launch_job as lj
@@ -577,6 +578,10 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
             "session_manager_plugin_left_off_path": left_off.path if left_off else "",
             "session_manager_plugin_left_off_folder": left_off.directory if left_off else "",
             "session_manager_plugin_left_off_reason": left_off.reason if left_off else "",
+            # Under the strict policy the row's step names that policy's rules, not other accounts.
+            "session_manager_plugin_left_off_code": (
+                "strict_policy" if left_off and github_runner.strict_provider_bins() else ""
+            ),
             "aws_cli_refused_path": cli_refusal.path if cli_refusal else "",
             "aws_cli_refused_reason": cli_refusal.reason if cli_refusal else "",
             "aws_cli_refused_code": cli_refusal.code if cli_refusal else "",
@@ -1154,7 +1159,14 @@ def _unsigned_crew_may_be_reprobed(job: lj.LaunchJob) -> bool:
     registered with an instance to probe, and not already signed in. Never a job
     a worker is driving, and never a signed-in one: this is one probe per unsigned
     crew the owner is looking at, not a poll of every job.
+
+    Only on the built-in lane: the probe asks over SSM with the job's
+    ``instance_id`` and ``profile``, which hold an EC2 instance and an AWS profile
+    only there. Another lane stores its own values in them, so the probe could
+    only fail, and that lane's crew is signed in again through its own engine.
     """
+    if job.provider_id != BUILTIN_PROVISIONER_ID:
+        return False
     if not job.terminal or job.signin_detected or not job.instance_id:
         return False
     if lj.target_is_unreadable(job):

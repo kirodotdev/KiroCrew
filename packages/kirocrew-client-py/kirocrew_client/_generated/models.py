@@ -70,7 +70,6 @@ class BotRosterRow(BaseModel):
     dashboard_created: bool | None = None
     description: str | None = None
     display_name: str | None = None
-    dynamic_capabilities: bool | None = None
     has_dm_message: bool | None = None
     kiro_agent: str | None = None
     last_active_ts: float | None = None
@@ -106,6 +105,42 @@ class BotRosterRow(BaseModel):
     worker_model: str | None = None
     worker_reasoning_effort: str | None = None
     workspace: str | None = None
+
+
+class BotWakeRequest(BaseModel):
+    """
+    Only ref. There is no text field: the gateway writes the reminder.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ref: Annotated[str, Field(pattern="^[A-Za-z0-9_.:-]{1,64}$")]
+    """
+    The number of that message in the app's own ledger: 1 to 64 letters, digits, _, ., : or -, the same as the App SDK's wake. This character set cannot hold a sentence.
+    """
+
+
+class BotWakeUsage(BaseModel):
+    """
+    Usage at the time of the wake, without this turn itself (that arrives with bot.turn.completed). Phase 1 has no grant quota, so credits_used_today and daily_credits are null.
+    """
+
+    bot_wake_limit_per_hour: int
+    """
+    20 by default (a proposal); the user can lower it.
+    """
+    bot_wakes_this_hour: int
+    """
+    How many times this grant woke this Bot in this hour, including this one.
+    """
+    credits_used_today: float | None = None
+    daily_credits: float | None = None
+    grant_wake_limit_per_hour: int
+    """
+    120 by default (a proposal); the user can lower it.
+    """
+    grant_wakes_this_hour: int
 
 
 class Agents(BaseModel):
@@ -221,6 +256,48 @@ class CreateCommentRequest(BaseModel):
     text: Annotated[str, Field(max_length=10000)]
 
 
+class CreateEntryGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    bots: list[str] | None = None
+    """
+    Bots of this Kiro Crew the app may use. Left out, none.
+    """
+    chat_titles: bool | None = None
+    """
+    Whether a grant that holds the chat list scope lists titles. Left out, it does.
+    """
+    client_name: Annotated[str, Field(max_length=80, min_length=1)]
+    """
+    The app's name as the owner wants to read it in the grant list.
+    """
+    expires_in_days: Annotated[int | None, Field(ge=1, le=365)] = None
+    """
+    Left out, 90 (proposal).
+    """
+    kind: Literal["entry"]
+    scopes: Annotated[list[str], Field(min_length=1)]
+    """
+    Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing.
+    """
+
+
+class CreateNotificationRequest(BaseModel):
+    """
+    Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
+    """
+
+    body: Annotated[str | None, Field(max_length=20000)] = None
+    conversation: Annotated[str | None, Field(pattern="^conv_")] = None
+    group_key: str | None = None
+    priority: Literal["default", "passive"] | None = None
+    """
+    Third parties cannot send critical.
+    """
+    title: Annotated[str, Field(max_length=500)]
+
+
 class Reasoning(BaseModel):
     """
     Reasoning summary (phase 2), off by default: without this field no reasoning item is returned. Summaries only, never the raw reasoning. A level that is not in the agent's `reasoning_summary` is 422 capability_unavailable.
@@ -260,6 +337,25 @@ class Deleted(BaseModel):
     deleted: Literal[True]
     id: str
     object: str | None = None
+
+
+class EntryToken(BaseModel):
+    access_token: str
+    crew_endpoint: str | None = None
+    expires_in: int
+    grant_id: Annotated[str, Field(pattern="^grt_")]
+    scope: str
+    token_type: Literal["Bearer"]
+
+
+class EntryTokenRequest(BaseModel):
+    """
+    Other form fields are ignored, as an OAuth token endpoint ignores unrecognized request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+    """
+
+    client_id: Annotated[str, Field(pattern="^ent_")]
+    client_secret: Annotated[str, Field(pattern="^ecs_")]
+    grant_type: Literal["client_credentials"]
 
 
 class FunctionCallItem(BaseModel):
@@ -453,6 +549,28 @@ class InstanceInfo(BaseModel):
     timezone: str | None = None
 
 
+class Result(BaseModel):
+    score: float | None = None
+    snippet: str | None = None
+    source_id: str | None = None
+    title: str | None = None
+
+
+class KnowledgeResult(BaseModel):
+    results: list[Result]
+
+
+class KnowledgeSearchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    limit: Annotated[int | None, Field(ge=1, le=10)] = 5
+    query: Annotated[str, Field(max_length=2000)]
+    """
+    Search query.
+    """
+
+
 class ListEnvelope(BaseModel):
     """
     Paged list. Page by id cursor: the next page passes `after=last_id`.
@@ -559,9 +677,21 @@ class OutputText(BaseModel):
 
 
 class Arguments(BaseModel):
-    input: Annotated[str, Field(max_length=2000)]
     """
-    The tool call's input as the approval card shows it, redacted and cut short.
+    input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+    """
+
+    input: str
+    """
+    The tool call's input as the approval card shows it, redacted. While the approval is pending, its first 1,000,000 characters (the whole input for every input shorter than that); once it has ended, its first 2,000 characters. Proposed, not accepted.
+    """
+    length: Annotated[int, Field(ge=0)]
+    """
+    The whole input's length in characters. Proposed, not accepted.
+    """
+    truncated: bool
+    """
+    Whether input is shorter than the whole input. A client shows a pending approval whose input is truncated as cut before it offers allow. Proposed, not accepted.
     """
 
 
@@ -859,6 +989,21 @@ class BotRoster(BaseModel):
     """
 
 
+class BotWake(BaseModel):
+    bot: str
+    id: Annotated[str, Field(pattern="^wake_")]
+    object: Literal["bot.wake"]
+    ref: str
+    """
+    This wake's ref. After a merge, the Bot sees the latest ref when it wakes.
+    """
+    status: str
+    """
+    started: the Bot was idle and the turn is already running; queued: a new turn was queued and waits for the Bot's current turn to end; coalesced: merged into a turn already queued; deferred: the Bot is not online and runs it when it is back. started and queued mean the same as in the App SDK's wake. Known values: started, queued, coalesced, deferred. Open set: a later server may send others.
+    """
+    usage: BotWakeUsage
+
+
 class ChatSummary(BaseModel):
     """
     One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
@@ -874,7 +1019,7 @@ class ChatSummary(BaseModel):
     """
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat, and no route outside the chat list accepts it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
     """
     instance: str
     """
@@ -998,6 +1143,7 @@ class Error1(BaseModel):
                 "model_not_found",
                 "method_not_supported",
                 "response_in_progress",
+                "chat_busy",
                 "approval_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
@@ -1095,7 +1241,7 @@ class Error(BaseModel):
 
 class Event(BaseModel):
     """
-    In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor.
+    In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned.
     """
 
     conversation: Annotated[str | None, Field(pattern="^conv_")] = None
@@ -1115,7 +1261,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started. Open set: a later server may send others.
     """
 
 
@@ -1137,7 +1283,7 @@ class Pause(BaseModel):
     """
     by: str | None = None
     """
-    entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back. Known values: monitor, user, reconsent, entitlement. Open set: a later server may send others.
+    entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back. app_off (installed Apps amendment, accepted 2026-12-10): an installed App's grant while the owner has the App turned off; only turning the App on resumes it. Known values: monitor, user, reconsent, entitlement, app_off. Open set: a later server may send others.
     """
     reason: str | None = None
     signals: dict[str, Any] | None = None
@@ -1217,7 +1363,7 @@ class GrantRequest(BaseModel):
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
     """
     status: str
     """
@@ -1256,7 +1402,7 @@ class Pause1(BaseModel):
     """
     by: str | None = None
     """
-    Known values: monitor, user, reconsent, entitlement. Open set: a later server may send others.
+    Known values: monitor, user, reconsent, entitlement, app_off. Open set: a later server may send others.
     """
     reason: str | None = None
 
@@ -1322,8 +1468,20 @@ class ModelList(BaseModel):
     object: Literal["list"]
 
 
+class Notification(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    id: Annotated[str, Field(pattern="^ntf_")]
+    object: Literal["notification"]
+
+
 class OwnerApproval(BaseModel):
     arguments: Arguments | None = None
+    """
+    input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+    """
     client_id: str | None = None
     """
     The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk).
@@ -1533,6 +1691,18 @@ class Capabilities(BaseModel):
     """
 
 
+class ChatItemList(BaseModel):
+    """
+    One page of a chat's message items. Amendment, 2026-12-15, proposed.
+    """
+
+    data: list[MessageItem]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
 class ChatList(BaseModel):
     """
     The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
@@ -1587,7 +1757,7 @@ class Grant(BaseModel):
     """
     expires_at: int | None = None
     """
-    A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused.
+    A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10).
     """
     grant_type: str | None = None
     """
@@ -1596,7 +1766,7 @@ class Grant(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str | None = None
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. Known values: remote, local. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry. Open set: a later server may send others.
     """
     last_used_at: int | None = None
     member: str | None = None
@@ -1663,7 +1833,7 @@ class GrantSelf(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. Known values: remote, local. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry. Open set: a later server may send others.
     """
     memory_global: bool | None = None
     object: Literal["grant"]
@@ -1748,3 +1918,12 @@ class CreateResponseRequest(BaseModel):
     """
     Accepted and ignored.
     """
+
+
+class EntryGrantCreated(BaseModel):
+    client_id: Annotated[str, Field(pattern="^ent_")]
+    client_secret: Annotated[str, Field(pattern="^ecs_")]
+    """
+    Shown in this answer alone.
+    """
+    grant: Grant

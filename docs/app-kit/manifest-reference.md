@@ -368,6 +368,7 @@ refused.
 | `timeout_secs` | number | Seconds one run may take in total, within 1..86400. `0` or omitted uses the scheduler default. On a `command` or `script` cron it must cover `timeout` (or that default) plus 5s of cleanup, so a script that runs 40s needs both, e.g. `"timeout": 60, "timeout_secs": 65`. A value the cron SDK would refuse is rejected at manifest validation |
 | `strict_schedule` | boolean | Default `false`. When `true` the job fires exactly on its schedule instead of after the scheduler's random start delay, which spreads jobs out and on a daily job can reach 59 minutes. Use it for a time the user chose on purpose, such as a report wanted ready at 06:50. Must be a JSON boolean; any other type is rejected at manifest validation |
 | `auto_pause_after_failures` | number | Failed runs in a row before the scheduler pauses the job, a whole number within 0..10000. Omitted uses the scheduler default, 5. `0` means never pause: use it only for a job the app cannot recover without, such as one that resumes the app's other jobs. A job that keeps failing is still retried less often, up to an hour apart, until a run succeeds. Must be a JSON whole number; any other type or a value out of range is rejected at manifest validation |
+| `alert_after_failures` | number | Failed runs in a row before the scheduler sends the failure alert, a whole number within 1..10000. Omitted uses the scheduler default, 1: every failed run alerts. Use a higher count for a job whose next run retries a missed one, such as a job that runs every few minutes. `0` is refused: a job that should never alert sets `silent`. Must be a JSON whole number; any other type or a value out of range is rejected at manifest validation |
 | `enabled` | boolean | Default `true`. Must be a JSON boolean — any other type is rejected at manifest validation. When `false` the cron is registered **paused** (visible in the Schedule view, resumable) instead of firing on install/enable — for jobs that need user configuration first |
 
 A manifest that declares any `crons` must also declare `"cron": true` under
@@ -1224,7 +1225,9 @@ icon; an unrecognised or absent name renders a generic panel glyph.
 A link preview shows the app's own card when the user hovers a link in a chat
 message (links elsewhere in the dashboard never reach an app). The host owns detection (which links, the 300 ms hover delay, leave,
 Escape, scroll and blur); the app owns the card, which runs in a sandboxed frame.
-No app code runs until a link on one of the provider's `hosts` is hovered.
+No app code runs until a link on one of the provider's `hosts` is hovered, or a
+`textPatterns` match is hovered or tapped. On a touch screen a tap on a link stays a
+click and opens no card; a tap on a `textPatterns` match opens its card (below).
 
 ```json
 {
@@ -1260,7 +1263,7 @@ its fetches are refused.
 At most **one** provider per app; a link goes to the first enabled app whose
 `hosts` claim it.
 
-**Where the module runs.** Never in the dashboard's document. On the first hover
+**Where the module runs.** Never in the dashboard's document. On the first hover or tap
 the dashboard creates an iframe for the provider that is `sandbox="allow-scripts"`
 with no `allow-same-origin`, and loads a frame document the gateway serves at
 `/app-frame/<app>/linkPreviews/<id>/…` with its own `Content-Security-Policy: sandbox
@@ -1301,7 +1304,7 @@ export function activate(ctx: {
       dock(edge: 'left' | 'right' | null): void
     }
   }): void
-  leave(): void              // the pointer left the link; the card may hold itself open
+  leave(): void              // the pointer left the link, or a tap ended a tapped card; the card may hold itself open
   hide(reason: string): void // 'scroll' | 'escape' | 'blur' | 'other-provider' | 'disabled'
   theme?(theme: 'dark' | 'light'): void
   dispose?(): void           // the app was disabled
@@ -1318,7 +1321,7 @@ Two ways to draw:
   at most 8 cards stay pinned. `card.dragBy` moves it (use `screenX`/`screenY`
   deltas: the frame moves under the pointer) and `card.dock` sticks it to an edge.
   A scroll inside the card stays in the frame and never closes it. A scroll
-  elsewhere never closes a card that is already open, even when it moves the
+  elsewhere never closes a hovered card that is already open, even when it moves the
   hovered link (a streaming reply pulling the chat along): the card stays where
   it is, and the module gets `leave` on the first pointer move outside the card
   and the link. A scroll that moves the link while its show is still in the
@@ -1357,7 +1360,7 @@ logs the error and draws its own card where the app's card would be. The card
 says which of the three happened (it took too long, the app reported an error,
 the app is not available) and has **Retry**, which disposes that provider's
 failed frame and loads a new one for the same link, and a close button; Escape
-closes it too. Without Retry, the next hover at least 30 seconds later tries
+closes it too. Without Retry, the next hover or tap at least 30 seconds later tries
 again. When the app is disabled the host sends `hide('disabled')`
 and `dispose`, then removes the frame.
 
@@ -1410,7 +1413,15 @@ open the app's card:
   text, so a span written in raw message HTML reaches nothing a pattern would not.
 - `ctx.setTextPatternsOff(ids)` reports which ids the app's own settings turn off.
   The host remembers it across reloads, so the first paint after a reload already
-  follows the app's settings although the module only loads on the first hover.
+  follows the app's settings although the module only loads on the first hover or tap.
+- A tap is a touch pointer's, read from the tap itself, so a mouse or pen on a
+  touch screen still hovers. A tap on the span calls `show` at once, without the
+  hover delay and with every `modifiers` key false, and the end of the tap is not a
+  `leave`. The module gets `leave` on a tap outside the card and the span or a
+  second tap on the span while its card shows (after it closed the card, a tap sends
+  `leave` and a new `show`; after it pinned it, a tap opens a fresh card), and `hide`
+  on Escape, blur or a scroll that moves the span. A press held past half a second,
+  one that drags, one with a second finger down, or one in a scroll is no tap.
 - A pattern must compile with its flags and must not match the empty string. It is
   never run on the dashboard's thread, not even for that check: matching and the
   empty-string test happen in a Web Worker, one batch per render, with a hard budget
@@ -2252,6 +2263,7 @@ packages at all.
     "unattended": false,
     "slack": false,
     "pods": false,
+    "pullRequests": false,
     "hostData": [],
     "bots": [],
     "exposeToApps": []
@@ -2278,7 +2290,8 @@ packages at all.
 | `permissions.agentTurns` | boolean | May run agent turns on sessions keyed `<app>-<id>` through `ctx.turns`: every tool goes through the host's tool gate under this app's identity, and every turn is admitted as Crew automation. Gates a real capability like `spawn`: `ctx.turns` is absent unless the value is literally `true` ([api-reference](api-reference.md#agent-turns-ctxturns)) |
 | `permissions.chatSlots` | boolean | May open and drive dashboard chat slots keyed `<app>-<id>` through `ctx.chat_slots`: turns through the host's own chat runner under this app's identity, the slot's queue, stop, archive, transcript and the AutoNudge loops on those slots (through `ctx.chat_slots` or, for a backend with no `ctx`, `/api/autonudge` with the app token), never another slot. Every such loop is time-bounded and stops when the app is disabled. Shown at the trust prompt. `ctx.chat_slots` is absent unless the value is literally `true` (App Kit seam level 7, [api-reference](api-reference.md#chat-slots-ctxchat_slots)) |
 | `permissions.sandboxedChildren` | boolean | May start long-lived sandboxed programs of its own through `ctx.start_sandboxed_child` or, in a spawned backend, the backend SDK's `start_sandboxed_child`: in the `standard` or `strict` sandbox or, from level 69, the install's own tier (`INSTALL_SANDBOX_MODE`), under the host's fixed resource limits, with redacted output read a bounded line at a time and a stop that ends only that program's own process tree, and no process id, signal or port. Read with the owner's enable on every start, and refused (with a Security Event Log row) otherwise. The programs stop when the app is disabled or removed, and when the process that started them exits. Shown at the trust prompt (App Kit seam level 29, [api-reference](api-reference.md#sandboxed-children-ctxstart_sandboxed_child)) |
-| `permissions.githubCli` | string[] | The `gh` commands the Gateway runs for the app with the person's `gh` login through `ctx.github_cli`: ids of the Gateway's frozen catalog, such as `GET repos/{owner}/{repo}/pulls/{number}` or `POST repos/{owner}/{repo}/issues/{number}/comments`. An id the catalog does not hold, and anything but a list, declares nothing. One more entry, `branches <prefix>*` (such as `branches factory/*`), names the branches the app owns: the three pull request writes (`POST repos/{owner}/{repo}/pulls`, `GRAPHQL mutation markPullRequestReadyForReview`, `POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers`) run only on pull requests whose head branch is under it in the same repository, which the Gateway checks itself, and refuse without it; two such entries declare neither ([api-reference](api-reference.md#github-cli-ctxgithub_cli)). The app never receives the token, only the exit code and the redacted output, and every call is checked against the live list, the owner's approval and enable, and recorded in the Security Event Log. Shown at the trust prompt and in the install summary; an install approves the listed commands, and an update that adds one waits for the owner's approval on the app's page (App Kit seam level 32, [api-reference](api-reference.md#github-cli-ctxgithub_cli)) |
+| `permissions.githubCli` | string[] | The `gh` commands the Gateway runs for the app with the person's `gh` login through `ctx.github_cli`: ids of the Gateway's frozen catalog, such as `GET repos/{owner}/{repo}/pulls/{number}` or `POST repos/{owner}/{repo}/issues/{number}/comments`. An id the catalog does not hold, and anything but a list, declares nothing. One more entry, `branches <prefix>*` (such as `branches factory/*`), names the branches the app owns: the three pull request writes (`POST repos/{owner}/{repo}/pulls`, `GRAPHQL mutation markPullRequestReadyForReview`, `POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers`) run only on pull requests whose head branch is under it in the same repository, which the Gateway checks itself, and refuse without it; with it, `PATCH repos/{owner}/{repo}/pulls/{number}` is held to those pull requests too; two such entries declare neither ([api-reference](api-reference.md#github-cli-ctxgithub_cli)). The app never receives the token, only the exit code and the redacted output, and every call is checked against the live list, the owner's approval and enable, and recorded in the Security Event Log. Shown at the trust prompt and in the install summary; an install approves the listed commands, and an update that adds one waits for the owner's approval on the app's page (App Kit seam level 32, [api-reference](api-reference.md#github-cli-ctxgithub_cli)) |
+| `permissions.crewApi` | string[] | The Crew API scopes of the App's own grant, which the Gateway makes when the owner turns the App on: `responses:write`, `conversations:read`, `instance:read`, `bots:chat`, `bots:read`, `artifacts:read`, `artifacts:write` and `github:run`. `github:run` lets the App have the Gateway run its approved `permissions.githubCli` commands through `POST /v1/crew/github/commands/{command_id}`; only an installed App's grant holds it. An entry `turns.unattended:<tool>` names one tool, one of the built-ins `fs_read`, `fs_write`, `execute_bash`, `grep`, `glob`, `web_fetch`, `web_search`, `use_aws`, `code`, `use_subagent` and `knowledge`, or one MCP tool as `@server/tool`, that the grant's turns run without asking the owner (entitlement `turns.unattended`); every other tool call still waits for the owner, and the approval-mode policy and the owner's security policy still apply. The tool must be written exactly so: a whole server, a wildcard or another spelling declares nothing, any other built-in name (another spelling of one of these included) declares nothing, and at most 64 tools are read. Any other entry, and anything but a list, declares nothing. The grant reaches only what it made; `bots:chat` and `bots:read` use the Bots the owner ticks on the App's page now, read on every request. Turning the App off pauses the grant and removing it revokes it; the owner also sees, pauses and revokes it with the other grants. Shown at the trust prompt and in the install summary; an install approves the listed scopes, and an update that adds one waits for the owner's approval on the app's page (App Kit seam level 91, [api-reference](api-reference.md#crew-api-token-ctxcrew_api_token); the Crew API RFC, "Installed Apps"). Nothing is made while the `installed_app_crew_api` feature preview is off, its default |
 | `permissions.workflows` | string[] | The Dynamic Workflows the app ships and may run as itself through `ctx.workflows`: ids, each the script `workflows/<id>.py` beside your `app.json` (1 to 64 of `a-z`, `0-9` and `-`, starting and ending with a letter or digit). The Gateway reads the script from your app's folder; your app never passes one. An invalid id, a repeat and anything but a list declare nothing. Every start is checked against the live list, the owner's approval and enable, runs under Shared Crew admission with its agents judged under your app's limits and given none of the Gateway's own tools, and is recorded in the Security Event Log; your app reads and cancels only its own runs. Shown at the trust prompt and in the install summary; an install approves the listed ids, and an update that adds one waits for the owner's approval on the app's page (App Kit seam level 35, [api-reference](api-reference.md#workflows-ctxworkflows)) |
 | `permissions.hiddenSessions` | boolean | Keeps the chats this app creates out of the session lists: the chat sidebar, the Sessions page, recently closed and Older sessions. The app creates such a chat with `mode` set to its own app id on `POST /api/chat/slots`, from its backend (app token, or `ctx.chat_slots.open(state, key, hidden=True)`) or its page (the SDK adds `embed_app`); any other mode is refused with `invalid_mode`, so it never hides another app's chat or yours, and an existing chat keeps its mode. A send to `POST /api/chat` that recreates such a chat (one that lived only in memory, after a gateway restart) keeps the mode on the same terms when it repeats `mode` from the same caller: your app token, or your page with `embed_app` set to your app id; otherwise the chat comes back plain and listed. Taken only while the app is installed, enabled and trusted, and only as the literal `true`; once that stops, its closed chats are listed in Older sessions again. Hides the list row only: the chat's approvals and questions still chime and notify like any chat's, and nothing is deleted. Open them from the app's page (an embedded `ChatPanel` shows its own bound chat). Shown at the trust prompt and on the app's detail page |
 | `permissions.chatLaunch` | object | The one shape of the person's chat your page may create or reopen through `useChatLauncher().createChat`, without declaring `/api/chat/slots`: `keyPrefix` (lowercase words joined and ended by `-`, never one the host uses for its own chats such as `chat-`, `cron-`, `workflow-`, `member-` or `task-review-`), `agents` (1 to 16 agent names), `folder` (optional; the name of the folder a chat may be filed in) and `memoryModes` (optional, from `persistent`, `incognito`, `temporary`; `["persistent"]` by default). Any malformed part declares nothing. A prefix is one installed app's: while another installed app, enabled or not, declares a prefix that overlaps yours (one starts with the other), neither app's `createChat` is admitted, so start yours with your app's name. The chat is the person's and follows their approval rules. Shown whole (agents, folder, key prefix and memory modes) at the trust prompt, on the app's page and in the install summary (App Kit seam level 10, [api-reference](api-reference.md#app-sdk-hooks-dashboard-ui)). From level 40 it also gives your backend `ctx.chat_launch`, whose `prepare` readies such a chat and lets a new one start from a pooled turn the gateway recorded as your app's own ([api-reference](api-reference.md#chat-launch-ctxchat_launch)) |
@@ -2296,6 +2309,7 @@ packages at all.
 | `permissions.unattended` | boolean | May run tasks of its own agents with nobody watching, through `ctx.turns.pool().run(..., unattended=True)` ([api-reference](api-reference.md#unattended-tasks-level-44)): a tool call is approved without a prompt only when it is on the task's tool allowlist, every path it touches is inside the task's work dir (a directory under the app's own data directory, never its top; so a built-in file tool, never an MCP tool or a shell command) and the owner's policy does not deny it, and every other call is refused and never asked. Each task holds a grant of its own, refused under a policy that denies auto-approval and ended when the app is turned off. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable before every unattended task. Only the literal `true` declares it. Seam level 44 |
 | `permissions.slack` | boolean | May post and edit its own messages in the Slack channels the owner set up for Kiro Crew in Settings → Messaging Channels → Slack (the keys of `slack.channels`), reply under a thread it started and link that thread to a chat slot of its own (level 58), through [`ctx.slack`](api-reference.md#slack-ctxslack). It never edits a message it did not post or posts in another channel; everything it posts is redacted and defanged, and every post, edit and link is audited. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call. Only the literal `true` declares it. Seam level 50 |
 | `permissions.pods` | boolean | May read a running pod's API and, for the machine owner's own request, hand the owner a pod's sign-in token, through [`ctx.pods`](api-reference.md#pods-ctxpods), each only for a pod pinned to the checkout the app names. Its API calls never see the pod's credential, only `GET` and `HEAD` are sent (writes have no seam), and every call is audited. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call. Only the literal `true` declares it. Seam level 79 |
+| `permissions.pullRequests` | boolean | May read a pull request, and its checks, through [`ctx.source`](api-reference.md#pull-requests-ctxsource), under the owner's code site sign-in, for a URL on a host the dashboard reads. Reads only; the sign-in never reaches the app, and every call is audited. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call. Only the literal `true` declares it. Seam level 96 |
 | `permissions.hostData` | string[] | Records the Gateway keeps for the person that the app reads or edits through the Gateway, each an entry of Kiro Crew's frozen table: `"awsProfiles.read"` (the registered AWS profiles, the profile names the AWS CLI reports, and the drive-tier IAM policy text, through [`ctx.aws_profiles`](api-reference.md#profile-registry-ctxaws_profiles)), `"awsProfiles.edit"` (add and remove registered profiles, under the registry's own lock) and `"artifacts.read"` (list and read every artifact in the person's library, not only ones the app made, read-only, through [`ctx.artifact_library`](api-reference.md#artifact-library-ctxartifact_library)), and from seam level 41 `"export.snapshot"`, `"export.sessions"` and `"export.conversations"` (redacted copies of the data-home snapshot, the chat sessions and kiro-cli's conversations, made by the Gateway into the app's own folder, through [`ctx.host_exports`](api-reference.md#host-exports-ctxhost_exports)), and from seam level 67 `"export.sessions.attachments"` (the pictures shared in those chats, added to the sessions copy: a PNG, JPEG, GIF, WebP or BMP image byte for byte with its image data not redacted (left out when its bytes also read as text holding a credential), a file among them that reads as text redacted like a transcript, and anything else left out; never implied by `"export.sessions"`, and declarable only beside it); an entry off the table, and `"export.sessions.attachments"` without `"export.sessions"`, fail validation. Each entry is listed at the trust prompt and in the CLI's install summary, an entry an update adds waits for the owner's approval on the app's page, and every call is checked against the declaration, the approval and the owner's enable, and refused (with a Security Event Log row) otherwise. Seam level 39 (41 for an `export.*` entry, 67 for `"export.sessions.attachments"`) |
 | `permissions.exposeToApps` | string[] | App names (or `"*"`) allowed to request cross-app visibility into this app's slots/subagents |
 
@@ -2998,20 +3012,16 @@ hints a desktop launch needs:
   name that session names replaces the gateway's own, each value checked
   first; the session never supplies a bus address.
 
-The two user-bus locators, `XDG_RUNTIME_DIR` (from the allowlist) and
-`DBUS_SESSION_BUS_ADDRESS` (from the desktop hints), **reach the child** on this
-path. The sandbox's restore-then-drop of those two variables applies to spawns
-that go through `sandbox.sandboxed_spawn_argv`; `openCommand` does not. Keeping
-them is the stated policy: the standard tier
-does not keep an app's children off the user session bus. The launcher reaches
-it, and so do the app's backend and its lifecycle and install commands, which is
-the same documented residual the agent's own shell has (see
-[security.md § Sandbox Modes](../system-specs/modules/security.md#sandbox-modes)).
-Withholding the two variables would not change what the child can reach, since
-the bus socket itself stays visible to it. `XDG_RUNTIME_DIR` stays in any case:
-it is where the Wayland socket lives. `DBUS_SESSION_BUS_ADDRESS` is copied only
-when the gateway's own environment has one, so do not build a launcher that
-assumes it is set.
+The two user-bus locators: `XDG_RUNTIME_DIR` (from the allowlist) reaches the
+child, since it is where the Wayland socket lives. The session bus does not. On Linux every sandboxed command,
+on every tier, has the user service manager's directory and the session and
+accessibility bus sockets hidden, and the sandbox sets `DBUS_SESSION_BUS_ADDRESS`
+to `disabled:` whatever the launcher was handed (see
+[security.md § OS-Level Sandbox](../system-specs/modules/security.md#os-level-sandbox-sandboxpy)).
+The same holds for the app's backend and its lifecycle and install commands. A
+GTK or Qt app still starts; it logs that it could not reach the session or
+accessibility bus, and loses what it needed the bus for (portals, a keyring,
+accessibility).
 
 Anything not listed above — the gateway's own model credentials, API keys you
 exported in the gateway's shell, `EDITOR`, `BROWSER`, custom `MYAPP_*`

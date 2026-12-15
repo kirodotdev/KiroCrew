@@ -1,6 +1,7 @@
 import type { CloudPreflight } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import type { ErrorReport } from '../../utils/errorReport'
+import { shlexQuote } from '../../utils/posixQuote'
 
 // AWS's own install page for the plugin: the same page the Remote Crew on EC2
 // guide and the gateway's not-installed message (cloud/ssm.py) link. It covers
@@ -15,11 +16,20 @@ export const REMOTE_CREW_PREFLIGHT_GUIDE_URL =
 
 // Typed by the user, so never a catalog value: the AWS config file's usual
 // place, the command that prints a program's full path, and the commands that
-// create a profile.
+// create a profile. A name the gateway read from the AWS config is quoted, so
+// the pasted command passes it as one word whatever characters it holds.
 export const AWS_CONFIG_FILE = '~/.aws/config'
-export const whichCommand = (name: string) => `which ${name}`
+export const whichCommand = (name: string) => `which ${shlexQuote(name)}`
 export const AWS_CONFIGURE_SSO_COMMAND = 'aws configure sso'
 export const AWS_CONFIGURE_COMMAND = 'aws configure'
+const AWS_PROFILE_FLAG = '--profile'
+
+/** `--profile <name>` as one shell word. A name that starts with `-` is joined
+ *  with `=`, so the AWS CLI reads it as the flag's value, not as another flag. */
+function profileFlag(name: string): string {
+  const word = shlexQuote(name)
+  return name.startsWith('-') ? `${AWS_PROFILE_FLAG}=${word}` : `${AWS_PROFILE_FLAG} ${word}`
+}
 
 /** The credentials row's sentence when the AWS CLI could not find the
  *  credential_process helper by its bare name: the edit to make first, then why. */
@@ -58,8 +68,8 @@ export function awsCredentialCauseCopy(
       return {
         failure: i18nT('pages.settings.remoteCrewPanel.credentials_profile_not_found', {
           profile,
-          sso: `${AWS_CONFIGURE_SSO_COMMAND} --profile ${profile}`,
-          configure: `${AWS_CONFIGURE_COMMAND} --profile ${profile}`,
+          sso: `${AWS_CONFIGURE_SSO_COMMAND} ${profileFlag(profile)}`,
+          configure: `${AWS_CONFIGURE_COMMAND} ${profileFlag(profile)}`,
         }),
       }
     }
@@ -212,14 +222,19 @@ const RUNS_SUDO = /(^|[\s;&|(])sudo\s/
 /** The plugin row's sentence for an installed plugin the gateway's aws and ssh
  *  children still do not find by name: where it is, the folder left off their PATH
  *  and why (the check's English reason). Null when the gateway reported no such
- *  folder. The row keeps its installed state: Launch reads the same flag as before. */
+ *  folder. The row keeps its installed state: Launch reads the same flag as before.
+ *  Under the strict check the step names that check's rules, not other accounts. */
 export function pluginLeftOffSentence(p: CloudPreflight): string | null {
   if (!p.session_manager_plugin || !p.session_manager_plugin_left_off_folder) return null
-  return i18nT('pages.settings.remoteCrewPanel.plugin_left_off', {
+  const vars = {
     path: p.session_manager_plugin_left_off_path ?? '',
     folder: p.session_manager_plugin_left_off_folder,
     reason: p.session_manager_plugin_left_off_reason ?? '',
-  })
+  }
+  if (p.session_manager_plugin_left_off_code === 'strict_policy') {
+    return i18nT('pages.settings.remoteCrewPanel.plugin_left_off_strict_policy', vars)
+  }
+  return i18nT('pages.settings.remoteCrewPanel.plugin_left_off', vars)
 }
 
 /** The plugin row's next step for a plugin that is simply not installed, or

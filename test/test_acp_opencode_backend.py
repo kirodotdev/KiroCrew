@@ -1254,25 +1254,38 @@ def test_an_older_major_refuses_too(tmp_path, monkeypatch) -> None:
     assert "major 0" in issue
 
 
-@pytest.mark.parametrize(
-    ("gate_kwargs",),
-    [
-        ({"stdout": ""},),
-        ({"stdout": "opencode"},),
-        ({"returncode": 1, "stdout": "1.19.0"},),
-        ({"raise_exc": FileNotFoundError("no such binary")},),
-    ],
-    ids=["empty-output", "no-dotted-pair", "non-zero-exit", "child-would-not-run"],
-)
-def test_an_unreadable_answer_refuses_closed(tmp_path, monkeypatch, gate_kwargs) -> None:
+@pytest.mark.parametrize("stdout", ["", "opencode"], ids=["empty-output", "no-dotted-pair"])
+def test_an_unreadable_answer_refuses_closed(tmp_path, monkeypatch, stdout) -> None:
     """A version the gate cannot read is not a pass. Everything the launch does
     below the gate is measured against the tested major, so an unreadable answer
     establishes nothing and the direction that cannot silently downgrade is out."""
-    calls = _version_gate(monkeypatch, **gate_kwargs)
+    calls = _version_gate(monkeypatch, stdout=stdout)
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
     issue, remedy = _version_refusal(client, "/opt/bin/opencode")
     assert "did not report a readable version" in issue
     assert OPENCODE_INSTALL_COMMAND in remedy
+    assert calls["probes"] == 1
+
+
+@pytest.mark.parametrize(
+    ("gate_kwargs",),
+    [
+        ({"returncode": 1, "stdout": "1.19.0"},),
+        ({"raise_exc": FileNotFoundError("no such binary")},),
+        ({"raise_exc": opencode_mod.subprocess_mod.TimeoutExpired(["opencode"], 15.0)},),
+    ],
+    ids=["non-zero-exit", "child-would-not-run", "timeout"],
+)
+def test_a_check_that_did_not_finish_refuses_closed_as_a_retry(
+    tmp_path, monkeypatch, gate_kwargs
+) -> None:
+    """A check that did not finish is not a pass either, but it says nothing about
+    the installed binary: the refusal names the check and asks for a retry."""
+    calls = _version_gate(monkeypatch, **gate_kwargs)
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    issue, remedy = _version_refusal(client, "/opt/bin/opencode")
+    assert "version check of the resolved binary did not finish" in issue
+    assert "Send the message again to retry" in remedy
     assert calls["probes"] == 1
 
 
@@ -1398,3 +1411,39 @@ class TestATrailingAskRuleOutranksTheRulesBeforeIt:
             client, ACP_BACKEND_OPENCODE, _ARGV, "{}"
         )
         assert "'build'" in issue
+
+
+def test_a_failed_read_back_names_what_the_gateway_run_adds(tmp_path, monkeypatch) -> None:
+    """A plain terminal run of the read-back can pass where the gateway's failed: the
+    gateway adds Crew's seeded config, a cleaned environment and the sandbox. The
+    remedy says so and offers a retry in place, not only the plain command."""
+
+    class _Completed:
+        returncode = 1
+        stdout = ""
+        stderr = "something this gateway does not recognise\n"
+
+    monkeypatch.setattr(opencode_mod.subprocess_mod, "run", lambda *_a, **_kw: _Completed())
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    client._process_adapter = process_adapter_for(ACP_BACKEND_OPENCODE)
+    issue, remedy = opencode_mod._verify_opencode_routing(client, ACP_BACKEND_OPENCODE, _ARGV, "{}")
+    assert "could not be read back (exit 1" in issue
+    assert "OPENCODE_CONFIG_CONTENT" in remedy
+    assert "sandbox" in remedy
+    assert "Send the message again" in remedy
+    assert " ".join(acp_client._OPENCODE_CONFIG_READBACK_ARGS) in remedy
+    assert OPENCODE_INSTALL_COMMAND in remedy
+
+
+def test_mimocode_read_back_remedy_names_what_the_gateway_run_adds() -> None:
+    """MiMo Code's read-back is built the same way, so its remedy says the same."""
+    from kiro_crew.acp.harness import mimocode as mimocode_mod
+
+    remedy = mimocode_mod._mimocode_readback_remedy()
+    assert "MIMOCODE_CONFIG_CONTENT" in remedy
+    assert "sandbox" in remedy
+    assert "Send the message again" in remedy
+    readback = " ".join(mimocode_mod._MIMOCODE_CONFIG_READBACK_ARGS)
+    assert f"'{mimocode_mod.MIMO_BIN} {readback}'" in remedy
+    assert "keep its output private" in remedy
+    assert mimocode_mod.MIMO_INSTALL_COMMAND in remedy

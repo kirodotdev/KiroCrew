@@ -34,9 +34,10 @@ from typing import Any
 
 from kiro_crew.apps.registry import minimal_env
 from kiro_crew.dashboard.handlers.memory import _ensure_pip_available, _redact_pip_stderr
-from kiro_crew.extras import requirements_for_extra
+from kiro_crew.extras import accelerator_pip_args
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_index import store_index
+from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.platform_compat import is_bundled_interpreter, isolated_python_argv, kill_and_reap
 from kiro_crew.sandbox import (
     SandboxUnavailableError,
@@ -92,9 +93,7 @@ async def _pip_install() -> str:
         return pip_err
     try:
         argv, cleanup = await wrap_argv_async(
-            isolated_python_argv(
-                "-m", "pip", "install", "-q", *requirements_for_extra(EXTRA), "--only-binary=:all:"
-            ),
+            isolated_python_argv("-m", "pip", "install", "-q", *accelerator_pip_args(EXTRA)),
             mode="standard",
             _prepare=wrap_argv,
         )
@@ -118,7 +117,7 @@ async def _pip_install() -> str:
             await kill_and_reap(proc)
             raise
         if proc.returncode != 0:
-            return _failure_reason(_redact_pip_stderr(stderr))
+            return _failure_reason(_pip_verdict(stderr))
         return ""
     finally:
         if cleanup:
@@ -128,11 +127,37 @@ async def _pip_install() -> str:
                 pass
 
 
+#: How the lines pip prints about its own run start: its warnings (each retry is
+#: one) and its notice that a newer pip exists.
+_PIP_OWN_LINE_STARTS = ("WARNING:", "[notice]")
+
+
+def _pip_verdict(stderr: bytes) -> str:
+    """*stderr* through ``_redact_pip_stderr``, less pip's own lines when others are left.
+
+    The whole text is redacted before any line is set aside because a credential can
+    run across lines: a private key whose header sits on a warning line would reach
+    ``_redact_pip_stderr`` as a bare body it cannot recognise. ``_redact_pip_stderr``
+    then redacts the kept text again and keeps its first 500 characters. A quiet pip
+    that cannot reach the package index prints five ``WARNING: Retrying ...`` lines
+    (about 1,400 bytes) before the ``ERROR:`` lines that say why it stopped, so its
+    warning and notice lines are set aside before that bound. When no other line is
+    left, the text is kept whole.
+    """
+    text = redact_log_via_context(stderr.decode(errors="replace"))
+    lines = text.splitlines(keepends=True)
+    kept = [line for line in lines if not line.lstrip().startswith(_PIP_OWN_LINE_STARTS)]
+    if any(line.strip() for line in kept):
+        text = "".join(kept)
+    return _redact_pip_stderr(text.encode())
+
+
 def _failure_reason(stderr: str) -> str:
     """One line saying why pip did not install usearch, from its redacted *stderr*.
 
     A quiet pip says "No matching distribution" both when no wheel fits this computer
     and when it could not reach the package index at all, so that reason names both.
+    Otherwise it is pip's last ``ERROR:`` line, its verdict, when it printed one.
     pip's own ``[notice]`` lines (a newer pip exists) are never the reason.
     """
     if "No matching distribution" in stderr:
@@ -142,7 +167,8 @@ def _failure_reason(stderr: str) -> str:
         for line in stderr.splitlines()
         if line.strip() and not line.lstrip().startswith("[notice]")
     ]
-    return (lines[-1] if lines else "pip could not install usearch")[:200]
+    errors = [line for line in lines if line.startswith("ERROR:")]
+    return ((errors or lines)[-1] if lines else "pip could not install usearch")[:200]
 
 
 async def ensure(state: Any, config: Any) -> None:

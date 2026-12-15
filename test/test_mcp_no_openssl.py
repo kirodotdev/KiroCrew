@@ -8,12 +8,10 @@ and reads at exit whether ``ssl``, ``_ssl`` or ``_hashlib`` was imported: each o
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -56,12 +54,25 @@ _REQUESTS = "".join(
 )
 
 
-def _run(command: str, tmp_path: Path) -> tuple[list[dict], list[str]]:
-    """The frames *command* answered, and which OpenSSL modules it had imported at exit."""
+def _run(
+    command: str, tmp_path: Path, config: dict | None = None, model: bool = False
+) -> tuple[list[dict], list[str]]:
+    """The frames *command* answered, and which OpenSSL modules it had imported at exit.
+
+    *config*, when given, is written as the data home's ``config.json``; *model* puts a
+    (sparse) embedding model file in its models folder.
+    """
     probe = tmp_path / "probe"
     probe.mkdir()
     (probe / "sitecustomize.py").write_text(_SITECUSTOMIZE, encoding="utf-8")
     (tmp_path / "home").mkdir()
+    if config is not None:
+        (tmp_path / "home" / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    if model:
+        path = tmp_path.joinpath("home", *mcp_no_openssl.MODEL_LEAF)
+        path.parent.mkdir()
+        with open(path, "wb") as f:
+            f.truncate(mcp_no_openssl.MODEL_MIN_BYTES + 1)
     done = subprocess.run(
         [sys.executable, "-m", "kiro_crew", command],
         input=_REQUESTS,
@@ -85,10 +96,12 @@ def _run(command: str, tmp_path: Path) -> tuple[list[dict], list[str]]:
 
 def test_every_server_without_openssl_is_a_slim_server() -> None:
     assert mcp_no_openssl.SERVERS <= set(mcp_entry.SLIM_SERVERS)
-    assert "mcp-core" not in mcp_no_openssl.SERVERS
+    assert mcp_no_openssl.LOCAL_EMBEDDER_SERVERS == {"mcp-core"}
+    assert not mcp_no_openssl.SERVERS & mcp_no_openssl.LOCAL_EMBEDDER_SERVERS
 
 
 _REAL_COMPANION_SCAN = mcp_no_openssl._companion_installed
+_REAL_MODEL_MISSING = mcp_no_openssl.model_missing
 #: A host with a companion edition installed keeps OpenSSL by design.
 _no_companion_here = pytest.mark.skipif(
     _REAL_COMPANION_SCAN(), reason="a kirocrew.plugins companion is installed on this host"
@@ -104,11 +117,24 @@ def test_the_server_lists_its_tools_without_openssl(command: str, tmp_path: Path
     assert loaded == []
 
 
-def test_core_keeps_openssl(tmp_path: Path) -> None:
-    """mcp-core can reach a remote embedder and downloads model assets over https."""
-    frames, loaded = _run("mcp-core", tmp_path)
-    assert {frame.get("id") for frame in frames} >= {1, 2}
-    assert "ssl" in loaded
+_OLLAMA = {"memory": {"embedding_provider": "ollama_http", "ollama_url": "https://ollama.example"}}
+
+
+@_no_companion_here
+@pytest.mark.parametrize(
+    ("config", "model", "without"),
+    [(None, True, True), (_OLLAMA, True, False), (None, False, False)],
+    ids=["local model", "ollama", "no model"],
+)
+def test_core_starts_without_openssl_only_with_a_local_embedder(
+    config: dict | None, model: bool, without: bool, tmp_path: Path
+) -> None:
+    """An Ollama server, or the model's download, is what would need https."""
+    frames, loaded = _run("mcp-core", tmp_path, config, model)
+    by_id = {frame.get("id"): frame for frame in frames}
+    assert by_id[2]["result"]["tools"], "the list went out empty"
+    assert (loaded == []) is without
+    assert ("ssl" in loaded) is not without
 
 
 #: Imported by a centrally governed server's boot as it adopts the gateway's policy cache
@@ -147,7 +173,7 @@ def test_a_governed_server_boot_imports_without_openssl(tmp_path: Path) -> None:
 
 @pytest.fixture
 def ungoverned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A host with no sign of a security policy; returns its home."""
+    """A host with no sign of a security policy, and the embedding model; returns its home."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     for name in (*mcp_no_openssl.POLICY_ENVS, mcp_no_openssl.CACHE_ONLY_ENV, "KIROCREW_HOME"):
@@ -156,6 +182,7 @@ def ungoverned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(mcp_no_openssl, "_companion_installed", lambda: False)
     for name in mcp_no_openssl.BLOCKED:
         monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(mcp_no_openssl, "model_missing", lambda: False)
     return tmp_path
 
 
@@ -164,7 +191,7 @@ def ungoverned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     [
         (["-m", "mcp-work"], True),
         (["/usr/local/bin/kirocrew", "mcp-guide"], True),
-        (["kirocrew", "mcp-core"], False),
+        (["kirocrew", "mcp-core"], True),
         (["kirocrew", "mcp-work", "--extra"], False),
         (["kirocrew", "gateway"], False),
         (["-c"], False),
@@ -233,13 +260,94 @@ GOVERNED_HOW = (
 )
 
 
+@pytest.mark.parametrize("command", ["mcp-work", "mcp-core"])
 @pytest.mark.parametrize("how", GOVERNED_HOW)
 def test_any_sign_of_a_policy_keeps_openssl(
-    how: str, ungoverned: Path, monkeypatch: pytest.MonkeyPatch
+    how: str, command: str, ungoverned: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _governed_by(how, ungoverned, monkeypatch)
-    assert mcp_no_openssl.keep_openssl_out(["kirocrew", "mcp-work"]) is False
+    assert mcp_no_openssl.keep_openssl_out(["kirocrew", command]) is False
     assert not any(name in sys.modules for name in mcp_no_openssl.BLOCKED)
+
+
+_OLLAMA_TEXT = json.dumps({"memory": {"embedding_provider": "ollama_http"}})
+
+#: Where a config can select the Ollama embedder, or leave core unsure: (file, text).
+OLLAMA_HOW = {
+    "config.json": (".kiro/crew/config.json", _OLLAMA_TEXT),
+    "config.local.json": (".kiro/crew/config.local.json", _OLLAMA_TEXT),
+    "KIROCREW_HOME config.json": ("elsewhere/config.json", _OLLAMA_TEXT),
+    "a BOM": (".kiro/crew/config.json", "\ufeff" + _OLLAMA_TEXT),
+    "not JSON": (".kiro/crew/config.json", "{"),
+    "not UTF-8": (".kiro/crew/config.json", "\udcff"),
+}
+
+
+@pytest.mark.parametrize("how", sorted(OLLAMA_HOW))
+def test_an_ollama_embedder_or_an_unreadable_config_keeps_core_openssl(
+    how: str, ungoverned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leaf, text = OLLAMA_HOW[how]
+    path = ungoverned / leaf
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8", "surrogateescape"))
+    monkeypatch.setenv("KIROCREW_HOME", str(ungoverned / "elsewhere"))
+    assert mcp_no_openssl.keep_openssl_out(["kirocrew", "mcp-core"]) is False
+    assert not any(name in sys.modules for name in mcp_no_openssl.BLOCKED)
+    # The servers in SERVERS embed nothing; the setting is not theirs to read.
+    assert mcp_no_openssl.keep_openssl_out(["kirocrew", "mcp-work"]) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        json.dumps({"memory": {"embedding_provider": "llama_cpp", "ollama_url": "https://x"}}),
+        json.dumps({"memory": None}),
+        json.dumps(["not", "an", "object"]),
+    ],
+)
+def test_a_local_embedder_lets_core_start_without_openssl(
+    text: str, ungoverned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (ungoverned / ".kiro" / "crew").mkdir(parents=True)
+    (ungoverned / ".kiro" / "crew" / "config.json").write_text(text, encoding="utf-8")
+    assert mcp_no_openssl.keep_openssl_out(["kirocrew", "mcp-core"]) is True
+    assert sys.modules.get("ssl", "missing") is None
+
+
+@pytest.mark.parametrize(
+    ("size", "missing"), [(None, True), (10, True), (mcp_no_openssl.MODEL_MIN_BYTES + 1, False)]
+)
+def test_a_missing_or_truncated_model_keeps_core_openssl(
+    size: int | None, missing: bool, ungoverned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh install or a cleared models folder: the model is fetched over https."""
+    monkeypatch.setattr(mcp_no_openssl, "model_missing", _REAL_MODEL_MISSING)
+    monkeypatch.setenv("KIROCREW_HOME", str(ungoverned / "home"))
+    model = ungoverned.joinpath("home", *mcp_no_openssl.MODEL_LEAF)
+    model.parent.mkdir(parents=True)
+    if size is not None:
+        with open(model, "wb") as f:
+            f.truncate(size)  # sparse: no real bytes written
+    assert mcp_no_openssl.model_missing() is missing
+    assert mcp_no_openssl.keep_openssl_out(["kirocrew", "mcp-core"]) is not missing
+    assert mcp_no_openssl.keep_openssl_out(["kirocrew", "mcp-work"]) is True
+
+
+def test_core_without_tls_refuses_an_https_ollama_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set after core started: the backend never sends, and says what fixes it."""
+    from kiro_crew import embeddings_ollama
+
+    memory = {"embedding_provider": "ollama_http", "ollama_model": "nomic-embed-text"}
+    monkeypatch.setitem(sys.modules, "ssl", None)
+    https = embeddings_ollama.resolve_ollama_settings(
+        {**memory, "ollama_url": "https://127.0.0.1:1"}
+    )
+    assert "started without TLS" in https.error and "restart Kiro Crew" in https.error
+    plain = embeddings_ollama.resolve_ollama_settings(
+        {**memory, "ollama_url": "http://127.0.0.1:1"}
+    )
+    assert plain.error == ""
 
 
 @pytest.mark.parametrize("how", GOVERNED_HOW)
@@ -260,7 +368,8 @@ def test_a_cache_only_value_that_is_not_truthy_keeps_openssl(
 
 
 def test_the_copied_names_match_their_owners() -> None:
-    from kiro_crew.config import paths
+    from kiro_crew import embeddings_settings
+    from kiro_crew.config import loader_locations, memory_sections, paths
     from kiro_crew.constants import ENV_TRUTHY
     from kiro_crew.platform import discovery, policy_distribution_source
     from kiro_crew.platform.governance_parts import carriers, tiers
@@ -274,6 +383,16 @@ def test_the_copied_names_match_their_owners() -> None:
     assert mcp_no_openssl.DEFAULT_HOME == (paths.KIRO_BASE_DIR_NAME, paths.CONFIG_DIR_LEAF)
     assert mcp_no_openssl.PLUGIN_GROUP == discovery.PLUGIN_GROUP
     assert mcp_no_openssl.TRUTHY == ENV_TRUTHY
+    assert mcp_no_openssl.OLLAMA_HTTP_PROVIDER == memory_sections.OLLAMA_HTTP_PROVIDER
+    assert mcp_no_openssl.MODEL_LEAF == (
+        embeddings_settings._MODELS_DIR_NAME,
+        embeddings_settings._GGUF_FILENAME,
+    )
+    assert mcp_no_openssl.MODEL_MIN_BYTES == embeddings_settings._GGUF_MIN_BYTES
+    assert mcp_no_openssl.CONFIG_LEAVES == (
+        loader_locations.config_path().name,
+        loader_locations.config_local_path().name,
+    )
 
 
 # ── a governed server fetches its policy over verified TLS, as on main ──────────────
@@ -319,33 +438,13 @@ def _self_signed(tmp_path: Path) -> tuple[Path, Path]:
     return cert_path, key_path
 
 
-@contextlib.contextmanager
-def _stdlib_ssl() -> Iterator[None]:
-    """Build the test's server context with the standard library's ``ssl.SSLContext``.
-
-    Importing ``kiro_crew.cli`` runs the TLS prelude, which on macOS calls
-    ``truststore.inject_into_ssl()`` for the rest of the pytest worker. A
-    truststore context verifies the peer inside ``wrap_socket``, which on a
-    listening server socket reads ``None`` and raises ``AttributeError``. The
-    injection is lifted only while the server is built, then put back. The
-    clients under test run in child processes, so this changes nothing they see.
-    """
-    import ssl
-
-    if not ssl.SSLContext.__module__.startswith("truststore"):
-        yield
-        return
-    import truststore
-
-    truststore.extract_from_ssl()
-    try:
-        yield
-    finally:
-        truststore.inject_into_ssl()
-
-
 class _PolicyServer:
-    """An https server on 127.0.0.1 that records each handshake failure and request path."""
+    """An https server on 127.0.0.1 that records each handshake failure and request path.
+
+    Its context is the standard library's: a truststore context verifies the peer inside
+    ``wrap_socket``, which a listening socket has not got, and the rootdir floor
+    (``_lift_truststore_injection``) takes truststore back out of ``ssl`` before every test.
+    """
 
     def __init__(self, cert: Path, key: Path) -> None:
         import ssl
@@ -355,13 +454,12 @@ class _PolicyServer:
         self.handshake_errors: list[str] = []
         self._closed = False
         self._refused = threading.Event()
-        with _stdlib_ssl():
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-            context.load_cert_chain(cert, key)
-            self._listener = context.wrap_socket(
-                __import__("socket").create_server(("127.0.0.1", 0)), server_side=True
-            )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert, key)
+        self._listener = context.wrap_socket(
+            __import__("socket").create_server(("127.0.0.1", 0)), server_side=True
+        )
         self.port = self._listener.getsockname()[1]
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()

@@ -237,6 +237,7 @@ class AcpSessionHandle:
     _settle_abandoned_steering = _sh_steering._settle_abandoned_steering
     _take_injected_steers = _sh_steering._take_injected_steers
     _release_proven_steers = _sh_steering._release_proven_steers
+    _close_after_own_cancel = _sh_steering._close_after_own_cancel
     _note_steering_denial = _sh_steering._note_steering_denial
     _steer_via_goose_request = _sh_steering._steer_via_goose_request
     _note_goose_run = _sh_steering._note_goose_run
@@ -408,9 +409,10 @@ class AcpSessionHandle:
         # the backend.
         self.prompts_written: int = 0
         # Whether the engine may hold state for this session that Kiro Crew did not
-        # write itself: set before a prompt or a KAS command goes out, and on a load
-        # that replayed turns. ``kas_record_retirement`` deletes the engine record of
-        # a session that ends with it still False.
+        # write itself: set before a prompt or a KAS command goes out, before a
+        # launch starts a workflow run under the session, and on a load that
+        # replayed turns. ``kas_record_retirement`` deletes the engine record of a
+        # session that ends with it still False.
         self.holds_engine_state: bool = False
         # The id the engine answered this handle's own ``session/new`` with; empty on a
         # ``session/load`` handle. Read by ``kas_record_retirement.minted_session``.
@@ -446,6 +448,8 @@ class AcpSessionHandle:
         # Set by ``new_conversation`` on KAS: end with the release and leave the
         # delete, due at once, to the ``released_sessions`` sweep.
         self.defer_record_delete = False
+        # Crew's own ``_bg`` one-liner (``create_session(bg_runtime_start=True)``).
+        self.crew_background = False
         # The release ``destroy()`` started, kept so a second ``destroy()`` waits for
         # it instead of releasing again (``_release_ending``).
         self._release_task: asyncio.Future[None] | None = None
@@ -679,16 +683,18 @@ class AcpSessionHandle:
         # When this turn's prompt went out, until its first own event arrives;
         # None otherwise. Read from outside via first_event_wait_secs().
         self._first_event_due_since: float | None = None
-        # Last /api/session-keepalive touch addressed to THIS session (monotonic,
-        # 0.0 for none), and `_parked_total` when it landed. Written by
-        # note_keepalive(); folded into both idle clocks in _dispatch_events.
+        # Last /api/session-keepalive touch addressed to THIS session (on
+        # platform_compat.awake_now(), 0.0 for none), and `_parked_total` when
+        # it landed. Written by note_keepalive(); folded into both idle clocks
+        # in _dispatch_events.
         # Never reset per turn: a touch from an earlier turn is older than this
         # turn's own frames, so the fold can never pick it up.
         self._keepalive_ts: float = 0.0
         self._keepalive_parked: float = 0.0
-        # Monotonic timestamp of a `failed` compaction status seen this turn
-        # (None otherwise). Arms the post-failure budget in _dispatch_events,
-        # which ends an abandoned turn instead of draining to the ceiling.
+        # When a `failed` compaction status was seen this turn, on
+        # platform_compat.awake_now() (None otherwise). Arms the post-failure
+        # budget in _dispatch_events, which ends an abandoned turn instead of
+        # draining to the ceiling.
         self._compaction_failed_at: float | None = None
         # The request id of a prompt whose consumer left before its turn ended
         # (a cancelled or closed stream), or None. The backend may still be
@@ -1003,6 +1009,9 @@ class AcpSessionHandle:
         # this set to hand it back promptly (vs. dropping / holding to turn end).
         self._awaited_responses: set[int] = set()
         self.last_prompt_stats = AcpPromptStats()
+        # The tool_call ids ``last_prompt_stats.tool_calls`` already counts this
+        # turn; cleared with that list at the turn's start.
+        self._counted_tool_call_ids: set[str] = set()
         # State tracking (populated from session/new response via store_session_config)
         self._model: str = ""
         self.active_agent: str = ""
@@ -1062,6 +1071,12 @@ class AcpSessionHandle:
         # True while a start's early pin (``kas_start_pin``) is out: the served-default
         # check is the pin task's to make once the write ends.
         self.served_default_after_pin = False
+        # The start's early pin task, which can outlive the start while it waits
+        # for a late answer; ``destroy`` cancels it.
+        self.start_pin_task: asyncio.Task[Any] | None = None
+        # Config-option writes sent, by option id, so a late answer can tell a
+        # later write replaced it (``kas_start_late_answer``).
+        self.config_writes_sent: dict[str, int] = {}
         # Read-path revalidation bookkeeping (see maybe_refresh_available_models).
         # The session-init snapshot is one unconfirmed answer captured at one
         # instant, and the read path (the dashboard picker filter) has no
@@ -1114,7 +1129,7 @@ class AcpSessionHandle:
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the runtime last routed a frame for this session."""
+        """Monotonic time the runtime last routed a frame for this session, re-sent state aside."""
         return self._runtime.session_activity_at(self._session_id)
 
     @property

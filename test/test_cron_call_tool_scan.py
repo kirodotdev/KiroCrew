@@ -5,7 +5,9 @@ change anywhere, naming the argument's path and never its value. An opaque id un
 id-named key and a resource name after a 12-digit account id, a CodeDeploy target's
 CloudFormation-named application included, are identifiers, so they reach the server
 byte-identical. A web address the exfiltration scan flags for its query alone is refused
-too, and its refusal says so rather than naming a credential it does not hold.
+too, and its refusal says so rather than naming a credential it does not hold. A value
+that reads as a credential only beside its key, a confirm token under ``token``, reaches
+the server that returned it earlier in the run, and no other.
 ``kirocrew cron preview`` shares the scan; its leg is pinned in
 ``test_cron_preview_cmd.py``.
 """
@@ -21,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew import cron_script
 from kiro_crew.cron_script import ScriptContext
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
@@ -60,6 +63,9 @@ ENCODED_QUERY_URL = _TICKETS + "%41" * 27
 AWS_KEY_ID = "AKIA" + synth(16, string.ascii_uppercase + string.digits, seed=5)
 CREDENTIAL = "reads as a credential"
 WEB_ADDRESS = "holds a web address that could carry data out"
+BESIDE_ITS_NAME = "reads as a credential beside its name"
+# A confirm token a server mints: a uuid4, which reads as a credential beside ``token``.
+CONFIRM_TOKEN = "3f2b8c1e-9a4d-4e6f-b1c2-7d8e9f0a1b2c"
 
 
 @pytest.fixture
@@ -87,6 +93,36 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 
 def _ctx() -> ScriptContext:
     return ScriptContext(job=SimpleNamespace(id="j1", message=""))
+
+
+@pytest.fixture
+def minted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, dict]]:
+    """Each call that reached a fake MCP server, as (server, tool, arguments), in order.
+
+    Every server's ``begin`` returns a confirm token it minted, :data:`CONFIRM_TOKEN`, and
+    a credential, :data:`GITHUB_TOKEN`; ``bulk`` returns as much text as a run keeps of a
+    server; any other tool returns ``ok``.
+    """
+    received: list[tuple[str, str, dict]] = []
+
+    class MintingClient:
+        def __init__(self, server: str, session_key: str = "", answer_by=None) -> None:
+            self.server = server
+
+        def call_tool(self, name: str, arguments: dict) -> str:
+            received.append((self.server, name, arguments))
+            if name == "begin":
+                return json.dumps({"confirm_token": CONFIRM_TOKEN, "deploy_key": GITHUB_TOKEN})
+            return "x" * cron_script._RETURNED_KEPT_CHARS if name == "bulk" else "ok"
+
+        def is_running(self) -> bool:
+            return True
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("kiro_crew.cron_script.McpToolClient", MintingClient)
+    return received
 
 
 @pytest.mark.parametrize(
@@ -245,3 +281,56 @@ def test_an_argument_json_cannot_hold_fails_before_the_kept_server_is_touched(
         ctx.call_tool("srv", "get", args)
     assert ctx.call_tool("srv", "get", {"n": 2}) == "ok"
     assert lifecycle == ["start"]
+
+
+@pytest.mark.parametrize("key", ["token", "secret", "password"])
+def test_a_server_gets_back_the_confirm_token_it_returned(
+    minted: list[tuple[str, str, dict]], key: str
+) -> None:
+    """The token reads as a credential beside its key, and the server that returned it
+    already holds it, so sending it back carries nothing out."""
+    ctx = _ctx()
+    ctx.call_tool("srv", "begin", {"item": "a1"})
+    assert ctx.call_tool("srv", "confirm", {key: CONFIRM_TOKEN}) == "ok"
+    assert minted[-1] == ("srv", "confirm", {key: CONFIRM_TOKEN})
+
+
+@pytest.mark.parametrize("earlier", [[], [("other", "begin")], [("srv", "list")]])
+def test_a_confirm_token_the_server_never_returned_is_refused_beside_its_name(
+    minted: list[tuple[str, str, dict]], earlier: list[tuple[str, str]]
+) -> None:
+    """No result yet, another server's result, or a result without it: refused, and the
+    refusal names the key beside the value, never the value."""
+    ctx = _ctx()
+    for server, tool in earlier:
+        ctx.call_tool(server, tool, {})
+    with pytest.raises(ValueError, match=rf"not sent: args\.token {BESIDE_ITS_NAME}") as refused:
+        ctx.call_tool("srv", "confirm", {"token": CONFIRM_TOKEN})
+    assert CONFIRM_TOKEN not in str(refused.value)
+    assert [call[:2] for call in minted] == earlier
+
+
+def test_a_credential_on_its_own_is_refused_though_the_server_returned_it(
+    minted: list[tuple[str, str, dict]],
+) -> None:
+    ctx = _ctx()
+    ctx.call_tool("srv", "begin", {})
+    with pytest.raises(ValueError, match=rf"not sent: args\.token {CREDENTIAL}, ") as refused:
+        ctx.call_tool("srv", "confirm", {"token": GITHUB_TOKEN})
+    assert GITHUB_TOKEN not in str(refused.value)
+    assert [call[:2] for call in minted] == [("srv", "begin")]
+
+
+def test_a_token_past_what_a_run_keeps_of_the_server_is_refused_saying_so(
+    minted: list[tuple[str, str, dict]],
+) -> None:
+    """Only the server's latest text is kept, so the refusal says the bound was reached
+    instead of reading as a token the server never returned."""
+    ctx = _ctx()
+    ctx.call_tool("srv", "begin", {})
+    ctx.call_tool("srv", "bulk", {})
+    with pytest.raises(ValueError, match=rf"not sent: args\.token {BESIDE_ITS_NAME}") as refused:
+        ctx.call_tool("srv", "confirm", {"token": CONFIRM_TOKEN})
+    kept = cron_script._RETURNED_KEPT_CHARS
+    assert f"fills the {kept:,} characters kept of it" in str(refused.value)
+    assert CONFIRM_TOKEN not in str(refused.value)

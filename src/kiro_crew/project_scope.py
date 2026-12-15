@@ -102,9 +102,11 @@ def project_scope_satisfied(relpath: str, project_dir: str | Path | None) -> boo
 
     *relpath* is a path fragment that identifies a repository by something it
     contains -- ``src/kiro_crew`` names the Kiro Crew source tree. The entry
-    applies when *project_dir* or any ancestor of it holds that fragment, so a
-    session working anywhere inside the tree qualifies while a session outside it
-    does not.
+    applies when *project_dir* or one of its ancestors up to the repository root
+    holds that fragment, so a session working anywhere inside the tree qualifies
+    while a session outside it does not. The repository's own folder name is not a
+    path inside it, so as a fragment it matches only when the repository also holds
+    a folder of that name.
 
     The fragment must be DISTINCTIVE to the repository, and that is the author's
     responsibility rather than something this gate can check. A fragment many

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -1116,10 +1117,11 @@ def test_the_undelivered_notice_names_the_channel_and_message_in_words() -> None
     assert eq.give_up_held_slack_work(orch) == 4  # type: ignore[arg-type]
     bodies = [c.args[2] for c in orch.dashboard_state.notify.call_args_list]  # type: ignore[attr-defined]
     assert bodies[0].startswith(
-        'Slack did not reconnect, so your message "hi @someone see #ops" in #general '
+        "Reconnect Slack in Settings, then send it again: "
+        'your message "hi @someone see #ops" in #general '
     )
-    assert "so an attachment in a Slack channel was not" in bodies[1]
-    assert "so a voice memo in a direct message was not" in bodies[2]
+    assert ": an attachment in a Slack channel was not" in bodies[1]
+    assert ": a voice memo in a direct message was not" in bodies[2]
     preview = long_text[:80] + "..."
     assert f'your message "{preview}" in #general' in bodies[3]
     for body in bodies:
@@ -1132,6 +1134,44 @@ def test_the_undelivered_notice_names_the_channel_and_message_in_words() -> None
         ("D1", "3.0"),
         ("C1", "4.0"),
     ]
+
+
+_SUBJECTS: dict[str, dict[str, Any]] = {
+    "text": {"spool_text": "deploy <#C9|ops>"},
+    "voice_memo": {"spool_attachments": 1, "spool_voice_memos": 1},
+    "attachment": {"spool_attachments": 1},
+    "message": {},
+}
+_PLACES = {"named": "C1", "dm": "D1", "channel": "C2"}
+
+
+@pytest.mark.parametrize("place", sorted(_PLACES))
+@pytest.mark.parametrize("subject", sorted(_SUBJECTS))
+def test_the_undelivered_notice_names_its_dashboard_copy(subject: str, place: str) -> None:
+    from kiro_crew.slack import events_queue as eq
+
+    orch = _QueueOrch()
+    orch.dashboard_state = _State()  # type: ignore[attr-defined]
+    orch._cfg = SimpleNamespace(  # type: ignore[attr-defined]
+        slack=SimpleNamespace(tracking_channels=[{"channel_id": "C1", "name": "general"}])
+    )
+    kwargs = {"channel": _PLACES[place], **_SUBJECTS[subject]}
+
+    eq.notify_slack_undelivered(orch, "k", "1.0", kwargs)  # type: ignore[arg-type]
+
+    # The bell reads it in the dashboard's language: the copy's English is the stored note.
+    [call] = orch.dashboard_state.notify.call_args_list  # type: ignore[attr-defined]
+    copy_id = f"slack_undelivered_{subject}_{place}"
+    params = {"text": "deploy #ops"} if subject == "text" else {}
+    params.update({"channel": "general"} if place == "named" else {})
+    assert call.kwargs["i18n"] == {"id": copy_id, "params": params}
+    catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+    copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+    note_copy = copy["systemNote"]
+    body = note_copy[f"{copy_id}_body"]
+    for name, value in params.items():
+        body = body.replace("{{" + name + "}}", value)
+    assert (note_copy["slack_undelivered_title"], body) == call.args[1:3]
 
 
 def test_a_failed_reconnect_on_a_gateway_with_no_client_holds_nothing(seams) -> None:
