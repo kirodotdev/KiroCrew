@@ -799,8 +799,9 @@ def live_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     crew.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
-    # ``XDG_DATA_HOME`` too: a host that sets one would add its run-later folders.
-    for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME", "XDG_DATA_HOME"):
+    # ``XDG_DATA_HOME`` and ``ZDOTDIR`` too: a host that sets one would add its run-later
+    # folders or its zsh start files to the targets.
+    for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME", "XDG_DATA_HOME", "ZDOTDIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: home / ".kiro" / "agents")
