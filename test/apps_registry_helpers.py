@@ -6,7 +6,9 @@
 here, so every registry test keeps the same pins: registry execution is admitted, the
 official catalog answers "app absent", and the sandbox wrapper does not depend on this
 host's namespace support. ``_identity_harness`` drives ``install_from_registry`` to the
-identity gate. This is a plain module, not a conftest.
+identity gate, ``refused_update_git_argvs`` records the git commands that roll a refused
+update back, and ``git_words`` reads a git argv without its leading ``-c`` overrides.
+This is a plain module, not a conftest.
 """
 
 from __future__ import annotations
@@ -104,3 +106,55 @@ def _identity_harness(monkeypatch, src, *, cloned_manifest, prefetched=None):
         }
 
     monkeypatch.setattr(registry, "_clone_build_app", _fake_build)
+
+
+def git_words(argv) -> list[str]:
+    """*argv* without the ``-c KEY=VALUE`` pairs spliced in right after the executable."""
+    rest = list(argv[1:])
+    while rest[:1] == ["-c"]:
+        del rest[:2]
+    return [*argv[:1], *rest]
+
+
+async def refused_update_git_argvs(monkeypatch, src, git_url: str) -> list[list[str]]:
+    """The argv of each git command the rollback of a refused update spawns, unwrapped.
+
+    *src* becomes a pre-existing checkout whose pull lands a manifest the admission
+    policy refuses, so ``_clone_build_app`` (cloning *git_url*) rolls it back with
+    ``git reset --keep`` and, with no manifest snapshot, a ``git checkout`` of the
+    manifest. Each spawned child exits 0 at once.
+    """
+    (src / ".git").mkdir(parents=True)
+    monkeypatch.setattr(registry, "app_source_dir", lambda n: src)
+    monkeypatch.setattr(registry, "sel", lambda: MagicMock())
+    monkeypatch.setattr(registry, "_resolved_clone_commit", lambda root: "b" * 40)
+
+    async def _pull(url, branch, dest, log_lines, **kwargs):
+        (dest / "app.json").write_text(json.dumps({"name": "demoapp"}), encoding="utf-8")
+
+    monkeypatch.setattr(registry, "_git_clone_or_pull", _pull)
+    monkeypatch.setattr(registry, "app_admission_denied", lambda *a, **k: "unsigned under policy")
+    spawned: list[list[str]] = []
+
+    class _Exited:
+        returncode = 0
+        # Above every supported platform's pid_max: a stray signal reaches no process.
+        pid = 99_999_999_999
+
+        async def communicate(self):
+            return b"", b""
+
+    async def _spawn(*argv, **kwargs):
+        spawned.append(list(argv))
+        return _Exited()
+
+    monkeypatch.setattr(registry, "create_subprocess_limited", _spawn)
+    monkeypatch.setattr(registry, "wrap_argv", lambda cmd, mode="", **_kwargs: (cmd, None))
+    monkeypatch.setattr(registry, "cgroup_scope_argv", lambda cmd: cmd)
+    result = await registry._clone_build_app(git_url, "demoapp", [])
+    assert result["ok"] is False, result
+    assert [git_words(argv)[1:3] for argv in spawned] == [
+        ["reset", "--keep"],
+        ["--literal-pathspecs", "checkout"],
+    ], spawned
+    return spawned

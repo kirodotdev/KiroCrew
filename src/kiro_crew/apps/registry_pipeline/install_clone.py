@@ -100,6 +100,7 @@ async def _refuse_identity_mismatch(
     clone_root: Path,
     log_lines: list[str],
     *,
+    git_url: str,
     created_this_run: bool,
     pre_pull_commit: str = "",
     manifest_relpath: str = "app.json",
@@ -124,6 +125,10 @@ async def _refuse_identity_mismatch(
     pre-pull commit plus a manifest restore from HEAD, both edit-preserving):
     left at the renamed manifest, the prefetch would re-read it and re-reject
     every retry before a fixed remote could ever be pulled.
+
+    *git_url* is the credential-free URL *clone_root* was cloned or pulled from,
+    which the rollback's git commands are pinned to; *repo* only names the source
+    in the audit record.
 
     *appeared_layout* is given by the POST-SCRIPT caller only -- the package
     directory and the layout snapshot taken before ``setup.onInstall`` -- and
@@ -151,6 +156,7 @@ async def _refuse_identity_mismatch(
             app_source,
             clone_root,
             log_lines,
+            git_url=git_url,
             layout_before=layout_before,
             checkout_preexisted=not created_this_run,
             pre_pull_commit=pre_pull_commit,
@@ -163,6 +169,7 @@ async def _refuse_identity_mismatch(
             entry_name,
             clone_root,
             log_lines,
+            git_url=git_url,
             checkout_preexisted=not created_this_run,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_relpath,
@@ -443,6 +450,7 @@ async def _clone_build_app_locked(
             entry_repo or git_url,
             pkg_dir,
             log_lines,
+            git_url=git_url,
             created_this_run=not checkout_preexisted,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_rel,
@@ -493,6 +501,7 @@ async def _clone_build_app_locked(
             app_name,
             pkg_dir,
             log_lines,
+            git_url=git_url,
             checkout_preexisted=checkout_preexisted,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_rel,
@@ -525,6 +534,7 @@ async def _clone_build_app_locked(
             app_name,
             pkg_dir,
             log_lines,
+            git_url=git_url,
             checkout_preexisted=checkout_preexisted,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_rel,
