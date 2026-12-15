@@ -3519,13 +3519,13 @@ set, each restored as a 0444 copy as above.
 | Mode | Config value | Hides | Accessible | Env scrub |
 |------|-------------|-------|------------|-----------|
 | **Standard** | `"auto"` (default) | `.gnupg`, `.gpg`, `.config/gcloud`, `.azure`, `.docker` | `.aws`, `.ssh`, `.kube` | `AWS_ACCESS_KEY_ID*`, `AWS_SECRET*`, `AWS_SESSION*`, `AWS_SECURITY_TOKEN*`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GIT_ASKPASS` (†) |
-| **cc** | (Claude Code backend) | Strict minus `~/.ssh` and `~/.config/gh` | `~/.ssh`, `~/.config/gh`; `~/.aws/config` read-only | Same as standard (†) |
+| **cc** | (cron jobs; a `sandbox.min_level` floor) | Strict minus `~/.ssh` and `~/.config/gh` | `~/.ssh`, `~/.config/gh`; `~/.aws/config` read-only | Same as standard (†) |
 | **Strict** | `"strict"` | All of the above + `.aws`, `.ssh`, `.kube`, `.config/gh`, `.midway` | Only `~/.ssh/known_hosts` | Same as standard (†) |
 | **Off** | `"off"` | Nothing | Everything | Nothing |
 
 (†) `SSH_AUTH_SOCK` is kept, not scrubbed, for an agent spawn whose sandbox leaves `~/.ssh` readable, and otherwise when the operator has granted the ssh-agent forward consent on the keystone (`ssh_auth_sock_consent.json`) — see the forward paragraph below.
 
-The cc tier is the one the Claude Code backend runs under (see [claude-code-provider](claude-code-provider.md)).
+The Claude Code backend runs at the tier `agent.sandbox` sets, as Kiro CLI and KAS do (see [claude-code-provider](claude-code-provider.md)): it gets no per-harness credential mask and the `agent.harness_sandbox` floor below does not reach it, so under the default `"auto"` it runs at `standard` and its process tree can read `~/.aws` and `~/.midway`. Setting `agent.sandbox` to `"strict"`, or a governed `sandbox.min_level` floor of `cc` or `strict`, hides both; a tool in the session that reads its credential from `~/.midway` then loses it. The cc tier itself is what script cron jobs without a secret grant and command cron jobs run at (`cron_script.py`), and what such a floor raises a spawn to.
 
 **WSL 2 interop stays on in every mode.** On a Linux install inside WSL 2 the env scrub keeps `WSL_INTEROP` and `WSL_DISTRO_NAME` and no mask covers `/run/WSL`, so the sandbox does not stop a sandboxed command from starting a Windows program, which runs outside it (untested on a WSL 2 host); see [security-deep-dive.md § Known gaps](../../architecture/security-deep-dive.md#known-gaps).
 
