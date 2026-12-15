@@ -411,6 +411,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _stop_frame_recorder_a_test_left,
 )
 from conftest_resets_agent_fields import _fresh_agent_field_warnings  # noqa: E402,F401
+from conftest_resets_agent_roots import _no_recorded_agent_roots  # noqa: E402,F401
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
     _fresh_app_agent_bindings,

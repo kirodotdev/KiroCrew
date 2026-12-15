@@ -51,7 +51,8 @@ def test_a_script_child_is_spawned_in_its_own_process_group(windows_group_flag):
         result = run_script_sandboxed("/f.py:run", "job-g", "", timeout=FALLBACK_TIMEOUT_SECS)
 
     assert result == {"status": "ok"}
-    assert seen.get("creationflags") == windows_group_flag
+    # The child is also created suspended on Windows, until it joins the agent job.
+    assert seen.get("creationflags") == windows_group_flag | cron_script._suspended_creation_flag()
     assert seen.get("start_new_session") is True
 
 

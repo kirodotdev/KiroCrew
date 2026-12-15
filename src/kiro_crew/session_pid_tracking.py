@@ -188,6 +188,62 @@ def _session_pid_file_lock():  # type: ignore[no-untyped-def]
             yield
 
 
+# ── Agent roots started by this process ──────────────────────────────────
+# Every agent runtime root this process recorded with _track_session_pid, with
+# the start identity it had at spawn. Held in memory only, so an agent cannot
+# edit it the way it could edit the tracking files. No retirement call is
+# needed: live_agent_roots() drops a root whose identity differs from the one
+# recorded (exited, or its number recycled), so a stale entry refuses nobody.
+_AGENT_ROOTS: dict[int, str | None] = {}
+_AGENT_ROOTS_LOCK = threading.Lock()
+
+
+def _record_agent_root(pid: int, token: str | None) -> None:
+    """Record *pid* as an agent root, unless a late call would replace its live successor.
+
+    A tracker can run after its own root exited and the number was handed on.
+    If the number is already recorded under another identity, the new record
+    replaces it only while the number still names the process *token* names.
+    """
+    # Only the Windows owner-token check reads the roster, and only it prunes it.
+    if not platform_compat.IS_WINDOWS:
+        return
+    if not (isinstance(pid, int) and not isinstance(pid, bool) and pid > 1):
+        return
+    token = token or None
+    with _AGENT_ROOTS_LOCK:
+        if pid in _AGENT_ROOTS and _AGENT_ROOTS[pid] != token:
+            if token is None or platform_compat.get_process_start_id(pid) != token:
+                return
+        _AGENT_ROOTS[pid] = token
+
+
+def live_agent_roots() -> dict[int, str | None]:
+    """The agent runtime roots this process started that are still running.
+
+    Maps each root to the start identity recorded at spawn. A root recorded
+    without one is kept while its pid exists, which can only over-refuse.
+    Blocking process reads; call off the loop.
+    """
+    with _AGENT_ROOTS_LOCK:
+        roots = dict(_AGENT_ROOTS)
+    live: dict[int, str | None] = {}
+    for pid, token in roots.items():
+        if token:
+            current = platform_compat.get_process_start_id(pid)
+            # An unreadable identity of a live pid is not proof of exit: keep it.
+            alive = current == token or (current is None and platform_compat.pid_exists(pid))
+        else:
+            alive = platform_compat.pid_exists(pid)
+        if alive:
+            live[pid] = token
+            continue
+        with _AGENT_ROOTS_LOCK:
+            if pid in _AGENT_ROOTS and _AGENT_ROOTS[pid] == token:
+                _AGENT_ROOTS.pop(pid, None)
+    return live
+
+
 def _track_session_pid(pid: int, start_token: str | None = None) -> None:
     """Record a kiro-cli root in the session tracking file.
 
@@ -228,6 +284,9 @@ def _track_session_pid(pid: int, start_token: str | None = None) -> None:
     root in neither file is unreachable by every reaper until reboot.
     """
     token = start_token if start_token else _pid_start_token(pid)
+    # In memory first, before any file IO can fail: the owner-token check reads
+    # this roster, and a root missing from it would read as no agent at all.
+    _record_agent_root(pid, token)
     prefix = f"{os.getpid()}:{pid}"
     entry = f"{prefix}:{token}" if token else prefix
     with _session_pid_file_lock():

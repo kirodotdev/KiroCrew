@@ -191,7 +191,7 @@ async def api_token_local(request: web.Request) -> web.Response:
         outcome="success",
         source="local-bootstrap",
         # The admitting leg, from a fixed vocabulary with no space or ``=`` in it, so
-        # a mint no host check verified (``basis=win32-unverified``) is visible.
+        # the leg that admitted each mint is visible.
         resources=(f"token-issued app={app_name}" if app_name else "token-issued")
         + f" basis={provenance.basis or 'unknown'}",
     )

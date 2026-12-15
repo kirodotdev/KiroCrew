@@ -469,6 +469,46 @@ async def test_a_hop_runs_on_the_hook_pool_not_the_default_executor():
 
 
 @pytest.mark.asyncio
+async def test_a_script_hook_joins_the_agent_job_on_the_hook_pool(monkeypatch):
+    """The Windows agent-job join is a blocking hop, so it must not reach the default executor."""
+    from kiro_crew import platform_compat, windows_agent_job
+    from kiro_crew.hooks import ScriptHook, run_script_hook
+
+    joined: list[str] = []
+    monkeypatch.setattr(windows_agent_job, "suspended_flag", lambda: 0)  # the spawn itself
+    real_contain = windows_agent_job.contain_async_child
+
+    async def contain(proc, **kwargs):
+        # Contain as Windows would: the flag was set and the child is live.
+        monkeypatch.setattr(windows_agent_job, "suspended_flag", lambda: 4)
+        monkeypatch.setattr(windows_agent_job, "may_be_running", lambda pid: True)
+        try:
+            await real_contain(proc, **kwargs)
+        finally:
+            monkeypatch.setattr(windows_agent_job, "suspended_flag", lambda: 0)
+
+    monkeypatch.setattr(windows_agent_job, "contain_async_child", contain)
+    monkeypatch.setattr(
+        windows_agent_job, "join", lambda pid: joined.append(threading.current_thread().name) or 1
+    )
+    monkeypatch.setattr(platform_compat, "resume_process_main_thread", lambda pid: True)
+    monkeypatch.setattr(
+        "kiro_crew.sandbox.sandboxed_spawn_argv", lambda argv, *, env: (list(argv), env, None)
+    )
+    loop = asyncio.get_running_loop()
+    default = _RefusingExecutor()
+    loop.set_default_executor(default)
+    hook = ScriptHook(id="guard", name="guard", event=HOOK_EVENT_PRE_TOOL_USE, command="exit 0")
+    try:
+        result = await asyncio.wait_for(run_script_hook(hook, "tool context"), 30)
+    finally:
+        default.shutdown(wait=True)
+    assert default.submitted == 0
+    assert result.exit_code == 0 and not result.error, result
+    assert len(joined) == 1 and not joined[0].startswith("asyncio")
+
+
+@pytest.mark.asyncio
 async def test_a_script_hook_prepare_runs_on_its_own_pool_in_the_callers_scope(monkeypatch):
     from kiro_crew.hooks import ScriptHook, run_script_hook
     from kiro_crew.platform import context as platform_context

@@ -918,6 +918,14 @@ Two details are load-bearing rather than incidental:
   while processes are assigned to it. The agent tree's cleanup state keeps the
   handle, and ending that runtime ends the job after the exact-handle drain, so a
   member whose parent exited first goes too; a gateway exit just closes it.
+- **The agent job marks agent processes for the owner-token check.** Before
+  the ceiling job, each agent runtime, each script or command cron child, each
+  Task Runner test command and each script hook joins one more Job, the agent
+  job (`windows_agent_job`), which the owner-token check uses to tell an
+  agent's process from the owner's. It sets no limits and is not
+  kill-on-close either, so a gateway exit ends no agent process. Each gateway
+  makes its own job, so an agent process that outlived the previous gateway is
+  not in the new gateway's job, and that gateway does not refuse it.
 
 ### Sub-agent work as background work (opt-in)
 

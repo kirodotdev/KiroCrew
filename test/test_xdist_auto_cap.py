@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew import resource_status as rs
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 async def _spawn_without_windows_cleanup_capture(factory):
@@ -202,7 +203,7 @@ async def test_spawn_env_carries_xdist_cap(tmp_path, monkeypatch) -> None:
         patch.object(rs, "affinity_cpu_count", return_value=16),
     ):
         mock_proc = MagicMock()
-        mock_proc.pid = 12345
+        mock_proc.pid = UNALLOCATABLE_PID
         mock_proc.returncode = None
         mock_exec.return_value = mock_proc
 
@@ -234,7 +235,7 @@ async def test_spawn_env_leaves_preset_xdist_cap_alone(tmp_path, monkeypatch) ->
         _with_raw_config({"resource_limits": {"xdist_auto_cap": 9}}),
     ):
         mock_proc = MagicMock()
-        mock_proc.pid = 12345
+        mock_proc.pid = UNALLOCATABLE_PID
         mock_proc.returncode = None
         mock_exec.return_value = mock_proc
 

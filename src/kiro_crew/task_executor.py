@@ -13,7 +13,14 @@ import time as _time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 
-from kiro_crew import git_coord, platform_compat, runtime_death, shutdown_event, tool_permission
+from kiro_crew import (
+    git_coord,
+    platform_compat,
+    runtime_death,
+    shutdown_event,
+    tool_permission,
+    windows_agent_job,
+)
 from kiro_crew.acp.client import AcpProcessDied
 from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPACTION
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
@@ -1879,8 +1886,16 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
             # start_new_session is silently ignored on Windows, where
             # CREATE_NEW_PROCESS_GROUP makes the tree taskkill /T-reapable.
             start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+            # Windows: suspended until it joins the agent job, so agent-edited
+            # test code is refused the owner token like the agent itself.
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+            | windows_agent_job.suspended_flag(),
         )
+        try:
+            await windows_agent_job.contain_async_child(proc)
+        except OSError as exc:
+            logger.warning("TaskRunner: test command could not start (%s); step not verified", exc)
+            return None, "test command could not start: not added to the agent job (not verified)"
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=TEST_TIMEOUT)
         output = stdout.decode(errors="replace") if stdout else ""
         success = proc.returncode == 0

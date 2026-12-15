@@ -306,34 +306,37 @@ class TestFinishSuspendedSpawn:
             acp_client.finish_suspended_spawn(proc, 99, label="kiro-cli acp")  # type: ignore[arg-type]
         assert proc.killed, "a frozen child must be killed, not left running"  # type: ignore[attr-defined]
 
-    def test_a_foreign_pid_is_neither_bounded_nor_killed(self, monkeypatch) -> None:
-        """A pid that is not our child must survive this untouched.
+    def test_an_unconfirmed_pid_is_never_bounded_and_never_resumed(self, monkeypatch) -> None:
+        """A pid whose parent is not confirmed as this process gets no ceiling and never runs.
 
-        Both destructive steps would land on a stranger: the ceiling would impose
-        a process and memory limit on it, and the unresumable branch would kill
-        it. A pid arrives here straight from our own spawn, so in production it
-        is always ours — but a mocked spawn (or a recycled pid) can put a live
-        FOREIGN process in front of this code, and the only acceptable outcome is
-        that nothing happens to it.
+        The ceiling would land on whatever the number names, so it is skipped. The
+        runtime cannot join the agent job either, and the owner-token check needs
+        it there, so the child is ended through the spawn's OWN process handle
+        (which reaches only the process this spawn created, never a stranger the
+        pid may name) before any resume, and the spawn fails transiently.
         """
         from kiro_crew.acp import client as acp_client
 
         ceilinged: list[int] = []
+        resumed: list[int] = []
         monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", True)
-        # Someone else's child, and it is alive and unresumable — the exact shape
-        # that must not produce a kill.
         monkeypatch.setattr(acp_client.platform_compat, "get_ppid", lambda pid: os.getpid() + 1)
         monkeypatch.setattr(
             acp_client, "apply_windows_resource_ceiling", lambda pid: bool(ceilinged.append(pid))
         )
         monkeypatch.setattr(
-            acp_client.platform_compat, "resume_process_main_thread", lambda pid: False
+            acp_client.platform_compat,
+            "resume_process_main_thread",
+            lambda pid: bool(resumed.append(pid)),
         )
         monkeypatch.setattr(acp_client.platform_compat, "pid_exists", lambda pid: True)
         proc = self._fake_process()
-        acp_client.finish_suspended_spawn(proc, 4321, label="kiro-cli acp")  # type: ignore[arg-type]
-        assert ceilinged == [], "a foreign process must never be put in our job object"
-        assert not proc.killed, "a foreign process must never be killed"  # type: ignore[attr-defined]
+        with pytest.raises(acp_client.AcpError) as raised:
+            acp_client.finish_suspended_spawn(proc, 4321, label="kiro-cli acp")  # type: ignore[arg-type]
+        assert raised.value.transient is True
+        assert ceilinged == [], "an unconfirmed pid must never be put in our job object"
+        assert resumed == [], "a child outside the agent job must never run"
+        assert proc.killed, "the spawn's own handle ends the child it created"  # type: ignore[attr-defined]
 
     def test_an_already_exited_child_does_not_raise(self, monkeypatch) -> None:
         """Nothing to unfreeze when the pid is gone; the handshake reports why."""

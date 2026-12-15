@@ -925,7 +925,7 @@ class TestSubprocessRegistry:
             ),
         ):
             result = run_command_sandboxed("echo hi", timeout=10)
-        assert result["status"] == "ok"
+        assert result["status"] == "ok", result
         assert not _RUNNING_PROCS
 
 

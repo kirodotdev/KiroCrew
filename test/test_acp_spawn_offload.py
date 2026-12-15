@@ -152,7 +152,7 @@ class TestClientSpawnOffLoop:
         client = AcpClient(work_dir=tmp_path / "workspace", session_key="k")
 
         mock_proc = MagicMock()
-        mock_proc.pid = 12345
+        mock_proc.pid = UNALLOCATABLE_PID
         mock_proc.returncode = None
 
         with (
@@ -169,7 +169,7 @@ class TestClientSpawnOffLoop:
             ),
             patch("kiro_crew.session._track_pid"),
             patch("kiro_crew.session._track_session_pid"),
-            # PID 12345 may be a real host process; without this, the early
+            # A mocked pid may name a real host process; without this, the early
             # descendant scan can find its children and _track_child_pids then
             # writes tracking state (mkdir included) on the loop thread —
             # host-dependent noise this test must not observe.
@@ -246,7 +246,7 @@ class TestClientSpawnPidTrackingOffLoop:
         client = AcpClient(work_dir=tmp_path / "workspace", session_key="k")
 
         mock_proc = MagicMock()
-        mock_proc.pid = 12345
+        mock_proc.pid = UNALLOCATABLE_PID
         mock_proc.returncode = None
 
         with (
@@ -271,7 +271,7 @@ class TestClientSpawnPidTrackingOffLoop:
                     threading.current_thread()
                 ),
             ),
-            # PID 12345 may be a real host process; an empty scan keeps the
+            # A mocked pid may name a real host process; an empty scan keeps the
             # early-descendant branch (and its own tracking write) out of
             # this test's observations.
             patch.object(client_mod, "_get_child_pids", return_value=[]),
