@@ -10,7 +10,7 @@ trustworthy, and never raises. The gauge is registered through the same
 from __future__ import annotations
 
 from kiro_crew.crew_log import otel_session_tree_roots as roots
-from kiro_crew.crew_log.session_tree import TreeNode
+from kiro_crew.crew_log.session_tree import OpenedRecord, TreeNode
 
 
 def _node(slot: str, parent: str | None = None, cycle: bool = False) -> TreeNode:
@@ -21,6 +21,11 @@ class _FakeReading:
     def __init__(self, nodes: dict[str, TreeNode], incomplete: bool = False) -> None:
         self.nodes = nodes
         self.incomplete = incomplete
+        # Every node holds a log of its own.
+        self.records = tuple(
+            OpenedRecord(sid=f"s-{slot}", slot=slot, created_at=1, parent_slot=node.parent_slot)
+            for slot, node in nodes.items()
+        )
 
 
 class _FakeProjection:
