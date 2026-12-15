@@ -176,6 +176,7 @@ GET /api/guide/agent/actions
 GET /api/guide/agent/language
 GET /api/guide/agent/status
 GET /api/hooks/agent/status
+GET /api/knowledge/agent-scope
 GET /api/knowledge/embedding/status
 GET /api/knowledge/entities
 GET /api/knowledge/entities/by-name/{name}/items
@@ -449,6 +450,7 @@ POST /api/guide/agent/start
 POST /api/hooks/agent
 POST /api/instances/{id}/crew-turn
 POST /api/knowledge/agent-document
+POST /api/knowledge/agent-remove-source
 POST /api/knowledge/import
 POST /api/knowledge/ingest
 POST /api/knowledge/pick-folder

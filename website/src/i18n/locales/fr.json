@@ -14489,6 +14489,15 @@
         "extraction_effort_label": "Effort d'extraction",
         "effort_hint": "Par défaut, l'effort est High jusqu'à ce que tu choisisses un niveau.",
         "effort_model_unknown_hint": "Le modèle est choisi à l'exécution, donc l'effort ne s'applique que si le modèle résolu le prend en charge. Par défaut, l'effort est High."
+      },
+      "audience": {
+        "all_sources": "Toutes les sources",
+        "global": "Global",
+        "show_documents_for": "Afficher les documents de",
+        "for_bot": "Pour {{name}}",
+        "removed_bot": "un Bot supprimé",
+        "adds_for_bot": "Les nouvelles sources ici sont pour {{name}} seulement.",
+        "adds_for_global": "Les nouvelles sources ici sont globales : chaque Bot peut les lire."
       }
     },
     "localStorageDebug": {
@@ -22584,7 +22593,8 @@
     "copy_reason_provider_active": "Arrêtée : un fournisseur de mémoire remplace la mémoire de {{target}}.",
     "copy_reason_bot_deleted": "{{target}} a été supprimé. Pour annuler ceci, crée un bot avec sa mémoire.",
     "copy_reason_restored": "Arrêtée : la mémoire de {{store}} a été restaurée depuis une sauvegarde. Copie à nouveau pour continuer.",
-    "copy_reason_repeated_error": "Arrêtée : échec 3 fois de suite. Copie à nouveau pour continuer."
+    "copy_reason_repeated_error": "Arrêtée : échec 3 fois de suite. Copie à nouveau pour continuer.",
+    "knowledge_docs": "Sources de ce Bot : {{formatted}}"
   },
   "uiLocations": {
     "description": {

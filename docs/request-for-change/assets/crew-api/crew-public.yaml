@@ -4212,7 +4212,8 @@ paths:
         whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement
         it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches
         the same knowledge library the dashboard searches, archived items left out, and answers at most limit
-        rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title,
+        rows, best first. The machine owner searches every source; a delegated credential searches the Global
+        sources only, never a source the owner gave to one bot. A query that matches nothing is 200 with an empty results. (3) A row carries title,
         snippet (at most 200 characters), score and source_id, each text passed through the gateway''s
         credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that
         is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10,

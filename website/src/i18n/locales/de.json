@@ -14138,6 +14138,15 @@
         "extraction_effort_label": "Extraktions-Aufwand",
         "effort_hint": "Standard läuft mit High-Aufwand, bis du einen Level wählst.",
         "effort_model_unknown_hint": "Das Modell wird zur Laufzeit gewählt, daher gilt der Aufwand nur, wenn das aufgelöste Modell ihn unterstützt. Standard läuft mit High-Aufwand."
+      },
+      "audience": {
+        "all_sources": "Alle Quellen",
+        "global": "Global",
+        "show_documents_for": "Dokumente zeigen für",
+        "for_bot": "Für {{name}}",
+        "removed_bot": "einen entfernten Bot",
+        "adds_for_bot": "Neue Quellen hier sind nur für {{name}}.",
+        "adds_for_global": "Neue Quellen hier sind global: Jeder Bot kann sie lesen."
       }
     },
     "localStorageDebug": {
@@ -22064,7 +22073,8 @@
     "copy_reason_provider_active": "Angehalten: Ein Memory-Anbieter ersetzt den Speicher von {{target}}.",
     "copy_reason_bot_deleted": "{{target}} wurde gelöscht. Um das rückgängig zu machen, erstelle einen Bot mit seinem Speicher.",
     "copy_reason_restored": "Angehalten: Der Speicher von {{store}} wurde aus einer Sicherung wiederhergestellt. Kopiere erneut, um weiterzumachen.",
-    "copy_reason_repeated_error": "Angehalten: Es ist 3-mal hintereinander fehlgeschlagen. Kopiere erneut, um weiterzumachen."
+    "copy_reason_repeated_error": "Angehalten: Es ist 3-mal hintereinander fehlgeschlagen. Kopiere erneut, um weiterzumachen.",
+    "knowledge_docs": "Quellen für diesen Bot: {{formatted}}"
   },
   "uiLocations": {
     "description": {

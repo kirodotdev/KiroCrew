@@ -15,7 +15,8 @@ def schemas() -> list[dict[str, Any]]:
         {
             "name": "local_knowledge_search",
             "description": (
-                "Search the user's knowledge library. Call ONLY when the user's "
+                "Search the user's knowledge library: its Global sources and the "
+                "sources that are for this bot only. Call ONLY when the user's "
                 "message contains one of these explicit signals:\n"
                 "- Asks 'what do we know about X' or 'check knowledge for X'\n"
                 "- References a specific document, wiki, or stored content by name\n"
@@ -70,7 +71,8 @@ def schemas() -> list[dict[str, Any]]:
             "description": (
                 "Read-only counts for the user's knowledge library: how many "
                 "sources, documents and items it holds in total, then one "
-                "'name — id (N items)' line per source. Use it to answer 'how "
+                "'name — id (N items)' line per source. It lists Global sources "
+                "and the ones for this bot only, marked [this bot only]. Use it to answer 'how "
                 "much is in my knowledge base', and to discover a valid "
                 "source_id before scoping local_knowledge_search to a single "
                 "source. It only counts -- it never rebuilds, repairs or "
@@ -89,7 +91,9 @@ def schemas() -> list[dict[str, Any]]:
                 "document that turned out to be load-bearing -- a design doc, "
                 "spec, RFC, runbook, or wiki page that explains intent, a "
                 "decision, or how something works, and that you would want to "
-                "find again in a future session.\n\n"
+                "find again in a future session. A bot's document goes to its own "
+                "Auto-added source, for this bot only; any other chat adds to the "
+                "Global one.\n\n"
                 "It works only when the operator turned on "
                 "knowledge.auto_add_documents (off by default). A refusal naming "
                 "that key means it is off: tell the user, do not retry.\n\n"
@@ -141,6 +145,28 @@ def schemas() -> list[dict[str, Any]]:
                     },
                 },
                 "required": ["title", "content", "source_uri"],
+            },
+        },
+        {
+            "name": "knowledge_remove_source",
+            "description": (
+                "Remove one knowledge source that is for this bot only, with every "
+                "document in it. A source marked [this bot only] in "
+                "knowledge_list_sources is one; the documents this bot added with "
+                "knowledge_add_document are in its own Auto-added source. Global "
+                "sources and other bots' sources are the owner's to remove on the "
+                "Knowledge page; this tool refuses them. Use it only when the user "
+                "asks to remove or clear this bot's documents."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_id": {
+                        "type": "string",
+                        "description": "The id knowledge_list_sources prints for the source.",
+                    },
+                },
+                "required": ["source_id"],
             },
         },
         {

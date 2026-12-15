@@ -381,6 +381,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "None",
         _UNBOUNDED_USER_CONTENT,
     ),
+    "handlers/knowledge_agent_context.py::agent_remove_source": (
+        "<default>",
+        _BOUNDED_CONTROL_FIELDS,
+    ),
     # ---- tranche 2 ----
     # taskrunner.py: the control-field endpoints TAKE the cap rather than
     # deferring it, which is what tranche 1 could not do without rewriting its

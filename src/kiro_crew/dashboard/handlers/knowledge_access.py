@@ -23,6 +23,8 @@ from kiro_crew.dashboard.handlers._shared import (  # noqa: F401 -- the knowledg
     require_owner_dashboard_request,
     require_owner_for_dashboard_caller,
 )
+from kiro_crew.knowledge import audience
+from kiro_crew.knowledge.audience import KnowledgeReader
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
@@ -62,6 +64,211 @@ async def _audited_write(fn, *, event: str, fields=None):
         return result
 
     return await asyncio.to_thread(_write_and_audit)
+
+
+async def knowledge_reader(request: web.Request) -> KnowledgeReader:
+    """Who is reading the library, from the caller's own identity.
+
+    An ``X-Internal-Secret`` caller (an agent's MCP tool) is read from the
+    session its signed record proves: a bot's session reads Global plus that
+    bot's own, any other session reads Global. A session the gateway cannot
+    vouch for, or no session at all, reads Global too. An app token reads Global.
+    Only the owner's dashboard reads every source. Nothing the agent passes
+    takes part.
+    """
+    from kiro_crew.dashboard.handlers._shared import member_request_scope
+
+    if request.get("internal_auth") is True:
+        scope = await member_request_scope(request)
+        execution = scope.execution if scope.verified else None
+        return audience.for_member(execution.member_id if execution is not None else None)
+    if request.get("app") != "":
+        return audience.GLOBAL_ONLY
+    return audience.OWNER
+
+
+async def knowledge_writer(request: web.Request) -> tuple[str | None, web.Response | None]:
+    """The bot an agent's document is for, or a refusal when the session is unproven.
+
+    Reads fail closed to Global; a write must not. A tool call that names a
+    session the gateway cannot vouch for is refused, so a bot's document never
+    lands in the Global row because its identity could not be read.
+    """
+    from kiro_crew.dashboard.handlers._shared import member_request_scope
+
+    if request.get("internal_auth") is True:
+        scope = await member_request_scope(request)
+        if scope.session and not scope.verified:
+            return None, web.json_response(
+                {
+                    "error": "This chat's identity could not be read; nothing was added.",
+                    "code": "member_identity_unavailable",
+                },
+                status=409,
+            )
+    reader = await knowledge_reader(request)
+    return reader.member_id, None
+
+
+def audience_bot_names() -> dict[str, str]:
+    """Each bot's member id and the name the page shows for it.
+
+    Blocking (it reads the config), so callers run it off the loop. A bot with
+    no member id is left out: its sessions read Global only, so no source can
+    be for it alone.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    names: dict[str, str] = {}
+    for name, agent in KiroCrewConfig.load().agents.items():
+        member_id = getattr(agent, "member_id", "") or ""
+        if member_id:
+            names[member_id] = name
+    return names
+
+
+def audience_bot_choices() -> list[dict[str, str]]:
+    """The bots a source can be for, as the page's picker lists them: name and label."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    choices = []
+    for name, agent in KiroCrewConfig.load().agents.items():
+        if getattr(agent, "member_id", "") or "":
+            label = (getattr(agent, "display_name", "") or "").strip() or name
+            choices.append({"name": name, "label": label})
+    return sorted(choices, key=lambda c: c["label"].casefold())
+
+
+async def requested_audience(
+    request: web.Request, body: dict
+) -> tuple[str | None, web.Response | None]:
+    """The member id a page request's ``audience_bot`` names, or None for Global.
+
+    The page names a bot by the name it shows; the row stores the bot's member
+    id, which a rename does not change. A name that is not a bot with an id is
+    refused, so a source can never be for a bot that is not there. Only the
+    owner's dashboard names an audience: an app or an agent's tool that could
+    would put a document in front of one bot that no other bot sees.
+    """
+    wanted = body.get("audience_bot")
+    if wanted is None or wanted == "":
+        return None, None
+    if request.get("internal_auth") is True or request.get("app"):
+        return None, web.json_response(
+            {"error": "Only the owner picks whom a source is for.", "code": "audience_owner_only"},
+            status=403,
+        )
+    if not isinstance(wanted, str):
+        return None, web.json_response(
+            {"error": "audience_bot must be a bot name", "code": "invalid_audience"}, status=400
+        )
+    names = await asyncio.to_thread(audience_bot_names)
+    for member_id, name in names.items():
+        if name == wanted:
+            return member_id, None
+    return None, web.json_response(
+        {
+            "error": f"{wanted} cannot have its own documents. Pick another bot, or Global.",
+            "code": "invalid_audience",
+        },
+        status=400,
+    )
+
+
+#: The ``audience`` query value of the page's Global view.
+GLOBAL_VIEW = "global"
+
+
+async def page_view_member(
+    request: web.Request,
+) -> tuple[tuple[bool, str | None] | None, web.Response | None]:
+    """The page's audience picker: None for every source, else ``(True, member_id)``.
+
+    ``?audience=`` absent shows every source; ``global`` the Global ones
+    (member id None); a bot's name only that bot's own.
+    """
+    wanted = request.query.get("audience", "")
+    if not wanted:
+        return None, None
+    member_id = None
+    if wanted != GLOBAL_VIEW:
+        member_id, refusal = await requested_audience(request, {"audience_bot": wanted})
+        if refusal is not None:
+            return None, refusal
+    return (True, member_id), None
+
+
+async def require_library_reader(request: web.Request, operation: str) -> web.Response | None:
+    """The gate of every Knowledge page route.
+
+    The owner gate every knowledge route always had
+    (``require_owner_for_dashboard_caller``). It refuses nobody for a source
+    being for one bot: an app or an agent's tool still reads the page routes,
+    and each route narrows what it answers to that caller's scope
+    (``caller_scope``), so a bot's own sources stay invisible to it.
+    """
+    return await require_owner_for_dashboard_caller(request, operation)
+
+
+async def caller_scope(request: web.Request) -> audience.Scope:
+    """What a page route leaves out for this caller, whatever it asks.
+
+    Leaves nothing out for the owner's dashboard. An app token reads Global
+    only; an agent's tool reads Global plus its own bot's (``knowledge_reader``).
+    No source id is read here: each statement reads the hidden sources itself
+    (``knowledge/audience.py``).
+    """
+    if request.get("internal_auth") is not True and not request.get("app"):
+        return audience.EVERYTHING
+    return audience.scope_for(await knowledge_reader(request))
+
+
+async def page_scope(request: web.Request) -> tuple[audience.Scope, web.Response | None]:
+    """``caller_scope`` narrowed by the page's audience picker."""
+    scope = await caller_scope(request)
+    view, refusal = await page_view_member(request)
+    if refusal is not None:
+        return scope, refusal
+    return (scope if view is None else scope.with_view(view[1])), None
+
+
+async def caller_hides_source(request: web.Request, source_id: str | None) -> bool:
+    """Whether *source_id* is a source this caller may not read."""
+    scope = await caller_scope(request)
+    if not scope or not source_id:
+        return False
+    store = _store(request)
+    # ``store.db`` is per thread, so it is read inside the worker.
+    return await asyncio.to_thread(lambda: scope.hides_source(store.db, source_id))
+
+
+def _not_found() -> web.Response:
+    return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+
+
+async def hidden_item_refusal(
+    request: web.Request, item_id: str, absent=_not_found
+) -> web.Response | None:
+    """The route's own reply for an absent item, for an item the caller may not read.
+
+    *absent* builds that reply, so a hidden id cannot be told from a missing one.
+    """
+    scope = await caller_scope(request)
+    if not scope:
+        return None
+    store = _store(request)
+    if await asyncio.to_thread(lambda: audience.item_is_hidden(store.db, item_id, scope)):
+        return absent()
+    return None
+
+
+async def hidden_source_refusal(
+    request: web.Request, source_id: str, absent=_not_found
+) -> web.Response | None:
+    """The route's own reply for an absent source, for a source the caller may not read."""
+    if await caller_hides_source(request, source_id):
+        return absent()
+    return None
 
 
 def _store(request: web.Request):

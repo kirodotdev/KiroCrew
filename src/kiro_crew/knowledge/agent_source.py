@@ -119,7 +119,7 @@ def document_slug(identity: str) -> str:
     return hashlib.sha256(identity.encode()).hexdigest()[:16]
 
 
-def ensure_agent_source(store: KnowledgeStore) -> tuple[str, bool]:
+def ensure_agent_source(store: KnowledgeStore, member_id: str | None = None) -> tuple[str, bool]:
     """Get-or-create the aggregate source row.
 
     Returns ``(source_id, created)``.
@@ -134,24 +134,35 @@ def ensure_agent_source(store: KnowledgeStore) -> tuple[str, bool]:
     while the toggle they can see still reads on. So deleting it means "clear
     what is in here", and the toggle means "stop adding". This matches the
     sibling Artifacts source.
+
+    A bot (``member_id``) gets a row of its own, for that bot alone
+    (``agent_source_uri``): what a bot adds is found by that bot and no other.
+    A chat that is not a bot's adds to the Global row, as before.
     """
-    existing = store.get_source_by_uri(AGENT_SOURCE_URI)
+    uri = agent_source_uri(member_id)
+    existing = store.get_source_by_uri(uri)
     if existing:
         return existing["id"], False
     try:
         source_id = store.add_source(
             name=AGENT_SOURCE_NAME,
             source_type=AGENT_SOURCE_TYPE,
-            uri=AGENT_SOURCE_URI,
+            uri=uri,
             properties={"sync_status": "active", AUTO_ADDED_PROP: True},
+            **({"audience": member_id} if member_id else {}),
         )
         return source_id, True
     except Exception:
         # Lost a race on the UNIQUE uri -- re-read and treat as pre-existing.
-        existing = store.get_source_by_uri(AGENT_SOURCE_URI)
+        existing = store.get_source_by_uri(uri)
         if existing:
             return existing["id"], False
         raise
+
+
+def agent_source_uri(member_id: str | None) -> str:
+    """The control uri of the Auto-added row for one bot, or the Global row's."""
+    return f"{AGENT_SOURCE_URI}bot/{member_id}" if member_id else AGENT_SOURCE_URI
 
 
 def get_state(store: KnowledgeStore, source_id: str, slug: str) -> tuple[str | None, list[str]]:
@@ -417,8 +428,12 @@ async def add_agent_document(
     content: str,
     reason: str = "",
     source_uri: str = "",
+    member_id: str | None = None,
 ) -> dict:
     """Add one document to the aggregate "Auto-added" source.
+
+    ``member_id`` is the calling bot, from the gateway's own reading of the
+    caller: its document goes to that bot's own row (``ensure_agent_source``).
 
     Takes the document TEXT and opens nothing. The caller reads the document
     through its own file tools, under its own approval and audit, and hands over
@@ -446,7 +461,7 @@ async def add_agent_document(
     async with _ADD_LOCK:
         return await _add_agent_document(
             pipeline, title=title, content=content, reason=reason,
-            source_uri=source_uri)
+            source_uri=source_uri, member_id=member_id)
 
 
 def _not_encodable(field: str, value: str) -> dict | None:
@@ -472,6 +487,7 @@ async def _add_agent_document(
     content: str,
     reason: str,
     source_uri: str = "",
+    member_id: str | None = None,
 ) -> dict:
     store = pipeline.store
     title = (title or "").strip()[:_MAX_TITLE_LEN]
@@ -484,7 +500,7 @@ async def _add_agent_document(
     # Off the loop: the get-or-create takes the guarded knowledge connection,
     # and a contended take here busy-waits every task for the whole busy
     # timeout (the watchdog heartbeat included).
-    source_id, _created = await asyncio.to_thread(ensure_agent_source, store)
+    source_id, _created = await asyncio.to_thread(ensure_agent_source, store, member_id)
 
     text = _redact_for_ingest(text)
     title = _redact_for_ingest(title)

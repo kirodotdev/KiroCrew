@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import MINYEAR, date, datetime
 from difflib import SequenceMatcher
 
+from kiro_crew.knowledge.audience import EVERYTHING, Scope, holder_audiences
 from kiro_crew.sel import sel
 
 from .embedder import bytes_to_floats
@@ -175,6 +176,9 @@ class DocRef:
     inlines: bool = False  # a folder file with an AsciiDoc include record
     edited: bool = False  # an item was edited or archived; never a loser (_has_edited_item)
     embedding: list[float] | None = field(default=None, repr=False)
+    #: The audiences of every source that holds this document's items, owner and
+    #: locations alike (None is Global); read once, on first use (``_readers``).
+    readers: frozenset[str | None] | None = field(default=None, repr=False, compare=False)
     _norm_stem: str | None = field(default=None, repr=False, compare=False)
 
     def norm_stem(self) -> str:
@@ -606,6 +610,13 @@ def enumerate_docs(store) -> list[DocRef]:
     return docs
 
 
+def _readers(store, doc: DocRef) -> frozenset[str | None]:
+    """Who reads *doc* now: the audiences of all its holders (``audience.holder_audiences``)."""
+    if doc.readers is None:
+        doc.readers = holder_audiences(store.db, doc.item_ids)
+    return doc.readers
+
+
 def _is_persistent(source_type: str) -> bool:
     return source_type in PERSISTENT_SOURCE_TYPES
 
@@ -669,7 +680,23 @@ def pick_winner(a: DocRef, b: DocRef) -> tuple[DocRef, DocRef]:
 
 
 def _match_reason(store, a: DocRef, b: DocRef, threshold: float) -> str | None:
-    """Return "exact" / "fuzzy:<cosine>" if a and b are duplicate documents, else None."""
+    """Return "exact" / "fuzzy:<cosine>" if a and b are duplicate documents, else None.
+
+    A collapse hands the winner's text to every holder of the loser, owner and
+    locations alike, so two documents pair only when the same audiences read
+    both: otherwise one bot's text would reach Global or another bot
+    (``knowledge/audience.py``). Each audience keeps its own copy. The holders
+    are read only for a pair whose content matches, so a sweep pays for them per
+    match, not per document.
+    """
+    reason = _content_match_reason(store, a, b, threshold)
+    if reason is None or _readers(store, a) != _readers(store, b):
+        return None
+    return reason
+
+
+def _content_match_reason(store, a: DocRef, b: DocRef, threshold: float) -> str | None:
+    """:func:`_match_reason` on content alone, before who reads each document."""
     if a.key == b.key:
         return None
     # De-duplication is a CROSS-SOURCE operation. Within one source there is no
@@ -1141,7 +1168,8 @@ def _audit_collapse(action: DedupAction) -> None:
 
 def dedup_sweep(store, *, threshold: float = DEFAULT_FUZZY_THRESHOLD,
                 apply: bool = False, certain_only: bool = False,
-                max_fuzzy_bucket: int | None = None) -> list[dict]:
+                max_fuzzy_bucket: int | None = None,
+                scope: Scope = EVERYTHING) -> list[dict]:
     """Find (and optionally collapse) all cross-source duplicate documents.
 
     O(n^2) full-corpus pass intended for the one-time backfill (CLI/MCP) and the
@@ -1165,8 +1193,12 @@ def dedup_sweep(store, *, threshold: float = DEFAULT_FUZZY_THRESHOLD,
     exact-content and identical-name duplicates there still collapse. ``None`` (the
     default, used by the CLI/MCP backfill) never caps -- a human-invoked full sweep
     always does the complete near-match pass.
+
+    ``scope`` leaves out every document of a source it hides, so a bot's sweep
+    (``agent-dedup``) neither names nor deletes another bot's documents.
     """
-    docs = enumerate_docs(store)
+    hidden = scope.source_ids(store.db)
+    docs = [d for d in enumerate_docs(store) if d.source_id not in hidden]
     actions = find_duplicates(store, docs, threshold, max_fuzzy_bucket=max_fuzzy_bucket)
     results: list[dict] = []
     for action in actions:

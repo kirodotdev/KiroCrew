@@ -13787,6 +13787,15 @@
         "extraction_effort_label": "抽出の effort",
         "effort_hint": "「デフォルト」はレベルを選ぶまで High の effort で動きます。",
         "effort_model_unknown_hint": "モデルは実行時に選択されるため、effort は解決されたモデルが対応している場合にのみ適用されます。デフォルトは High の effort で動きます。"
+      },
+      "audience": {
+        "all_sources": "すべてのソース",
+        "global": "グローバル",
+        "show_documents_for": "表示する文書",
+        "for_bot": "{{name}} 用",
+        "removed_bot": "削除された Bot",
+        "adds_for_bot": "ここで追加するソースは {{name}} だけのものです。",
+        "adds_for_global": "ここで追加するソースはグローバルです。どの Bot も読めます。"
       }
     },
     "localStorageDebug": {
@@ -21544,7 +21553,8 @@
     "copy_reason_provider_active": "停止：メモリプロバイダーが {{target}} の記憶を置き換えています。",
     "copy_reason_bot_deleted": "{{target}} は削除されました。元に戻すには、その記憶を使うボットを作成してください。",
     "copy_reason_restored": "停止：{{store}} の記憶がバックアップから復元されました。もう一度コピーすると続けられます。",
-    "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。"
+    "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。",
+    "knowledge_docs": "この Bot のソース: {{formatted}}"
   },
   "uiLocations": {
     "description": {

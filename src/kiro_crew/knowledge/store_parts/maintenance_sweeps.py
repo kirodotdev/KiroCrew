@@ -267,17 +267,22 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
     NEVER DELETES A SOLE SURVIVING COPY:
     :meth:`_adopt_agent_sole_copy_residue` runs first.
 
-    Scoped to the ``agent://`` source alone. An item another source also
+    Scoped to the Auto-added rows: the Global ``agent://`` row and each bot's
+    own ``agent://bot/<id>`` row, one at a time. An item another source also
     holds is DETACHED (``delete_items_batch_in_txn`` with
     ``owner_source_id``), not destroyed.
 
     Runs inside ``maintenance_window`` like :meth:`reclaim_orphans`, so a
     mid-ingest item is never read as residue. Returns the number removed.
     """
-    agent_src = self.get_source_by_uri("agent://")
-    if not agent_src:
-        return 0
-    source_id = agent_src["id"]
+    rows = self.db.execute(
+        "SELECT id FROM sources WHERE source_type = 'agent' AND uri LIKE 'agent://%' ORDER BY id"
+    ).fetchall()
+    return sum(_reclaim_agent_residue_of(self, row["id"]) for row in rows)
+
+
+def _reclaim_agent_residue_of(store: KnowledgeStore, source_id: str) -> int:
+    """:func:`reclaim_agent_source_residue` for one Auto-added row."""
 
     def _owned_ids() -> set[str] | None:
         """Every item id a live state row names for this source.
@@ -286,7 +291,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
         ``item_ids`` is unreadable: a stale item is recoverable, a
         wrongly-deleted one is not.
         """
-        return self.agent_owned_item_ids(source_id)
+        return store.agent_owned_item_ids(source_id)
 
     owned = _owned_ids()
     if owned is None:
@@ -301,7 +306,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
         kept so neither of two crashed attempts excludes the other.
         """
         out: dict[str, str] = {}
-        for row in self.db.execute(
+        for row in store.db.execute(
             "SELECT content_hash, started_at FROM agent_ingest_intent WHERE source_id = ?",
             (source_id,),
         ).fetchall():
@@ -341,7 +346,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
         for table, healthy in _DOC_STATE_TABLES:
             key_col = _DOC_STATE_KEY_COL[table]
             hash_col = _OWNERSHIP_HASH_COL[table]
-            for row in self.db.execute(
+            for row in store.db.execute(
                 f"SELECT {key_col} AS k, {hash_col} AS h, "  # noqa: S608
                 f"item_ids FROM {table} WHERE status = ?",
                 (healthy,),
@@ -369,7 +374,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
         # for by the winner elsewhere. Its ``content_hash`` must shield that
         # content so the sweep never deletes an unowned sole copy of it on
         # bare marker evidence.
-        for row in self.db.execute(
+        for row in store.db.execute(
             "SELECT content_hash AS h FROM agent_item_state "
             "WHERE source_id = ? AND status = 'deduped'",
             (source_id,),
@@ -384,7 +389,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
             batch = ids[off : off + _RECLAIM_CHUNK]
             live.update(
                 r["content_hash"]
-                for r in self.db.execute(
+                for r in store.db.execute(
                     f"SELECT content_hash FROM items "  # noqa: S608
                     f"WHERE id IN ({','.join('?' * len(batch))})",
                     batch,
@@ -399,7 +404,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
     # Sole-copy adoption runs BEFORE any residue is chosen. It may
     # rewrite an ownership row, so ownership and the marker map are re-read
     # once it has committed.
-    spared = self._adopt_agent_sole_copy_residue(source_id)
+    spared = store._adopt_agent_sole_copy_residue(source_id)
     if spared is None:
         return 0
     owned = _owned_ids()
@@ -426,7 +431,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
     # its items.
     residue = [
         row["id"]
-        for row in self.db.execute(
+        for row in store.db.execute(
             "SELECT id, content_hash, created_at FROM items "
             "WHERE source_id = ? AND status = 'active'",
             (source_id,),
@@ -442,7 +447,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
     acted_hashes: set[str] = set()
     for offset in range(0, len(residue), _RECLAIM_CHUNK):
         chunk = residue[offset : offset + _RECLAIM_CHUNK]
-        self.db.execute("BEGIN IMMEDIATE")
+        store.db.execute("BEGIN IMMEDIATE")
         try:
             # Re-read ownership under the lock: an ingest that committed its
             # row after the candidate read above must not have its items
@@ -452,7 +457,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
             # fail-safe reason as the initial read.
             owned_now = _owned_ids()
             if owned_now is None:
-                self.db.execute("COMMIT")
+                store.db.execute("COMMIT")
                 break
             # Re-read the intent markers too: an ingest that finalized in the
             # gap deletes its marker, so its hash drops out of this set and
@@ -464,7 +469,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
             # hash stops being safe residue evidence and survives.
             live_now = _live_owned_hashes()
             if live_now is None:
-                self.db.execute("COMMIT")
+                store.db.execute("COMMIT")
                 break
             live_now |= spared
             # And the item must still exist, still belong to this source,
@@ -475,7 +480,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
             # live residue, never one another path has already retired.
             present_now = {
                 r["id"]: (r["content_hash"], r["created_at"] or "")
-                for r in self.db.execute(
+                for r in store.db.execute(
                     f"SELECT id, content_hash, created_at FROM items "  # noqa: S608
                     f"WHERE source_id = ? AND status = 'active' "
                     f"AND id IN ({','.join('?' * len(chunk))})",
@@ -495,12 +500,12 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
                 # owner_source_id => an item another source co-holds is
                 # detached to that holder, only a truly single-held item is
                 # destroyed. Same semantics the live delete paths use.
-                self.delete_items_batch_in_txn(still_residue, owner_source_id=source_id)
+                store.delete_items_batch_in_txn(still_residue, owner_source_id=source_id)
                 removed += len(still_residue)
                 acted_hashes.update(present_now[i][0] for i in still_residue)
-            self.db.execute("COMMIT")
+            store.db.execute("COMMIT")
         except Exception:
-            self.db.execute("ROLLBACK")
+            store.db.execute("ROLLBACK")
             raise
     # Retire markers ONCE, after every chunk, and ONLY for a hash that has no
     # unowned ATTEMPT-CREATED active item left under this source. A document's
@@ -515,7 +520,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
     # the hash (created before the marker) is not this attempt's residue and
     # must not pin the marker open.
     if acted_hashes:
-        self.db.execute("BEGIN IMMEDIATE")
+        store.db.execute("BEGIN IMMEDIATE")
         try:
             owned_final = _owned_ids()
             started_by_hash = _ingesting_hashes()
@@ -527,7 +532,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
                     continue
                 remaining = [
                     r["id"]
-                    for r in self.db.execute(
+                    for r in store.db.execute(
                         "SELECT id, created_at FROM items "
                         "WHERE source_id = ? AND status = 'active' "
                         "AND content_hash = ?",
@@ -537,17 +542,17 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
                     and (r["created_at"] or "") >= started
                 ]
                 if not remaining:
-                    self.db.execute(
+                    store.db.execute(
                         "DELETE FROM agent_ingest_intent "
                         "WHERE source_id = ? AND content_hash = ?",
                         (source_id, h),
                     )
-            self.db.execute("COMMIT")
+            store.db.execute("COMMIT")
         except Exception:
-            self.db.execute("ROLLBACK")
+            store.db.execute("ROLLBACK")
             raise
     if removed:
-        self.reload_graph()
+        store.reload_graph()
         logger.info(
             "knowledge: reclaimed %d orphaned item(s) in the agent aggregate "
             "source left by an interrupted ingest",

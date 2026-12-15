@@ -191,20 +191,17 @@
     "dashboard/handlers/knowledge_agent_context.py": {
       "missing_code": 1
     },
-    "dashboard/handlers/knowledge_bundles.py": {
-      "missing_code": 1
-    },
     "dashboard/handlers/knowledge_ingest.py": {
-      "missing_code": 11
-    },
-    "dashboard/handlers/knowledge_library.py": {
       "missing_code": 10
     },
+    "dashboard/handlers/knowledge_library.py": {
+      "missing_code": 7
+    },
     "dashboard/handlers/knowledge_sources.py": {
-      "missing_code": 24
+      "missing_code": 19
     },
     "dashboard/handlers/knowledge_sync.py": {
-      "missing_code": 7
+      "missing_code": 6
     },
     "dashboard/handlers/mcp_custom.py": {
       "missing_code": 12

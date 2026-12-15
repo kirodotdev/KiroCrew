@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest'
+import { GLOBAL_VIEW, addAudienceBot, sourceInAudience } from './audience'
+
+const globalSource = { audience: null, audience_bot: null }
+const forAda = { audience: 'member-a', audience_bot: 'ada' }
+const forGone = { audience: 'member-x', audience_bot: null }
+
+describe('the audience picker', () => {
+  it('shows every source when nothing is picked', () => {
+    for (const s of [globalSource, forAda, forGone]) expect(sourceInAudience(s, '')).toBe(true)
+  })
+
+  it('shows only Global sources for Global, never a source for one bot', () => {
+    expect(sourceInAudience(globalSource, GLOBAL_VIEW)).toBe(true)
+    expect(sourceInAudience(forAda, GLOBAL_VIEW)).toBe(false)
+    expect(sourceInAudience(forGone, GLOBAL_VIEW)).toBe(false)
+  })
+
+  it('shows only that bot’s own sources for a bot', () => {
+    expect(sourceInAudience(forAda, 'ada')).toBe(true)
+    expect(sourceInAudience(globalSource, 'ada')).toBe(false)
+    expect(sourceInAudience(forGone, 'ada')).toBe(false)
+  })
+
+  it('adds for the picked bot, and Global otherwise', () => {
+    expect(addAudienceBot('ada')).toBe('ada')
+    expect(addAudienceBot(GLOBAL_VIEW)).toBeUndefined()
+    expect(addAudienceBot('')).toBeUndefined()
+  })
+})

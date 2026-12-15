@@ -14840,6 +14840,15 @@
         "extraction_effort_label": "Усилие извлечения",
         "effort_hint": "По умолчанию используется effort High, пока ты не выберешь уровень.",
         "effort_model_unknown_hint": "Модель выбирается во время выполнения, поэтому effort применяется, только если выбранная модель его поддерживает. По умолчанию используется effort High."
+      },
+      "audience": {
+        "all_sources": "Все источники",
+        "global": "Глобально",
+        "show_documents_for": "Показать документы для",
+        "for_bot": "Для {{name}}",
+        "removed_bot": "удалённого Bot",
+        "adds_for_bot": "Новые источники здесь только для {{name}}.",
+        "adds_for_global": "Новые источники здесь глобальные: их читает каждый Bot."
       }
     },
     "localStorageDebug": {
@@ -23104,7 +23113,8 @@
     "copy_reason_provider_active": "Остановлено: провайдер памяти заменяет память {{target}}.",
     "copy_reason_bot_deleted": "{{target}} удалён. Чтобы это отменить, создай бота с его памятью.",
     "copy_reason_restored": "Остановлено: память {{store}} восстановлена из резервной копии. Скопируй снова, чтобы продолжить.",
-    "copy_reason_repeated_error": "Остановлено: 3 неудачи подряд. Скопируй снова, чтобы продолжить."
+    "copy_reason_repeated_error": "Остановлено: 3 неудачи подряд. Скопируй снова, чтобы продолжить.",
+    "knowledge_docs": "Источники этого Bot: {{formatted}}"
   },
   "uiLocations": {
     "description": {

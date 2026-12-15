@@ -21,6 +21,7 @@ import type { KnowledgeItem, Entity, Source, NamespaceInfo, IngestionJob } from 
 import { displaySyncStatus } from './knowledgeUtils'
 import { fmtNumber } from '../../i18n/format'
 import { itemTypeLabel } from './helpers'
+import { AUDIENCE_PARAM, AudiencePicker, addAudienceBot, sourceInAudience, useAudienceBots } from './audience'
 
 /**
  * Visible label per knowledge status. FULL literal keys, resolved at render —
@@ -292,6 +293,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const [addedFrom, setAddedFrom] = useState('')
   const [addedTo, setAddedTo] = useState('')
   const [uploadNamespace, setUploadNamespace] = useState('default')
+  // Whose documents the page shows and adds: '' every source, 'global', or a
+  // bot's name. The Memory page links here with ?audience=<bot>.
+  const [audience, setAudience] = useState(() => new URLSearchParams(window.location.search).get(AUDIENCE_PARAM) ?? '')
+  const audienceBots = useAudienceBots()
   const [showAutocomplete, setShowAutocomplete] = useState(false)
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set())
   const selectTab = (t: Tab) => { setTab(t); setSelectedId(null); setSelectedItems(new Set()) }
@@ -315,9 +320,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const sourceFirst = !query && !dateView
 
   const { data: itemsData, isLoading: itemsLoading, error: itemsError } = useQuery({
-    queryKey: ['knowledge-items', { page, query, typeFilter, statusFilter, namespaceFilter, sortOrder, addedFrom, addedTo, limit }],
+    queryKey: ['knowledge-items', { page, query, typeFilter, statusFilter, namespaceFilter, sortOrder, addedFrom, addedTo, limit, audience }],
     queryFn: () => {
       const params = new URLSearchParams({ page: String(page), limit: String(limit) })
+      if (audience) params.set('audience', audience)
       if (query) params.set('q', query)
       if (typeFilter) params.set('type', typeFilter)
       if (statusFilter) params.set('status', statusFilter)
@@ -342,9 +348,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   // happened to land on a shared page.
   const { data: countsData, isLoading: countsLoading, error: countsError } = useQuery({
     // Shared 'knowledge-items' prefix: see SourceGroup for the rationale.
-    queryKey: ['knowledge-items', 'source-counts', { typeFilter, statusFilter, namespaceFilter }],
+    queryKey: ['knowledge-items', 'source-counts', { typeFilter, statusFilter, namespaceFilter, audience }],
     queryFn: () => {
       const params = new URLSearchParams()
+      if (audience) params.set('audience', audience)
       if (typeFilter) params.set('type', typeFilter)
       if (statusFilter) params.set('status', statusFilter)
       if (namespaceFilter) params.set('namespace', namespaceFilter)
@@ -428,7 +435,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     // Explicit element type: rows for unknown or sourceless buckets carry no
     // Source record, which inference from the first map alone would reject.
     const rows: { sourceId: string; source: Source | undefined; count: number }[] = sources
-      .filter(s => (counts[s.id] ?? 0) > 0)
+      .filter(s => (counts[s.id] ?? 0) > 0 && sourceInAudience(s, audience))
       .map(s => ({ sourceId: s.id, source: s as Source | undefined, count: counts[s.id] }))
     // Sources present in counts but missing from /sources (deleted row, stale
     // cache) still get a row so their items remain reachable.
@@ -438,7 +445,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     }
     if (counts[NO_SOURCE]) rows.push({ sourceId: NO_SOURCE, source: undefined, count: counts[NO_SOURCE] })
     return rows
-  }, [sourceFirst, countsData, sources])
+  }, [sourceFirst, countsData, sources, audience])
 
   // Filters forwarded to each group's scoped item fetch. Memoized because it is
   // part of the group query key.
@@ -456,7 +463,8 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
           const fd = new FormData()
           fd.append('file', files[i])
           try {
-            await knowledgeApi<{ job_id: string }>(`/ingest?namespace=${encodeURIComponent(namespace)}`, { method: 'POST', body: fd })
+            const bot = addAudienceBot(audience)
+            await knowledgeApi<{ job_id: string }>(`/ingest?namespace=${encodeURIComponent(namespace)}${bot ? `&audience_bot=${encodeURIComponent(bot)}` : ''}`, { method: 'POST', body: fd })
             jobs[i] = { name: jobs[i].name, status: 'done' }
           } catch (e: unknown) {
             jobs[i] = { name: jobs[i].name, status: 'error', error: e instanceof Error ? e.message : undefined }
@@ -721,6 +729,13 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         </Modal>
       )}
 
+      {/* Whose documents: every source, the Global ones, or one bot's own. */}
+      <div className="flex items-center gap-2 px-4 md:px-6 pb-2">
+        <span className="text-muted text-[12px] shrink-0">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
+        <AudiencePicker value={audience} bots={audienceBots}
+          onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()) }} />
+      </div>
+
       {/* Tabs — horizontally scrollable on narrow viewports so the active
           underline never spills past the container. A WAI-ARIA tablist on
           the shared roving-tab keyboard model, so the selected tab is
@@ -892,7 +907,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         ) : tab === 'settings' ? (
           <SettingsTab />
         ) : (
-          <SourcesList onIngest={handleFiles} uploadNamespace={uploadNamespace} setUploadNamespace={setUploadNamespace} namespaces={namespaces} ingestionJobs={ingestion.jobs} uploadAccept={uploadAccept} supportedFormatsDisplay={supportedFormatsDisplay} acceptsNoExtension={acceptsNoExtension} />
+          <SourcesList audience={audience} audienceBots={audienceBots} onIngest={handleFiles} uploadNamespace={uploadNamespace} setUploadNamespace={setUploadNamespace} namespaces={namespaces} ingestionJobs={ingestion.jobs} uploadAccept={uploadAccept} supportedFormatsDisplay={supportedFormatsDisplay} acceptsNoExtension={acceptsNoExtension} />
         )}
       </div>
 

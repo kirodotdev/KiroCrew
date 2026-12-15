@@ -29,6 +29,7 @@ from kiro_crew.security import (  # noqa: F401 - pinned by test_ingestion_facade
 )
 from kiro_crew.sel import sel
 
+from .audience import may_share_holder
 from .chunker import CHUNK_OVERLAP, CHUNK_TOKEN_SIZE, HeadingAwareChunker
 from .dedup import PERSISTENT_SOURCE_TYPES, dedup_document
 from .embedder import embedder_signature, floats_to_bytes
@@ -517,6 +518,15 @@ class IngestionPipeline:
             if self._outranks_holder(source_id, str(holder.get("source_type") or "")):
                 self.store.db.execute("COMMIT")
                 return None
+            holder_items = [row["id"] for row in self.store.db.execute(
+                "SELECT id FROM items WHERE content_hash = ? AND source_id = ?",
+                (content_hash, holder.get("source_id"))).fetchall()]
+            # Never across audiences: a copy for another reader keeps its own
+            # holder row (``knowledge/audience.py``), so no reader of this source
+            # reads what the holder's owner wrote.
+            if not may_share_holder(self.store.db, holder_items, source_id):
+                self.store.db.execute("COMMIT")
+                return None
             if old_item_ids:
                 if read_stamps is not None and any(
                         stamp != read_stamps[item_id]
@@ -533,10 +543,8 @@ class IngestionPipeline:
             # content would vanish from the Library with nothing to bring it back.
             # Attaching costs nothing and makes the refusal safe.
             if source_id:
-                for row in self.store.db.execute(
-                        "SELECT id FROM items WHERE content_hash = ? AND source_id = ?",
-                        (content_hash, holder.get("source_id"))).fetchall():
-                    self.store.add_source_location_in_txn(row["id"], source_id)
+                for item_id in holder_items:
+                    self.store.add_source_location_in_txn(item_id, source_id)
             job_id = uuid4().hex[:12]
             now = datetime.now().isoformat()
             self.store.db.execute(
