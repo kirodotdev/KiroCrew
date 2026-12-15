@@ -62,11 +62,11 @@ def partial(tmp_path: Path, monkeypatch) -> tuple[Path, str]:
     seed = tmp_path / "seed"
     seed.mkdir()
     _git(seed, "init", "-q", "-b", "main")
-    (seed / "a.txt").write_text("one\n", encoding="utf-8")
+    (seed / "a.txt").write_bytes(b"one\n")  # the same blob on every platform
     _git(seed, "add", "a.txt")
     _git(seed, "commit", "-q", "-m", "first")
     first = _git(seed, "rev-parse", "HEAD")
-    (seed / "a.txt").write_text("two\n", encoding="utf-8")
+    (seed / "a.txt").write_bytes(b"two\n")
     _git(seed, "commit", "-q", "-am", "second")
     _git(seed, "config", "uploadpack.allowFilter", "true")
     clone = tmp_path / "partial"
