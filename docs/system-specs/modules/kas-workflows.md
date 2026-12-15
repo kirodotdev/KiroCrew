@@ -214,7 +214,7 @@ nobody watches.
 Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
 to, each chat's approval-mode reader, `(agent, app, session key)` reader, turn reader,
-unattended reader, session binding and session provider
+unattended reader, self-wake reader, session binding and session provider
 (all from `note_chat_session`, which every caller must
 give the `(agent, app, session key)` reader), whether channel content started each run (step 8
 of "A step's request"), the held approvals and questions, and two counters every
@@ -427,7 +427,8 @@ no-answer reply (`router_gate._run_refusal`).
    turn asks it: an organization's `ask` on a Kiro Agent web term, a cloud command
    that cannot be undone unless a live YOLO reaches the chat for the run or
    nobody drives the chat (an app's chat no person has opened, `slot.unattended`,
-   read when the step asks)
+   read when the step asks) or a monitor's self-wake turn started the run
+   (`_directive_self_wake`, read when the run is first seen and kept for its life)
    (`security.soft_confirm`, its audit row written at admission as before, and no
    Trust sweep approving it), a first use of the
    AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that

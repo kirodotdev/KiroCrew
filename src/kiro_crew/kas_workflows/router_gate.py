@@ -202,15 +202,18 @@ async def _step_refusal(
 def _soft_confirm_asks(self: KasWorkflowRouter, workflow_id: str) -> bool:
     """Whether a step of *workflow_id* asks its person before a cloud command that cannot be undone.
 
-    As the chat's own turn asks (``tool_approval``'s soft confirm): yes unless nobody
-    drives the chat (its unattended reader, an app's chat no person has opened) or a
-    live YOLO reaches the chat for this run (its mode reader). A chat with no reader,
-    or one that raises, asks.
+    As the turn that started the run would ask (``tool_approval``'s soft confirm): yes
+    unless nobody drives the chat (its unattended reader, an app's chat no person has
+    opened), a monitor's self-wake turn started the run (kept from its first sight,
+    :func:`_note_first_sight`), or a live YOLO reaches the chat for this run (its mode
+    reader). A chat with no mode reader, or a reader that raises, asks.
     """
     slot_key = self.slot_of(workflow_id)
     reader = self._slot_mode.get(slot_key) if slot_key else None
     if reader is None:
         return True
+    if workflow_id in self._self_wake_runs:
+        return False
     unattended = self._slot_unattended.get(slot_key) if slot_key else None
     try:
         if unattended is not None and unattended() is True:
@@ -416,14 +419,32 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     ``run_workflow`` call has completed, before that turn's ``turn_end`` and its
     prompt's answer. The chat's turn reader says whether channel content reached
     that turn; a run the mirror would not hold, one whose chat is not known, a
-    chat with no reader, or a reader that raises, counts as channel content's.
+    chat with no reader, or a reader that raises, counts as channel content's. Its
+    self-wake reader says whether that turn is a monitor's self-wake; such a run's
+    steps then ask nobody, as that turn does not (:func:`_soft_confirm_asks`).
     """
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
     _note_run_origin(self, workflow_id, from_channel=_turn_from_channel(self, slot_key))
+    if workflow_id in self._run_from_channel and _turn_is_self_wake(self, slot_key):
+        from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
+
+        self._self_wake_runs[workflow_id] = None
+        while len(self._self_wake_runs) > MAX_ROUTED_RUNS:
+            self._self_wake_runs.pop(next(iter(self._self_wake_runs)))
     if slot_key and (
         _card_turn_runs(self, slot_key) or _turn_is_cards(self, self.mirror.parent_of(workflow_id))
     ):
         _stop_card_run(self, workflow_id)
+
+
+def _turn_is_self_wake(self: KasWorkflowRouter, slot_key: str | None) -> bool:
+    """Whether *slot_key*'s running turn is a monitor's self-wake; False when it cannot be read."""
+    reader = self._slot_self_wake.get(slot_key) if slot_key else None
+    try:
+        return reader is not None and reader() is True
+    except Exception:  # noqa: BLE001 -- an unreadable turn asks
+        logger.debug("chat turn's self-wake mark unreadable for %s", slot_key, exc_info=True)
+        return False
 
 
 def _turn_from_channel(self: KasWorkflowRouter, slot_key: str | None) -> bool:

@@ -91,6 +91,22 @@ def _kas_step_unattended_reader(slot: Any) -> Callable[[], bool]:
     return read
 
 
+def _kas_turn_self_wake_reader(slot: Any, *, self_wake: bool) -> Callable[[], bool]:
+    """Whether the chat's running turn is a monitor's self-wake, read when a run is first seen.
+
+    *self_wake* is the turn's ``_directive_self_wake``, which this chat's own tool calls
+    read beside ``slot.unattended`` (``tool_approval``'s soft confirm). The router keeps
+    the answer with each run the turn's model starts, and a step of such a run runs a
+    cloud command that cannot be undone with an audit row instead of asking, as the
+    turn does. False once no turn runs.
+    """
+
+    def read() -> bool:
+        return self_wake and getattr(slot, "turn_running", False) is True
+
+    return read
+
+
 def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str, str]]:
     """How a KAS workflow step reads its parent chat's ``(agent, app, session key)``, when it asks.
 

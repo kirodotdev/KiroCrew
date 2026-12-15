@@ -128,6 +128,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     ModeReader,
     PendingApproval,
     RuntimeFactory,
+    SelfWakeReader,
     StepNotStarted,
     TurnChannelReader,
     TurnStarter,
@@ -291,6 +292,10 @@ class KasWorkflowRouter:
         self._slot_card_turn: dict[str, CardTurnReader] = {}
         #: Each chat's reader of whether nobody drives its turns (note_chat_session).
         self._slot_unattended: dict[str, UnattendedReader] = {}
+        #: Each chat's reader of whether its running turn is a monitor's self-wake, and the
+        #: runs first seen while one ran (``router_gate._note_first_sight``).
+        self._slot_self_wake: dict[str, SelfWakeReader] = {}
+        self._self_wake_runs: dict[str, None] = {}
         #: Runs a Dashboard card's turn started, to whether their stop was sent; their
         #: steps' requests are refused (``router_gate._stop_card_run``).
         self._card_runs: dict[str, bool] = {}
@@ -1266,6 +1271,7 @@ class KasWorkflowRouter:
         turn_channel: TurnChannelReader | None = None,
         card_turn: CardTurnReader | None = None,
         unattended: UnattendedReader | None = None,
+        turn_self_wake: SelfWakeReader | None = None,
     ) -> None:
         """Remember which chat *provider*'s KAS session belongs to, its mode, and *provider*.
 
@@ -1283,7 +1289,8 @@ class KasWorkflowRouter:
         Dashboard card's turn runs is stopped (``router_gate._stop_card_run``).
         *unattended* is read when a step asks: a step of a chat nobody drives does not
         ask before a cloud command that cannot be undone, as its turn does not
-        (``router_gate._soft_confirm_asks``).
+        (``router_gate._soft_confirm_asks``). *turn_self_wake* is read when a run is
+        first seen, and a run a monitor's self-wake started does not ask either.
         Cheap and synchronous: dict writes, or nothing off Kiro Agent.
         """
         self._slot_identity.pop(slot_key, None)
@@ -1305,6 +1312,11 @@ class KasWorkflowRouter:
             self._slot_unattended[slot_key] = unattended
             while len(self._slot_unattended) > MAX_PARENT_SESSIONS:
                 self._slot_unattended.pop(next(iter(self._slot_unattended)))
+        if turn_self_wake is not None:
+            self._slot_self_wake.pop(slot_key, None)
+            self._slot_self_wake[slot_key] = turn_self_wake
+            while len(self._slot_self_wake) > MAX_PARENT_SESSIONS:
+                self._slot_self_wake.pop(next(iter(self._slot_self_wake)))
         if mode is not None:
             self._slot_mode.pop(slot_key, None)
             self._slot_mode[slot_key] = mode
@@ -1406,6 +1418,7 @@ class KasWorkflowRouter:
         self._route_run(workflow_id, weakref.ref(runtime))
         # A person's launch from the dashboard, whatever turn its chat runs.
         _r_gate._note_run_origin(self, workflow_id, from_channel=False)
+        self._self_wake_runs.pop(workflow_id, None)
         state = wire.as_mapping(created.get("initialState"))
         if state is not None:
             # The parent names the run's chat (slot_of): the session it started under.

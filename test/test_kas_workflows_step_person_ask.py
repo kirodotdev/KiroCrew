@@ -108,6 +108,69 @@ async def test_in_an_apps_unattended_chat_an_irreversible_cloud_command_runs_und
     assert _sent(rt) == ["yes"] and router.approvals() == []
 
 
+@pytest.mark.asyncio
+async def test_a_run_a_monitors_self_wake_started_runs_an_irreversible_cloud_command_under_trust():
+    from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
+    from test_kas_workflows_step_gate import PERM, _no_name_refusal, _shell
+    from test_soft_confirm import _off
+
+    from kiro_crew.kas_workflows import wire
+    from kiro_crew.security import soft_confirm
+
+    # Given: a chat under Trust whose running turn is a monitor's self-wake when the
+    # run its model starts is first seen; that turn runs such a command with an audit
+    # row and asks nobody
+    router = make_router(audit=lambda **_kw: None, name_grant=_no_name_refusal)
+    name_chat_session(router)
+    self_wake = [True]
+    router.note_chat_session(
+        "chat-1",
+        None,
+        mode=lambda _: ("trust", "trust"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
+        turn_self_wake=lambda: self_wake[0],
+    )
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    sink.on_notification(
+        wire.NOTIFY_RUN_START,
+        {"workflowId": "w0", "parentSessionId": "acp-parent", "nodeTree": []},
+    )
+    sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},
+    )
+    # The self-wake turn has ended by the time the step asks.
+    self_wake[0] = False
+
+    # When: a step of that run asks to run a command that cannot be undone
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        sink.on_step_request(1, "s0", PERM, _shell("gcloud compute instances delete vm-1"))
+        await async_wait_until(lambda: router.approvals() or rt.responses)
+
+    # Then: it is approved under Trust, as the turn that started the run would have it
+    assert _sent(rt) == ["yes"] and router.approvals() == []
+
+
+def test_a_run_reads_whether_a_monitors_self_wake_runs_the_chats_turn():
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.chat_runner import _kas_turn_self_wake_reader
+
+    # Given: a chat whose running turn is a monitor's self-wake
+    slot = SimpleNamespace(turn_running=True)
+    read = _kas_turn_self_wake_reader(slot, self_wake=True)
+
+    # When / Then: the reader says so while that turn runs, and no once it ends
+    assert read() is True
+    slot.turn_running = False
+    assert read() is False
+    # A person's turn is never a self-wake.
+    assert (
+        _kas_turn_self_wake_reader(SimpleNamespace(turn_running=True), self_wake=False)() is False
+    )
+
+
 def test_a_step_reads_its_chats_unattended_state_when_it_asks():
     from types import SimpleNamespace
 

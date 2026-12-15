@@ -400,6 +400,10 @@ CardTurnReader = Callable[[], bool]
 #: no person has opened, ``slot.unattended``); read when a step asks.
 UnattendedReader = Callable[[], bool]
 
+#: ``() -> bool``: whether the owning chat's running turn is a monitor's self-wake
+#: NOW; read when a run is first seen (``note_chat_session``).
+SelfWakeReader = Callable[[], bool]
+
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the
 #: held rules and the PreToolUse hooks (``policy.step_gate``).

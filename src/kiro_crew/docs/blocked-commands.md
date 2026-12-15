@@ -437,8 +437,10 @@ project, terminating an instance, releasing an address, and similar commands for
   background sub-agent) runs the command as before and records it in the
   security log.
 - A step of Kiro Crew's own workflows runs the command as the line above says.
-  A Kiro Workflows step asks you in its chat, as the chat's own turn does, and
-  under YOLO it runs the command without asking.
+  A step of a Kiro Agent workflow run, which `agent.kas_workflows` turns on,
+  asks you in its chat only where the chat's own turn would ask. Under YOLO, and
+  in a run that a monitor's wake-up turn started, it runs the command without
+  asking.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the

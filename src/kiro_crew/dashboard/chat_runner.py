@@ -202,6 +202,7 @@ from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
     _kas_step_mode_reader,
     _kas_step_unattended_reader,
     _kas_turn_channel_reader,
+    _kas_turn_self_wake_reader,
 )
 from kiro_crew.dashboard.chat_turn.live_session_settle import _live_session_stale  # noqa: F401
 from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session  # noqa: F401
