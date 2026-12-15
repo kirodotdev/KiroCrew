@@ -386,16 +386,29 @@ def delete_group_unless_edited(
     return group, kept
 
 
-def delete_source_cascade(self: KnowledgeStore, source_id):
+def delete_source_cascade(self: KnowledgeStore, source_id, *, only_if=None) -> bool:
     """Delete a source and all its items in a single transaction (batch SQL).
 
     No tombstone is written. Nothing re-creates a source behind the user, so
     recording the deletion would be a write nothing reads. The ``dismissed_auto_sources`` table
     is left in place unused rather than dropped, so no schema migration rides
     along with a feature removal.
+
+    ``only_if``, when given, is called with the source row read under the write
+    lock; the delete goes ahead only when it returns True. A caller that chose
+    the row from an earlier read uses it so a row a person changed in between
+    (confirmed, for one) is kept. Returns whether the row was deleted.
     """
     self.db.execute("BEGIN IMMEDIATE")
     try:
+        if only_if is not None:
+            row = self.db.execute(
+                "SELECT id, source_type, properties, sync_status FROM sources WHERE id = ?",
+                (source_id,),
+            ).fetchone()
+            if row is None or not only_if(row):
+                self.db.execute("COMMIT")
+                return False
         # A document reachable from another source SURVIVES this deletion. Its
         # ownership moves to one of those sources and only this source's location
         # row is dropped; the item, its text, embedding, FTS row and graph edges
@@ -507,3 +520,4 @@ def delete_source_cascade(self: KnowledgeStore, source_id):
         self.db.execute("ROLLBACK")
         raise
     self.mark_graph_stale()
+    return True

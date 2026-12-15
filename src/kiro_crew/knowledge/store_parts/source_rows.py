@@ -71,6 +71,97 @@ def is_auto_registered(props: dict) -> bool:
     )
 
 
+def is_unadopted_auto_folder(source_type, props, sync_status) -> bool:
+    """True for a folder an older Kiro Crew registered by itself that no person adopted.
+
+    Kiro Crew has no folder auto-registration, but a library written by a build
+    that had it can still hold such rows: unscanned, yet searched. Such a row carries
+    ``AUTO_ADDED_PROP``. It counts as adopted only when it carries the retired
+    marker AND left ``pending_confirmation``: the scan funnel writes the marker as
+    it parks the row in ``pending_confirmation``, while Confirm and Resume write it
+    as they make the row active. A paused row with the marker is kept, because a
+    person may have confirmed it and paused it since. The ``agent`` aggregate also
+    carries the auto-added marker and is excluded by type: it walks nothing.
+    """
+    if source_type not in _WALKING_SOURCE_TYPES or not isinstance(props, dict):
+        return False
+    if props.get(AUTO_ADDED_PROP) is not True:
+        return False
+    if props.get(AUTO_REGISTRATION_RETIRED_PROP) is not True:
+        return True
+    return sync_status == "pending_confirmation"
+
+
+# The ``maintenance_runs`` name of the one-time removal below.
+AUTO_FOLDER_REMOVAL_RUN = "remove_auto_registered_folders"
+
+
+def _row_is_unadopted_auto_folder(row) -> bool:
+    try:
+        props = json.loads(row["properties"] or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return is_unadopted_auto_folder(row["source_type"], props, row["sync_status"])
+
+
+def remove_auto_registered_folders(self: KnowledgeStore) -> list[dict]:
+    """Delete, once per library, every folder an older Kiro Crew registered by itself.
+
+    Returns the sources it removed as ``{"id", "uri", "items"}`` dicts (``[]``
+    when the pass already ran or found nothing), so the caller can audit each.
+    The run is recorded only when every candidate was handled: a write lock it
+    could not take leaves the rest for the caller's next sweep. Each
+    row goes through :meth:`delete_source_cascade` with the predicate re-read
+    under the write lock, so a folder a person confirms while this runs is kept.
+    Files on disk are never touched.
+
+    Run once, not on every sweep: a bundle imported later lands every folder at
+    ``pending_confirmation`` with the marker it carried, so a folder the person
+    adopted on another machine would read as unadopted here. ``import_bundle``
+    drops a bundle's unadopted ones itself, at the boundary where it can still
+    read the status the bundle shipped.
+
+    Synchronous and takes the write lock, so event-loop callers hand it to
+    ``asyncio.to_thread``.
+    """
+    try:
+        done = self.db.execute(
+            "SELECT 1 FROM maintenance_runs WHERE name = ?", (AUTO_FOLDER_REMOVAL_RUN,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        # No table: a read-only store on a file no writable open has migrated.
+        return []
+    if done:
+        return []
+    placeholders = ",".join("?" for _ in _WALKING_SOURCE_TYPES)
+    rows = self.db.execute(
+        "SELECT s.id, s.uri, s.source_type, s.properties, s.sync_status, "
+        "(SELECT COUNT(*) FROM items i WHERE i.source_id = s.id) AS items "
+        f"FROM sources s WHERE s.source_type IN ({placeholders})",  # noqa: S608
+        _WALKING_SOURCE_TYPES,
+    ).fetchall()
+    removed: list[dict] = []
+    try:
+        for row in rows:
+            if not _row_is_unadopted_auto_folder(row):
+                continue
+            if self.delete_source_cascade(row["id"], only_if=_row_is_unadopted_auto_folder):
+                removed.append({"id": row["id"], "uri": row["uri"], "items": row["items"]})
+        self.db.execute(
+            "INSERT OR IGNORE INTO maintenance_runs (name, done_at) VALUES (?, ?)",
+            (AUTO_FOLDER_REMOVAL_RUN, datetime.now().isoformat()),
+        )
+        self.db.commit()
+    except sqlite3.OperationalError:
+        logger.warning(
+            "Could not finish removing folders an older Kiro Crew registered by itself "
+            "(%d removed so far); the next sweep retries",
+            len(removed),
+            exc_info=True,
+        )
+    return removed
+
+
 # Source types whose scan walks a directory tree, and therefore the only ones
 # retirement applies to. The ``agent`` aggregate also carries AUTO_ADDED_PROP -- it is
 # auto-added in exactly that sense -- and must not be touched: it holds documents

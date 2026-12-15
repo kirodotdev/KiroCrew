@@ -28,6 +28,7 @@ from kiro_crew.knowledge.store_parts.source_rows import (
     _WALKING_SOURCE_TYPES,
     PENDING_REASON_PROP,
     _without_sync_status,
+    is_unadopted_auto_folder,
 )
 
 if TYPE_CHECKING:
@@ -380,6 +381,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
     relations_rebuilt = 0
     state_rows_imported = 0
     sources_refused = 0
+    auto_sources_dropped = 0
     refused_source_ids: set[str] = set()
     refused_item_ids: set[str] = set()
     now = datetime.now().isoformat()
@@ -545,6 +547,15 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             restored = src.get("sync_status")
             if not isinstance(restored, str) or not restored:
                 restored = props.get("sync_status")
+            # A folder an older Kiro Crew registered by itself, which nobody on the
+            # exporting install adopted, does not come back: the library removes
+            # such folders (``remove_auto_registered_folders``), and a bundle from
+            # before that would re-create one. Dropped like a refused row, so the
+            # items, locations and state rows that name it are dropped with it.
+            if is_unadopted_auto_folder(src.get("source_type"), props, restored):
+                auto_sources_dropped += 1
+                refused_source_ids.add(claimed_id)
+                continue
             # A source whose scan WALKS A TREE is never restored as scannable,
             # whatever the bundle says. The allowlist above admits 'active', and a
             # bundle is untrusted input that names its own uri -- so restoring the
@@ -837,6 +848,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
         "entities_created": entities_created,
         "relations_rebuilt": relations_rebuilt,
         "sources_refused": sources_refused,
+        "auto_sources_dropped": auto_sources_dropped,
         "ownership_rows_imported": state_rows_imported,
         # Withheld items are the one silent outcome here: a document this store
         # already holds under the same key contributes nothing and lowers
