@@ -4439,7 +4439,9 @@ Contract:
   in the picker, and count as history for the member-memory gates. Instead
   `dashboard/agent_welcome.refresh_welcome_preview` reads the greeting of the
   agent that will answer (the cold start's `kiro_agent or slot.agent`) at the
-  create, the agent switch and the workspace and project switches, and caches it
+  create, the agent switch and the workspace and project switches (and, in the
+  background, for each chat with no row once a gateway start has restored the
+  chats: `refresh_restored_welcome_previews`), and caches it
   on the slot for that binding (`slot._welcome_preview`, keyed on agent,
   `agent_kind` and project, not persisted). The slot summary ships it as
   `welcome_message` while the chat has no durable row, and `""` from the first
