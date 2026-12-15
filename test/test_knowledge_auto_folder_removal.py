@@ -285,6 +285,54 @@ class TestImportDropsUnadoptedAutoFolders:
             )
         ] == [local_kept]
 
+    def test_shared_item_is_withheld_when_its_kept_source_holds_the_document(self, store):
+        local_kept = _add(store, "/tmp/kept", {})
+        local_item = store.add_item("a.md", "dupneedle body", "document", source_id=local_kept)
+        state_sql = (
+            "INSERT INTO folder_file_state (source_id, file_path, content_hash, "
+            "text_hash, mtime, item_ids, last_seen, status, attempts) "
+            "VALUES (?, '/tmp/kept/a.md', 'raw', 'text', 1.0, ?, '2026-01-01', 'done', 0)"
+        )
+        store.db.execute(state_sql, (local_kept, json.dumps([local_item])))
+        store.db.commit()
+        auto, kept, item_id = (str(uuid4()) for _ in range(3))
+        bundle = {
+            "sources": [
+                self._source(auto, "/tmp/auto", AUTO, "active"),
+                self._source(kept, "/tmp/kept", {}, "active"),
+            ],
+            "items": [
+                {
+                    "id": item_id,
+                    "title": "a.md",
+                    "content": "dupneedle body",
+                    "item_type": "document",
+                    "source_id": auto,
+                }
+            ],
+            "source_locations": [{"id": str(uuid4()), "item_id": item_id, "source_id": kept}],
+            "folder_file_state": [
+                {
+                    "source_id": kept,
+                    "file_path": "/tmp/kept/a.md",
+                    "content_hash": "raw",
+                    "text_hash": "text",
+                    "mtime": 1.0,
+                    "item_ids": json.dumps([item_id]),
+                    "last_seen": "2026-01-01",
+                    "status": "done",
+                    "attempts": 0,
+                }
+            ],
+        }
+
+        result = store.import_bundle(bundle)
+
+        assert result["auto_sources_dropped"] == 1
+        assert result["items_imported"] == 0
+        assert store.get_item(item_id) is None
+        assert {r["id"] for r in store.search_items_fts("dupneedle")} == {local_item}
+
     def test_drops_an_unadopted_one_with_its_items_and_keeps_an_adopted_one(self, store):
         auto, adopted = str(uuid4()), str(uuid4())
         bundle = {

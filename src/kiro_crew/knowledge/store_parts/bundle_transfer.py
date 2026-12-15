@@ -630,16 +630,6 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
         # exists to remove.
         self._bundle_membership_ids(bundle)
         self._bundle_group_bounds(bundle)
-        blocked_items, withheld_account = self._bundle_blocked_items(bundle, source_id_map)
-        # The ids this import actually INSERTED. Ownership is granted over these
-        # alone: an id the bundle ships that already exists here was skipped by
-        # ``INSERT OR IGNORE``, so the row in the store is local content, and
-        # letting an imported state row name it would hand a foreign document the
-        # authority to replace or delete it.
-        inserted_items: set[str] = set()
-        inserted_entities: set[str] = set()
-        bundle_entity_refs: set[str] = set()
-        live_entity_refs: set[str] = set()
         # An account-bound source holds no items: it is queried live and
         # nothing local is ever stored under it. A bundle item filed under
         # one -- a row this import just refused, or, through the uri map, a
@@ -685,12 +675,31 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             ):
                 surviving_holders.setdefault(item_id, sid)
 
+        # Filed under its kept holder before the withholding check below, so a
+        # document that holder already holds here is withheld, not inserted twice.
+        bundle = {
+            **bundle,
+            "items": [
+                (
+                    {**item, "source_id": surviving_holders[item["id"]]}
+                    if str(item.get("source_id")) in dropped_auto_source_ids
+                    and item.get("id") in surviving_holders
+                    else item
+                )
+                for item in bundle.get("items", [])
+            ],
+        }
+        blocked_items, withheld_account = self._bundle_blocked_items(bundle, source_id_map)
+        # The ids this import actually INSERTED. Ownership is granted over these
+        # alone: an id the bundle ships that already exists here was skipped by
+        # ``INSERT OR IGNORE``, so the row in the store is local content, and
+        # letting an imported state row name it would hand a foreign document the
+        # authority to replace or delete it.
+        inserted_items: set[str] = set()
+        inserted_entities: set[str] = set()
+        bundle_entity_refs: set[str] = set()
+        live_entity_refs: set[str] = set()
         for item in bundle.get("items", []):
-            if (
-                str(item.get("source_id")) in dropped_auto_source_ids
-                and item.get("id") in surviving_holders
-            ):
-                item = {**item, "source_id": surviving_holders[item["id"]]}
             if _names_bound_source(item.get("source_id")):
                 items_refused += 1
                 # Only an item that carries an id can be named by a
