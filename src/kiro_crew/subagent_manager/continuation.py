@@ -1060,6 +1060,8 @@ class ContinuationCoordinator(ManagerComponent):
         # re-checks that harness against them (``required_harness``) and never
         # moves the conversation. A row with no field is not required.
         run_require = _run_require(original, recorded_row)
+        from kiro_crew.subagent_backend_guards import recorded_consent
+
         # Another turn of the same run sits at the same place in its tree.
         # Admission keeps the deeper of this and what the parent proves now,
         # so a run whose parent's record is gone cannot restart the count.
@@ -1121,6 +1123,13 @@ class ContinuationCoordinator(ManagerComponent):
                 {"_execution_context": _execution_context.to_record()}
                 if _execution_context is not None
                 else {}
+            ),
+            # What a person approved for the run's backend (``subagent_backend_guards``),
+            # from the record the backend came from.
+            _guard_consent=(
+                original.guard_consent
+                if original is not None
+                else recorded_consent(recorded_row.get("guard_consent"))
             ),
         )
 
@@ -1310,6 +1319,10 @@ class ContinuationCoordinator(ManagerComponent):
             # promises a completion event, and a shutting-down gateway can
             # keep neither the watcher nor the continuation alive.
             return False, "shutting_down: the gateway is stopping — re-send after restart"
+        # A restart's admission pause: its last count of the work it may not cut
+        # is taken, so a follow-up accepted now could be lost with the process.
+        if getattr(self._manager._sessions, "admission_closed", False) is True:
+            return False, "shutting_down: the gateway is restarting — re-send after restart"
         info.pending_followups.append(message)
         if not info._followup_watcher:
             self._manager._arm_followup_watcher(info)
@@ -1520,6 +1533,9 @@ class ContinuationCoordinator(ManagerComponent):
                     # a merged dispatch this is the turn that asked LAST; each
                     # individual ask is recorded at its own turn as `subagent/steered`.
                     _crew_log_asked=getattr(info, "_crew_log_followup_asked", None),
+                    # Dispatched by the root id, it is still another turn of THIS run:
+                    # its launch settings (model, effort, silence) are this run's, not the root's.
+                    _settings_from=info.id if conversation_id != info.id else "",
                 )
                 raised = False
                 err = "spawn_failed" if child is None else str(getattr(child, "error", "") or "")
@@ -1675,7 +1691,9 @@ class ContinuationCoordinator(ManagerComponent):
         a Claude session with no trusted recorded cwd, or a Codex session with no
         trusted recorded store answers ``False`` and the caller reports
         ``not_disposed`` instead of ``released``. A KAS session answers
-        ``False`` too: its delete is queued by the prune, not here.
+        ``False`` too: its delete is queued by the prune, not here. So does a
+        session another run folder holds, which a continue of that run resumes:
+        the prune of the last folder recording it deletes it.
 
         Demoting the persisted source of truth matters: with the disk fallback in
         place, a stale ``keep=True`` would re-warm the continuable cache after
@@ -1698,24 +1716,35 @@ class ContinuationCoordinator(ManagerComponent):
         if not sid:
             return True
         try:
-            if is_claude_provider_label(provider_label) or is_codex_provider_label(provider_label):
-                # Claude Code files a transcript under its working directory, and
-                # codex under the CODEX_HOME its child ran with, so each delete
-                # needs what the gateway recorded for this session.
-                from ..subagent_persistence import trusted_cleanup_identity_record
-
-                record = trusted_cleanup_identity_record(conv_id, sid, f"subagent:{conv_id}")
-                cwd = str((record or {}).get("cwd") or "")
-                codex_home = str((record or {}).get("codex_home") or "")
-                return bool(
-                    _cleanup_session_files_sync(sid, provider_label, cwd=cwd, codex_home=codex_home)
-                )
             if provider_label == ACP_BACKEND_KAS:
                 # A KAS record is deleted on a later cleanup tick, not here, and a
                 # continue may still resume it until then. The prune queues that
-                # delete once the run is due, in the same pass that removes the
-                # run folder a continue would resume from.
+                # delete once no other run folder holds it back, as any could resume it.
                 return False
+            from ..subagent_persistence import (
+                _CleanupIdentitySweepReader,
+                _held_elsewhere,
+                _subagents_dir,
+                trusted_cleanup_identity_record,
+            )
+
+            # Claude Code files a transcript under its working directory, and
+            # codex under the CODEX_HOME its child ran with, so each delete, and
+            # which store another folder must name to hold it, needs what the
+            # gateway recorded for this session.
+            record = trusted_cleanup_identity_record(conv_id, sid, f"subagent:{conv_id}")
+            cwd = str((record or {}).get("cwd") or "")
+            codex_home = str((record or {}).get("codex_home") or "")
+            root = _subagents_dir()
+            reader = _CleanupIdentitySweepReader(root)
+            identity = (sid, provider_label, cwd, codex_home)
+            # With no run folder at all, none holds it.
+            if root.is_dir() and _held_elsewhere(identity, reader.agent_dir(conv_id), reader):
+                return False
+            if is_claude_provider_label(provider_label) or is_codex_provider_label(provider_label):
+                return bool(
+                    _cleanup_session_files_sync(sid, provider_label, cwd=cwd, codex_home=codex_home)
+                )
             return bool(_cleanup_session_files_sync(sid, provider_label))
         except Exception:
             logger.debug("release_conversation: file cleanup failed", exc_info=True)

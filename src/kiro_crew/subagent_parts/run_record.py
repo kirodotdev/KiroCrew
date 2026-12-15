@@ -788,6 +788,11 @@ class SubagentInfo:
     # stored ``parent_policy=auto`` rests on (``turn_session.resolve_parent_policy``);
     # a child of this run inherits them. ``None`` while the run holds no "auto".
     _approval_lineage: tuple[tuple[str, int], ...] | None = None
+    # Whether this run's unlocked deny-rule hits follow the mode of the chat its
+    # spawn tree started from, read once from ``deny_override.SPAWN_FOLLOWS_CHAT_MODE``
+    # when the run's permission ladder is first built; a member started from the
+    # queue is admitted with False. Never persisted, so a restored run reads False.
+    _deny_follows_chat_mode: bool | None = None
     # Set only on the synthetic marker `_conversation_busy` returns for a
     # conversation held by an abandoned state writer, so the two
     # retention callers can say "still settling a state write" instead of
@@ -908,6 +913,13 @@ class SubagentInfo:
     # the whole array. Recorded when the session is established; "" when the
     # tools were delivered.
     crew_tools_withheld: str = ""
+    # What a person approved on this run's spawn card when its backend runs without
+    # guards of its agent's own file: ``(agent, backend, guards)``. A continuation
+    # and a retry carry it (``subagent_backend_guards.consent_covers``).
+    guard_consent: tuple | None = field(default=None, kw_only=True)
+    # The line saying this run's backend runs without its agent's guards, when no
+    # dashboard tab of its origin could show it; its completion carries it.
+    guard_note: str = ""
     # Continue-nudges already spent recovering a ``stalled`` / ``recovering``
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).

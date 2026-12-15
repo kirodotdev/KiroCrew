@@ -48,6 +48,12 @@ describe('lib/electron — native folder picker', () => {
     expect(await pickFolderNatively()).toEqual({ status: 'picked', path: '/home/u/project' })
     expect(pick).toHaveBeenCalledWith()
 
+    // A start folder is passed on trimmed; a blank one is not passed at all.
+    pick.mockClear()
+    await pickFolderNatively('  /home/u/project  ')
+    await pickFolderNatively('   ')
+    expect(pick.mock.calls).toEqual([['/home/u/project'], []])
+
     install({ available: vi.fn(), pick: vi.fn().mockResolvedValue(null) })
     expect(await pickFolderNatively()).toEqual({ status: 'cancelled' })
 

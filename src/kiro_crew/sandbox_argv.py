@@ -8,6 +8,8 @@ is carved into: every name here stays readable and patchable as
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
 import functools
 import logging
@@ -113,7 +115,7 @@ from kiro_crew.sandbox_workspace import (
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -246,6 +248,105 @@ def _runtime_dir_is_durable(runtime_dir: str) -> bool:
         # AttributeError: no AF_UNIX on this platform.
         err = getattr(exc, "errno", None) or errno.EIO
     return err in (0, errno.EAGAIN, errno.EINPROGRESS)
+
+
+#: The directories under a runtime dir that hold an endpoint which starts programs for a
+#: same-uid caller: the user service manager's own sockets, and the accessibility bus,
+#: a second bus daemon with service activation of its own, and the session bus's
+#: runtime service folder (``dbus-1/services``), which it loads activatable services from.
+_SESSION_SERVICE_DIR_LEAVES = ("systemd", "at-spi", "dbus-1")
+#: The bus address variables whose ``unix:path=`` sockets are masked too.
+_BUS_ADDRESS_ENV_KEYS = ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS")
+
+
+#: Set by :func:`session_services_kept` for a spawn whose call site passed
+#: ``keep_session_services=True``: a pod CLI call that starts, stops or reads pods as
+#: user units. Every other spawn masks the manager and the buses.
+_SESSION_SERVICES_KEPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "kirocrew_sandbox_session_services_kept", default=False
+)
+
+
+@contextlib.contextmanager
+def session_services_kept(kept: bool) -> Iterator[None]:
+    """Plan the spawns wrapped inside this block with the session services left as is."""
+    token = _SESSION_SERVICES_KEPT.set(kept)
+    try:
+        yield
+    finally:
+        _SESSION_SERVICES_KEPT.reset(token)
+
+
+def _precreate_service_dir(runtime: str, path: str, uid: int) -> None:
+    """Create *path* (mode 0700) in a runtime dir this uid owns, so it is always masked.
+
+    The accessibility bus daemon starts on demand and the user manager can start at a
+    later login, each creating its directory then. A directory that exists when the
+    sandbox starts is masked whole, so one made now keeps a later socket inside it
+    hidden from a sandbox started before. Both daemons accept an existing directory.
+    Nothing is created in a runtime dir another uid owns, or reached through a link.
+    """
+    try:
+        st = os.lstat(runtime)
+        if uid < 0 or st.st_uid != uid or not stat.S_ISDIR(st.st_mode):
+            return
+        os.mkdir(path, 0o700)
+    except OSError:
+        return
+
+
+def _session_service_endpoints(
+    uid: int, environ: Mapping[str, str]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(dirs, sockets)``: the session service endpoints the namespace sandbox hides.
+
+    Read for ``/run/user/<uid>`` and for ``XDG_RUNTIME_DIR`` when that names another
+    directory, because clients derive both paths themselves, and for every
+    ``unix:path=`` socket the gateway's bus address variables name. Only entries that
+    exist now are listed, each under its resolved spelling as well as its written one,
+    so a runtime dir reached through a link is masked at the name the kernel reaches.
+    A socket inside a listed directory is left to the directory's mask. An abstract or
+    network address has no name to mask and is skipped (the launcher sets every bus
+    address to ``disabled:`` instead).
+    """
+    from kiro_crew.dbus_client import DBusAddressError, parse_address
+
+    runtimes = [sandbox_plan.user_runtime_root(uid)]
+    xdg = environ.get("XDG_RUNTIME_DIR", "")
+    if os.path.isabs(xdg):
+        runtimes.append(os.path.normpath(xdg))
+
+    def spellings(path: str) -> list[str]:
+        return list(dict.fromkeys((os.path.normpath(path), os.path.realpath(path))))
+
+    dirs: list[str] = []
+    for runtime in dict.fromkeys(runtimes):
+        for leaf in _SESSION_SERVICE_DIR_LEAVES:
+            path = os.path.join(runtime, leaf)
+            _precreate_service_dir(runtime, path, uid)
+            if os.path.isdir(path):
+                dirs.extend(spellings(path))
+    candidates = [os.path.join(runtime, "bus") for runtime in dict.fromkeys(runtimes)]
+    for key in _BUS_ADDRESS_ENV_KEYS:
+        address = environ.get(key, "")
+        if not address:
+            continue
+        try:
+            entries = parse_address(address)
+        except DBusAddressError:
+            continue
+        candidates.extend(value for kind, value in entries if kind == "path")
+    sockets: list[str] = []
+    for candidate in candidates:
+        try:
+            if not stat.S_ISSOCK(os.stat(candidate).st_mode):
+                continue
+        except OSError:
+            continue
+        for spelling in spellings(candidate):
+            if not any(sandbox_plan.path_within(spelling, d) for d in dirs):
+                sockets.append(spelling)
+    return tuple(dict.fromkeys(dirs)), tuple(dict.fromkeys(sockets))
 
 
 def namespace_launcher_script_dir() -> str:
@@ -519,11 +620,15 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # names the MCP servers that app brings, and only the gateway's own app install and
     # update writes it), each sealed read-only with its parents guarded against rename.
     # The spawn folder's project MCP files get their own field (``PlanHost.project_mcp_targets``).
+    # The folders a program outside the sandbox runs files from later (systemd user units,
+    # session-bus services, autostart; launchd agents on macOS) ride this field too.
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
+    from kiro_crew.sandbox_run_later import run_later_targets
     from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
+    run_later_kept = namespace and _SESSION_SERVICES_KEPT.get()
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
@@ -532,6 +637,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
+        # Not for a spawn that keeps the session services (Dev Fleet's pod verbs write
+        # their own user units there, and reach the user manager anyway).
+        *(
+            ()
+            if run_later_kept
+            else run_later_targets(home, namespace=namespace, env=os.environ, tier=request.tier)
+        ),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
     # A hook file linked out of the hooks folder reaches a file in the person's own
@@ -545,6 +657,82 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         _resolution_entries,
         lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
     )
+    # A unit or entry linked out of a run-later folder (``systemctl --user link``, a
+    # dotfiles manager) is followed by the program that loads it, so the file it reaches
+    # is sealed the same way, and a folder link there seals the folder it reaches. Names
+    # inside a sealed folder are sealed already and add nothing.
+    from kiro_crew.sandbox_run_later import (
+        run_later_link_folders,
+        run_later_links_in_the_way,
+        writable_by_caller,
+    )
+
+    run_later_folders, run_later_linked, run_later_dir_links = (
+        ([], [], [])
+        if run_later_kept
+        else run_later_link_folders(home, namespace=namespace, env=os.environ, tier=request.tier)
+    )
+    # A link in the home that stands where a run-later chain needs a folder and reaches
+    # a file outside it: nothing is sealed for it, so the link itself is pinned below
+    # (``hook_links``) and cannot be swapped for a folder.
+    run_later_blocker_links = (
+        []
+        if run_later_kept or not namespace
+        else run_later_links_in_the_way(
+            home, namespace=namespace, env=os.environ, tier=request.tier
+        )
+    )
+    sealed_trees = (*run_later_folders, *run_later_linked)
+
+    def _outside_sealed(name: str) -> bool:
+        return not any(
+            name == t or name.startswith(t.rstrip(os.sep) + os.sep) for t in sealed_trees
+        )
+
+    linked_files, linked_links, linked_way = _linked_kiro_hook_files(
+        list(sealed_trees),
+        _resolution_entries,
+        lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
+        suffixes=None,
+    )
+    hook_files = [
+        *hook_files,
+        *run_later_linked,
+        *(f for f in linked_files if _outside_sealed(f) and writable_by_caller(f)),
+    ]
+    # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
+    # and folder on its way outside the sealed trees is guarded, so none can be re-pointed.
+    dir_way = [
+        entry
+        for link in run_later_dir_links
+        for entry in _resolution_entries(link)
+        if entry != link
+        and _outside_sealed(entry)
+        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
+    ]
+    # The same for a link in the way that reaches out of the home: the link and each link
+    # and folder on its own chain (``~/.local -> ~/l2 -> /data/file``) are pinned.
+    blocker_way = [
+        entry
+        for link in run_later_blocker_links
+        for entry in _resolution_entries(link)
+        if entry != link
+        and _outside_sealed(entry)
+        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
+    ]
+    hook_links = [
+        *hook_links,
+        *(link for link in linked_links if _outside_sealed(link)),
+        *(e for e in dir_way if os.path.islink(e)),
+        *run_later_blocker_links,
+        *(e for e in blocker_way if os.path.islink(e)),
+    ]
+    hook_way_folders = [
+        *hook_way_folders,
+        *(f for f in linked_way if _outside_sealed(f)),
+        *(e for e in dir_way if not os.path.islink(e)),
+        *(e for e in blocker_way if not os.path.islink(e)),
+    ]
     project_targets = tuple(
         dict.fromkeys(
             t
@@ -819,6 +1007,24 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *readonly_ancestor_guards,
         *project_ancestor_guards,
     ]
+    # A symlinked data home gives each sealed checkout root a second, canonical
+    # spelling; the installer's carve-out is probed under both.
+    installer_canonical_parents = tuple(
+        dict.fromkeys(
+            real
+            for target in (
+                *(os.path.join(home, t) for t in _CREW_READONLY_TARGETS),
+                *relocated_crew_readonly,
+            )
+            if os.path.basename(target) == sandbox_plan.INSTALLER_CARVEABLE_LEAF
+            and os.path.isdir(target)
+            and (real := os.path.realpath(target)) != target
+        )
+    )
+    keep_session = namespace and _SESSION_SERVICES_KEPT.get()
+    session_endpoints = (
+        _session_service_endpoints(uid, os.environ) if namespace and not keep_session else ((), ())
+    )
     host = sandbox_plan.PlanHost(
         home=home,
         cwd=_plan_cwd(request, host_paths),
@@ -826,7 +1032,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
         crew_readonly_targets=(*_CREW_READONLY_TARGETS, *app_readonly),
-        crew_hidden_dirs=(*_CREW_HIDDEN_DIRS, *app_hidden),
+        # The vault's $HOME spellings come from the tier lists, not the hidden leaves, so
+        # they join here: Seatbelt write-seals them as it does a relocated vault.
+        crew_hidden_dirs=(
+            *_CREW_HIDDEN_DIRS,
+            *_crew_home_entries(_RELOCATED_CREW_HIDDEN_LEAVES),
+            *app_hidden,
+        ),
         sealed_mask_dirs=sealed_mask_dirs,
         unreadable_mask_leaves=tuple(_CREW_UNREADABLE_MASK_LEAVES),
         sensitive_env_prefixes=tuple(_SENSITIVE_ENV_PREFIXES),
@@ -852,6 +1064,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         mask_parent_pins=mask_parent_pins,
         git_control_readonly=git_control.readonly,
         carveout_probes=carveout_probes,
+        installer_canonical_parents=installer_canonical_parents,
         operator_readonly_probes=operator_readonly_probes,
         operator_exception_probes=operator_exception_probes,
         operator_parent_pins=operator_parent_pins,
@@ -876,6 +1089,9 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         runtime_dir_durable=(
             _runtime_dir_is_durable(sandbox_plan.user_runtime_root(uid)) if namespace else False
         ),
+        session_service_dirs=session_endpoints[0],
+        session_bus_sockets=session_endpoints[1],
+        session_services_kept=keep_session,
     )
     # Call-time import, so the facade's census of this module's names is unchanged.
     import dataclasses
@@ -1084,6 +1300,12 @@ def namespace_argv(
     # kiro-cli's MCP registry and the user's hooks dir the same way, but never a refusal.
     _materialize_kiro_mcp_registry()
     _materialize_kiro_hooks_dirs()
+    # The folders whose files run later outside the sandbox, the same way, in the home
+    # the module binds (the test floor points it at each test's own home). Call-time
+    # import, so the facade's census of this module's names is unchanged.
+    from kiro_crew import sandbox_run_later
+
+    sandbox_run_later.materialize_run_later_dirs(str(sandbox_run_later._DEFAULT_RUN_LATER_HOME))
     # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden

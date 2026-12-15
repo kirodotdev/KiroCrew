@@ -16,7 +16,7 @@ import re
 import stat
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
@@ -318,6 +318,35 @@ def _write_skill_md(skill_file: Path, content: str, *, dir_fd: int | None) -> bo
     return True
 
 
+def _loader_read(text: str) -> dict[str, str]:
+    """The frontmatter fields the skills loader reads from *text*, a leading BOM aside."""
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    return sk.parse_frontmatter(text.removeprefix("\ufeff"), sk.SKILL_LOADER)
+
+
+def _opts_out(fields: dict[str, str]) -> bool:
+    """Whether *fields* opt a skill out of injection, as the listing and delivery read them."""
+    return fields.get("inject_on_trigger", "").strip().lower() == "false"
+
+
+def _without(lines: list[str], reads: Callable[[dict[str, str]], bool]) -> list[str]:
+    """*lines* minus each one that *reads* is true of as the loader reads it alone. A block
+    scalar's header alone reads as empty, so it stays with the indented lines below it."""
+    return [ln for ln in lines if not reads(_loader_read(f"---\n{ln}\n---\n"))]
+
+
+def _switched(old: str, new: str, key: str, done: Callable[[dict[str, str]], bool]) -> bool:
+    """Whether *done* holds for what the loader reads from *new*, and every other field reads
+    as in *old*. A case variant of *key* may go, as the exact ``inject_on_trigger:`` rule drops
+    one, but one that stays must read the same: removing a line can join the indented line
+    below it to a block scalar above."""
+    before, after = _loader_read(old), _loader_read(new)
+    skip = {key} | {k for k in before.keys() - after.keys() if k.lower() == key}
+    rest = [{k: v for k, v in f.items() if k not in skip} for f in (before, after)]
+    return done(after) and rest[0] == rest[1]
+
+
 def rewrite_pinned(content: str, pinned: bool) -> str | None:
     """Return *content* with its top-level ``pinned:`` setting rewritten.
 
@@ -327,9 +356,12 @@ def rewrite_pinned(content: str, pinned: bool) -> str | None:
     ending of its opening fence, a leading UTF-8 byte-order mark is kept, and
     the body after the block is returned byte-for-byte, as
     :func:`rewrite_inject_on_trigger` does.
+    A line the loader reads alone as pinned, ``pinned : true`` say, is dropped too.
 
     Returns None when *content* has no frontmatter block to edit.
     """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
     bom = "\ufeff" if content.startswith("\ufeff") else ""
     m = re.match(r"^---(\r?\n)(.*?)\r?\n---(?:\r?\n)?(.*)$", content[len(bom) :], re.DOTALL)
     if not m:
@@ -338,6 +370,7 @@ def rewrite_pinned(content: str, pinned: bool) -> str | None:
     fm_lines = [
         ln.removesuffix("\r") for ln in m.group(2).split("\n") if not ln.startswith("pinned:")
     ]
+    fm_lines = _without(fm_lines, sk.frontmatter_pinned)
     if pinned:
         fm_lines.append("pinned: true")
     return f"{bom}---{nl}" + nl.join(fm_lines) + f"{nl}---{nl}" + m.group(3)
@@ -364,7 +397,10 @@ def set_pinned(loader: SkillsLoader, name: str, pinned: bool) -> bool:
     except (OSError, UnicodeDecodeError):
         return False
     new_content = rewrite_pinned(content, pinned)
-    if new_content is None:
+    # A block-scalar pin stays, or another field would change: report a failure, not a success.
+    if new_content is None or not _switched(
+        content, new_content, "pinned", lambda f: sk.frontmatter_pinned(f) == pinned
+    ):
         return False
     # Atomic write (temp + rename): a partial write must never truncate the
     # live SKILL.md and lose the skill's content on a full-disk failure.
@@ -375,7 +411,9 @@ def set_pinned(loader: SkillsLoader, name: str, pinned: bool) -> bool:
     return True
 
 
-def rewrite_inject_on_trigger(content: str, inject: bool) -> str | None:
+def rewrite_inject_on_trigger(
+    content: str, inject: bool, *, loader_opt_outs: bool = False
+) -> str | None:
     """Return *content* with its ``inject_on_trigger`` setting rewritten.
 
     The pure frontmatter core shared by :func:`set_inject_on_trigger` (the
@@ -383,6 +421,10 @@ def rewrite_inject_on_trigger(content: str, inject: bool) -> str | None:
     across a packaged reinstall and recognises the carried line when it
     verifies an installed tree. Every top-level ``inject_on_trigger:`` line is
     dropped; ``inject=False`` then appends ``inject_on_trigger: false``.
+
+    ``loader_opt_outs=True`` (the toggle, turning injection on) also drops each line the
+    loader reads alone as the opt-out, ``inject_on_trigger : false`` say. The sync and its
+    check keep the exact rule: the check accepts only the packaged file plus the opt-out.
 
     The rewritten block keeps the line ending of the opening fence: a CRLF
     file (a Windows checkout of a packaged skill) stays CRLF and an LF file
@@ -405,6 +447,8 @@ def rewrite_inject_on_trigger(content: str, inject: bool) -> str | None:
         # rewrite the skill's prose while toggling a setting.
         if not ln.lower().startswith("inject_on_trigger:")
     ]
+    if loader_opt_outs:
+        fm_lines = _without(fm_lines, _opts_out)
     if not inject:
         fm_lines.append("inject_on_trigger: false")
     return f"---{nl}" + nl.join(fm_lines) + f"{nl}---{nl}" + m.group(3)
@@ -428,7 +472,8 @@ def set_inject_on_trigger(loader: SkillsLoader, name: str, inject: bool) -> bool
 
     Returns False when the skill cannot be resolved, is not ours, or has no
     frontmatter block to edit — the caller surfaces that as a failed toggle
-    rather than silently reporting success on a no-op.
+    rather than silently reporting success on a no-op. So does a write the loader would read
+    as still opted out (a spaced block-scalar opt-out stays) or with another field changed.
     """
     if not loader._safe_name(name):
         return False
@@ -452,8 +497,11 @@ def set_inject_on_trigger(loader: SkillsLoader, name: str, inject: bool) -> bool
     # The loader reads a UTF-8 byte-order mark as part of the encoding, so a
     # Notepad-saved SKILL.md is a valid skill; keep the mark and edit after it.
     bom = "\ufeff" if content.startswith("\ufeff") else ""
-    new_content = rewrite_inject_on_trigger(content[len(bom) :], inject)
-    if new_content is None:
+    new_content = rewrite_inject_on_trigger(content[len(bom) :], inject, loader_opt_outs=inject)
+    # A block-scalar opt-out stays, or another field would change: report a failure.
+    if new_content is None or not _switched(
+        content, new_content, "inject_on_trigger", lambda f: _opts_out(f) == (not inject)
+    ):
         return False
     new_content = bom + new_content
     # The same atomic, access-control-carrying replace update_skill uses: the

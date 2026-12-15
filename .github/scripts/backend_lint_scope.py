@@ -70,16 +70,62 @@ def _docs_only() -> Any:
     return module
 
 
+#: Config that changes what git prints. The same set as ``scripts/git_names.SAFE_CONFIG``
+#: (a test keeps the copies equal). A copy, so the job's first step loads nothing
+#: from outside ``.github/scripts``.
+GIT_OUTPUT_CONFIG = (
+    "color.ui=never",
+    "color.diff=never",
+    "color.grep=never",
+    "core.quotePath=true",
+    "diff.noprefix=false",
+    "diff.srcPrefix=a/",
+    "diff.dstPrefix=b/",
+    "diff.mnemonicPrefix=false",
+    "diff.relative=false",
+    "diff.context=3",
+    "diff.ignoreSubmodules=none",
+    "diff.interHunkContext=0",
+    "diff.renames=true",
+    "diff.renameLimit=1000",
+    "diff.suppressBlankEmpty=false",
+    "i18n.logOutputEncoding=UTF-8",
+    "log.follow=false",
+    "log.showSignature=false",
+    "status.renames=true",
+    "status.renameLimit=1000",
+)
+_PINNED = tuple(part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting))
+#: Variables that point git at another repository, index or object store, as a hook
+#: or launcher exports them for its own checkout; git here reads the one it runs in.
+_RELOCATION_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
+
+
 def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) -> list[str] | None:
     """What the merge commit at HEAD changes against its first parent, or None.
 
-    Git runs in *cwd* with *env* (the process's own when None).
+    Git runs in *cwd* with *env* (the process's own when None), less any variable
+    that relocates the repository or traces into the stdout read.
     """
-    child_env = dict(env) if env is not None else None
+    child_env = {
+        k: v
+        for k, v in (os.environ if env is None else env).items()
+        if k not in _RELOCATION_VARS and not k.startswith("GIT_TRACE")
+    }
     try:
         for parent in ("HEAD^1", "HEAD^2"):
             known = subprocess.run(
-                ["git", "rev-parse", "--verify", "--quiet", f"{parent}^{{commit}}"],
+                ["git", *_PINNED, "rev-parse", "--verify", "--quiet", f"{parent}^{{commit}}"],
                 capture_output=True,
                 timeout=30,
                 check=False,
@@ -92,23 +138,26 @@ def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) 
                     file=sys.stderr,
                 )
                 return None
+        # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
+        # a backslash, a control character or a non-ASCII byte. Bytes, decoded here:
+        # text mode turns a CR inside a name into a newline.
         out = subprocess.run(
-            ["git", "diff", "--no-renames", "--name-only", "HEAD^1", "HEAD"],
+            ["git", *_PINNED, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+            + ["--ignore-submodules=none", "--name-only", "-z", "HEAD^1", "HEAD"],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             timeout=60,
             check=True,
             cwd=cwd,
             env=child_env,
-        ).stdout
+        ).stdout.decode("utf-8")
     except subprocess.CalledProcessError as exc:
-        print(f"git diff failed: {(exc.stderr or '').strip()}", file=sys.stderr)
+        reason = (exc.stderr or b"").decode("utf-8", "replace").strip()
+        print(f"git diff failed: {reason}", file=sys.stderr)
         return None
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"git could not be run: {exc}", file=sys.stderr)
         return None
-    return [line for line in out.splitlines() if line]
+    return [name for name in out.split("\0") if name]
 
 
 def frontend_only(paths: list[str]) -> bool:

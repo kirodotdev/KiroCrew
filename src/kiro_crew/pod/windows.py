@@ -528,10 +528,12 @@ def render_task_xml(script: Path) -> str:
     """The task definition :func:`start` registers for the wrapper at *script*.
 
     It is the task ``schtasks /Create /SC ONCE /ST 00:00 /TR <script>`` makes,
-    plus :data:`TASK_PRIORITY`. No ``UserId`` and ``InteractiveToken``: Task
-    Scheduler registers it for the calling user, to run only while that user is
-    logged on, with no password. The trigger lies in the past, so the task never
-    fires on its own and runs only on ``/Run``.
+    plus :data:`TASK_PRIORITY` and with both battery conditions off: by default
+    Task Scheduler does not start the task on battery power and ends it when the
+    power is unplugged, which a systemd or launchd pod never does. No ``UserId``
+    and ``InteractiveToken``: Task Scheduler registers it for the calling user,
+    to run only while that user is logged on, with no password. The trigger lies
+    in the past, so the task never fires on its own and runs only on ``/Run``.
     """
     # Element text: `&`, `<` and `>` are the only characters to escape there.
     command = html.escape(str(script), quote=False)
@@ -541,6 +543,8 @@ def render_task_xml(script: Path) -> str:
         '  <Principals><Principal id="Author">'
         "<LogonType>InteractiveToken</LogonType></Principal></Principals>\n"
         "  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+        "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+        "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
         f"<Priority>{TASK_PRIORITY}</Priority></Settings>\n"
         "  <Triggers><TimeTrigger><StartBoundary>2000-01-01T00:00:00</StartBoundary>"
         "</TimeTrigger></Triggers>\n"

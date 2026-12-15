@@ -87,6 +87,7 @@ PRE_SEAM_KEYS = {
     "configured_refused",
     "provider_permitted",
     "still_sending",
+    "host_glibc",
 }
 BUILTIN_IDS = ("jev", *(m.id for m in local_models.LOCAL_MODELS), "sagemaker")
 #: The refusal a body that names no model the route knows got before the seam.

@@ -54,7 +54,7 @@ class _PendingApproval:
     answer it).
     """
 
-    __slots__ = ("provider", "request_id", "session_key", "future", "requester")
+    __slots__ = ("provider", "request_id", "session_key", "future", "requester", "one_time")
 
     def __init__(
         self,
@@ -62,11 +62,15 @@ class _PendingApproval:
         request_id: str | int,
         session_key: str = "",
         requester: str = "",
+        one_time: bool = False,
     ) -> None:
         self.provider = provider
         self.request_id = request_id
         self.session_key = session_key
         self.requester = requester
+        #: A start held for a backend guard (``subagent_backend_guards``): a Trust
+        #: press on it approves this call only and grants nothing.
+        self.one_time = one_time
         self.future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
 
@@ -434,6 +438,7 @@ def _build_approval_blocks(
     *,
     channel_trust: bool = False,
     thread_trust: bool = False,
+    notice: str = "",
 ) -> list[dict]:
     """Build Block Kit blocks for tool approval prompt.
 
@@ -448,6 +453,8 @@ def _build_approval_blocks(
             stays the one primary button).
         thread_trust: With *channel_trust*, a Conductor thread's conductor: the
             button reads "Trust this thread" and its dialog names the thread.
+        notice: The host's warning line above the buttons (a held irreversible
+            cloud command's high-risk line, ``person_ask.soft_card_line``).
 
     Shows the full command text (from tool_input) in a code block so users
     can see exactly what will run before approving.  Falls back to the
@@ -556,6 +563,8 @@ def _build_approval_blocks(
 
             command, extra = command_and_rest(sanitized)
         parts = [command, extra] if command is not None else [sanitized]
+        from kiro_crew.slack.approval_card import input_hidden_block, input_is_hidden
+
         for part in parts:
             if part is None:
                 continue
@@ -564,6 +573,9 @@ def _build_approval_blocks(
                 # redactors ran on above, so each rebuilt part is redacted again.
                 part, _ = redact_exfiltration_urls(part)
                 part, _ = redact_credentials(part)
+            if input_is_hidden(part):
+                blocks.append(input_hidden_block())
+                continue
             # The input can close the code fence itself, so on a code channel's
             # card its entities are escaped too, not only the footer's.
             part = _esc(part)
@@ -593,6 +605,9 @@ def _build_approval_blocks(
                 # UNVERIFIED warning above all) stays.
                 footer = f":lock: {tag}{_esc(purpose)}" if event.tool_purpose else ""
 
+    from kiro_crew.slack.approval_card import approval_notice_blocks
+
+    blocks.extend(approval_notice_blocks(notice))
     blocks.append({"type": "actions", "elements": buttons})
     # A code channel's card drops an empty lock line; the identity line stays.
     footer_elements = [{"type": "mrkdwn", "text": footer}] if footer else []

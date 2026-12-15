@@ -21,6 +21,9 @@
  * - A BUILTIN page is host code and gets every member.
  * - With no app identity at all every member fails closed, like an external app
  *   with nothing declared.
+ * - A startup component that calls `useComposerSpots` gets no `send`, `decide` or
+ *   `create`: its box beside send is display-only, and an app never speaks or acts
+ *   for the person (#27715).
  *
  * That grants nothing the scoped transport would not: a scoped request carries
  * the dashboard user's own authority too (the frontend scoping is a guardrail,
@@ -49,8 +52,9 @@ import { agentOrDefaultLabel } from '../utils/agentLabel'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { mintSendId } from '../utils/sendDelivery'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
+import { ComposerSpotCallerContext, callsComposerSpots, useComposerSpotsVersion } from './composerSpots'
 import { useAppIdentity } from './identity'
-import { AppSdkContext, apiPathAllowed, permissionDenied } from './scopedApi'
+import { AppSdkContext, apiPathAllowed, permissionDenied, refuseSendBesideSend } from './scopedApi'
 
 /** Every path a member sends a request to, for an app author to declare. A bare
  *  manifest entry covers its children, so `/api/chat/slots` admits the list, a
@@ -98,8 +102,9 @@ export interface HostSession {
   /** The tool approval the session waits on, or null. */
   readonly pendingApproval: HostSessionApproval | null
   /** True while the session waits on something only the full chat can show or
-   *  answer: a change card, a guide offer, or a browser sign-in or other `ask`.
-   *  `ChatEmbed` draws none of these, so send the person to the session. */
+   *  answer: a change card, a guide offer, a browser sign-in or other `ask`, or
+   *  an MCP server's question. `ChatEmbed` answers none of these, so send the
+   *  person to the session. */
   readonly needsFullChat: boolean
   /** When the session last moved, in epoch milliseconds; the list is newest first by it. */
   readonly lastActive: number
@@ -194,6 +199,12 @@ export function useHostSessions(): HostSessions {
     (paths: readonly string[]) => (builtin ? undefined : paths.find((path) => !apiPathAllowed(declared, path))),
     [builtin, declared],
   )
+  const spotCaller = useContext(ComposerSpotCallerContext)?.name
+  const spotsVersion = useComposerSpotsVersion()
+  const drawsBesideSend = useMemo(() => {
+    void spotsVersion
+    return !!spotCaller && callsComposerSpots(spotCaller)
+  }, [spotCaller, spotsVersion])
 
   const listAdmitted = admits(HOST_SESSIONS_PATHS.sessions)
   const slots = useAppSelector(listAdmitted ? selectSlotsWithLiveLastTs : selectNoSlots)
@@ -237,6 +248,7 @@ export function useHostSessions(): HostSessions {
   }, [listAdmitted, slots, defaultAgent, langGen])
 
   const send = useCallback(async (sessionKey: string, message: string, opts?: { steer?: boolean }) => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const refused = firstRefused(HOST_SESSIONS_PATHS.send)
     if (refused) throw refuse(refused)
     // The send id is what makes the gateway echo the row to every tab that has this
@@ -246,9 +258,10 @@ export function useHostSessions(): HostSessions {
     // No person typed this text, so it goes out as context.
     const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer, meta: { sendId: mintSendId() }, launchOrigin: 'software' })
     return receipt.reason !== undefined ? { status: receipt.status, reason: receipt.reason } : { status: receipt.status }
-  }, [firstRefused, refuse])
+  }, [firstRefused, refuse, spotCaller, appLabel])
 
   const decide = useCallback(async (approval: HostSessionApproval, action: 'approve' | 'reject') => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const target = approvalTargets.get(approval)
     // No target: the session sent no owner-bound identity for the request (or the
     // object is not one this hook handed out), so nothing can name it.
@@ -265,22 +278,23 @@ export function useHostSessions(): HostSessions {
     } catch (err) {
       return decisionFor(err)
     }
-  }, [builtin, declared, refuse])
+  }, [builtin, declared, refuse, spotCaller, appLabel])
 
   const create = useCallback(async () => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const refused = firstRefused(HOST_SESSIONS_PATHS.create)
     if (refused) throw refuse(refused)
     const slot = await api.createChatSlot()
     return { key: slot.key }
-  }, [firstRefused, refuse])
+  }, [firstRefused, refuse, spotCaller, appLabel])
 
   const can = useMemo(() => ({
     sessions: listAdmitted,
-    send: admits(HOST_SESSIONS_PATHS.send),
+    send: admits(HOST_SESSIONS_PATHS.send) && !drawsBesideSend,
     // Both decide routes, with a placeholder where the request names itself.
-    decide: admits(['/api/chat/slots/session/approve', '/api/approvals/request/approve']),
-    create: admits(HOST_SESSIONS_PATHS.create),
-  }), [listAdmitted, admits])
+    decide: admits(['/api/chat/slots/session/approve', '/api/approvals/request/approve']) && !drawsBesideSend,
+    create: admits(HOST_SESSIONS_PATHS.create) && !drawsBesideSend,
+  }), [listAdmitted, admits, drawsBesideSend])
 
   return useMemo(() => ({ sessions, can, send, decide, create }), [sessions, can, send, decide, create])
 }

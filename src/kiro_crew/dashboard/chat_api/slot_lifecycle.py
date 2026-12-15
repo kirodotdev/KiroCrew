@@ -531,6 +531,11 @@ async def close_slot(
             finally:
                 if state.get_slot(name) is slot:
                     slot.cancel_close()
+        if state.get_slot(name) is not slot:
+            # Before the hand-back, so an untaken ready worker is closed, not handed up.
+            from kiro_crew.dashboard import ready_worker
+
+            await ready_worker.close_for(state, slot.key)
         if hand_back and state.get_slot(name) is not slot:
             from kiro_crew.dashboard.session_control import hand_back_on_close
 
@@ -609,6 +614,9 @@ async def _drain_file_changes_flush(slot: "_ChatSlot") -> None:
 
 def _emit_archived_rows(slot: "_ChatSlot", appended: int) -> None:
     """Deliver the rows a broadcast-free archival flush appended, once the slot owns its key again."""
+    from kiro_crew.dashboard.crew_api_chat_turn_events import announce_restored
+
+    announce_restored(slot)
     if appended <= 0 or not slot._on_message or slot._has_reader:
         return
     for msg in slot.messages[-appended:]:

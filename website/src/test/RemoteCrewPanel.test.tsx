@@ -692,21 +692,24 @@ describe('RemoteCrewPanel', () => {
     // The CLI failure renders through ErrorNotice with the agent hand-off.
     const notice = screen.getByText(/^Give sso-cred-helper its full path/).closest('[role="alert"]') as HTMLElement
     expect(notice).not.toBeNull()
-    expect(notice).toHaveTextContent(/No such file or directory: 'sso-cred-helper'/)
     expect(within(notice).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
-    // The sentence leads; the CLI's own error sits on its own smaller,
-    // monospace line under it instead of running on in the same red paragraph.
+    // The sentence leads; the CLI's own error folds behind Details under it
+    // (#32095) instead of running on in the same red paragraph.
     const lead = screen.getByText(/^Give sso-cred-helper its full path/)
     expect(lead).not.toHaveTextContent(/No such file or directory/)
-    const raw = within(notice).getByText("aws: [ERROR]: [Errno 2] No such file or directory: 'sso-cred-helper'")
-    expect(raw).not.toBe(lead)
-    expect(raw.className).toMatch(/\bfont-mono\b/)
-    // The row's error circle is the only failure mark: it blocks Launch.
     const row = notice.closest('li') as HTMLElement
+    const RAW = "aws: [ERROR]: [Errno 2] No such file or directory: 'sso-cred-helper'"
+    expect(within(row).queryByText(RAW)).toBeNull()
+    await u.click(within(row).getByRole('button', { name: 'Details' }))
+    expect(notice.contains(within(row).getByText(RAW))).toBe(false)
+    // The row's error circle is the only failure mark: it blocks Launch.
     expect(row.querySelectorAll('.lucide-x')).toHaveLength(1)
     expect(notice.querySelector('.lucide-x, .lucide-triangle-alert')).toBeNull()
     // The plugin's install link belongs to the plugin row only.
     expect(within(row).queryByRole('link', { name: /install page/ })).toBeNull()
+    // Folded on screen, not dropped: the hand-off carries the CLI's own words.
+    await u.click(within(notice).getByRole('button', { name: /Ask the agent/i }))
+    expect(consumeChatHandoff() ?? '').toContain(RAW)
   })
 
   it('remembers the AWS profile across a remount and probes THAT account, not the default', async () => {

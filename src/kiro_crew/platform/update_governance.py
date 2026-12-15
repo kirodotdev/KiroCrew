@@ -28,6 +28,7 @@ import time
 from typing import Any, Callable, Iterator
 
 from kiro_crew import platform_compat
+from kiro_crew.git_output import git_output_args
 from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
 from kiro_crew.subprocess_utf8 import utf8_path_stdout, utf8_stdout
 
@@ -1357,12 +1358,15 @@ def hidden_worktree_edits(proj: str) -> list[str] | None:
 
     ``None`` means git could not answer, which the caller must treat as unsafe.
     """
-    listing = _git_probe(proj, "ls-files", "-v")
+    # `-z` names each path verbatim: line output C-quotes a name holding a quote,
+    # a backslash, a control character or a non-ASCII byte, and HEAD has no blob
+    # at the quoted spelling, so such an entry could never be compared.
+    listing = _git_probe(proj, *git_output_args("ls-files", "-v", "-z"))
     if listing is None:
         return None
 
     flagged: list[str] = []
-    for line in listing.splitlines():
+    for line in listing.split("\0"):
         # "<tag> <path>"; lowercase tag == assume-unchanged, "S" == skip-worktree.
         if len(line) < 3 or line[1] != " ":
             continue

@@ -22,17 +22,24 @@ The app will:
    the port is checked again as a new holder. If the wait times out with the
    port still held, the app adopts the draining gateway anyway and leaves it to
    liveness recovery, which reconnects or spawns fresh once it has exited.
-   Before reusing a same-family gateway on a fixed-path
-   POSIX install, the app detects whether its sole listener is an older gateway
-   from the current bundled backend path. If so, it warns that updated features
-   may be unavailable and offers Continue or Quit, with instructions to stop the
-   old gateway before reopening the app. When that gateway is a macOS orphan
-   (launchd is its parent but runs no job for it, so nothing restarts it), it
-   also offers Stop and restart, which runs `kirocrew stop --port <port>` and
-   starts the bundled backend. It does not restart or force-stop the gateway
-   without the user's choice. Remote tunnels, separate CLI installs, unknown
-   owners, same or newer versions, Windows, and moved AppImages retain existing
-   behavior
+   Before reusing a same-family gateway on a packaged POSIX install, the app checks whether it is an older gateway it may
+   replace: the port's sole listener, a plain local Kiro Crew gateway that
+   holds this data folder's `gateway.lock`, with no service manager or
+   supervisor loop behind it (whatever path it runs from, a separate CLI
+   install included). It asks that
+   gateway whether work is running. One that stays idle when asked to hold new
+   turns, and proves that no cron run would be cut, is replaced with no
+   dialog. One that is running work, or cannot say or prove it,
+   gets one dialog with two choices: stop the work and update, or keep using
+   the old version. The app never stops a gateway that may be running work
+   without the user's choice. An older gateway from the current bundled
+   backend path that it does not replace (service-managed, supervised, or
+   holding no lock for this data folder) keeps the warning it always had:
+   updated features may be unavailable, Continue or Quit, with instructions to
+   stop the old gateway before reopening the app, and Stop and restart for a
+   macOS orphan that nothing restarts. Any other older gateway it does not
+   replace is reused as it is, with no dialog. Remote tunnels, unknown owners, same or newer versions, and Windows
+   are outside this replacement. Details: `docs/build/desktop-app.md`
 2. When nothing answers the first health check but the port is held by this
    app's own data-folder gateway (`gateway.lock` names its pid and that pid holds
    the lock) and it keeps failing for 15 seconds, offer Stop and restart or Quit
@@ -551,3 +558,43 @@ left as the user set it.
 - Desktop leaves the child `PATH` unchanged; the gateway-side prerequisite
   service independently probes Kiro CLI's supported user-local, Homebrew,
   macOS app-bundle, and Windows MSI locations
+
+### Sharing this computer
+
+Connected computers is a default-off, Linux-only preview. Without a local
+gateway, the Connection menu offers Share This Computer, Sharing Status and
+Turn Off Sharing. The target is the focused window's saved Remote Crew
+connection, never a renderer-supplied host or folder. The desktop host reads
+the crew name and local tools, the app asks for a folder and each local tool
+in native dialogs, and the host writes the grant from those answers. The
+gateway has no route that grants, so nothing holding its internal secret can
+share a folder.
+
+`runtime/gateway/connected-computers-host.js` supervises the Python desktop host
+on a private stdin/stdout pipe. The same local controller, OS keyring, grant
+store and controller lock are used by both launch paths. Quitting ends the pipe
+and stops connectors; turning sharing off revokes grants. macOS and Windows
+start no host. Shared Crews do not permit this preview.
+
+The preview query is `kirocrew connected-computer preview`. It reads through
+`connected_computers.flag.local_enabled`, including edition and Shared Crew
+exclusions; Electron never interprets the config key itself. It runs
+asynchronously (never on the main thread, so no window waits on it), in the
+data home the app hands its gateway. Its `switch` field is `null` when the
+configuration could not be read: that, a failed or timed-out query, and an
+unparsable answer all read as unknown, which starts no host and is never
+recorded as the user's Off (only an Off revokes saved shares on the next
+start). Off and unknown start no desktop host, so every sharing menu item
+stays hidden. The host also checks the flag before every share.
+
+The bounded facade owners include `runtime/gateway/connect-flow.js` for loading
+and connection recovery, `runtime/ipc/shell.js` for shell channel registration,
+and `runtime/window/contents.js` and `remote-host.js` for dashboard view wiring
+and the Remote Crew form. Their facade functions retain signatures and pass
+call-time accessors to the same state, including write-through accessors for
+mutable bindings. Source-contract readers use `test/source-with-owners.js` to
+follow these bodies; runtime tests continue loading the actual modules.
+
+The supervisor repeats the effective preview query immediately before each host
+spawn, including delayed respawns. Switching the preview off after app launch
+therefore prevents a later connection edit or retry from starting a new host.

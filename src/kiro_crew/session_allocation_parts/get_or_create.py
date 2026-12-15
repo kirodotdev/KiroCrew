@@ -38,6 +38,7 @@ import asyncio
 import contextlib
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -57,6 +58,7 @@ from kiro_crew.aws_project_profiles import (
 )
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
+from kiro_crew.mcp_gateway.claim import await_rekey_handoff
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
     discard_session_start,
@@ -1114,12 +1116,15 @@ async def _get_or_create_impl(
                     return crew, self._deps.load_watchdog_settings(crew)
 
                 claim_crew, claim_watchdog = await asyncio.to_thread(resolve_claim_watchdog)
-                cast(Any, provider).client.rekey(
+                handoff = cast(Any, provider).client.rekey(
                     key,
                     channel_id,
                     crew_agent=claim_crew,
                     watchdog=claim_watchdog,
                 )
+                # The session's first request must not run under the identity
+                # gatewayd still holds for the session this runtime served before.
+                await await_rekey_handoff(handoff)
                 if model:
                     # The warm process launched on the pool template's
                     # templates.<name>.model when this harness claims it (the
@@ -1726,6 +1731,8 @@ async def _get_or_create_impl(
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
                 session.registering_task = asyncio.current_task()
+                if (registering := session.registering_task) is not None:
+                    session.registered_by = weakref.ref(registering)
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)

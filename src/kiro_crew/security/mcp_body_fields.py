@@ -21,11 +21,14 @@ server AND tool identity match it (the same bar ``MCP_DOCUMENT_BODY_FIELDS`` use
 so a same-named tool on another server, or an identity that came from the payload,
 gets nothing. ``field`` is a top-level argument name.
 
-Two sources of rows:
+Three sources of rows:
 
 * :data:`DEFAULT_BODY_FIELDS`, a small reviewed list for common mail and message
   tools. A server name is whatever the user called the server in their MCP config,
   so a default matches only when that name is the usual one.
+* Rows an edition adds for the MCP servers it ships
+  (``McpToolingProvider.extra_mcp_body_fields``, none in the public build), read
+  with the defaults (:func:`reviewed_rows`).
 * Rows the dashboard OWNER added, stored in ``mcp_body_fields.json`` in the data
   home. The only writer is the owner-gated dashboard route
   (``dashboard/handlers/mcp_body_fields.py``), and it adds only a row the gate
@@ -207,6 +210,24 @@ DEFAULT_BODY_FIELDS: tuple[BodyField, ...] = (
 )
 
 
+def reviewed_rows() -> tuple[BodyField, ...]:
+    """:data:`DEFAULT_BODY_FIELDS` plus the valid rows of the edition's
+    ``McpToolingProvider.extra_mcp_body_fields``; an older edition adds none."""
+    # circular import: platform.defaults loads this package, so the context is read late.
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _rows() -> tuple[BodyField, ...]:
+        reader = getattr(current_context().mcp_tooling, "extra_mcp_body_fields", None)
+        rows = reader() if callable(reader) else ()
+        return DEFAULT_BODY_FIELDS + tuple(BodyField(*r) for r in rows if is_valid_row(*r))
+
+    return safe_context_call(
+        _rows,
+        fallback=DEFAULT_BODY_FIELDS,
+        log_message="extra_mcp_body_fields lookup failed; no edition rows",
+    )
+
+
 def store_path() -> Path:
     """``mcp_body_fields.json`` in the data home (respects ``KIROCREW_HOME``)."""
     # Deferred, as ``redaction_switch`` does: keep ``config`` off the import path.
@@ -335,7 +356,7 @@ def body_field_keys(tool_name: str | None, mcp_server_name: str | None) -> froze
     if not tool_name or not mcp_server_name:
         return frozenset()
     names = {tool_name, _bare_tool(tool_name, mcp_server_name)}
-    rows = [*DEFAULT_BODY_FIELDS]
+    rows = [*reviewed_rows()]
     rows.extend(BodyField(r["server"], r["tool"], r["field"]) for r in owner_rows())
     return frozenset(r.field for r in rows if r.server == mcp_server_name and r.tool in names)
 

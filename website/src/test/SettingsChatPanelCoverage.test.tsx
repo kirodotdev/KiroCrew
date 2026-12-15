@@ -668,14 +668,33 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
   })
 
-  it('offers Approval Mode for New Chats as Normal or Reads and saves the pick', async () => {
+  it('offers Approval Mode for New Chats as Normal, Reads or Trust and saves the pick', async () => {
     wrap('sessions')
     const opts = await openSelect('Approval Mode for New Chats')
-    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
+    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads', 'Trust'])
     fireEvent.click(opts[1])
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' })
     )
+  })
+
+  it('saves Trust as the start mode for new chats', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    fireEvent.click(opts[2])
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust' })
+    )
+  })
+
+  it('leaves out Trust and says why when the policy denies it', async () => {
+    const store = createTestStore()
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust'] } })
+    wrap('sessions', { store })
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_some_denied'))).toBeInTheDocument()
   })
 
   it('marks Approval Mode for New Chats and its portalled choices as a trust root no guide points at', async () => {
@@ -700,21 +719,21 @@ describe('ChatPanel — Messages', () => {
     view.unmount()
   })
 
-  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads', async () => {
+  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads and Trust', async () => {
     const store = createTestStore()
-    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads'] } })
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads', 'trust'] } })
     wrap('sessions', { store })
     const trigger = await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
     expect(trigger).toHaveAttribute('data-disabled')
     const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_reads_denied'))).toBeInTheDocument()
+    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_all_denied'))).toBeInTheDocument()
   })
 
   it('says what each Approval Mode for New Chats choice asks about', async () => {
     wrap('sessions')
     await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
     const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(/still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
+    expect(within(row).getByText(/^Trust: runs tools without asking, with a few safety stops\. Reads: .*still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
   })
 
   it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {
@@ -945,7 +964,7 @@ describe('ChatPanel — Sessions', () => {
   it.each([
     ['History Expanded', 'historyExpanded', false],
     ['Confirm Before Closing Session', 'confirmCloseSession', true],
-    ['Open Sidebar Sessions in a Session Tab', 'sidebarClickOpensTab', true],
+    ['Open Sessions in Their Own Tab', 'sidebarClickOpensTab', true],
   ])('stores %s locally when flipped', async (label, key, expected) => {
     wrap('sessions')
     fireEvent.click(await screen.findByRole('switch', { name: label }))

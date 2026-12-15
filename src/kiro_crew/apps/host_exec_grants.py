@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 
 from kiro_crew.apps.manifest_names import KEBAB_RE
+from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.config.paths import config_dir
 
 logger = logging.getLogger(__name__)
@@ -98,17 +99,22 @@ def revoke_host_exec(name: str) -> bool:
     ``False`` when the marker is still there (it could not be removed), so a caller that
     reports an uninstall or a disable says so instead of reporting success. Never raises.
     A name that is not an app name holds no grant (``host_exec_granted`` answers False for
-    it), so it is the no-grant no-op: nothing is removed and the answer is True.
+    it), so it is the no-grant no-op: nothing is removed and the answer is True. A removal
+    is synced to disk before this returns; a sync the disk refuses is logged, and the
+    removal stands.
     """
     if not _is_app_name(name):
         return True
     try:
-        _grant_path(name).unlink()
+        path = _grant_path(name)
+        path.unlink()
     except FileNotFoundError:
         pass
     except OSError:
         logger.warning("could not revoke host-exec grant for %r", name, exc_info=True)
         return False
+    else:
+        fsync_dir(path.parent, best_effort=True)
     return True
 
 

@@ -11,21 +11,31 @@ What this route serves so far:
   owner's own, or the ones an app's grant opened. Another caller's conversation
   answers ``404 not_found`` before its events are read, as an id nobody was given
   does, so no cursor, ``latest_seq`` or ``410`` of it is ever answered.
-* An app credential needs ``conversations:read`` for a conversation stream
-  (``403 insufficient_scope`` without it, whatever other scope let it through the
-  route's row) and is refused the instance stream (``403 owner_only``): nothing is
-  written to a grant's own instance stream. Both are answered before anything is
-  read or counted.
+* An app credential needs ``conversations:read`` for a conversation stream, and
+  ``chats:list`` or ``bots:wake`` for its own grant's instance stream
+  (``403 insufficient_scope`` without the one it needs, whatever other scope let it
+  through the route's row). On its instance stream it is sent only the event types
+  of the scopes its token holds now (:data:`INSTANCE_EVENT_SCOPES`), so a token
+  refreshed to fewer scopes than its grant holds is sent no type it lost. A page
+  whose ``has_more`` is false was read to its ``latest_seq``, so the reader may
+  continue from there, and an SSE stream moves the reader's last event id past the
+  events it is not sent (``crew_api_event_sse``): no read looks at them twice.
+  Both are answered before anything is read or counted.
 * The conversation stream, with ``?conversation=conv_...``: the events
   ``turn.started``, ``message.created`` and ``turn.completed`` of the turns
   ``POST /v1/responses`` runs in the conversation (``crew_api_responses``), and the
   approval events of the tool prompts those turns wait on. An event holds ids and a
   result word, never a message's text: the texts are read from
   ``GET /v1/conversations/{conversation_id}/items``.
-* The instance stream, with no ``conversation``: the owner's own
-  (``crew_api_instance_events``), numbered from 1 on its own, with
-  ``conversation.created``, ``conversation.deleted`` and ``grant.revoked``. The
-  ``bot`` parameter is not read.
+* The instance stream, with no ``conversation`` (``crew_api_instance_events``),
+  numbered from 1 on its own for each reader. The owner's holds
+  ``conversation.created``, ``conversation.deleted``, ``grant.revoked``,
+  ``chat.created``, ``chat.updated``, ``chat.closed``, ``chat.turn.started``,
+  ``chat.turn.completed`` and the end of each wake the owner sent; a grant's holds
+  those same chat events for the chats its chat list shows
+  (``crew_api_chat_list_events``, ``crew_api_chat_turn_events``) and
+  ``bot.turn.completed`` for the turns its wakes
+  ran (``crew_api_bot_wake``). The ``bot`` parameter is not read.
 * ``since=c``: the events with ``seq > c``, at most ``limit`` of them (0 to
   :data:`LIMIT_MAX`, default :data:`LIMIT_DEFAULT`). Without ``since``: only events
   from now on. ``410 resync_required`` for a cursor past the newest event, for one
@@ -52,8 +62,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Final
 
 from aiohttp import web
@@ -63,6 +75,7 @@ from kiro_crew.dashboard.crew_api_auth import (
     OWNER_ONLY_PUBLIC_ROUTES,
     app_credential_refusal_now,
 )
+from kiro_crew.dashboard.crew_api_chat_names import SCOPE as CHATS_SCOPE
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     Caller,
@@ -75,7 +88,16 @@ from kiro_crew.dashboard.crew_api_conversations import (
 )
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
-from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM
+from kiro_crew.dashboard.crew_api_instance_events import (
+    BOT_TURN_COMPLETED,
+    CHAT_CLOSED,
+    CHAT_CREATED,
+    CHAT_TURN_COMPLETED,
+    CHAT_TURN_STARTED,
+    CHAT_UPDATED,
+    OWNER_STREAM,
+    is_stream_key,
+)
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _Invalid, _whole_number
 from kiro_crew.dashboard.crew_api_response_records import is_conversation_id
@@ -101,6 +123,21 @@ MAX_WAITING: Final = 10
 OWNER_COUNT: Final = "owner"
 #: The scope a conversation stream needs, whatever else the route's row admits.
 CONVERSATION_SCOPE: Final = "conversations:read"
+#: The event types a grant's instance stream holds, each with the scope a credential
+#: must hold now to be sent it. A token refreshed to fewer scopes than its grant's is
+#: sent only the types of the scopes it holds; a type not named here is sent to none.
+INSTANCE_EVENT_SCOPES: Final = MappingProxyType(
+    {
+        CHAT_CREATED: CHATS_SCOPE,
+        CHAT_UPDATED: CHATS_SCOPE,
+        CHAT_CLOSED: CHATS_SCOPE,
+        CHAT_TURN_STARTED: CHATS_SCOPE,
+        CHAT_TURN_COMPLETED: CHATS_SCOPE,
+        BOT_TURN_COMPLETED: "bots:wake",
+    }
+)
+#: The scopes of which a grant's instance stream needs one.
+INSTANCE_SCOPES: Final = tuple(dict.fromkeys(INSTANCE_EVENT_SCOPES.values()))
 #: The header a browser's ``EventSource`` sends on reconnect: the last ``id:`` it read.
 LAST_EVENT_ID: Final = "Last-Event-ID"
 SSE: Final = "text/event-stream"
@@ -140,9 +177,57 @@ def _conversation_stream(store: ConversationStore, conversation_id: str, caller:
     return _Stream(store.events, conversation_id, read, f"conversation={conversation_id}")
 
 
-def _instance_stream(store: ConversationStore) -> _Stream:
+def _held_types(scopes: Collection[str]) -> frozenset[str]:
+    """The instance event types a credential holding *scopes* is sent."""
+    return frozenset(kind for kind, scope in INSTANCE_EVENT_SCOPES.items() if scope in scopes)
+
+
+def _sent(log: EventLog, key: str, since: int, limit: int, types: frozenset[str]) -> dict[str, Any]:
+    """The page after *since* of the events of *types* alone, at most *limit* of them.
+
+    The bound of the scan: one ``events_after`` call, which reads the stream file once
+    (at most ``MAX_FILE_BYTES``) and looks at every event after *since*. The page holds
+    the last ``seq`` it looked at as :data:`~crew_api_event_sse.SCANNED`: the newest
+    ``seq`` when ``has_more`` is false, else the last event it holds. A read that starts
+    there looks at none of the events of other types before it again. Blocks.
+    """
+    page = log.events_after(key, since, sys.maxsize)
+    kept = [event for event in page["events"] if event["type"] in types]
+    more = len(kept) > limit
+    return {
+        **page,
+        "events": kept[:limit],
+        "has_more": more,
+        event_sse.SCANNED: kept[limit - 1]["seq"] if more else page["latest_seq"],
+    }
+
+
+def _instance_stream(
+    store: ConversationStore, key: str, scopes: Collection[str] | None = None
+) -> _Stream:
+    """The instance stream of *key*: the owner's, or a grant's own. Blocks.
+
+    *scopes* are those of the app credential that reads a grant's stream, ``None`` for
+    the owner: such a reader is sent only the types its scopes name now.
+    """
+    from kiro_crew.dashboard.crew_api_chat_turn_events import lose_missed_grant_lines
+
     log = store.instance
-    return _Stream(log, OWNER_STREAM, log.events_after, "stream=instance")
+    types = None if scopes is None else _held_types(scopes)
+
+    def read(stream_key: str, since: int | None, limit: int) -> dict[str, Any]:
+        # Before every read, an open SSE stream's and a long poll's included: a turn
+        # that ended while the grant record was unreadable skipped the grants, so
+        # their readers must be told to resync first.
+        lose_missed_grant_lines()
+        if types is None or since is None or not limit:
+            page = log.events_after(stream_key, since, limit)
+            if types is None:
+                return page
+            return {**page, "events": [e for e in page["events"] if e["type"] in types]}
+        return _sent(log, stream_key, since, limit, types)
+
+    return _Stream(log, key, read, "stream=instance")
 
 
 def _too_many(request: web.Request) -> web.Response:
@@ -199,19 +284,24 @@ def _release(counter: EventLog, who: str) -> None:
 async def _app_refusal(request: web.Request, conversation_id: str | None) -> web.Response | None:
     """Why an app credential may not read the stream it asks for, or ``None``.
 
-    The route's row lets a credential through that holds any one of its three
-    scopes. A conversation stream is the class ``conversations:read`` names, and a
-    grant's own instance stream is not served.
+    The route's row lets a credential through that holds any one of its scopes. A
+    conversation stream is the class ``conversations:read`` names, and the grant's
+    own instance stream the classes ``chats:list`` and ``bots:wake`` name: it holds
+    only the ends of the chats that scope lists and of the turns the grant woke, each
+    written only to a grant that holds its scope.
     """
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
         return None
-    if conversation_id is None:
+    needed = (CONVERSATION_SCOPE,) if conversation_id is not None else INSTANCE_SCOPES
+    headers: dict[str, str] | None = None
+    if conversation_id is None and not is_stream_key(credential.grant_id):
+        # Not a grant local authorization made: it has no instance stream.
         refusal = Refusal("owner_only", APP_REFUSED, "owner_only")
-        headers: dict[str, str] | None = {"X-Auth-Required": "true"}
-    elif CONVERSATION_SCOPE not in credential.scopes:
-        refusal = Refusal("insufficient_scope", f"needs {CONVERSATION_SCOPE}", "insufficient_scope")
-        headers = None
+        headers = {"X-Auth-Required": "true"}
+    elif not set(needed) & set(credential.scopes):
+        wanted = " or ".join(needed)
+        refusal = Refusal("insufficient_scope", f"needs {wanted}", "insufficient_scope")
     else:
         return None
     caller = str(request.get("user") or "unknown")
@@ -231,6 +321,95 @@ async def _app_refusal(request: web.Request, conversation_id: str | None) -> web
     except Exception:  # the audit row must never change the outcome
         logger.warning("No audit row written for %s (denied, %s)", OPERATION, refusal.audit)
     return refusal.response(request, headers)
+
+
+async def _chat_refusal(request: web.Request, conversation_id: str | None) -> web.Response | None:
+    """Why the caller may not read a chat's stream, or ``None``: it serves the machine
+    owner alone (``403 owner_only`` to an app credential, whatever its scopes), and a
+    request names a chat or a conversation, not both (``400``)."""
+    if request.get(CREDENTIAL_KEY) is not None:
+        caller = str(request.get("user") or "unknown")
+
+        def write() -> None:
+            sel().log_api_access(
+                caller=caller,
+                operation=OPERATION,
+                outcome="denied",
+                source="crew_api",
+                resources="stream=chat",
+                error="owner_only",
+            )
+
+        try:
+            await asyncio.to_thread(write)
+        except Exception:  # the audit row must never change the outcome
+            logger.warning("No audit row written for %s (denied, owner_only)", OPERATION)
+        return Refusal("owner_only", APP_REFUSED, "owner_only").response(
+            request, {"X-Auth-Required": "true"}
+        )
+    if conversation_id is not None:
+        return contract_error(
+            400,
+            "invalid_request",
+            "name a chat or a conversation, not both",
+            request_id_for(request),
+        )
+    return None
+
+
+def _lists(state: Any, chat: str, key: bytes, is_owner: Any, shared: bool) -> bool:
+    """Whether the chat list lists *chat* now. On the loop, where the slots change.
+    Every listed chat is compared, so the time taken does not say where."""
+    import hmac
+
+    from kiro_crew.dashboard import crew_api_chat_rows
+
+    slots = dict(state._slots)
+    hit = False
+    for row in state.serialize_slots():
+        slot = slots.get(str(row.get("key") or ""))
+        if not crew_api_chat_rows.listed(row, slot, is_owner, shared=shared):
+            continue
+        mine = crew_api_chat_rows.chat_id(key, row["history_key"])
+        hit = hmac.compare_digest(mine, chat) or hit
+    return hit
+
+
+async def chat_stream(request: web.Request, chat: str) -> _Stream | None:
+    """The stream of the chat *chat* names, started on its first open, or ``None`` when
+    ``GET /v1/crew/chats`` does not list that chat to the owner now. Every live chat is
+    compared each time; no id is kept that maps to a chat."""
+    from kiro_crew.dashboard import crew_api_chat_events, crew_api_chat_rows
+    from kiro_crew.dashboard.crew_api_chat_event_records import gateway_chat_log, is_chat_id
+    from kiro_crew.dashboard.crew_api_chats import owner_test
+    from kiro_crew.dashboard.token_secret import _get_secret
+    from kiro_crew.shared_crew.owner import owner_principal_ids
+    from kiro_crew.shared_crew.preview import preview_enabled
+
+    if not is_chat_id(chat):
+        return None
+    state = request.app["state"]
+    owner_id = str(getattr(state, "owner_id", "") or "")
+
+    def facts() -> tuple[bytes, Any, bool]:
+        key = crew_api_chat_rows.id_key(_get_secret())
+        return key, owner_test(owner_principal_ids(owner_id)), preview_enabled()
+
+    def start() -> None:
+        gateway_chat_log().create(chat)
+        crew_api_chat_events.opened(state, chat)
+
+    key, is_owner, shared = await asyncio.to_thread(facts)
+    if not _lists(state, chat, key, is_owner, shared):
+        return None
+    await asyncio.to_thread(start)
+    if not _lists(state, chat, key, is_owner, shared):
+        # A close took the chat out while its stream started: the list compare may
+        # have removed the stream before this start wrote it again.
+        await asyncio.to_thread(crew_api_chat_events.closed, chat, state)
+        return None
+    log = gateway_chat_log()
+    return _Stream(log, chat, log.page, "stream=chat")
 
 
 async def _sse(
@@ -271,8 +450,12 @@ async def _events(request: web.Request) -> web.StreamResponse:
     caller = caller_of(request)
     sse = SSE in request.headers.get("Accept", "")
     conversation_id = request.query.get("conversation")
+    chat = request.query.get("chat")
     # Before anything is read or counted, whatever else the request sends.
-    denied = await _app_refusal(request, conversation_id)
+    if chat is not None:
+        denied = await _chat_refusal(request, conversation_id)
+    else:
+        denied = await _app_refusal(request, conversation_id)
     if denied is not None:
         return denied
     try:
@@ -284,9 +467,23 @@ async def _events(request: web.Request) -> web.StreamResponse:
         return contract_error(400, "invalid_request", str(invalid), request_id_for(request))
     limit = LIMIT_DEFAULT if limit is None else limit
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
-    if conversation_id is None:
+    if chat is not None:
         try:
-            stream = await asyncio.to_thread(_instance_stream, store)
+            found = await chat_stream(request, chat)
+        except OSError as exc:
+            logger.warning("Crew API chat stream was not opened: %s", type(exc).__name__)
+            return unavailable(request)
+        if found is None:
+            await audit(request, OPERATION, "chat=unknown found=no")
+            return missing(request)
+        stream = found
+    elif conversation_id is None:
+        try:
+            credential = request.get(CREDENTIAL_KEY)
+            scopes = None if credential is None else credential.scopes
+            stream = await asyncio.to_thread(
+                _instance_stream, store, caller.grant or OWNER_STREAM, scopes
+            )
         except OSError as exc:
             logger.warning("Crew API event stream was not read: %s", type(exc).__name__)
             return unavailable(request)
@@ -311,8 +508,9 @@ async def _events(request: web.Request) -> web.StreamResponse:
         if wait and not page["events"] and limit:
             if _full(counter, who):
                 return _too_many(request)
-            # A request with no cursor waits for what comes after this moment.
-            cursor = page["latest_seq"] if since is None else since
+            # A request with no cursor waits for what comes after this moment, and a
+            # filtered read for what comes after the events it looked at.
+            cursor = page["latest_seq"] if since is None else page.get(event_sse.SCANNED, since)
             _hold(counter, who)
             try:
                 await asyncio.wait_for(asyncio.shield(heard), wait)
@@ -334,22 +532,66 @@ async def _events(request: web.Request) -> web.StreamResponse:
         return unavailable(request)
     finally:
         log.unlisten(key, heard)
+    # Where a filtered read stopped looking is no field of the page.
+    page.pop(event_sse.SCANNED, None)
     return web.json_response(page)
 
 
 async def close_event_waits(app: web.Application) -> None:
     """An ``on_shutdown`` step: end every wait and every stream, so no request holds
-    the gateway open, and take away the instance stream's open marker."""
+    the gateway open, and take away the instance and chat streams' open markers.
+
+    The queued chat-turn lines are waited for first (``drain_chat_turn_writes``). When
+    one is still pending at its bound, the markers stay: the next gateway answers the
+    instance streams' readers ``410 resync_required`` rather than let a finished turn
+    go unseen. They stay too while a grant that missed a turn during a grant-record
+    outage cannot yet be marked (``lose_missed_grant_lines``), and when the chat
+    list's book cannot be kept (``crew_api_chat_list_events.save_book``).
+    """
+    from kiro_crew.dashboard import crew_api_chat_event_records as chat_records
+    from kiro_crew.dashboard.crew_api_chat_events import close_streams, unfinished_chats
+    from kiro_crew.dashboard.crew_api_chat_list_events import save_book
+    from kiro_crew.dashboard.crew_api_chat_list_events import stop as stop_chat_list_events
+    from kiro_crew.dashboard.crew_api_chat_turn_events import (
+        drain_chat_turn_writes,
+        lose_missed_grant_lines,
+    )
+
+    # Nothing more is published once shutdown begins; the book below holds the rest.
+    stop_chat_list_events(app.get("state"))
     store: ConversationStore = app[CONVERSATIONS_KEY]
     store.events.close()
+    # A chat's own streams end with the others. Their markers stay until queued
+    # writes drain and the shutdown steps below finish.
+
+    close_streams()
     try:
         instance = await asyncio.to_thread(lambda: store.instance)
     except Exception as exc:  # noqa: BLE001 - the other shutdown steps still run
         # The records cannot be found: no stream of them was opened or written.
         logger.warning("Crew API instance stream was not closed: %s", type(exc).__name__)
         return
+    written = await drain_chat_turn_writes()
+    if not written:
+        # No disk work and no lock here: a wedged write still holds RETENTION_LOCK.
+        instance.close()
+        logger.warning("Crew API instance stream markers kept: a chat turn line is unwritten")
+        return
+    # A grant still owed a resync keeps its marker, so the next gateway tells it.
+    settled = await asyncio.to_thread(lose_missed_grant_lines)
     instance.close()
+    if not settled:
+        logger.warning("Crew API instance stream markers kept: a grant is owed a resync")
+        return
+    # The chat list's book, which the next gateway compares its first list with.
+    if not await asyncio.to_thread(save_book, app.get("state")):
+        logger.warning("Crew API instance stream markers kept: the chat list book is unwritten")
+        return
     await asyncio.to_thread(instance.closed_cleanly)
+    if chat_records._gateway is not None:
+        # A turn still running, or one whose end the stop dropped, keeps its marker.
+        keep = unfinished_chats(app.get("state"))
+        await asyncio.to_thread(chat_records._gateway.closed_cleanly, keep)
 
 
 #: GET /v1/crew/events. An app credential is judged by the route's row; every other

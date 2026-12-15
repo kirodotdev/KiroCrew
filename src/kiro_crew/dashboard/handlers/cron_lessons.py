@@ -423,7 +423,30 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     lesson_source = "user_explicit"
     origin = None
     origin_mode = _origin_mode()
-    if (
+    # A save from a session Slack shared members drive, in a turn one member's own
+    # message opened (``dashboard/shared_turn.py`` set the writer, the only code that
+    # does): a tip. It is stamped with that member and stored as a finding under its
+    # own source, which ranks below ``user_explicit``: no dedup rule lets it retire
+    # or rewrite a lesson a person typed. It carries no NOT-clause and no
+    # ``preference`` category, and an edit is refused. Like any other finding, it
+    # can still replace a similar finding the agent learned by itself.
+    from kiro_crew.dashboard.shared_turn import MEMBER_WRITER
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, member_stamp
+
+    member = request.get(MEMBER_WRITER)
+    member = member if isinstance(member, tuple) else None
+    if member is not None:
+        from kiro_crew.memory_origin_gate import LESSON_SOURCE_MEMBER_TIP
+
+        if replaces is not None:
+            return web.json_response(
+                {"error": SHARED_TURN_REFUSAL, "code": "member_tip_no_replace"}, status=403
+            )
+        member_key, member_person = member
+        written_by = member_stamp(member_person, member_key)
+        lesson_source, applies, negative = LESSON_SOURCE_MEMBER_TIP, LESSON_APPLIES_ON_TOPIC, None
+        category = "knowledge" if category == "preference" else category
+    elif (
         origin_mode != "off"
         and request.get("internal_auth") is True
         and not is_channel_session_key(sk)
@@ -449,12 +472,27 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     _lesson_silo, refusal = await resolve_lesson_memory_store(request, state, "lessons.create")
     if refusal is not None:
         return refusal
+    # A scope is judged only when a session loads its lessons, so one the saving
+    # session's own project can never satisfy (often the repository's own folder name) is
+    # stored, listed and never loaded. Asked here of the same gate and the same project
+    # the next session start uses, so the answer reveals nothing that start would not.
+    from kiro_crew.project_scope import project_scope_satisfied
+
+    project = getattr(memory_changes.slot_for_session(state, sk), "project", None)
+    scope_unmatched = False
+    if repo_scope and project:
+        scope_unmatched = not await asyncio.to_thread(project_scope_satisfied, repo_scope, project)
     from kiro_crew.memory_provider.chokepoints import session_route
 
     memory_route = await asyncio.to_thread(session_route, _lesson_silo, sk or None)
     if memory_route.replaces:
         if replaces is not None:
             return _lesson_replace_refusal("replace_vector_unsupported")
+        if member is not None:
+            # A provider's store keeps no source, so a tip would rank as the owner's.
+            return web.json_response(
+                {"error": SHARED_TURN_REFUSAL, "code": "member_tip_store_unsupported"}, status=403
+            )
         from kiro_crew.memory_provider import lesson_routes
 
         return await lesson_routes.create(
@@ -468,6 +506,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             repo_scope=repo_scope,
             applies=applies,
             written_by=written_by,
+            scope_unmatched=scope_unmatched,
         )
     memory_refusal = await _prepare_member_lesson_store(_lesson_silo)
     if memory_refusal is not None:
@@ -487,6 +526,15 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         if vs.algorithm_version == "v2" or await asyncio.to_thread(_vector_tier_populated, vs):
             return _lesson_replace_refusal("replace_vector_unsupported")
         vs = None
+    if vs and member is not None:
+        # The audit row names the member and the session, never the lesson's text.
+        _sel().log_api_access(
+            caller=member[0],
+            operation="learn_add",
+            outcome="allowed",
+            source="slack_shared_access",
+            resources=f"session={sk}",
+        )
     if vs:
         # Embed the rule once off the event loop and reuse it for both the
         # contradiction scan and write_lesson's own dedup pass — the store
@@ -515,7 +563,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # this rule comes within the re-teach bar of, read before the write too.
         teach = rule_emb is not None and _trace.observing()
         by_person = (
-            (tier_mode == _tier_policy.MODE_SHADOW or teach)
+            member is None  # a member's tip re-teaches nothing
+            and (tier_mode == _tier_policy.MODE_SHADOW or teach)
             and rule_emb is not None
             and (
                 request.get("internal_auth") is not True
@@ -607,7 +656,13 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # Skipped without a rule vector too: the scan would embed the rule again
         # on the embedder's default wait, behind the same full queue, and hold
         # this request past the client timeout. That lesson gets no sweep.
-        if result.wrote and rule_emb is not None and getattr(vs, "algorithm_version", "v1") != "v2":
+        # A member's tip runs no sweep: a model verdict on it retires nobody's lesson.
+        if (
+            result.wrote
+            and member is None
+            and rule_emb is not None
+            and getattr(vs, "algorithm_version", "v1") != "v2"
+        ):
             candidates = await asyncio.to_thread(
                 vs.find_contradiction_candidates, rule, 0.4, 0.85, rule_emb, repo_scope
             )
@@ -655,6 +710,12 @@ async def api_lessons_create(request: web.Request) -> web.Response:
                 )
                 state._background_tasks.add(task)
                 task.add_done_callback(state._background_tasks.discard)
+    elif member is not None:
+        # The file store keeps no source, and at its row cap a save evicts the oldest
+        # finding, whoever wrote it: a tip there could cost the owner a lesson.
+        return web.json_response(
+            {"error": SHARED_TURN_REFUSAL, "code": "member_tip_store_unsupported"}, status=403
+        )
     else:
         named = cleaned.get("workspace")
         if not _lesson_silo and scope == "workspace":
@@ -874,6 +935,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     if winner:
         response["winner"] = winner
         response["winner_repo_scope"] = winner_repo_scope
+    if stored and scope_unmatched:
+        response["scope_unmatched"] = True
     # ``swept`` names what an EARLIER save's background sweep deleted after that save
     # had answered: no other response can carry it. Stored text, redacted like
     # ``superseded``.
@@ -1760,8 +1823,37 @@ async def api_lessons(request: web.Request) -> web.Response:
         ]
     from kiro_crew.dashboard.handlers.cron_lesson_supersede import _take_contradiction_notices
 
+    await _stamp_agent_page(request, _lesson_silo, list_key, data)
     swept = _take_contradiction_notices(request, list_key)
     return _page_body(data, total, **(_redact_memory_field(swept) if swept else {}))
+
+
+async def _stamp_agent_page(
+    request: web.Request, store: str, session_key: str, data: list[dict]
+) -> None:
+    """Stamp *store* for Dreaming when an agent's own page lists a keyed lesson; never raises.
+
+    The page hands the agent every listed lesson's rule and no receipt line names
+    it, so the store is stamped (``injection_receipts.stamp_unreceipted``), as a
+    ``memory_recall`` answered in a mode other than auto is, and ``retire_unused``
+    holds the store's lessons rather than read them as unused. The owner's own
+    browser page, a page with no keyed row (past the end, or the JSONL tier) and a
+    caller with no session stamp nothing.
+
+    shortcut: the stamp holds every experience of the store for 30 days, as a
+    non-auto recall's does; naming the listed keys on a receipt line would hold
+    only those, once ``retire_unused`` needs to tell them apart.
+    """
+    if not (session_key and request.get("internal_auth") is True):
+        return
+    if not any(row.get("key") for row in data):
+        return
+    try:
+        from kiro_crew import injection_receipts
+
+        await asyncio.to_thread(injection_receipts.stamp_unreceipted, store or None)
+    except Exception:  # noqa: BLE001 -- an observation must never fail the page
+        logger.debug("lesson page not stamped", exc_info=True)
 
 
 # Every other api_* handler in this module is an owner surface, so a private

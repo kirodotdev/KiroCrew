@@ -37,6 +37,7 @@ from kiro_crew import pinned_fs  # noqa: F401
 from kiro_crew import skill_trust  # noqa: F401
 from kiro_crew import skill_live_loaders as _live_loaders
 from kiro_crew import skills_body_reads as _body_reads
+from kiro_crew import skills_builtin_restore as _restore
 from kiro_crew import skills_builtin_sync as _builtin_sync
 from kiro_crew import skills_candidate_tree as _candidate_tree
 from kiro_crew import skills_discovery as _discovery
@@ -262,6 +263,7 @@ from kiro_crew.skills_selection import (  # noqa: F401
     _SHORT_DESC_CHARS,
     _packaged_skill_names,
 )
+from kiro_crew.skills_uninstalled import UninstallNotRecorded, mark_uninstalled
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -487,29 +489,13 @@ class SkillsLoader:
         # SKILL.md source roots via McpToolingProvider.extra_skills(); the public
         # Default returns [] so this is a no-op for the standalone edition.
         # Lowest precedence (appended last, after local + configured extra_paths),
-        # sensitivity- and
-        # existence-checked exactly like the configured extra_paths. Deferred
-        # context read via the sel.py pattern so skills.py never imports the
-        # platform package at module load; fails closed to no extra paths.
-        from kiro_crew.platform.context import current_context, safe_context_call
-
-        edition_skill_paths: list[Path] = safe_context_call(
-            lambda: list(current_context().mcp_tooling.extra_skills()),
-            fallback_factory=list,
-            log_message="extra_skills lookup failed; using none",
+        # sensitivity- and existence-checked exactly like the configured
+        # extra_paths; fails closed to no extra paths. Each catalog walk asks again
+        # (_refresh_edition_paths), so a root the edition replaces is followed.
+        self._edition_extra_paths: list[Path] = (
+            _discovery._read_edition_paths(self._extra_paths) or []
         )
-        self._edition_extra_paths: list[Path] = []
-        for edition_path in edition_skill_paths:
-            resolved = Path(edition_path).expanduser().resolve()
-            if resolved in self._extra_paths:
-                continue
-            if is_sensitive_path(str(resolved)):
-                logger.warning("Skipping sensitive edition skill path: %s", edition_path)
-            elif resolved.is_dir():
-                self._extra_paths.append(resolved)
-                self._edition_extra_paths.append(resolved)
-            else:
-                logger.debug("Edition skill path does not exist: %s", edition_path)
+        self._extra_paths.extend(self._edition_extra_paths)
 
         # Persistent usage ledger for hotness-ranked lazy skill injection.
         # Co-located with the skills root's parent (the KiroCrew home) so it
@@ -589,6 +575,7 @@ class SkillsLoader:
     reconfigure = _discovery.reconfigure
     _screen_extra_paths = staticmethod(_discovery._screen_extra_paths)
     _adopt_extra_paths = _discovery._adopt_extra_paths
+    _refresh_edition_paths = _discovery._refresh_edition_paths
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement
@@ -913,8 +900,20 @@ class SkillsLoader:
         self._invalidate_iter_cache()  # so the removal is reflected in list_skills() now
         if not gone:
             raise OSError(f"Cannot remove skill {name!r}: {(stuck or [str(skill_dir)])[0]} stays")
+        if name in _packaged_skill_names():
+            # Recorded only after the removal succeeded, so a failed delete never
+            # leaves a record that would hide a still-installed skill's future
+            # updates. Without it the next start reinstalls the skill, so a failed
+            # record write is raised, never reported as a finished delete.
+            try:
+                mark_uninstalled(self._dir, name)
+            except OSError as exc:
+                raise UninstallNotRecorded(name, exc) from exc
         logger.info("Deleted skill: %s", name)
         return True
+
+    uninstalled_builtins = _restore.uninstalled_builtins
+    restore_builtin = _restore.restore_builtin
 
     # ── Auto skill creation ──
 
@@ -1539,6 +1538,7 @@ _OWNERS: tuple[str, ...] = (
     "kiro_crew.skills_builtin_sync",
     "kiro_crew.skills_body_reads",
     "kiro_crew.skills_selection",
+    "kiro_crew.skills_builtin_restore",
     "kiro_crew.skills_candidate_tree",
     "kiro_crew.skills_review",
 )

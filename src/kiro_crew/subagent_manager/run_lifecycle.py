@@ -140,14 +140,40 @@ async def _teardown_run_session_impl(
             # Skip when the reaper already tore it down (info.reaped).
             # Retain-by-default: keep the transcript files — they are
             # spawn_continue's resume material. The tombstone pruner
-            # deletes them with the run folder (~1h after delivery)
+            # deletes them with the run folder (~1h after delivery; on KAS, the last holder's)
             # unless the conversation is promoted (continued / keep).
             if info._shared_provider and not info.reaped:
                 try:
                     info._shared_provider.set_keep_transcript(True)
                 except Exception:
                     logger.debug("set_keep_transcript failed", exc_info=True)
-                await info._shared_provider.shutdown()
+                # Bounded, because the caller frees the run's slot only after this
+                # returns. ``asyncio.wait`` rather than ``wait_for``: on its timeout
+                # ``wait_for`` cancels the shutdown and then waits for it to end,
+                # and the shutdown's own cleanup (its destroy, its claim release)
+                # can be the await that hangs. Past the bound, or on a
+                # cancellation, the shutdown is cancelled where it waits and runs
+                # on, held by ``_report_tasks``, which ``cancel_all`` drains within
+                # its bound.
+                shared_shutdown = asyncio.ensure_future(info._shared_provider.shutdown())
+                self._manager._report_tasks.add(shared_shutdown)
+                shared_shutdown.add_done_callback(self._manager._report_tasks.discard)
+                try:
+                    finished, _ = await asyncio.wait({shared_shutdown}, timeout=_RESET_TIMEOUT)
+                except asyncio.CancelledError:
+                    shared_shutdown.cancel()
+                    raise
+                if finished:
+                    shared_shutdown.result()
+                else:
+                    shared_shutdown.cancel()
+                    unfinished = (
+                        f"the shared session's shutdown had not finished "
+                        f"{_RESET_TIMEOUT:.0f}s after the run ended; not confirmed"
+                    )
+                    logger.warning("Subagent %s: %s", info.id, unfinished)
+                    if info.outcome != "completed":
+                        info.error = with_kill_failure(info.error or "", unfinished)
         else:
             # Retain-by-default: never delete session files at teardown.
             # The reset() below still expires the process, so an idle

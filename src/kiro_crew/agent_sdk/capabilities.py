@@ -324,6 +324,11 @@ class SessionCapabilities:
     #: ``native_steering`` and, for a chat with no live provider yet, by the
     #: dashboard's steering list, so the two answer alike.
     #:
+    #: The same harness loads the global and project ``.kiro/steering`` trees
+    #: itself, so the folder-steering dedup and a member's essential context
+    #: (``context_assembly.member.harness_loads_global_steering``) leave their
+    #: copy of those trees out.
+    #:
     #: True for KAS. False everywhere else, an unknown backend included: there
     #: Crew keeps those files reachable itself.
     loads_steering_natively: bool

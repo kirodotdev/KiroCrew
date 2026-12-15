@@ -1288,7 +1288,11 @@ Wired sites:
   adds `cannot_host_yet: true` when the relay client's snapshot carries that flag
   on a Crew `personal_by_default` holds for, and the Settings Remote Control card
   then shows one line in place of its not-connected hints. A bind the relay cannot
-  reach (`stopped`) is not marked there: no sign-in helps it. A Builder ID or social sign-in, which can never host, is refused
+  reach (`stopped`) is not marked there: no sign-in helps it. The route also adds
+  `stop_reason`, the Tunnel tile's error, while the relay client has stopped and
+  does not retry, and reports `restart_needed` while a relay that is not connected
+  runs on `tunnel.relay_lease_*` values since changed to ones the relay's settings
+  check passes, or whose start those values refused once the saved ones pass. A Builder ID or social sign-in, which can never host, is refused
   before any request as `lease.LeaseSignInCannotHost`; the lease client holds on a
   fixed `SIGN_IN_CANNOT_HOST_RECHECK_SECONDS` step and logs it once. With the switch off, it imports no relay client modules;
   the headless API server builds none, so the relay client does not start there.
@@ -1581,7 +1585,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   fail-safe `safe_context_call`. OBSERVER only. Default no-op.
 - `McpToolingProvider.extra_skills()` — WIRED: `SkillsLoader.__init__`
   appends returned paths as lowest-precedence extra skill roots (sensitivity- +
-  existence-checked). Default `[]`.
+  existence-checked), and the loader asks again before each catalog walk
+  (`_refresh_edition_paths`): a changed answer replaces those roots, a failed
+  lookup keeps them. Default `[]`.
 - `AgentCatalogProvider.builtin_agents() -> List[Dict[str, Any]]` — ADD-only
   agent-catalog rows merged by `agent_discovery.list_agents()` AFTER the on-disk
   scan of `~/.kiro/agents` and, when the caller supplies a `project_dir`,
@@ -1848,6 +1854,14 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   it in each chat until the person turns its Share switch on (spec:
   `mcp-shareability.md`, "Folder use gates routing"). Default empty set; no
   `CONTRACT_VERSION` bump.
+- `McpToolingProvider.extra_mcp_body_fields() -> Tuple[Tuple[str, str, str], ...]`
+  — WIRED: `security.mcp_body_fields.reviewed_rows` adds each `(server, tool,
+  field)` row that passes `is_valid_row` (no `kirocrew-*` server, no field a
+  server runs) to `DEFAULT_BODY_FIELDS`, so the tool_input gate reads that field
+  of an MCP server the edition ships as a message body, not a command line, and
+  the dashboard's Message body fields section lists it with the defaults
+  (security.md). Read through `getattr`, so an edition provider that predates it
+  adds none. Default `()`; no `CONTRACT_VERSION` bump.
 - `McpToolingProvider.extra_mcp_scopes() -> List[McpScope]` — provider-specific
   GLOBAL MCP config scopes. `/api/mcp/apply` and the MCP uninstall path write
   each returned scope's `global_json` (and strip its `agent_mcp_file`) IN
@@ -2072,6 +2086,17 @@ representative rather than exhaustive.
   filtered spec (`worker_agent.dashboard_author_ownership_digest`), so an injected
   identifier that changes per launch never enters the record. The public core
   registers none.
+- `background_backend.register_background_backend_policy(name, policy)` — lets an
+  edition run `kirocrew-lite` background turns (consolidation, titles, the `_bg`
+  one-liners) on another harness than its chats. A policy gets the chats' backend
+  and the `agent` section and answers a backend or `None`; the first answer wins,
+  and it counts only when `selectable_backends()` holds it and it serves background
+  work the same way as the chats' backend (both on a shared runtime, or neither), so
+  a policy never starts a harness the selection gate would refuse. A policy must be
+  cheap and pure: it is asked on every background acquire. A factory-built background
+  session carries the answer through that gate as its `backend_override`. The
+  public core registers none, so background turns follow chats
+  ([session](session.md), "The background backend").
 - `config.overlay_owners.register_overlay_owner(key_path, owner)`: claims a
   `config.local.json` key the edition enforces, such as an `overnight_update` value it
   writes back on every boot. When the overlay sets the key, `overlay_pin(*key_path)`

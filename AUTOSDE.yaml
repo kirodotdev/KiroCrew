@@ -599,6 +599,19 @@ custom-rules:
           line with one `os.write(fd, (line + "\n").encode())`
           (testing-conventions § Lines that several threads print to one
           pipe).
+      21. An exact count or an upper bound of `caplog` records
+          (`len(...) == N`, `sum(...) <= N`) whose filter never reads the
+          record's logger name (`r.name`), inline or through a list bound to a
+          name first (`warnings = [r for r in caplog.records if r.levelno ==
+          logging.WARNING]` then `assert len(warnings) == 3`). `caplog`'s
+          handler sits on the root logger and `caplog.at_level(level,
+          logger=...)` narrows nothing, so another component's record at that
+          level (a slow pool's warning, run 49111893634) or the same text from
+          an earlier test's leftover worker (run 49111878590) adds one and the
+          count is off by one on a loaded macOS runner. Count only the code
+          under test: `r.name == <module>.logger.name`, plus the subject's own
+          id in the message when earlier tests use the same logger
+          (testing-conventions § Leaked async objects, K25).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -875,6 +888,20 @@ custom-rules:
         from anything but that constant, the selection gate raising, a refusal
         or change that reaches a session whose resolved backend is kiro, or a
         silent fall back to kiro in an LTS build.
+      - The background backend seam (background_backend.background_backend_for,
+        registered through register_background_backend_policy): an
+        edition-registered background harness, none in public builds. A build
+        may register a policy that answers which selectable backend runs its
+        kirocrew-lite background turns (memory consolidation, chat titles),
+        and that answer reaches the one selection gate as the session's
+        backend_override (H3), so it can move a Kiro CLI pick's background
+        sessions onto another harness. The maintainer accepted this seam on
+        #50586. With no policy registered every background session reaches
+        the gate exactly as before, so the kiro construction path gains
+        nothing (H13). Still FLAG the public core registering a policy, the
+        override bypassing the gate or adding a second one, the policy
+        reaching a session that is not a kirocrew-lite background session, or
+        an answer that is not a selectable backend reaching the gate.
 
   - id: memory-store-seam
     blocking: true
@@ -1154,46 +1181,57 @@ custom-rules:
       What a live YOLO and an owner-set "Trust all tools" allow is a recorded
       maintainer decision:
       docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md
-      (#49727), restated in #50546. On an
-      owner-sent dashboard turn either grant answers a deny-rule override card
-      and an MCP confirm-only ask with no card, every time, with no limit; only
-      the maintainer's held set (`grant_answers.HELD_FOR_A_PERSON_RULE_IDS` and
-      `HELD_FOR_A_PERSON_PREFIXES`) keeps its card. This rule exists so that a
+      (#49727), restated in #50546, and narrowed by
+      docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md
+      and widened by
+      docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md.
+      On an owner-sent dashboard turn either grant answers a deny-rule override
+      card and an MCP confirm-only ask with no card, every time, with no limit;
+      only the maintainer's held set (`grant_answers.HELD_FOR_A_PERSON_RULE_IDS`
+      and `HELD_FOR_A_PERSON_PREFIXES`) keeps its card, and only under Trust: a
+      live YOLO answers it too. A live YOLO also answers the override card of a
+      sub-agent's call and of a call on the chat's background turns
+      (`deny_override.turn_follows_chat_mode`), and passes a spawned
+      sub-agent's unlocked deny-rule hit (`tool_permission._deny_rule_pass`);
+      Trust does not. This rule exists so that a
       later session or review round cannot add the limits back one reasonable
       sounding condition at a time.
 
       - FLAG a change that adds a new condition, card, held-list entry, scope
         check, rate or count limit, session cap or extra approval, beyond
-        what the 2026-12-08 decision names, to what a live YOLO or an
-        owner-set Trust allows: in
+        what the 2026-12-08 and 2026-12-12 decisions name, to what a live
+        YOLO or an owner-set Trust allows: in
         `grant_answers.held_for_a_person`, `grant_answering`,
         `is_confirm_only`, `elicitation_answered_by` or
         `override_answered_by`, in `chat_turn/grant_override.py`, on the
         `_yolo_covers` path in `chat_turn/permission_prompt.py`, or on the
         slot's Trust owner marker (`_trust_owner_set`), unless the SAME pull
         request adds a new maintainer decision entry under docs/decisions/
-        whose `Supersedes:` line names the 2026-12-08 entry above. A safety
+        whose `Supersedes:` line names one of the entries above. A safety
         argument, a review finding or "defence in depth" is not that entry.
       - Review lanes: do NOT raise a finding that ASKS for such a limit (a
         cap, a held rule, a card, a narrower scope) on a change that keeps
         within the decision. Asking for one is outside what review decides.
 
       Still findings (flag these as usual; they are defects, not limits):
-      - A grant that reaches a caller the decision does not name: a
-        non-owner, a turn the owner did not send, a card turn
-        (`_no_auto_approve`), a sub-agent's request, an app-, cron-, channel-
-        or Slack-bound slot, or a Trust the owner did not set.
+      - A grant that reaches a caller the decisions do not name: a
+        non-owner, a turn neither the owner sent nor one of the chat's
+        background turns, a card turn (`_no_auto_approve`), a sub-agent's
+        request under Trust, an app-, cron-, channel- or Slack-bound slot, or
+        a Trust the owner did not set.
       - A grant that skips the re-judge with only the offered key waived,
         PreToolUse hooks, the transport floor, a self-guard key or the
         `deny_exception` / `auto_approved` audit rows.
-      - A grant that answers a held rule, a form that asks for values or a
-        URL ask.
+      - A Trust that answers a held rule, a grant that answers a key the
+        override card is never offered for (a self-guard key, a governance
+        pin, an overlay pattern), a form that asks for values or a URL ask.
 
       Allowed (do NOT flag): removing a YOLO or Trust limit that the decision
       does not record and that the list above does not name, fixes that keep
       the recorded behaviour, tests, and the existing `agent.yolo_duration`
       lifetime. Two limits are within the decision and also allowed: a held
-      rule id in a category the decision already holds (a whole-disk or home
+      rule id, held under Trust only, in a category the decision already
+      holds (a whole-disk or home
       wipe, mkfs, dd onto a device, a push the protected-branch rules refuse,
       a reverse shell), and a scope check that closes a leak to a caller the
       decision does not name (the first item under "Still findings").
@@ -1640,7 +1678,11 @@ custom-rules:
         a count in one RAISED: each lists debt a gate tolerates, so growing it
         loosens the gate. A gate that reads such a file accepts a hand-added
         entry, so review is where it is caught. Removing a stale entry tightens
-        and is not a finding.
+        and is not a finding;
+      - a `test/security_line_budget/*.txt` row whose delta is not the diff's
+        own net line change under `src/kiro_crew/security/*.py`, or a diff that
+        changes that net count with no row: a row sized to "the amount over" or
+        to soak up another change's lines hides growth nobody reviewed.
 
       Allowed (do NOT flag): the count MOVES to the new true value and the
       comment naming the roles moves with it; a slice/region marker is widened so
@@ -2172,3 +2214,26 @@ custom-rules:
       size; sizes below the floor a test expects to be refused; tests in
       modules that already import `_isolate_pod_host_state` once it pins the
       host size.
+  - id: a-file-size-limit-is-linux-only
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      `RLIMIT_FSIZE` fails a write partway only on Linux. macOS checks the
+      limit against the descriptor's offset (0 for a fresh `O_APPEND`
+      descriptor) and refuses the take-back `ftruncate`, so the write either
+      never fails or fails before the code under test runs.
+      `test_sel_disk_full_append.py` set the limit on every platform and
+      failed the macOS backend shard on six pull requests (#52972, fixed in
+      #53164). See "A full disk or a file-size limit, faked portably" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that calls
+        `resource.setrlimit(resource.RLIMIT_FSIZE, ...)` to make a write fail
+        on a path macOS reaches: no `sys.platform` branch sends macOS to a
+        Python-side failure instead, and the test is not skipped on macOS.
+
+      Allowed (do NOT flag): an `RLIMIT_FSIZE` branch macOS does not take, whose
+      macOS branch fails the write in Python (a patched write helper raising
+      `EFBIG` or `ENOSPC`); tests skipped on macOS for another stated reason;
+      a call that only restores the previous limit.

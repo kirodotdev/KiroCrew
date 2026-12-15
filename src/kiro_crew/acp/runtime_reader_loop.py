@@ -47,7 +47,7 @@ from kiro_crew.acp.runtime_frame_accounting import (
 )
 from kiro_crew.acp.runtime_host_requests import _UNREGISTERED_REJECT_REASON
 from kiro_crew.acp.runtime_wire import answer_read_hooks
-from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked
+from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked, is_resent_state
 from kiro_crew.acp.session_handle import (
     AcpFrameTooLarge,
     AcpModeNotFound,
@@ -92,6 +92,14 @@ _DROP_IDS_IN_LOG = 8
 # numeric id only: this runtime numbers its own requests, and a string id or a
 # nested mode ``"id": "<name>"`` is never one of them.
 _OVERSIZE_FRAME_ID_RE = re.compile(rb'"id"\s*:\s*(\d{1,18})\s*[,}]')
+# A reply envelope whose first member (after ``jsonrpc``) is its ``result`` or
+# ``error``: kiro-cli's order, which writes the envelope ``id`` last.
+_OVERSIZE_REPLY_FIRST_RE = re.compile(
+    rb'^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"(?:result|error)"\s*:'
+)
+# That envelope's own ``id``, closing the line: ``,"id":N}``. A nested object's id
+# would be followed by the envelope's own closing brace as well.
+_OVERSIZE_TRAILING_ID_RE = re.compile(rb',\s*"id"\s*:\s*(\d{1,18})\s*\}\s*$')
 
 
 def _is_replayed_turn_frame(params: object) -> bool:
@@ -106,12 +114,21 @@ def _is_replayed_turn_frame(params: object) -> bool:
     return isinstance(kiro, dict) and kiro.get("replay") is True
 
 
-def _oversize_frame_request_id(head: bytes) -> int | None:
-    """The request id a dropped oversize frame answered, when its head names one.
+def _oversize_frame_request_id(head: bytes, tail: bytes = b"") -> int | None:
+    """The request id a dropped oversize frame answered, when its head or tail names one.
 
     A frame carrying ``"method"`` is a request or notification FROM the host, whose
     id counter is independent of ours, so it never names one of our requests.
+    A host that writes the envelope ``id`` after its ``result`` (kiro-cli) has it
+    only in the line's *tail*.
     """
+    if _OVERSIZE_REPLY_FIRST_RE.match(head):
+        # The payload opens the envelope, so an id or a "method" in the head is a
+        # nested field; the envelope's own id is the last member of the line.
+        if b'"method"' in tail:
+            return None
+        trailing = _OVERSIZE_TRAILING_ID_RE.search(tail)
+        return int(trailing.group(1)) if trailing is not None else None
     if b'"method"' in head:
         return None
     match = _OVERSIZE_FRAME_ID_RE.search(head)
@@ -478,8 +495,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 # in flight at the drop are logged so that timeout is
                 # attributable.
                 head = bytearray()
+                tail = bytearray()
                 try:
-                    dropped = await _drain_oversize_line(stdout, exc, head=head)
+                    dropped = await _drain_oversize_line(stdout, exc, head=head, tail=tail)
                 except asyncio.IncompleteReadError:
                     # The same observed EOF as the empty-line branch below,
                     # reached with a torn frame in hand; the exit is confirmed
@@ -502,7 +520,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 # A reply to an awaited request fails THAT request now, with
                 # the size and the limit, instead of the timeout it would
                 # otherwise hit much later under an unrelated name.
-                req_id = _oversize_frame_request_id(bytes(head))
+                req_id = _oversize_frame_request_id(bytes(head), bytes(tail))
                 pending = self._pending_requests.get(req_id) if req_id is not None else None
                 if pending is not None and not pending.done():
                     self._pending_requests.pop(req_id, None)
@@ -873,7 +891,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 elif queue is not None:
                     if msg.is_method(METHOD_AGENT_SWITCHED):
                         self._note_switched_model(session_id, msg.params)
-                    self._session_activity_at[session_id] = time.monotonic()
+                    if not is_resent_state(msg):
+                        # The engine re-sends that state to idle sessions too, so
+                        # it must not keep one off the idle sweep.
+                        self._session_activity_at[session_id] = time.monotonic()
                     # An idle session holds every frame until its next turn:
                     # its catalogs share one copy with the frames before it,
                     # and a parked queue keeps one of each re-sent state.

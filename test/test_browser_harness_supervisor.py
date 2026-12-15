@@ -784,7 +784,7 @@ def test_the_socket_path_guard_measures_the_resolved_home(tmp_path: Path) -> Non
     try:
         link = short_root / "k"
         link.symlink_to(deep, target_is_directory=True)
-        assert len(str(link / supervisor.IPC_LEAF / "run" / "bu.sock")) <= 100
+        assert len(str(link / supervisor.IPC_LEAF / "run" / supervisor._SOCK_FILE)) <= 100
         sup = HarnessSupervisor(link, config_reader=lambda: {})
         with pytest.raises(supervisor.BrowserUnavailable, match="too deep") as info:
             sup.runtime_dir()
@@ -1332,7 +1332,7 @@ def _auto_fallback_sup(
     monkeypatch.setattr(supervisor, "_devtools_ws_url", devtools)
     used: list[str] = []
 
-    async def launch(choice_: Any, state: Any) -> Any:
+    async def launch(choice_: Any, state: Any, names: Any = frozenset()) -> Any:
         used.append(f"kiro_chromium headless={choice_.headless}")
         raise supervisor.BrowserUnavailable("stop after the launch was chosen")
 
@@ -1348,9 +1348,9 @@ def _auto_fallback_sup(
         monkeypatch.setattr(sup, "_launch_chromium", launch)
     else:
 
-        async def launch_missing(choice_: Any, state: Any) -> Any:
+        async def launch_missing(choice_: Any, state: Any, names: Any = frozenset()) -> Any:
             used.append(f"kiro_chromium headless={choice_.headless}")
-            return await real_launch(choice_, state)
+            return await real_launch(choice_, state, names)
 
         monkeypatch.setattr(sup, "_launch_chromium", launch_missing)
     monkeypatch.setattr(sup, "_user_browser_ws_url", user_url)
@@ -1467,7 +1467,7 @@ def _win_auto_sup(
     real_launch = sup._launch_chromium
     real_user_url = sup._user_browser_ws_url
 
-    async def launch(choice_: Any, state: Any) -> Any:
+    async def launch(choice_: Any, state: Any, names: Any = frozenset()) -> Any:
         used.append(f"kiro_chromium headless={choice_.headless}")
         if state.chromium.executable is None:
             return await real_launch(choice_, state)

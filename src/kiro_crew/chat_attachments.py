@@ -102,9 +102,10 @@ from kiro_crew.messaging.outbound_files import (
     angle_wrap_close,
     iter_local_refs,
     local_destination,
+    strip_url_syntax,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.platform_compat import remove_with_retry
+from kiro_crew.platform_compat import remove_with_retry, strip_extended_length_prefix
 from kiro_crew.span_rewrite import rewrite_spans
 
 logger = logging.getLogger(__name__)
@@ -178,8 +179,9 @@ _MAX_NAME_CHARS = 64
 
 #: A markdown destination cannot carry these bare, so a rewritten path holding
 #: one is wrapped in angle brackets (a home directory with a space in it is the
-#: realistic case).
-_DEST_NEEDS_ANGLES = frozenset(" \t()<>")
+#: realistic case). A bare ``#`` or ``?`` reads as URL syntax, and a reader
+#: decodes a ``%`` inside the wrap, which is where the writer encodes it.
+_DEST_NEEDS_ANGLES = frozenset(" \t()<>#?%")
 
 #: A Windows path whose backslashes are SEPARATORS: drive-letter absolute, or a
 #: UNC share. Mirrors ``WIN_PRODUCER_PATH_RE`` in ``website/src/utils/fileTokens.ts``,
@@ -187,9 +189,9 @@ _DEST_NEEDS_ANGLES = frozenset(" \t()<>")
 _WIN_SEPARATOR_PATH_RE = re.compile(r"^(?:[A-Za-z]:|\\\\[^\\/]+)[\\/]")
 
 #: Windows extended-length prefix. The leading ``\\?\`` is a namespace marker, not
-#: a separator, and Windows does not accept it spelled with forward slashes -- so
-#: such a destination is left exactly as it is. (``_store_one`` builds its path
-#: from ``Path`` joins and never produces one; this is a guard, not a case.)
+#: a separator, and Windows does not accept it spelled with forward slashes. A
+#: data home given as ``KIROCREW_HOME=\\?\D:\crew`` keeps it through ``resolve()``,
+#: so attachment and screenshot paths carry it (:func:`_posix_separators`).
 _EXTENDED_LENGTH_PREFIX = "\\\\?\\"
 
 
@@ -292,11 +294,14 @@ def _persist_images(
     # repeating one reference must not pay that read once per repeat.
     seen = budget.seen
     for ref in refs:
+        # Keyed by the path the destination names, not its text: `<a#b.png>` and a
+        # bare `a#b.png` are equal strings that name different files.
+        key = strip_url_syntax(ref.dest)
         # A repeat costs no read, so it is answered even once the cap is reached:
         # the cap bounds distinct destinations, and a repeat left unrewritten
         # would keep naming the scratch file while its earlier twin names storage.
-        if ref.dest in seen:
-            result = seen[ref.dest]
+        if key in seen:
+            result = seen[key]
             if result is not None:
                 planned.append((ref, result[0]))
             continue
@@ -311,13 +316,13 @@ def _persist_images(
             result = _store_one(ref.dest, target_dir, budget)
         except Exception:
             logger.debug("chat-attachments: could not preserve an image reference", exc_info=True)
-            seen[ref.dest] = None
+            seen[key] = None
             continue
         if result is None:
-            seen[ref.dest] = None
+            seen[key] = None
             continue
         stored, consumed = result
-        seen[ref.dest] = (stored, 0)
+        seen[key] = (stored, 0)
         budget.bytes_left -= consumed
         planned.append((ref, stored))
 
@@ -610,10 +615,17 @@ def _sits_in(raw_dest: str, dirs: Collection[Path]) -> bool:
 
 
 def _same_dir(left: Path, right: Path) -> bool:
-    """Whether two directory paths name the same place, case-insensitively."""
-    return os.path.normcase(os.path.normpath(str(left))) == os.path.normcase(
-        os.path.normpath(str(right))
-    )
+    """Whether two directory paths name the same place, case-insensitively.
+
+    The extended-length prefix is folded off both sides first: a stored
+    destination is written without it (:func:`_posix_separators`), while the
+    directory it is compared with keeps whatever spelling the data home has.
+    """
+
+    def folded(path: Path) -> str:
+        return os.path.normcase(os.path.normpath(strip_extended_length_prefix(str(path))))
+
+    return folded(left) == folded(right)
 
 
 def _safe_name(name: str) -> str:
@@ -727,11 +739,25 @@ def _posix_separators(new_dest: str) -> str:
 
     The Python-side readers are unaffected: ``is_unc_shape`` accepts either
     separator, ``Path`` treats them alike on Windows, and ``_same_dir`` compares
-    through ``os.path.normpath``. A POSIX path matches nothing here and is
-    returned by identity.
+    through ``os.path.normpath`` with the extended-length prefix folded off. A
+    POSIX path matches nothing here and is returned by identity.
+
+    An extended-length drive or share path (``\\?\C:\...``, ``\\?\UNC\host\...``)
+    is written without its prefix. A markdown reader unescapes the prefix's
+    leading ``\\`` to ``\``, so no spelling of the prefix survives the parse, and
+    the dashboard admits only the plain drive form. Any other ``\\?\`` path (a
+    volume GUID, ``GLOBALROOT``) has no plain form and is left as written.
+
+    shortcut: the plain spelling names the same file only when no component ends
+    in a dot or space or is a device name, which Windows rewrites outside the
+    prefix; stored basenames pass ``_safe_name``, so only a data home spelled that
+    way is affected. Leave such a path prefixed if one is ever reported.
     """
     if new_dest.startswith(_EXTENDED_LENGTH_PREFIX):
-        return new_dest
+        plain = strip_extended_length_prefix(new_dest)
+        if not _WIN_SEPARATOR_PATH_RE.match(plain):
+            return new_dest
+        new_dest = plain
     if not _WIN_SEPARATOR_PATH_RE.match(new_dest):
         return new_dest
     return new_dest.replace("\\", "/")
@@ -742,13 +768,15 @@ def _encode_destination(new_dest: str, *, angle_wrapped: bool) -> str:
 
     Angle brackets are escaped either way; the wrapping is added only when the
     original had none and the path holds something a bare destination cannot
-    carry. A Windows path's separators are rewritten first, for the reason
+    carry. Inside the wrap ``%`` is written as ``%25``, which every reader
+    decodes, as ``mdImageDest`` in ``website/src/utils/fileTokens.ts`` writes it.
+    A Windows path's separators are rewritten first, for the reason
     :func:`_posix_separators` carries.
     """
     dest = _posix_separators(new_dest)
     escaped = dest.replace("<", "\\<").replace(">", "\\>")
     if angle_wrapped:
-        return escaped
+        return escaped.replace("%", "%25")
     if any(char in _DEST_NEEDS_ANGLES for char in dest):
-        return f"<{escaped}>"
+        return f"<{escaped.replace('%', '%25')}>"
     return escaped

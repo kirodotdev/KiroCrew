@@ -99,10 +99,12 @@ def test_classify_evidence_does_not_flip_frontend_only(gate) -> None:
 
 
 class _GitProc:
-    def __init__(self, stdout: str = "", returncode: int = 0) -> None:
+    """A finished git call; *raw* answers in bytes, as a ``-z`` read is captured."""
+
+    def __init__(self, stdout: str = "", returncode: int = 0, *, raw: bool = False) -> None:
         self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = ""
+        self.stdout: str | bytes = stdout.encode("utf-8") if raw else stdout
+        self.stderr: str | bytes = b"" if raw else ""
 
 
 _BASE_LOOKUPS = (["git", "merge-base"], ["git", "rev-parse"])
@@ -118,8 +120,8 @@ def test_changed_files_keeps_both_rename_endpoints(gate, monkeypatch) -> None:
             return _GitProc("abc123\n")
         assert "--no-renames" in argv, "neither git read may fold renames"
         if argv[:2] == ["git", "diff"]:
-            return _GitProc("src/kiro_crew/gateway.py\0")
-        return _GitProc("D  src/kiro_crew/moved.py\0A  temp-screenshots/f/moved.png\0")
+            return _GitProc("src/kiro_crew/gateway.py\0", raw=True)
+        return _GitProc("D  src/kiro_crew/moved.py\0A  temp-screenshots/f/moved.png\0", raw=True)
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     paths = gate.changed_files("main")
@@ -150,8 +152,8 @@ def test_changed_files_reads_non_ascii_frontend_paths_verbatim(gate, monkeypatch
         if argv[:2] in _BASE_LOOKUPS:
             return _GitProc("abc123\n")
         if argv[:2] == ["git", "diff"]:
-            return _GitProc(f"{committed}\0" if nul else f"{c_quoted(committed)}\n")
-        return _GitProc(f"?? {untracked}\0" if nul else f"?? {c_quoted(untracked)}\n")
+            return _GitProc(f"{committed}\0" if nul else f"{c_quoted(committed)}\n", raw=nul)
+        return _GitProc(f"?? {untracked}\0" if nul else f"?? {c_quoted(untracked)}\n", raw=nul)
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     paths = gate.changed_files("main")

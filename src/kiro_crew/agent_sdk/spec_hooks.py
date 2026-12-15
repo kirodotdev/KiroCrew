@@ -74,7 +74,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
 from kiro_crew.agent_sdk.capabilities import capabilities_of
-from kiro_crew.agent_sdk.hook_file_conversion import audit_cap_truncation, convert_hook_file
+from kiro_crew.agent_sdk.claude_project_settings_gate import held_notice_first, held_settings_keys
+from kiro_crew.agent_sdk.hook_file_conversion import (
+    _regex_matcher_ok,
+    audit_cap_truncation,
+    capped_in_file_order,
+    convert_hook_file,
+    numbered_documents,
+)
 from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-exported
     CRON_SESSION_KEY_PREFIX,
     KasProjectHooks,
@@ -88,9 +95,12 @@ from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-expo
 # siblings only to keep this module under its line cap. spec_hooks_reproject imports
 # this module's seams lazily, so the two load in either order.
 from kiro_crew.agent_sdk.spec_hooks_post_tool import (  # noqa: E402,F401
+    _UNMET_POST_TOOL_KEY_PREFIX,
     PostToolIdentity,
     post_tool_hook_tool_id,
     post_tool_identity,
+    unmet_post_tool_matcher_key,
+    unmet_post_tool_matchers_sentence,
 )
 from kiro_crew.agent_sdk.spec_hooks_reproject import (  # noqa: E402,F401
     ClaimToken,
@@ -254,7 +264,8 @@ def _matcher_ok(matcher: object) -> bool:
     Both are length-capped. The extra kinds are accepted here only: kiro-cli runs
     its spec's ``hooks`` itself and never reaches this conversion. The materialized
     spec has its own rule (``agent_materialization.kiro_hooks._kiro_cli_matcher_ok``),
-    which also takes an app bridge's ``@<app>:<server>`` name.
+    which also takes an app bridge's ``@<app>:<server>`` name. A standalone hook
+    file's tool matcher may also be a regex (``hook_file_conversion._regex_matcher_ok``).
     """
     # circular import: agent imports hooks, which this module imports at load time.
     from kiro_crew.agent import _MAX_MATCHER_LEN, _hook_matcher_ok
@@ -599,7 +610,14 @@ def overlong_spec_hook_commands(
 
 
 def _hook(
-    agent_id: str, event: str, index: int, entry: dict, timeout: int, max_output_size: int = 0
+    agent_id: str,
+    event: str,
+    index: int,
+    entry: dict,
+    timeout: int,
+    max_output_size: int = 0,
+    *,
+    hook_file: bool = False,
 ) -> ScriptHook | None:
     command = entry.get("command")
     if isinstance(command, str) and len(command) > _MAX_COMMAND_LEN:
@@ -615,7 +633,10 @@ def _hook(
         _reject(agent_id, event, command, "no usable command")
         return None
     matcher = entry.get("matcher") if event in _TOOL_EVENTS else None
-    if matcher is not None and not _matcher_ok(matcher):
+    plain = matcher is None or _matcher_ok(matcher)
+    # A standalone hook file's tool matcher may be a regex, as the engine reads it.
+    regex = hook_file and not plain and _regex_matcher_ok(matcher)
+    if not plain and not regex:
         # Dropped whole, as the materialized spec's merge drops it: running the
         # hook with no matcher would widen it to every tool.
         _reject(agent_id, event, command, "invalid matcher")
@@ -624,6 +645,7 @@ def _hook(
         event in _TOOL_EVENTS
         and isinstance(matcher, str)
         and matcher
+        and not regex
         and not _matcher_names_a_kas_tool(matcher)
     ):
         # Kept, not dropped: the matcher still meets a harness tool of that name (an
@@ -642,6 +664,7 @@ def _hook(
         name=f"{agent_id} spec hook ({event} #{index + 1})",
         event=event,
         matcher=matcher if isinstance(matcher, str) else "",
+        matcher_mode="regex" if regex else "glob",
         command=command,
         timeout=timeout,
         max_output_size=max_output_size,
@@ -726,6 +749,8 @@ def _from_documents(
     unconfirmable: list[int],
     cap_overflow: list[int] | None = None,
     past_cap: list[str] | None = None,
+    *,
+    hook_file: bool = False,
 ) -> list[ScriptHook]:
     # circular import: agent imports hooks, which this module imports at load time.
     from kiro_crew.agent import _event_for_hook_trigger, normalize_spec_hooks
@@ -740,9 +765,17 @@ def _from_documents(
         )
     out: list[ScriptHook] = []
     index = -1
-    docs = normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)
     unfired = ("PreCompact", "PostCompact", "SubagentStop")
-    names = iter(with_stable_names([d for d in docs if d.get("trigger") not in unfired]))
+    if hook_file:
+        # Regex tool matchers load too, numbered and named after every other document.
+        docs, named = numbered_documents(
+            normalize_spec_hooks(hooks, matcher_ok=_matcher_ok, tool_matcher_ok=_regex_matcher_ok),
+            unfired,
+        )
+    else:
+        docs = normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)
+        named = with_stable_names([d for d in docs if d.get("trigger") not in unfired])
+    names = iter(named)
     for doc in docs:
         trigger = doc.get("trigger")
         raw_action = doc.get("action")
@@ -781,6 +814,7 @@ def _from_documents(
             index,
             {"command": command, "matcher": doc.get("matcher")},
             _normalize_hook_timeout(doc.get("timeout")),  # seconds, clamped like Hooks-page hooks
+            hook_file=hook_file,
         )
         if hook is not None:
             # Pure side-count: a runnable hook met at the cap goes in ``cap_overflow`` and is still
@@ -899,7 +933,6 @@ def user_hook_files() -> list[ScriptHook]:
     except OSError:
         logger.debug("user hook files: could not list %s", _diagnostic(str(hooks_dir)))
         return []
-    out: list[ScriptHook] = []
     dropped_files = max(0, len(files) - _MAX_HOOK_FILES)
     # A cap truncated the hooks that run. The per-file side-count (``cap_overflow``)
     # only knows a file had at least one convertible hook beyond the cap -- not how
@@ -916,6 +949,7 @@ def user_hook_files() -> list[ScriptHook]:
     for name in (p.name for p in files):
         snapshot.update(name.encode("utf-8", "replace"))
         snapshot.update(b"\0")
+    converted: list[tuple[ScriptHook, ...]] = []
     for path in files[:_MAX_HOOK_FILES]:
         raw = _hook_file_bytes(path, hooks_dir)
         if raw is None:
@@ -929,12 +963,10 @@ def user_hook_files() -> list[ScriptHook]:
             functools.partial(_hook_documents_from_bytes, path, raw),
         )
         hooks_truncated = hooks_truncated or over_cap
-        for hook in cached:
-            if len(out) >= _MAX_SPEC_HOOKS:
-                # Global cap across files: more convertible hooks than will run.
-                hooks_truncated = True
-                break
-            out.append(hook)
+        converted.append(cached)
+    # Global cap across files: more convertible hooks than will run.
+    out, capped = capped_in_file_order(converted, _MAX_SPEC_HOOKS)
+    hooks_truncated = hooks_truncated or capped
     if dropped_files or hooks_truncated:
         audit_cap_truncation(
             "user hook files",
@@ -1428,33 +1460,6 @@ def post_tool_matchers_no_builtin_meets(provider: object, hooks: Sequence[Script
     return []
 
 
-#: The prefix of a :func:`unmet_post_tool_matcher_key`.
-_UNMET_POST_TOOL_KEY_PREFIX = "hooks.postToolUse["
-
-
-def unmet_post_tool_matcher_key(matcher: str) -> str:
-    """The spec key that names a ``postToolUse`` *matcher* no built-in tool meets.
-
-    For :attr:`TurnSpecHooks.lost`, so a subagent, task-runner or cron turn names
-    it in the notice it already gives for such keys (:func:`spec_keys_notice`),
-    which says it with :func:`unmet_post_tool_matchers_sentence`.
-    """
-    return f"{_UNMET_POST_TOOL_KEY_PREFIX}{matcher}]"
-
-
-def unmet_post_tool_matchers_sentence(agent: str, matchers: Sequence[str]) -> str:
-    """The notice sentence for ``postToolUse`` *matchers* no built-in tool meets.
-
-    The hooks are not said to have no effect: an MCP tool with the same name still
-    meets them (:func:`post_tool_matchers_no_builtin_meets`).
-    """
-    return (
-        f"Agent {agent} has postToolUse hooks for {', '.join(matchers)}. No built-in "
-        "tool on this backend has that name, so these hooks run only after a call to "
-        "an MCP tool with the same name."
-    )
-
-
 class TurnSpecHooks(NamedTuple):
     """What a subagent, task-runner, cron or channel turn needs to gate its permission requests."""
 
@@ -1511,6 +1516,9 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     from kiro_crew.mcp_oauth_projection import oauth_servers_in
     from kiro_crew.platform.allowed_commands import UNREADABLE_ENTRY_MARK as MARK
 
+    held, keys = held_notice_first(keys, lambda rest: spec_keys_notice(agent, rest))
+    if held:
+        return held
     shell_refused = keys_say_shell_refused(keys)
     # A deny entry sent as kiro-cli sends it says what it refuses, never "no effect".
     sent_as_cli, keys = split_sent_as_cli(agent, keys, agent == MATE_WORKER_AGENT)
@@ -1707,11 +1715,13 @@ async def turn_spec_hooks(
 
 async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpecHooks:
     """:func:`turn_spec_hooks` on a backend that fires only the observer events."""
+    # The folders whose Claude settings files this session holds, for the notice.
+    not_gated = _NOT_GATED._replace(lost=await asyncio.to_thread(held_settings_keys, provider))
     cwd = getattr(provider, "cwd", "")
     work_dir = cwd if isinstance(cwd, str) and cwd else None
     agent_id = session_agent(provider, agent_id)
     if not agent_id:
-        return _NOT_GATED
+        return not_gated
     try:
         hooks, _lost, _unconfirmable = await asyncio.to_thread(
             functools.partial(
@@ -1727,13 +1737,13 @@ async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpec
             agent_id,
             exc_info=True,
         )
-        return _NOT_GATED
+        return not_gated
     observed = observer_spec_hooks(hooks)
     # A postToolUse matcher no built-in tool on this backend meets is named with
     # the keys the turn's notice lists (``spec_keys_notice``).
     unmet = post_tool_matchers_no_builtin_meets(provider, observed)
     lost = tuple(unmet_post_tool_matcher_key(m) for m in unmet)
-    return TurnSpecHooks(observed, work_dir, False, False, lost)
+    return TurnSpecHooks(observed, work_dir, False, False, (*not_gated.lost, *lost))
 
 
 async def hook_projection_stale(

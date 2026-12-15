@@ -178,6 +178,12 @@ cross-home flake three tests later.
    * ``mcp_gateway.overlay_refresh._refresher`` -- the running broker's
      overlay-refresh hook, bound to that boot's orchestrator; the broker stop
      clears it, and this covers a boot whose teardown did not reach the stop.
+   * ``kas_workflows.chat._DASHBOARD_WIRING`` -- the start's KAS workflow
+     hooks install, a task of that boot's event loop that a dashboard chat's
+     session start waits for while it runs. The shutdown ends the task but
+     keeps the handle, and the next boot records its own only after its bind,
+     so a session start in between would read the last boot's; a fresh
+     process has none.
    * ``metrics.inventory_gauges`` TTL cache, loader singletons and
      install-reporter claim, through its own ``reset_for_testing()`` -- the
      cached counts are the home's, and each boot claims the reporter role
@@ -241,7 +247,7 @@ cross-home flake three tests later.
      this resets it per boot.
 
 2. **Snapshot and restore** around the boot by ``booted_gateway``, on every
-   exit: the SIGINT/SIGTERM handlers ``run()`` installs; the event loop's
+   exit: the SIGINT/SIGTERM/SIGHUP handlers ``run()`` installs; the event loop's
    exception handler ``crash_guard.install_loop_handler`` replaces; the
    ``RLIMIT_NOFILE`` soft limit ``raise_nofile_soft_limit`` raises; and the
    ``os.environ`` keys startup writes (``KIROCREW_BOUND_PORT`` /
@@ -370,6 +376,7 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.dashboard.handlers import updates as dashboard_updates
 from kiro_crew.diag import threads as diag_threads
+from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.mcp_gateway import overlay_refresh
 from kiro_crew.metrics import inventory_gauges
 from kiro_crew.notifications import resource_pressure
@@ -787,6 +794,12 @@ class IntegrationGateway:
         return self
 
 
+#: The signals ``run()`` puts a shutdown handler on (SIGHUP only where it exists).
+SHUTDOWN_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
+)
+
+
 @dataclass
 class _ProcessSnapshot:
     """What ``booted_gateway`` puts back on every exit (docstring, item 2)."""
@@ -799,7 +812,7 @@ class _ProcessSnapshot:
     @classmethod
     def take(cls, loop: asyncio.AbstractEventLoop) -> "_ProcessSnapshot":
         return cls(
-            signals={sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)},
+            signals={sig: signal.getsignal(sig) for sig in SHUTDOWN_SIGNALS},
             environ=dict(os.environ),
             loop_exception_handler=loop.get_exception_handler(),
             nofile_limit=(
@@ -921,6 +934,9 @@ def _reset_home_bound_globals() -> None:
     # The ingress a boot publishes for the relay provider belongs to that
     # boot's app; the next boot publishes its own.
     relay_provider.publish_gateway_ingress(None)
+    # The KAS workflow hooks install a boot's start records is a task of that
+    # boot's event loop; the next boot records its own.
+    kas_chat.note_dashboard_wiring(None)
     # Cleared in place, never rebound: the security facade re-exports
     # ``_path_resolve_degraded`` by identity, and the second-boot witness
     # compares each container's identity.

@@ -49,6 +49,7 @@ import pytest
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.mcp_gateway import stub, transport
+from kiro_crew.recovery.ladder import CLASS_CAPACITY, classify_infra_error
 from kiro_crew.testing.wait import finished
 
 
@@ -455,6 +456,12 @@ async def test_a_capacity_refusal_answers_requests_with_a_typed_error_and_stays_
         assert reply["error"]["code"] == stub._CAPACITY_ERROR_CODE
         assert reply["error"]["data"] == {"class": "capacity", "retry_after_secs": 30}
         assert "pool full" in reply["error"]["message"]
+        # A harness that keeps only the code and message still shows the recovery
+        # ladder this refusal: its words, not the shared -32001, mark it.
+        bare = {"code": reply["error"]["code"], "message": reply["error"]["message"]}
+        for seen in (bare, f"MCP error {bare['code']}: {bare['message']}"):
+            got = classify_infra_error(seen)
+            assert got is not None and got.error_class == CLASS_CAPACITY
 
 
 class _NullWriter:

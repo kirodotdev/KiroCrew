@@ -121,7 +121,7 @@ class TestImportSafety:
             macos_ffi.frameworks()
 
     def test_package_contains_no_subprocess_spawn(self):
-        """No spawn node in the package, with THREE audited exceptions.
+        """No spawn node in the package, with FOUR audited exceptions.
 
         The in-process ImageIO capture replaced the only ``screencapture``
         shell-out, so nothing in the observation/input path shells out — and a
@@ -142,10 +142,16 @@ class TestImportSafety:
         an OS catalog and then verified — which the sibling tests here and in
         ``test_computer_use_launch.py`` pin structurally. Each also carries a
         ``BENIGN_SPAWNS`` entry in ``test_spawn_audit.py`` with the same reasoning.
+
+        ``launch_linux.py`` is the same verb on Linux, under either driver. Its argv
+        is the Exec line of a root-owned desktop entry, resolved to a root-owned
+        program with every field code removed; the agent supplies only the name that
+        selects the entry. ``test_computer_use_launch_linux.py`` pins that argv, and
+        it carries the same ``BENIGN_SPAWNS`` entry.
         """
         # ``os.system`` / ``os.popen`` invoke a SHELL and are forbidden everywhere in
         # the package, exceptions included — there is no legitimate use for either.
-        spawn_exempt = {"overlay.py", "launch_windows.py", "launch_macos.py"}
+        spawn_exempt = {"overlay.py", "launch_windows.py", "launch_macos.py", "launch_linux.py"}
         offenders: list[str] = []
         for path in sorted(_PACKAGE_ROOT.glob("*.py")):
             source = path.read_text(encoding="utf-8")
@@ -176,9 +182,10 @@ class TestImportSafety:
         expected = {
             # Windows: the verified executable, alone.
             "launch_windows.py": "[executable],",
-            # macOS: ``open -a <bundle>``. ``-a`` is what makes it an APPLICATION
-            # launch; ``open <path>`` would open a document with its handler.
-            "launch_macos.py": '[_OPEN_BIN, "-a", bundle_path],',
+            # macOS: ``open -g -a <bundle>``. ``-a`` is what makes it an APPLICATION
+            # launch; ``open <path>`` would open a document with its handler. ``-g`` is
+            # fixed, not caller input: it keeps the new app behind the user's own.
+            "launch_macos.py": '[_OPEN_BIN, "-g", "-a", bundle_path],',
         }
         for name, argv_literal in expected.items():
             source = (_PACKAGE_ROOT / name).read_text(encoding="utf-8")
@@ -190,20 +197,29 @@ class TestImportSafety:
         """The one permitted spawn carries nothing agent-supplied.
 
         Asserted structurally: the argv builder must be exactly
-        ``platform_compat.isolated_python_argv("-P", "-m", OVERLAY_MODULE)``. The only
+        ``platform_compat.isolated_python_argv("-P", "-m", module)``, and ``module``
+        must be one of the two child module constants, one per platform. The only
         agent-influenced values in the whole overlay subsystem are numeric
-        coordinates, and they travel as JSON on the child's stdin — a spawn that
+        coordinates, and they travel as JSON on the child's stdin; a spawn that
         started interpolating anything into its argv would be a new, unreviewed
         injection surface.
         """
         tree = ast.parse((_PACKAGE_ROOT / "overlay.py").read_text(encoding="utf-8"))
-        argvs = [
-            ast.unparse(node.value)
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Assign)
-            and any(getattr(t, "id", None) == "argv" for t in node.targets)
-        ]
-        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', OVERLAY_MODULE)"], argvs
+
+        def assigned(name: str) -> list[ast.expr]:
+            return [
+                node.value
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == name for t in node.targets)
+            ]
+
+        argvs = [ast.unparse(value) for value in assigned("argv")]
+        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', module)"], argvs
+        [module] = assigned("module")
+        assert isinstance(module, ast.IfExp), ast.unparse(module)
+        chosen = {getattr(branch, "id", None) for branch in (module.body, module.orelse)}
+        assert chosen == {"OVERLAY_WIN_MODULE", "OVERLAY_MODULE"}, ast.unparse(module)
 
 
 # Refusals with no driver
@@ -212,9 +228,9 @@ def unsupported_backend(monkeypatch):
     """Pin the process to a driverless platform and install its backend.
 
     An operating system Kiro Crew does not know is the driverless platform: macOS,
-    Windows and Linux each have a driver (Linux runs the upstream driver by default,
-    covered in ``test_computer_use_cua_backend.py``, and its built-in one under
-    ``driver: native``, covered in ``test_computer_use_linux_driver.py``), so
+    Windows and Linux each have a driver (Linux runs its built-in one by default,
+    covered in ``test_computer_use_linux_driver.py``, and the upstream one only under
+    ``driver: upstream``, covered in ``test_computer_use_cua_backend.py``), so
     pointing this fixture at any of them would assert a refusal no driver gives.
     """
     monkeypatch.setattr(platform_compat, "IS_MACOS", False)

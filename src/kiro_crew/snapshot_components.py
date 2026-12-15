@@ -27,6 +27,7 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     named_store_product_file,
 )
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 
 #: The cron store's name inside a bundle or export archive. It is the file's name from
 #: before the store got its own directory, and stays the archive's name so a bundle
@@ -312,7 +313,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "skills": ComponentSpec(
         policy=SecretPolicy.UNRESOLVED,
-        help="skills/ directory",
+        help="skills/ directory, skill-usage.json (when each skill was last used)",
+        files=(SKILL_USAGE_FILENAME,),
         trees=("skills",),
     ),
     # The crewmate team list: `crew_teams.TEAMS_DIR_NAME` / `TEAMS_FILE_NAME`, one JSON
@@ -649,6 +651,7 @@ COMPONENT_JSON_OBJECTS: frozenset[str] = frozenset(
         "hooks.json",
         "ui-prefs.json",
         "notification_settings.json",
+        SKILL_USAGE_FILENAME,
     }
 )
 
@@ -753,6 +756,7 @@ COMPONENT_TREES: dict[str, tuple[str, ...]] = {
 #: `workspace` and carry their own clear-then-refill ordering.
 _CORE_FILE_COMPONENTS: tuple[str, ...] = (
     "memory",
+    "skills",
     "crons",
     "config",
     "notifications",
@@ -764,6 +768,7 @@ _CORE_FILE_COMPONENTS: tuple[str, ...] = (
 #: Components restored as whole trees: replace removes the live tree and writes the
 #: archive's, merge copies in without overwriting. Every member declares trees ONLY -- a
 #: component with a flat file belongs above, where a file is moved aside and replaced.
+#: The one exception is `skills`: its tree is restored here, its `skill-usage.json` above.
 _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
     "workspace",
     "skills",

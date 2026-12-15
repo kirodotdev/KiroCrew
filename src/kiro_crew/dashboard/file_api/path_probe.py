@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         _PATH_PROBE_EXEC_CEILING_SECS,
         _PATH_PROBE_STALL_SECS,
         _PATH_PROBE_STUCK_TO_REFUSE,
+        _drive_spelling,
         _path_probe_inflight,
         _path_probe_inflight_lock,
         _ProbeT,
@@ -43,7 +44,7 @@ def _unc_path_refused(raw: str) -> bool:
     return platform_compat.IS_WINDOWS and is_unc_shape(raw) and not unc_probe_allowed(raw)
 
 
-def _validate_dashboard_path(raw: str) -> str | None:
+def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str | None:
     """Validate a file path through hooks.py enforcement layer.
 
     Refuses a control character in the RAW path first. ``FILE_READ_SCHEMA``
@@ -60,6 +61,10 @@ def _validate_dashboard_path(raw: str) -> str | None:
     there would suppress that report. The class is a property of what this
     boundary accepts from a caller, not of what a path can be.
 
+    It also refuses a canonical path at or under ``/proc``, the gateway's own
+    process state, for the same reason: what this boundary serves, not what
+    another caller of ``validate_file_path`` may read.
+
     What it buys at this boundary: the raw path is recorded in the request's audit
     entry and echoed in diagnostics, so CR or LF forges a line and ESC or an 8-bit
     C1 (U+009B CSI, U+0085 NEL) is a terminal escape. No file a dashboard caller
@@ -71,16 +76,82 @@ def _validate_dashboard_path(raw: str) -> str | None:
     Windows, walks the path's ancestors with one ``lstat`` each. Callers reach it
     through :func:`_probe_request_path` on a worker thread rather than calling it
     from an ``async def`` body.
+
+    *canonical_gate* is :func:`kiro_crew.hooks.validate_file_path`'s keyword, for a
+    caller on a worker thread that judges the returned path again itself.
+
+    On Windows a share path the validator would refuse is judged in the spelling of the
+    drive letter mapped to it, when there is one: a mapped drive's folders resolve to
+    the share, so the file browser and search hand them back spelled as the share.
     """
     from kiro_crew.hooks import validate_file_path  # noqa: F811
 
     if _CONTROL_CHARS_RE.search(raw):
         return None
-    return validate_file_path(raw)
+    if _unc_path_refused(raw):
+        raw = _drive_spelling(raw) or raw
+    # Passed only when set: a default call keeps the one-argument shape stand-ins take.
+    if canonical_gate:
+        validated = validate_file_path(raw, canonical_gate=True)
+    else:
+        validated = validate_file_path(raw)
+    # Refuses procfs. ``/proc/self/environ`` and ``/proc/self/cmdline`` hold the
+    # gateway's own environment and argv, which no sensitive-path row names. Both the
+    # validated spelling and a fresh ``realpath`` of it are matched: when a symlink
+    # loop makes the strict resolution raise, the validated value can keep a link such
+    # as ``d -> /proc/self`` unfollowed, and the later ``O_NOFOLLOW`` open still follows
+    # it. A ``/proc/<pid>/fd`` or ``cwd`` link resolves to its target and is judged as
+    # that target.
+    # shortcut: lexical, so a procfs mounted somewhere other than /proc is not
+    # refused; match the mount's filesystem type if a host is found doing that.
+    if validated:
+        for spelling in (validated, os.path.realpath(validated)):
+            if spelling == "/proc" or spelling.startswith("/proc/"):
+                return None
+    return validated
+
+
+def _refuse_if_unverified(raw: str) -> None:
+    """Raise :class:`_PathProbeBusy` when the path gate's refusal of *raw* was a stall.
+
+    Asked only after :func:`_validate_dashboard_path` or the sensitive-path recheck
+    refused *raw*. The sensitive-path gate refuses a path it could not verify within
+    the resolver budget exactly as it refuses a match, which is right: nothing is
+    served. But while every resolver child is leased the gate cannot judge ANY path,
+    so answering that refusal as "invalid or forbidden" tells the dashboard an
+    ordinary file is permanently off limits. Raised here, the refusal reaches every
+    file route as the busy answer its own probe pool gives: a coded 503, retry
+    shortly. While the resolver is saturated that answer is the same for every path,
+    a credential file included, so it tells a caller nothing about the path.
+
+    The second reading is :func:`kiro_crew.hooks.screen_file_path`'s own classifier,
+    which reads the list again only because the first reading refused. A confirmed
+    match and a failed fixed check keep the caller's own answer. A refusal the
+    second reading does not reproduce means the first check did not complete, and
+    a Windows link whose own target cannot be read is UNCHECKED there too, so both
+    answer retry; neither is ever served.
+    Blocking: it runs on the worker thread the refused validation ran on.
+    """
+    from kiro_crew.hooks import PathDecline, screen_file_path  # noqa: F811
+
+    if _CONTROL_CHARS_RE.search(raw):
+        return
+    try:
+        screened = screen_file_path(raw)
+    except ValueError:  # a NUL byte: the caller's malformed-path answer stands
+        return
+    if screened is PathDecline.UNCHECKED:
+        raise _PathProbeBusy()
 
 
 class _PathProbeBusy(Exception):
-    """No worker on the chosen pool freed up within the admission window."""
+    """No worker freed up in time: the chosen pool's, or the path gate's resolver.
+
+    Raised by :func:`_run_path_probe` when the probe pool does not admit the call
+    within its window, and from inside a probe by :func:`_refuse_if_unverified`
+    when the sensitive-path resolver could not verify the path within its budget.
+    Every file route answers both with :func:`_probe_busy_response`.
+    """
 
 
 # Named by the path callers import it from: a traceback or an error chain renders a raised
@@ -378,5 +449,6 @@ def _probe_request_path(raw: str) -> _PathProbe:
     """
     path = _validate_dashboard_path(raw)
     if not path:
+        _refuse_if_unverified(raw)
         return _PathProbe("", False, False)
     return _PathProbe(path, os.path.isfile(path), os.path.isdir(path))

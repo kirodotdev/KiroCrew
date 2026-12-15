@@ -20,7 +20,6 @@ Routes (as seen by the backend after prefix stripping by gateway):
   POST /api/pod/up   {name}
   POST /api/pod/down {name}
   POST /api/pod/restart {name}
-  POST /api/pod/token {name}
   POST /api/pod/provision {name}  -> start async build, returns {run_id}
   POST /api/rebase  {name}
   GET  /api/health            -> {"status": "ok", "start_id": ...}  (restart handshake; proxied)
@@ -42,13 +41,13 @@ from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
     http_api,
     live,
+    pod_cli,
     pointer_broker,
     repository,
     runtime,
+    thread_pool,
     worktree_ops,
 )
-from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.platform import boot_platform
 
 _COMPONENTS = (
     runtime,
@@ -120,6 +119,9 @@ sys.modules[__name__].__class__ = _CompatibilityModule
 # --- startup hook ---
 async def dev_fleet_startup(app: web.Application) -> None:
     """Start the background fleet refresher on app startup."""
+    # This process's own pool for the blocking calls below and every handler's
+    # (``thread_pool``), built before any of them; ``dev_fleet_cleanup`` shuts it down.
+    thread_pool.start_blocking_executor()
     # Full discovery here rather than at import: it reads config.json and stats
     # candidate directories, both of which would block the event loop on the
     # route-registration path. Shared with the gateway's in-gateway cutover route,
@@ -198,6 +200,9 @@ async def dev_fleet_cleanup(app: web.Application) -> None:
     worktree_ops._warm_task = None
     worktree_ops._reaper_task = None
     worktree_ops._prune_task = None
+    # Last: the tree kills above run on the pool. A call still on it finishes; the
+    # loop does not wait for one here.
+    thread_pool.stop_blocking_executor()
 
 
 # =============================================================================
@@ -231,13 +236,12 @@ def create_app() -> web.Application:
     app.router.add_post("/api/pod/up", http_api.api_dev_fleet_pod_up)
     app.router.add_post("/api/pod/down", http_api.api_dev_fleet_pod_down)
     app.router.add_post("/api/pod/restart", http_api.api_dev_fleet_pod_restart)
-    app.router.add_post("/api/pod/token", http_api.api_dev_fleet_pod_token)
     app.router.add_post("/api/pod/provision", http_api.api_dev_fleet_pod_provision)
     app.router.add_post("/api/pod/provision/dismiss", http_api.api_dev_fleet_pod_provision_dismiss)
     app.router.add_post("/api/rebase", http_api.api_dev_fleet_rebase)
     # NOT here: Make live and Restart. Both reach the live-target pointer or the
     # gateway's own process, which this sandboxed backend must never reach: the page
-    # calls the gateway's core routes (``POST /api/gateway/live-target/cutover``,
+    # calls Kiro Crew's own routes (``POST /api/gateway/live-target/cutover``,
     # ``POST /api/restart``) with the dashboard owner's own session.
     app.on_startup.append(dev_fleet_startup)
     app.on_cleanup.append(dev_fleet_cleanup)
@@ -247,21 +251,15 @@ def create_app() -> web.Application:
 def main() -> int:
     """Entry point when run as a module by the app backend system.
 
-    Install the platform context FIRST. This runs as its own subprocess
-    (``python -m ...`` spawned by the app backend launcher), so unlike an
-    in-gateway import it inherits no installed context. Without this, the first
-    code path that reads the context -- e.g. the sandbox floor resolved while
-    wrapping this app's own ``git worktree`` scan -- calls ``current_context()``
-    cold. On a non-standalone edition that raises ``PlatformCompositionError``
-    ("no installed context but profile resolved to ..."), whose message then
-    surfaces verbatim in the UI as an opaque sandbox error. ``boot_platform`` is
-    idempotent and, like the CLI entry point, fails CLOSED: a non-standalone
-    profile that cannot compose its companion aborts here rather than serving a
-    backend with no security overlay or credential redaction.
+    This runs as its own subprocess (``python -m ...`` spawned by the app backend
+    launcher), so it inherits no installed platform context, and it boots none: every
+    backend SDK name that reads one (the sandbox preparation, the git hook-name scan,
+    the redaction, the audit row) resolves it itself on first use. A profile whose
+    context cannot compose therefore fails CLOSED per call, refusing that spawn or
+    scan, rather than at startup.
     """
-    boot_platform(KiroCrewConfig.load())
     # This process is the SANDBOXED backend: the live-target pointer is masked from
-    # it, so every pointer-derived read goes to the gateway's pointer route
+    # it, so every pointer-derived read goes to Kiro Crew's pointer route
     # (``GET /api/gateway/live-target``), and every removal lease to its lease route. The
     # gateway origin arrives from apps/backend.py; the app secret is the same
     # material the HMAC middleware verifies proxied requests with. Installed before
@@ -284,6 +282,7 @@ def main() -> int:
                 broker.release_removal_lease,
             )
         )
+        pod_cli.install_relay(broker.pod_relay)
     else:
         reason = "the Dev Fleet backend was started without KIROCREW_GATEWAY_ORIGIN"
         live.install_pointer_provider(pointer_broker.unconfigured_provider(reason))
@@ -306,6 +305,7 @@ def main() -> int:
         # and must not outlive the server it was installed for.
         live.install_pointer_provider(None)
         live.install_removal_lease_client(None)
+        pod_cli.install_relay(None)
     return 0
 
 

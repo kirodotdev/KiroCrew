@@ -79,6 +79,11 @@ function Get-VerifiedFile($Uri, $OutFile, $Sha256) {
     return $true
 }
 
+# A silent installer reports its result only in its exit code. 0 is success;
+# 3010 and 1641 are the Windows Installer codes for success with a restart
+# needed or started.
+function Test-InstallerSucceeded($code) { return ($code -eq 0 -or $code -eq 3010 -or $code -eq 1641) }
+
 function Ensure-WingetOrChoco {
     if (Have "winget") { return "winget" }
     if (Have "choco")  { return "choco" }
@@ -102,12 +107,18 @@ Write-Step 1 4 "Python"
 # existence test here and then be refused by pip at step 4 -- after the AWS CLI
 # and the SSM plugin had already been installed. Resolve the interpreter ONCE
 # and use that same command for every later python call.
+# 64-bit only: pywinpty, required on Windows, has no 32-bit wheel, so pip would
+# try to build it from source. Set when a 3.12+ candidate is skipped as 32-bit.
+$Py32Found = $false
 function Resolve-Python312 {
     $ErrorActionPreference = "Continue"
     foreach ($candidate in @("python3.12", "python", "python3")) {
         if (-not (Have $candidate)) { continue }
         & $candidate -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" *> $null
+        if ($LASTEXITCODE -ne 0) { continue }
+        & $candidate -c "import sys; sys.exit(0 if sys.maxsize > 2**32 else 1)" *> $null
         if ($LASTEXITCODE -eq 0) { return $candidate }
+        $script:Py32Found = $true
     }
     return $null
 }
@@ -116,6 +127,7 @@ $PyExe = Resolve-Python312
 if ($PyExe) {
     Write-Ok ("python found ({0})" -f (& $PyExe --version 2>&1))
 } else {
+    if ($Py32Found) { Write-Warn "32-bit Python found, install 64-bit Python 3.12" }
     if ($pm -eq "winget") {
         Write-Info "Installing Python 3.12 via winget..."
         winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
@@ -135,6 +147,10 @@ if ($PyExe) {
 }
 
 # --- 2. AWS CLI ------------------------------------------------------------
+# Set when an installer reports failure, so the closing hint below does not
+# tell the user a restart will fix it.
+$awsFailed = $false
+$ssmFailed = $false
 Write-Step 2 4 "AWS CLI"
 if (Have "aws") {
     Write-Ok ("aws found ({0})" -f (aws --version 2>&1))
@@ -143,9 +159,14 @@ if (Have "aws") {
     $msi = Join-Path $env:TEMP "AWSCLIV2.msi"
     $awsUrl = "https://awscli.amazonaws.com/AWSCLIV2-{0}.msi" -f $toolPins["AWSCLI_VERSION"]
     if (Get-VerifiedFile $awsUrl $msi $toolPins["AWSCLI_SHA256_WINDOWS_MSI"]) {
-        Start-Process msiexec.exe -Wait -ArgumentList "/i `"$msi`" /qn"
+        # -PassThru: without it Start-Process returns nothing and the exit code is lost.
+        $awsProc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn"
         Remove-Item $msi -ErrorAction SilentlyContinue
-        if (Have "aws") { Write-Ok "aws CLI installed" } else { Write-Warn "aws CLI installed; restart the shell so it lands on PATH" }
+        # A missing exit code is unknown, not a failure: keep main's checks then.
+        if ($null -ne $awsProc.ExitCode -and -not (Test-InstallerSucceeded $awsProc.ExitCode)) {
+            $awsFailed = $true
+            Write-Warn ("aws CLI install failed (exit {0}); if this PowerShell is not elevated, re-run it as administrator" -f $awsProc.ExitCode)
+        } elseif (Have "aws") { Write-Ok "aws CLI installed" } else { Write-Warn "aws CLI installed; restart the shell so it lands on PATH" }
     } else {
         Write-Warn "aws CLI not installed - see https://aws.amazon.com/cli/"
     }
@@ -160,9 +181,14 @@ if (Have "session-manager-plugin") {
     $ssmMsi = Join-Path $env:TEMP "SessionManagerPluginSetup.exe"
     $ssmUrl = "https://session-manager-downloads.s3.amazonaws.com/plugin/{0}/windows/SessionManagerPluginSetup.exe" -f $toolPins["SSM_PLUGIN_VERSION"]
     if (Get-VerifiedFile $ssmUrl $ssmMsi $toolPins["SSM_SHA256_WINDOWS_EXE"]) {
-        Start-Process $ssmMsi -Wait -ArgumentList "/quiet"
+        $ssmProc = Start-Process $ssmMsi -Wait -PassThru -ArgumentList "/quiet"
         Remove-Item $ssmMsi -ErrorAction SilentlyContinue
-        Write-Ok "session-manager-plugin installed (restart the shell if not yet on PATH)"
+        if ($null -ne $ssmProc.ExitCode -and -not (Test-InstallerSucceeded $ssmProc.ExitCode)) {
+            $ssmFailed = $true
+            Write-Warn ("SSM plugin install failed (exit {0}); if this PowerShell is not elevated, re-run it as administrator" -f $ssmProc.ExitCode)
+        } else {
+            Write-Ok "session-manager-plugin installed (restart the shell if not yet on PATH)"
+        }
     } else {
         Write-Warn "SSM plugin not installed (needed to connect) - see the AWS Session Manager docs"
     }
@@ -201,6 +227,14 @@ try {
     Pop-Location
 }
 
+# A failed installer is not fixed by a restart, so name every failed one first.
+$failedInstalls = @()
+if ($awsFailed -and -not (Have "aws")) { $failedInstalls += "AWS CLI" }
+if ($ssmFailed -and -not (Have "session-manager-plugin")) { $failedInstalls += "SSM plugin" }
+if ($failedInstalls.Count -gt 0) {
+    Write-Warn ("The {0} install failed above. Fix that and re-run this script, then run: kirocrew cloud launch" -f ($failedInstalls -join " and "))
+    exit 0
+}
 if (-not (Have "aws")) {
     Write-Warn "Restart your terminal so aws / session-manager-plugin are on PATH, then run: kirocrew cloud launch"
     exit 0

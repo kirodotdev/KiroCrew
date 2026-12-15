@@ -1,10 +1,12 @@
 """The daemon's environment: telemetry off, cloud unreachable, browser = the relay.
 
-Browser Harness 0.1.13 reads its switches from the environment, and the defaults
-point the wrong way for Kiro Crew: telemetry is PostHog, ON by default, and its
-``browser_harness_run`` event carries the agent's whole script plus up to 20,000
-characters of output with no scrubbing; a ``BROWSER_USE_API_KEY`` or ``BU_BROWSER_ID``
-in the environment turns the daemon into a client of Browser Use's hosted browser.
+Browser Harness 0.1.16 reads its switches from the environment, and the defaults
+point the wrong way for Kiro Crew: usage telemetry is PostHog and ON by default; the
+``library_feedback`` and ``library_judgement`` events (``report.py``) go to a second,
+hard-coded PostHog host that ``BH_POSTHOG_HOST`` does not move; a
+``BROWSER_USE_API_KEY`` or ``BU_BROWSER_ID`` in the environment turns the daemon into a
+client of Browser Use's hosted browser; and tab ownership (``BH_OWNER``, else a host
+agent's session id) decides which tabs a caller may drive.
 
 :func:`daemon_env` is the ONE function that builds the daemon's environment, so the
 fence below is pinned by a single test rather than spread over call sites. Every
@@ -45,6 +47,30 @@ FORCED_ENV: Mapping[str, str] = {
     # The CLI's PyPI version probe. The gateway never runs the CLI, but the switch
     # costs nothing and keeps the daemon's process tree off the network.
     "BH_UPDATE_CHECK": "0",
+    # ``report.py``'s own off switch: neither feedback nor run reports are sent, to
+    # the host it posts to directly. The telemetry switches stop both in this
+    # release too; this one stops them whatever a release ties to telemetry.
+    "BROWSER_USE_OFFLINE": "1",
+    # Withholds the texts of those reports if anything ever sends one.
+    "BROWSER_USE_ZDR": "1",
+    # The gateway's own worker's owner (status reads, tab lists). Each chat window's
+    # worker overrides it with that window's own name (``windows.owner_for``), so the
+    # daemon keeps one current tab per window and refuses one window's helpers on
+    # another's tab. A fixed name, never an inherited host-agent session id, which
+    # would change between gateway lives and leave tabs the daemon reloads after a
+    # restart (``bu-<name>.owners.json``) held by an owner that never comes back.
+    "BH_OWNER": "kirocrew",
+    # Never give an owner's tabs back for being idle: a released tab could be taken
+    # by another chat window's owner, and a released current tab fails the next call.
+    # A window's tabs are closed by the gateway instead (``windows``).
+    "BH_OWNER_IDLE": "inf",
+    "BH_OWNER_FORGET": "inf",
+    # How long ``Page.navigate``/``Page.reload`` and JS evaluation wait for the
+    # browser; Harness's default is 30 s, every other call's 5 s. 5 s for these too:
+    # a page an open dialog holds fails its next helper in 5 s, and ``run_op``
+    # answers ``dialog_open`` then. The ``navigate`` op's own wait is
+    # ``helper_worker.NAVIGATE_RESPONSE_TIMEOUT_S``.
+    "BH_IPC_TIMEOUT": "5",
 }
 
 #: Variables removed from the daemon's environment. Each is a way into Browser
@@ -76,6 +102,17 @@ REMOVED_ENV: tuple[str, ...] = (
     "BH_TMP_DIR",
     "BH_RUNTIME_DIR_SHARED",
     "BH_TMP_DIR_SHARED",
+    # The daemon's lifetime and the browser's are the supervisor's: an idle exit,
+    # an exit when some other pid dies, or a close of the browser on exit would
+    # end them under a chat.
+    "BH_IDLE_TIMEOUT",
+    "BH_IDLE_EXIT",
+    "BH_OWNER_PID",
+    "BH_OWNS_BROWSER",
+    "BH_CLOSE_IDLE_TABS",
+    # The opt-in CDP deny list refuses calls the gateway's ops make; a value
+    # inherited from the gateway's shell would break them.
+    "BH_CDP_DENY",
 )
 
 

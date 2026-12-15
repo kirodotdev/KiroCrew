@@ -3,8 +3,9 @@
 ``load()`` answers defaults for such a file and every writer fails closed, so the
 dashboard's toggles and the first-run profile both refuse. The page can only say
 why, and point at the bell note that names the line, when the answer carries
-``config_unreadable``: the code the theme PUT already answers. These are the two
-other savers a person reaches first.
+``config_unreadable``: the code the theme PUT already answers. These are the
+other savers a person reaches first: the dashboard toggles, the first-run profile
+and the Subagent settings card.
 
 The refusal's notice links the bell note that names the line, so a refused save
 also rings that note again when the bell holds none (dismissed or pruned), and
@@ -16,10 +17,12 @@ The conftest pins ``KIROCREW_HOME`` per test, so ``config_dir()`` is a fresh tem
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -89,14 +92,19 @@ class _State:
 
 
 def _client(state: _State | None = None) -> TestClient:
-    from kiro_crew.dashboard.handlers import api_kirocrew_config_patch
+    from kiro_crew.dashboard.handlers import api_kirocrew_config, api_kirocrew_config_patch
     from kiro_crew.dashboard.handlers.files import api_dashboard_config
 
     app = web.Application()
     app["state"] = state or _State()
     app.router.add_put("/api/dashboard/config", api_dashboard_config)
     app.router.add_patch("/api/config/kirocrew", api_kirocrew_config_patch)
+    app.router.add_put("/api/config/kirocrew", api_kirocrew_config)
     return TestClient(TestServer(as_owner(app)))
+
+
+#: The Subagent settings card's Save: the agent-settings PUT on the config route.
+_SUBAGENT_SAVE = {"agent": {"subagent_max_turns": 50}}
 
 
 @pytest.mark.asyncio
@@ -113,13 +121,16 @@ async def test_a_dashboard_toggle_on_an_unreadable_config_answers_config_unreada
 
 
 @pytest.mark.asyncio
-async def test_a_first_run_profile_save_on_an_unreadable_config_answers_config_unreadable(
-    broken_config: bytes,
+@pytest.mark.parametrize(
+    ("method", "body"),
+    [("patch", {"path": "dashboard.user_role", "value": "developer"}), ("put", _SUBAGENT_SAVE)],
+    ids=["first-run-profile", "subagent-settings"],
+)
+async def test_a_config_route_save_on_an_unreadable_config_answers_config_unreadable(
+    broken_config: bytes, method: str, body: dict
 ) -> None:
     async with _client() as client:
-        resp = await client.patch(
-            "/api/config/kirocrew", json={"path": "dashboard.user_role", "value": "developer"}
-        )
+        resp = await getattr(client, method)("/api/config/kirocrew", json=body)
         answer = await resp.json()
 
     try:
@@ -166,14 +177,103 @@ async def test_a_refused_patch_on_a_config_that_parses_but_is_no_object_names_on
     assert path.read_bytes() == b"[]\n"
 
 
-_SAVES = [
-    ("put", "/api/dashboard/config", {"session_grid": True}),
-    ("patch", "/api/config/kirocrew", {"path": "dashboard.user_role", "value": "developer"}),
-]
+def _no_object(path: Path) -> None:
+    path.write_bytes(b"[]\n")
+
+
+def _not_utf8(path: Path) -> None:
+    path.write_bytes(b'{"agent": {"model": "\xff"}}\n')
+
+
+def _a_folder(path: Path) -> None:
+    path.mkdir()
+
+
+def _no_read_permission(path: Path) -> None:
+    path.write_bytes(b'{"agent": {"subagent_max_turns": 9}}\n')
+    path.chmod(0)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=["dashboard-put", "config-patch"])
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        _no_object,
+        _not_utf8,
+        _a_folder,
+        pytest.param(
+            _no_read_permission,
+            marks=pytest.mark.skipif(
+                os.name == "nt" or os.geteuid() == 0, reason="needs a non-root POSIX user"
+            ),
+        ),
+    ],
+    ids=["not-an-object", "not-utf-8", "a-folder", "no-read-permission"],
+)
+async def test_a_subagent_settings_save_on_a_config_it_cannot_read_names_only_the_path(
+    spoil: Callable[[Path], None],
+) -> None:
+    """No position to name: the file is there, but cannot be read as one settings object."""
+    path = config_dir() / "config.json"
+    spoil(path)
+    _invalidate_config_cache()
+    before = path.stat()
+    async with _client() as client:
+        resp = await client.put("/api/config/kirocrew", json=_SUBAGENT_SAVE)
+        answer = await resp.json()
+
+    assert resp.status == 500, answer
+    assert answer == {
+        "error": "failed to read config file",
+        "code": "config_unreadable",
+        "path": str(path),
+        "line": None,
+        "column": None,
+        "reason": None,
+    }
+    after = path.stat()
+    assert (after.st_ino, after.st_mtime_ns, after.st_size) == (
+        before.st_ino,
+        before.st_mtime_ns,
+        before.st_size,
+    ), "nothing was written over it"
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_settings_save_that_cannot_write_answers_config_write_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full disk leaves a readable config as it was: a write failure, not a read one."""
+    from kiro_crew.config import loader
+
+    def _disk_full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    path = config_dir() / "config.json"
+    path.write_bytes(b'{"agent": {"subagent_max_turns": 9}}\n')
+    _invalidate_config_cache()
+    monkeypatch.setattr(loader, "write_config_atomically", _disk_full)
+    state = _State()
+    async with _client(state) as client:
+        resp = await client.put("/api/config/kirocrew", json=_SUBAGENT_SAVE)
+        answer = await resp.json()
+
+    assert resp.status == 500, answer
+    assert answer == {"error": "failed to write config file", "code": "config_write_failed"}
+    assert path.read_bytes() == b'{"agent": {"subagent_max_turns": 9}}\n'
+    assert state.notes() == []
+
+
+_SAVES = [
+    ("put", "/api/dashboard/config", {"session_grid": True}),
+    ("patch", "/api/config/kirocrew", {"path": "dashboard.user_role", "value": "developer"}),
+    ("put", "/api/config/kirocrew", _SUBAGENT_SAVE),
+]
+_SAVE_IDS = ["dashboard-put", "config-patch", "config-put"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=_SAVE_IDS)
 async def test_a_refused_save_rings_the_note_the_notice_links_when_the_bell_lost_it(
     broken_config: bytes, method: str, route: str, body: dict
 ) -> None:
@@ -191,7 +291,7 @@ async def test_a_refused_save_rings_the_note_the_notice_links_when_the_bell_lost
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=["dashboard-put", "config-patch"])
+@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=_SAVE_IDS)
 async def test_a_refused_save_rings_the_note_after_the_config_lock_is_released(
     broken_config: bytes, method: str, route: str, body: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -214,7 +314,7 @@ async def test_a_refused_save_rings_the_note_after_the_config_lock_is_released(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=["dashboard-put", "config-patch"])
+@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=_SAVE_IDS)
 async def test_a_refused_save_leaves_a_note_the_bell_still_holds_alone(
     broken_config: bytes, method: str, route: str, body: dict
 ) -> None:
@@ -281,7 +381,7 @@ def _wire_watcher(state: _State) -> live.ConfigWatch:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=["dashboard-put", "config-patch"])
+@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=_SAVE_IDS)
 async def test_a_refused_save_after_a_live_tear_rings_the_watchers_note_again(
     method: str, route: str, body: dict
 ) -> None:
@@ -307,7 +407,7 @@ async def test_a_refused_save_after_a_live_tear_rings_the_watchers_note_again(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=["dashboard-put", "config-patch"])
+@pytest.mark.parametrize(("method", "route", "body"), _SAVES, ids=_SAVE_IDS)
 async def test_a_refused_save_on_a_gateway_booted_torn_rings_the_start_note(
     broken_config: bytes, method: str, route: str, body: dict
 ) -> None:

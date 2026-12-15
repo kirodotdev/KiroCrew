@@ -10,11 +10,11 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import _facade_mirror, executors
-from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime
+from kiro_crew import _facade_mirror
+from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime, thread_pool
+from kiro_crew.apps.builtins.dev_fleet._host import reap_stale_tmp_packs
 from kiro_crew.apps.builtins.dev_fleet.worktree_ops_pods import _wt_lock
 from kiro_crew.apps.builtins.dev_fleet.worktree_ops_removal import _worktree_remove
-from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
 from kiro_crew.loop_lock import LoopBoundLock
 
 # --- rebase ---
@@ -549,7 +549,7 @@ async def _status_refresher() -> None:
             # threshold is what keeps this from touching an in-flight pack. The
             # sweep scans and unlinks files, so it runs off the event loop.
             await asyncio.get_running_loop().run_in_executor(
-                executors.subprocess_executor(), reap_stale_tmp_packs, repo
+                thread_pool.blocking_executor(), reap_stale_tmp_packs, repo
             )
             await fleet_state._fleet_refresh()
         except Exception:
@@ -700,12 +700,9 @@ async def _auto_prune_reaper() -> None:
                 res = await _auto_prune_once()
                 had_error = bool(res["failed"] or res.get("error"))
                 if res["removed"] or had_error:
-                    runtime._sel().log_tool_invocation(
-                        session_key="api",
-                        source="api",
-                        tool_name="dev_fleet_auto_prune",
-                        tool_kind="dev_fleet",
-                        outcome="failure" if had_error else "success",
+                    runtime._audit().record(
+                        "dev_fleet_auto_prune",
+                        "failure" if had_error else "success",
                         resources=runtime._redact(",".join(res["removed"])),
                         error=(
                             ""
@@ -756,7 +753,6 @@ __all__ = (
     "_reaper_task",
     "_rebase",
     "_rebase_locked",
-    "_reclaim_pod_locked",
     "_refresher_task",
     "_status_refresher",
     "_sync",
@@ -773,7 +769,7 @@ __all__ = (
 # This module is the facade of Dev Fleet's worktree operations, and every name is reached
 # through it as ``worktree_ops.<name>`` (``server.py`` re-exports ``__all__``): a read is
 # served by the owner that binds the name, and a write -- ``monkeypatch.setattr``,
-# ``mock.patch`` -- reaches every owner holding it (:mod:`kiro_crew._facade_mirror`). Owners
+# ``mock.patch`` -- reaches every owner holding it (:mod:`._facade_mirror`). Owners
 # never import this module. Rebase, prune and the background tasks stay here; new work goes
 # to the owner of its responsibility:
 #   ``worktree_ops_sync`` -- Pull + Build sync of the main checkout
@@ -799,14 +795,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _POD_START_REFUSAL,
         _PROVISION_TAIL_LINES,
         _WT_LOCKS,
-        _is_number,
         _limit_argv,
-        _mint_pod_token_locked,
+        _pinned_checkout,
         _pod_api,
-        _pod_api_locked,
         _pod_checkout_guard,
         _pod_down,
-        _pod_env,
         _pod_logs,
         _pod_ls,
         _pod_provision,
@@ -819,14 +812,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _pod_up,
         _pod_up_locked,
         _read_pin_strict,
-        _reclaim_pod_locked,
+        _refuse_another_checkout,
         _same_checkout,
-        _token_windows,
+        _same_checkout_or_false,
     )
     from kiro_crew.apps.builtins.dev_fleet.worktree_ops_removal import (  # noqa: F401
         _GIT_MUTATION_LOCK,
         _GIT_WORKTREE_REMOVE_TIMEOUT_SECS,
         _LEASE_REFUSAL_PREFIX,
+        _NOT_THIS_CHECKOUTS_PINS,
+        _home_absent,
+        _reclaim_unlisted,
+        _refusal,
+        _stop_or_reclaim_pod,
+        _went_on,
         _worktree_remove_locked,
     )
     from kiro_crew.apps.builtins.dev_fleet.worktree_ops_sync import (  # noqa: F401
@@ -834,6 +833,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SYNC_RUNNER_BOOTSTRAP,
         _frontend_build_steps,
         _prune_dead_sync_base_refs,
+        _remove_staged,
+        _staging_refusal,
         _sync,
         _sync_base_ref,
         _sync_start_locked,
@@ -841,27 +842,31 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the owner family, from their homes
-    from kiro_crew import (  # noqa: F401
-        dep_sync,
-        frontend,
-        hooks,
-        platform_compat,
-    )
     from kiro_crew.apps.builtins.dev_fleet import (  # noqa: F401
         live,
         npm_preflight,
+        pod_cli,
         pod_trust,
+        pods_seam,
     )
-    from kiro_crew.executors import (  # noqa: F401
-        subprocess_executor,
+    from kiro_crew.apps.builtins.dev_fleet._host import (  # noqa: F401
+        IS_WINDOWS,
+        GitHookScanError,
+        dep_sync_module_path,
+        edition_configured,
+        frontend_build_argv,
+        installed_package_origin,
+        locked_console_scripts,
+        pid_identity_alive,
+        read_bytes_nofollow,
+        sandboxed_argv_async,
+        venv_not_mapped_to,
     )
-    from kiro_crew.git_config_hooks import (  # noqa: F401
-        ConfigHookScanError,
-    )
-    from kiro_crew.pod.config import (  # noqa: F401
+    from kiro_crew.apps.builtins.dev_fleet._vendored import (  # noqa: F401
+        POD_HOLD_BUDGET_SECS,
         SYSTEMCTL_STOP_WAIT_SECS,
     )
-    from kiro_crew.sandbox import (  # noqa: F401
-        sandboxed_spawn_argv,
-        shielded_prepare_off_loop,
+    from kiro_crew.apps.builtins.dev_fleet.pod_cli import pod_env as _pod_env  # noqa: F401
+    from kiro_crew.apps.builtins.dev_fleet.thread_pool import (  # noqa: F401
+        blocking_executor,
     )

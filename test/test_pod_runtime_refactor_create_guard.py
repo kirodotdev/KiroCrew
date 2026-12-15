@@ -8,7 +8,7 @@ worker. So such a patch is refused here, by a scan of the test trees, rather tha
 emulated in the runtime.
 
 The scan resolves each ``mock.patch`` call from the syntax tree of test files that
-mention ``patch`` and ``pod`` or ``dev_fleet``, through import aliases, assignments,
+mention ``patch`` and ``pod``, through import aliases, assignments,
 ``importlib.import_module``, ``pytest.importorskip``, constants, f-strings and
 concatenation; ``pod_cli.rt`` counts as the runtime. A target it cannot resolve is
 reported as ``<dynamic>`` rather than dropped, or the guard would pass the very
@@ -465,16 +465,18 @@ _CASES: list[tuple[str, list[str]]] = [
         + 'mock.patch.object(pod_cli.rt, "stop_pod", create=True)',
         ["stop_pod"],
     ),
+    # a module that binds no runtime: its ``rt`` is not the runtime (the Dev Fleet copy
+    # reaches pods through ``ctx.pods`` and binds none)
     (
         "from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod\n"
         + _FROM_MOCK
         + 'mock.patch.object(runtime_mod.rt, "stop_pod", create=True)',
-        ["stop_pod"],
+        [],
     ),
     (
         _FROM_MOCK
         + 'mock.patch("kiro_crew.apps.builtins.dev_fleet.runtime.rt.stop_pod", create=True)',
-        ["stop_pod"],
+        [],
     ),
     (
         "from kiro_crew.pod import cli as pod_cli\n"
@@ -568,11 +570,10 @@ def test_the_detector_answers_both_ways(source: str, expected: list[str]) -> Non
 
 
 def test_the_runtime_is_found_under_every_name_src_binds_it_to() -> None:
-    assert {
-        _FACADE,
-        "kiro_crew.pod.cli.rt",
-        "kiro_crew.apps.builtins.dev_fleet.runtime.rt",
-    } <= _FACADE_PATHS
+    assert {_FACADE, "kiro_crew.pod.cli.rt", "kiro_crew.pod.cli_down.rt"} <= _FACADE_PATHS
+    # The Dev Fleet copy reaches pods through ``ctx.pods``: no module of it binds the
+    # runtime, so a binding that comes back is one the guard must learn about here.
+    assert not {path for path in _FACADE_PATHS if path.startswith("kiro_crew.apps.")}
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["as-imported", "package-attribute-stale"])
@@ -600,7 +601,7 @@ def test_every_must_flag_case_passes_the_prefilter() -> None:
     also survive the prefilter; and a file that names no such package is skipped."""
     flagged = [source for source, expected in _CASES if expected]
     assert flagged and [source for source in flagged if not _worth_parsing(source)] == []
-    assert _LEAVES == {"pod", "dev_fleet"}
+    assert _LEAVES == {"pod"}
     assert not _worth_parsing("from unittest import mock\nmock.patch.object(json, 'x')\n")
     assert not _worth_parsing("from kiro_crew.pod import runtime as rt\n")
 

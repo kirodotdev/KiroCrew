@@ -111,7 +111,8 @@ param-by-param (name, kind, default) and for async-ness by
 `now` is fixed for the whole run on purpose. `time`, `random`, `uuid` and
 `datetime` are unreachable inside a script (see Sandbox), so `ctx.now` is the only
 clock in script scope, which is what keeps the deterministic call order (and thus
-the resume prefix) stable. The event journal's `ts` is separate: the runner stamps
+the resume prefix) stable; a rerun that replays a prefix keeps the prior run's
+`now` (see Resume and restart-subtree). The event journal's `ts` is separate: the runner stamps
 each event from a HOST wall clock (`host_now_iso`, real UTC) so the journal records
 when each event actually happened, while `ctx.now` stays fixed for the script. The
 runner also uses `time.monotonic()` in **host** code for the wall-clock guard and
@@ -242,7 +243,21 @@ backend. Unset (`None` or `""`) passes nothing. A named `session=` is scoped to 
 backend (`<name>@<backend>`), because a live session cannot change harness. With no
 `model=`, the session's model comes from the default-model ladder scoped to that
 backend, which is auto when nothing is pinned for it. The spawn and cwd gates and
-the run's memory scope apply as to any other step.
+the run's memory scope apply as to any other step. A step has nobody to ask, so on a
+backend that runs without a guard of its agent's own file and that configuration does
+not give (what the configured default, the member route or a bot's own pin gives the
+run's chat or the step's own key; a backend the chat was created on is not one) it fails with `WorkflowSpawnRefused`. It is judged on the session it obtained,
+before its first prompt (`judge_step_session`), as the agent that session really runs
+(an unnamed step on a warm pooled process is the pool's agent) and on the planned
+backend when the session names none. A warm pooled worker's fresh conversation for its
+next step is judged the same way, against the configuration as it is then, before that
+conversation's first prompt. A configuration that cannot be read fails no agent that
+loses nothing, and gives no configured backend to one that does. On a refusal the task
+that claimed the session gives back its lease. The step's own session is then closed,
+the close shielded from a cancellation. A named session (`session=`) is never closed
+here: its conversation and resume record stay, and its next step is judged again. On a
+configured backend the step runs and the line the sub-agent rule writes is said once,
+in the run's chat or, with no tab, the run's log (`_on_notice`).
 
 `memory=True` makes the step load the memory group (preferences, stored facts,
 history, episodes, memory index) whatever `agent.subagent_memory` says. Unset, the
@@ -1524,6 +1539,13 @@ per-call checkpoint (`RunRegistry.record_agent_result`), so a run a gateway rest
 interrupted can still be restarted with replay. A record without fingerprints
 replays nothing: every call of its rerun runs live.
 
+The run's `ctx.now` persists with it too: `RunHandle.now`, written to the record as
+`now`. A rerun that replays (`replay_before > 0`) runs with the prior run's `now`,
+so a prompt built from `ctx.now` keeps its fingerprint and the kept calls replay;
+every call of that rerun, live or replayed, sees the prior run's date. A rerun from
+call 0, an edited rerun, and a rerun of a record stored without `now` take a fresh
+stamp.
+
 `WorkflowService.rerun_subtree(run_id, from_index, source=None)` drives it from the
 stored handle. If `source` is supplied and differs from the stored script, the
 rerun is treated as **edited**: the edited source is validated first (rejected with
@@ -1626,8 +1648,10 @@ See [Atomic run identity allocation](#atomic-run-identity-allocation).
 `author(intent)` turns a natural-language intent into a validated script using the
 same in-session model plumbing as the rest of Kiro Crew. Session creation has its
 own narrow startup retry: up to three total attempts, each with a fresh isolated
-key and deterministic bounded backoff, only for `AcpRequestTimeout`,
-`AcpRuntimeDead`, or an `AcpError` accepted by the shared transient classifier.
+key and deterministic bounded backoff, only for `AcpRuntimeDead`, or an
+`AcpRequestTimeout` or `AcpError` that the shared transient classifier accepts.
+`AcpRuntimeOverloaded` is the `AcpRequestTimeout` whose own verdict is not
+transient, so an author start refused as overloaded is not retried.
 Each failed attempt is destroyed before the next. Authentication, configuration,
 permission, arbitrary, model-prompt, and validation failures are not startup
 retries. Once a session is ready, script validation still loops up to
@@ -1699,11 +1723,15 @@ never spawns `kiro-cli` in tests. Two production adapters:
   step session's `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
   own spec `preToolUse` hooks first on each permission request of a session that
   reports Crew firing them, so their exit 2 refuses the call before the automatic
-  approval. A turn that ends `cancelled`
-  or `error: cancel unacked` (a gateway stop or session reset cancelled it; a run
-  cancel or step timeout cancels the task instead) raises `WorkflowStepInterrupted`
-  through `StepStopWatch`, in both executors, so its cut-off text never becomes the
-  step's result. The step still resolves to `None`, so the script runs on, but the
+  approval. With `hooks.fail_closed_unattended` on (off by default), both also pass
+  `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
+  so a governance evaluation that raises refuses the step's call, as on a cron turn
+  ([governance](governance.md), "Unattended turns at the PreToolUse gate"). A turn
+  that ends `cancelled` or `error: cancel unacked` (a gateway stop or session reset
+  cancelled it; a run cancel or step timeout cancels the task instead) raises
+  `WorkflowStepInterrupted` through `StepStopWatch`, in both executors, so its
+  cut-off text never becomes the step's result. The step still resolves to `None`,
+  so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
   `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
   `refusal`, any other `error:` reason, the tool-stall watchdog's `error: tool stall`
@@ -2508,7 +2536,7 @@ scripts, so the rate is a measurement and not a tautology.
 |---|---|---|---|
 | G1 | The first-try valid-script rate over the candidate set is at or above `G1_TARGET = 0.80`, every shipped example validates, and each deliberately flawed candidate is actually rejected. | `test_workflows_authoring_eval.py::test_g1_shipped_examples_all_validate`, `::test_g1_first_try_valid_rate_meets_target`, `::test_g1_flawed_candidates_are_caught` | `validate.py`, the shipped example scripts the test resolves |
 | G2 | Every script that validates terminates cleanly against a stub provider: `run_started` first, `run_finished` or `run_failed` last, `seq` contiguous. It never hangs, and no exception escapes the runner (a run that ends `run_failed` still satisfies G2, which is about termination and stream shape). | `test_workflows_authoring_eval.py::test_g2_valid_scripts_run_to_completion`, `::test_g2_simple_authored_script_fully_succeeds` | `runner.py`, `validate.py` |
-| G3 | Author-session startup retries only transient ACP startup failures, uses a fresh isolated key for each attempt, destroys a partial session before retrying, and preserves the final startup error when the bounded attempt budget is exhausted. Successfully acquired author sessions are stateless and destroyed after authoring, so their provider, registry entry, and SessionMap entry do not survive. Arbitrary failures are not retried. | `test_workflows_service.py::test_author_retries_transient_startup_with_fresh_session`, `::test_author_destroys_partial_session_before_startup_retry`, `::test_author_does_not_retry_arbitrary_startup_failure`, `::test_author_startup_retry_exhaustion_preserves_last_error`, `::test_author_uses_isolated_destroyed_lite_session` | `service.py`, `session.py` |
+| G3 | Author-session startup retries only transient ACP startup failures, uses a fresh isolated key for each attempt, destroys a partial session before retrying, and preserves the final startup error when the bounded attempt budget is exhausted. Successfully acquired author sessions are stateless and destroyed after authoring, so their provider, registry entry, and SessionMap entry do not survive. Arbitrary failures are not retried. | `test_workflows_service.py::test_author_retries_transient_startup_with_fresh_session`, `::test_author_destroys_partial_session_before_startup_retry`, `::test_author_does_not_retry_arbitrary_startup_failure`, `::test_author_startup_retry_exhaustion_preserves_last_error`, `::test_author_uses_isolated_destroyed_lite_session`, `test_workflow_author_overload_not_retried.py::test_an_overloaded_cold_start_is_not_retried` | `service.py`, `session.py` |
 
 ### Adding or changing a gate
 

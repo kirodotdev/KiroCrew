@@ -19,7 +19,7 @@ vi.mock('../i18n/t', () => ({
     vars && Object.keys(vars).length ? `${key} ${Object.values(vars).join(' ')}` : key,
 }))
 
-import TrustAppModal, { callsChat, hasOneSegmentWildcard, hostApiPaths, type TrustAppTarget } from '../components/appstore/TrustAppModal'
+import TrustAppModal, { callsChat, hasOneSegmentWildcard, hostApiPaths, listedGrantsConsent, type TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { trustGrants } from '../components/appstore/trustGrants'
 import { useAppActions } from '../pages/apps/useAppActions'
 
@@ -56,6 +56,19 @@ describe('hostApiPaths', () => {
   it('reads anything but a list as no entries', () => {
     expect(hostApiPaths('crew-app', '/api/chat')).toEqual([])
     expect(hostApiPaths('crew-app', undefined)).toEqual([])
+  })
+})
+
+describe('listedGrantsConsent', () => {
+  it('sends back the pods flag and the api entries the dialog lists, an exact own entry included', () => {
+    expect(listedGrantsConsent('crew-app', {
+      pods: true, api: ['=/api/apps/crew-app/relay', '/api/apps/crew-app/read', '/api/chat'],
+    })).toEqual({ pods: ['pinnedCheckouts'], api: ['=/api/apps/crew-app/relay', '/api/chat'] })
+  })
+
+  it('sends back nothing for a flag that is not true or no permissions', () => {
+    expect(listedGrantsConsent('crew-app', { pods: 'yes' })).toEqual({ pods: [], api: [] })
+    expect(listedGrantsConsent('crew-app', undefined)).toEqual({ pods: [], api: [] })
   })
 })
 

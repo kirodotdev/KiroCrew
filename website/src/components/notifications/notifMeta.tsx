@@ -150,6 +150,25 @@ const SYSTEM_NOTE_TITLE_KEY = {
   auto_approve_dropped_minutes: 'components.notifications.systemNote.auto_approve_dropped_title',
   auto_approve_expired_unattended: 'components.notifications.systemNote.auto_approve_expired_unattended_title',
   auto_approve_expired_unattended_policy: 'components.notifications.systemNote.auto_approve_expired_unattended_title',
+  resource_wake_budget_paused: 'components.notifications.systemNote.resource_wake_budget_paused_title',
+  overnight_update_not_installed: 'components.notifications.systemNote.overnight_update_not_installed_title',
+  slack_reply_not_delivered: 'components.notifications.systemNote.slack_reply_not_delivered_title',
+  slack_approval_not_posted: 'components.notifications.systemNote.slack_approval_not_posted_title',
+  slack_thread_not_tidied: 'components.notifications.systemNote.slack_thread_not_tidied_title',
+  slack_undelivered_text_named: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_text_dm: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_text_channel: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_voice_memo_named: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_voice_memo_dm: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_voice_memo_channel: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_attachment_named: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_attachment_dm: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_attachment_channel: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_message_named: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_message_dm: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_title',
+  cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_title',
+  cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -196,10 +215,35 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   auto_approve_dropped_minutes: 'components.notifications.systemNote.auto_approve_dropped_minutes_body',
   auto_approve_expired_unattended: 'components.notifications.systemNote.auto_approve_expired_unattended_body',
   auto_approve_expired_unattended_policy: 'components.notifications.systemNote.auto_approve_expired_unattended_policy_body',
+  resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  overnight_update_not_installed: 'components.notifications.systemNote.overnight_update_not_installed_body',
+  slack_reply_not_delivered: 'components.notifications.systemNote.slack_reply_not_delivered_body',
+  slack_approval_not_posted: 'components.notifications.systemNote.slack_approval_not_posted_body',
+  slack_thread_not_tidied: 'components.notifications.systemNote.slack_thread_not_tidied_body',
+  slack_undelivered_text_named: 'components.notifications.systemNote.slack_undelivered_text_named_body',
+  slack_undelivered_text_dm: 'components.notifications.systemNote.slack_undelivered_text_dm_body',
+  slack_undelivered_text_channel: 'components.notifications.systemNote.slack_undelivered_text_channel_body',
+  slack_undelivered_voice_memo_named: 'components.notifications.systemNote.slack_undelivered_voice_memo_named_body',
+  slack_undelivered_voice_memo_dm: 'components.notifications.systemNote.slack_undelivered_voice_memo_dm_body',
+  slack_undelivered_voice_memo_channel: 'components.notifications.systemNote.slack_undelivered_voice_memo_channel_body',
+  slack_undelivered_attachment_named: 'components.notifications.systemNote.slack_undelivered_attachment_named_body',
+  slack_undelivered_attachment_dm: 'components.notifications.systemNote.slack_undelivered_attachment_dm_body',
+  slack_undelivered_attachment_channel: 'components.notifications.systemNote.slack_undelivered_attachment_channel_body',
+  slack_undelivered_message_named: 'components.notifications.systemNote.slack_undelivered_message_named_body',
+  slack_undelivered_message_dm: 'components.notifications.systemNote.slack_undelivered_message_dm_body',
+  slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_message_channel_body',
+  cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_offer_body',
+  cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
  *  named its copy, else as stored. */
+/** A refusal note that says what its rule guards against reads that line too. */
+const DENY_ABOUT_BODY_KEY = {
+  cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_offer_body_about',
+  cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_body_about',
+} as const
+
 export function noteText(n: Notification): { title: string; body: string } {
   const id = n.i18n?.id
   if (typeof id !== 'string' || !Object.hasOwn(SYSTEM_NOTE_TITLE_KEY, id)) return { title: n.title, body: n.body }
@@ -211,6 +255,9 @@ export function noteText(n: Notification): { title: string; body: string } {
     : undefined
   const title = i18nT(SYSTEM_NOTE_TITLE_KEY[copy], params)
   if (copy === 'heartbeat_result') return { title, body: n.body }
+  // A refusal note that says what its rule guards against reads that line too.
+  const aboutKey = Object.hasOwn(DENY_ABOUT_BODY_KEY, copy) ? DENY_ABOUT_BODY_KEY[copy as keyof typeof DENY_ABOUT_BODY_KEY] : undefined
+  if (aboutKey && typeof params?.about === 'string' && params.about) return { title, body: i18nT(aboutKey, params) }
   return { title, body: i18nT(SYSTEM_NOTE_BODY_KEY[copy], params) }
 }
 
@@ -227,13 +274,22 @@ export function noteLinkLabel(n: Notification): string {
   return i18nT(key ?? 'components.notifications.notificationDetailPanel.open')
 }
 
-/** An action button's label: a gateway note's `open` action reads "Open" in the
- *  dashboard's language, like `noteLinkLabel`; every other action keeps the label
- *  its producer sent. */
+/** The catalog labels of a gateway note's own actions, by action id. */
+const SYSTEM_NOTE_ACTION_KEY: Record<string, string> = {
+  open: 'components.notifications.notificationDetailPanel.open',
+  deny_review: 'components.notifications.systemNote.cron_deny_review_action',
+  // Names the rule it allows for good, from the note's own params.
+}
+
+/** An action button's label: a gateway note's own actions (`open`, and a refused
+ *  cron run's two allow actions) read in the dashboard's language, like
+ *  `noteLinkLabel`; every other action keeps the label its producer sent. */
 export function noteActionLabel(n: Notification, a: { id: string; label: string }): string {
   const id = n.i18n?.id
-  if (a.id === 'open' && typeof id === 'string' && Object.hasOwn(SYSTEM_NOTE_TITLE_KEY, id)) {
-    return i18nT('components.notifications.notificationDetailPanel.open')
+  if (Object.hasOwn(SYSTEM_NOTE_ACTION_KEY, a.id) && typeof id === 'string' && Object.hasOwn(SYSTEM_NOTE_TITLE_KEY, id)) {
+    // A persisted row is untrusted: only a string rule fills the placeholder.
+    const rule = n.i18n?.params && typeof n.i18n.params === 'object' ? (n.i18n.params as Record<string, unknown>).rule : undefined
+    return i18nT(SYSTEM_NOTE_ACTION_KEY[a.id], typeof rule === 'string' ? { rule } : undefined)
   }
   return a.label
 }

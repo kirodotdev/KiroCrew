@@ -254,8 +254,12 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: Conductor thread's conductor's card reads "Trust this thread"), ``bot`` on
 #: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot), and the
 #: keyword-only ``reason_sent`` on ``_steer_host_deny`` (its notice says the tool
-#: result carries Crew's own reason when the reject that follows sends one).
-_BASE_SHAPE_DIGEST = "4393c5adde10aff0324dc2337e5679ebf32a9143bc1677bbe9043a8a5b1c6dde"
+#: result carries Crew's own reason when the reject that follows sends one), and
+#: ``notice`` on ``_request_approval`` and keyword-only on ``_build_approval_blocks``
+#: (a held irreversible cloud command's card shows its high-risk line), and
+#: ``team_id`` on ``maybe_route_linked_thread`` (the workspace id the linked route
+#: stores with the sender's id on the row).
+_BASE_SHAPE_DIGEST = "5400a1131acaf41a13bc1d420c46e91ed39b099c854835a01be3223113b3a1d3"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in

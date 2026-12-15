@@ -116,6 +116,28 @@ def _doctor_vantage_confined() -> bool:
     return _process_userns_vantage_confined() is True
 
 
+def _crew_vault_hidden() -> str | None:
+    """The sign-in vault file a sandbox keeps this shell from reading, else ``None``.
+
+    The agent sandbox hides the data home's ``kas`` leaf, and on macOS that is a
+    refused read. The vault then fails closed as a sign-in that may not be usable, so
+    the sign-in rows would tell the user to sign in again or sign out of a sign-in
+    that is fine. Only a refused read from a confined shell
+    (:func:`_doctor_vantage_confined`) answers: a vault read and found empty or
+    lapsed, and an unreadable vault outside a sandbox, keep their rows.
+    """
+    try:
+        from kiro_crew.auth.bridge import default_token_store
+
+        default_token_store().holds_no_identity()
+    except PermissionError as exc:
+        if render._known_confined(_doctor_vantage_confined):
+            return render._safe_display(os.fsdecode(exc.filename or "the sign-in vault"))
+    except Exception:  # noqa: BLE001 - any other failure keeps the row's own verdict
+        return None
+    return None
+
+
 def _service_profile_applies(profile_path: Path, profile_name: str) -> bool:
     """True when the installed profile is ATTACHED to the launcher script this
     host currently resolves, and no ``AppArmorProfile=`` directive overrides it.
@@ -494,6 +516,32 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
                 "servers, app backends and the provider CLIs will report a "
                 "sandbox error. Remove the key to accept this platform's "
                 "default, or set it to true to allow unconfined execution."
+            )
+            return
+        # No config file was read, so the gate keeps its fail-closed default even
+        # where the platform default allows. Name the file, as the spawn refusal in
+        # sandbox_wrap does, rather than asking for an opt-in that may already be set.
+        config_state = cli_doctor.sandbox._config_not_read()
+        if config_state == cli_doctor.sandbox.CONFIG_UNREADABLE:
+            render._print_wrapped(
+                "Kiro Crew could not read ~/.kiro/crew/config.json (or "
+                "config.local.json), so it refuses unsandboxed execution "
+                "(agent.sandbox_allow_unsandboxed_exec) and MCP servers, app "
+                "backends and the provider CLIs will report a sandbox error. Make "
+                "the file readable, valid JSON (the log says why after 'Failed to "
+                "load config' or 'Config is not a JSON object')."
+            )
+        elif (
+            config_state == cli_doctor.sandbox.CONFIG_MISSING
+            and cli_doctor.sandbox._platform_allows_unsandboxed()
+        ):
+            render._print_wrapped(
+                "There is no ~/.kiro/crew/config.json, so Kiro Crew cannot tell "
+                "whether unsandboxed execution (agent.sandbox_allow_unsandboxed_exec) "
+                "is allowed and refuses it: MCP servers, app backends and the "
+                "provider CLIs will report a sandbox error. Restart the gateway "
+                "(`kirocrew restart`), which writes a default config.json when "
+                "none exists."
             )
         else:
             # Undeclared AND fail-closed: a platform with no backend whose default

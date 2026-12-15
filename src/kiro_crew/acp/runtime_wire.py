@@ -742,10 +742,27 @@ async def _send_and_await(
         # registered under its id: the answer is never read against a cancelled
         # future. Its failure is retrieved, as nobody may read a death or a late error.
         future.add_done_callback(_retrieve_failure)
+    # Shielded too: a session/new answer names a session the host created, so its
+    # future stays the registered one the reader resolves past the deadline (the
+    # adopted future below).
+    shielded = late_answer or method == METHOD_SESSION_NEW
     try:
-        result = await asyncio.wait_for(
-            asyncio.shield(future) if late_answer else future, timeout=timeout
-        )
+        try:
+            result = await asyncio.wait_for(
+                asyncio.shield(future) if shielded else future, timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            if not future.done() or future.cancelled():
+                raise
+            # The reader delivered the answer in the loop step the deadline fired:
+            # it is this request's answer (an error answer raises into the arm below).
+            result = future.result()
+        except asyncio.CancelledError:
+            # The caller left. An unshielded wait cancelled its future already; a
+            # late-answer method keeps listening; session/new is cancelled as before.
+            if method == METHOD_SESSION_NEW and not future.done():
+                future.cancel()
+            raise
     except AcpRuntimeError as exc:
         # The error answer to a session start. kiro-cli's own sandbox stops Crew's
         # MCP servers starting, and its error names only the server; the hint names
@@ -771,15 +788,13 @@ async def _send_and_await(
             # has CREATED, so keep the future registered for the reader loop
             # and hand ownership to the caller's StartCollector via ``adopt``
             # (RFC §4.4) instead of leaving an unowned session in the shared
-            # process. ``wait_for`` cancelled the future; register a fresh one
-            # bound to the same id. Any other method is popped unless it is in
+            # process. The wait was shielded, so this is still the registered,
+            # pending future the reader resolves. Any other method is popped unless it is in
             # ``_LATE_ANSWER_METHODS``: a future left registered with no reader
             # is failed by the cleanup kill's ``_mark_dead`` and logged as an
             # exception nobody retrieved.
-            fresh: asyncio.Future[dict[str, Any]] = loop.create_future()
-            self._pending_requests[req_id] = fresh
             adopt = getattr(self._pending_requests, "adopt", None)
-            adopted = adopt(req_id) if adopt is not None else fresh
+            adopted = adopt(req_id) if adopt is not None else future
         elif method in _LATE_ANSWER_METHODS:
             # Still registered (shielded above) until the answer or the runtime's
             # death; the reader resolves it instead of logging the answer as unmatched.

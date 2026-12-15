@@ -342,11 +342,17 @@ def test_the_quiet_block_leaves_the_streams_and_their_descriptors_alone(binding)
 #: long-lived process is neither: it is how the ready line was lost. Add a row
 #: only for one of those two cases; otherwise silence the writer itself.
 _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
+    "_bootstrap.py": (2, "a stream whose writes fail anyway: it discards nothing; then exit 141"),
     "_process_group_supervisor.py": (1, "a forked child, before it execs ps"),
     "_vendor/llama_cpp/_utils.py": (
         8,
         "upstream's suppress_stdout_stderr; embeddings_native replaces its enter and"
         " exit, so these statements never run (the tests above hold it open)",
+    ),
+    "browser_harness/helper_worker.py": (
+        1,
+        "the venv's helper worker, its own process: one helper call's prints go to"
+        " stderr so they cannot corrupt the JSON-line replies; never imported by the gateway",
     ),
     "cli_logging.py": (
         1,

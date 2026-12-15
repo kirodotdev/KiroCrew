@@ -802,12 +802,14 @@ def _redacted_git_failure_class(text: str) -> str:
 # A fixed vocabulary, never git's own text. ``dns``: the host name did not resolve,
 # which is what a host behind a VPN looks like off the VPN. ``host_key``: ssh does
 # not trust the server's host key. ``auth``: the server refused the sign-in, an
-# expired SSH certificate or key included. ``network``: the host could not be
-# reached, a proxy included. ``timeout``: the clone ran past its time limit.
-# ``other``: anything else, a repository with no index included.
+# expired SSH certificate or key included. ``no_access``: the server took the
+# sign-in but refused that account read access to the repository. ``network``: the
+# host could not be reached, a proxy included. ``timeout``: the clone ran past its
+# time limit. ``other``: anything else, a repository with no index included.
 _FETCH_CAUSE_DNS = "dns"
 _FETCH_CAUSE_HOST_KEY = "host_key"
 _FETCH_CAUSE_AUTH = "auth"
+_FETCH_CAUSE_NO_ACCESS = "no_access"
 _FETCH_CAUSE_NETWORK = "network"
 _FETCH_CAUSE_TIMEOUT = "timeout"
 _FETCH_CAUSE_OTHER = "other"
@@ -833,6 +835,7 @@ _REGISTRY_FETCH_CAUSES = frozenset(
         _FETCH_CAUSE_DNS,
         _FETCH_CAUSE_HOST_KEY,
         _FETCH_CAUSE_AUTH,
+        _FETCH_CAUSE_NO_ACCESS,
         _FETCH_CAUSE_NETWORK,
         _FETCH_CAUSE_TIMEOUT,
         _FETCH_CAUSE_OTHER,
@@ -869,6 +872,12 @@ _GIT_DNS_FAILURE_MARKERS: tuple[str, ...] = (
     "host could not be resolved",
 )
 
+#: A git host's refusal to let the signed-in account read the repository, which
+#: ssh relays without a ``remote:`` prefix ("You (...) do not have sufficient
+#: permissions to read from this repository"). Not the "does not exist or you do
+#: not have permission" kind, which a mistyped path gets too.
+_GIT_NO_ACCESS_FAILURE_MARKERS: tuple[str, ...] = ("do not have sufficient permissions",)
+
 
 def _classify_registry_fetch_failure(text: str) -> str:
     """The fixed cause, one of ``_REGISTRY_FETCH_CAUSES``, for failed clone output *text*.
@@ -891,4 +900,6 @@ def _classify_registry_fetch_failure(text: str) -> str:
         return _FETCH_CAUSE_DNS
     if "no route to host" in low or any(m in low for m in _GIT_NETWORK_FAILURE_MARKERS):
         return _FETCH_CAUSE_NETWORK
+    if any(marker in low for marker in _GIT_NO_ACCESS_FAILURE_MARKERS):
+        return _FETCH_CAUSE_NO_ACCESS
     return _FETCH_CAUSE_OTHER

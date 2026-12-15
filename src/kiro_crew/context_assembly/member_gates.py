@@ -10,8 +10,9 @@ The capability check behind it, ``_member_backend_can_dispatch``, stays on
 
 ``ContextBuilder._build_member_section`` and ``_build_v2_essentials`` are the builder's
 two entry points into :mod:`kiro_crew.context_assembly.member`. They are bound on the
-class, so a patch of either method still applies to every caller; neither reads builder
-state (``_build_v2_essentials`` hands the builder on).
+class, so a patch of either method still applies to every caller. Builder state read:
+``dashboard_state``, by ``_build_member_section``, for the ``[DASHBOARD]`` block's page
+read (``_build_v2_essentials`` hands the builder on).
 
 New member gates belong here; new member layers belong in ``member``.
 """
@@ -133,6 +134,8 @@ def _build_member_section(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing_out,
         soul_override=soul_override,
+        # Absent on a stand-in builder, which then reads as a build with no dashboard.
+        dashboard_state=getattr(self, "dashboard_state", None),
     )
 
 

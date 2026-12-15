@@ -106,7 +106,10 @@ def _usable_model_path() -> Path | None:
 
     The tokenizer is opened by native llama.cpp, so this applies the same gates as
     the embedder: a custom path the resolver rejected is not used, and a path the
-    sensitive-path gate covers is never handed over.
+    sensitive-path gate covers is never handed over. With the Ollama provider
+    selected no model file is active: that backend wins over a model path, and the
+    fill embeds only on the in-process model, so a chunk cut then would wait for a
+    vector that never comes.
     """
     from kiro_crew import embedding_source_governance as source_gov
     from kiro_crew.embeddings_model import (
@@ -115,7 +118,10 @@ def _usable_model_path() -> Path | None:
         model_file_present,
         resolve_custom_model,
     )
+    from kiro_crew.embeddings_ollama import ollama_backend_selected
 
+    if ollama_backend_selected():
+        return None
     spec = resolve_custom_model()
     if spec is not None and spec.error:
         return None

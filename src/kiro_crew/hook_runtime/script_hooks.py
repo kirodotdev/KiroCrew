@@ -42,10 +42,12 @@ if TYPE_CHECKING:
         _decode_capped,
         _governance_pinned_command_ids,
         _hook_tool_matches,
+        _hook_tool_regex_matches,
         _read_capped_stream,
         _script_hooks_capability_denied,
         current_context,
         effective_denied_regexes_from_config,
+        is_unc_shape,
         logger,
         platform_compat,
         redact_via_context,
@@ -308,8 +310,9 @@ async def run_script_hook(
     if not gov_denied:
         from kiro_crew.hook_event_governance import hook_refusal
 
-        # The policy's ``hooks`` list names the hooks that may run.
-        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+        # The policy's ``hooks`` list names the hooks that may run, and its
+        # ``commands`` list the commands; judged on the command read above.
+        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook, command)
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"
@@ -492,6 +495,13 @@ async def run_script_hook(
         # branch under the spawn).
         if platform_compat.IS_WINDOWS:
             argv = ["cmd", "/c", command]
+            # cmd.exe refuses a network-share working directory and starts in
+            # C:\Windows. The drive letter mapped to that folder names the same folder.
+            if cwd and is_unc_shape(cwd):
+                # Imported here: chat_folders_paths imports kiro_crew.hooks at module scope.
+                from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+                cwd = await timing.hop("hook_cwd", _drive_spelling, cwd) or cwd
         else:
             argv = ["/bin/sh", "-c", command]
         # Route argv and the strict hook allowlist through the shared spawn
@@ -1088,6 +1098,7 @@ class ScriptHookStore:
         session_model: str | None = None,
         replay: bool = False,
         extra_hooks_tool_response: dict | None = None,
+        extra_hooks_tool_id: str | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
@@ -1116,7 +1127,9 @@ class ScriptHookStore:
         leaves only an unscoped (``*``) extra hook matching. The first name is
         also the ``tool_name`` a ``~/.kiro/hooks`` file hook's stdin reports. An
         agent spec's own hook reads kiro-cli's field names instead
-        (:func:`kiro_crew.agent_sdk.spec_hooks.kiro_cli_hook_payload`).
+        (:func:`kiro_crew.agent_sdk.spec_hooks.kiro_cli_hook_payload`). A
+        standalone hook file's regex tool matcher is tested against
+        ``extra_hooks_tool_id``, the KAS tool id stated for the call, alone.
         For AgentSpawn/UserPromptSubmit/Stop, all hooks for that event fire.
 
         Optional ``subagent_id``, ``parent_session_key``, and ``agent_role`` are
@@ -1295,7 +1308,29 @@ class ScriptHookStore:
                             results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
                         continue
                     if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
-                        if extra_hooks_tool_names is not None and id(hook) in extra_ids:
+                        if (
+                            id(hook) in extra_ids
+                            and getattr(hook, "matcher_mode", "glob") == "regex"
+                        ):
+                            # A hook file's regex tool matcher (``^(?!...)``) meets the
+                            # one tool id KAS states, as the engine tests it, in a bounded
+                            # child off the loop. With no id a PreToolUse hook runs (its
+                            # exit code decides) and a PostToolUse one does not. A
+                            # Hooks-page hook's matcher is a glob whatever its mode.
+                            matched = (
+                                await timing.hop(
+                                    "matcher",
+                                    _hook_tool_regex_matches,
+                                    hook.matcher,
+                                    extra_hooks_tool_id,
+                                )
+                                if extra_hooks_tool_id
+                                else event == HOOK_EVENT_PRE_TOOL_USE
+                            )
+                            if not matched:
+                                timing.warn_if_slow(logger)
+                                continue
+                        elif extra_hooks_tool_names is not None and id(hook) in extra_ids:
                             if hook.matcher != "*" and not any(
                                 _hook_tool_matches(hook.matcher, name)
                                 for name in extra_hooks_tool_names

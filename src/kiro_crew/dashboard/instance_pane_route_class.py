@@ -136,6 +136,10 @@ _ALLOW_SHELL: frozenset[tuple[str, str]] = frozenset(
 #: minting route lands beside its siblings when a human classifies it.
 _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
     {
+        # Entry grants (crew_api_entry_grants): making one answers its client
+        # secret, and the exchange answers an access token.
+        ("POST", "/v1/crew/owner/grants"),
+        ("POST", "/v1/crew/token"),
         # The remote terminal: both routes start an unsandboxed shell on the
         # remote host, and a shell can run the remote's own token mint as a
         # verified local process, which hands back an owner credential that
@@ -200,6 +204,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # pane does reach: either would hand a project file's live credential to
         # a capability holder.
         ("GET", "/api/file-download"),
+        # A deck's raw bytes for the owner's browser to draw. Its text screen
+        # matches what a drawn slide can show, not every byte of the package, so
+        # a relayed pane never reaches it and draws through the LibreOffice route.
+        ("GET", "/api/file-office-deck"),
         ("PUT", "/api/security/credential-redaction"),
         # The installed agent config, returned with its MCP servers' env and
         # headers as stored (only OAuth client secrets are masked).
@@ -238,6 +246,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/secrets/usage"),
         ("POST", "/api/secrets"),
         ("DELETE", "/api/secrets/{name}"),
+        # An MCP server's OAuth client secret: saving one writes it to the
+        # secret store, clearing one removes it.
+        ("POST", "/api/mcp/client-secret"),
+        ("POST", "/api/mcp/client-secret/clear"),
         # Webhook bearer + signing secret.
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
@@ -275,6 +287,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/slack/shared-access"),
         ("PUT", "/api/slack/shared-access"),
         ("POST", "/api/slack/shared-access/users"),
+        ("PUT", "/api/slack/shared-access/users/{user_id}"),
         ("DELETE", "/api/slack/shared-access/users/{user_id}"),
         # Slack owner claim binds a Slack user as the owner, the same
         # owner-equivalent access as shared-access; the whole surface is denied.
@@ -309,6 +322,9 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/shared-crew/tailscale/invites"),
         # Writes a cron job's secrets, a sibling of the secret-store create.
         ("PUT", "/api/crons/{job_id}/secrets"),
+        # Lets a cron job pass a deny rule: a standing grant past the owner's own
+        # ceiling that would outlive the pane's capability.
+        ("PUT", "/api/crons/{job_id}/deny-rules"),
         # A pane capability on the remote for a crew it reaches: a bearer secret
         # that would outlive this pane's own capability.
         ("POST", "/api/instances/{id}/pane-relay"),

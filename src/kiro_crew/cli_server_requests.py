@@ -2,8 +2,10 @@
 
 ``kirocrew token`` mints a sign-in URL (``_token``, with the dashboard health probe it
 runs first and the session URLs it prints), ``kirocrew logout`` revokes the sign-in
-tokens, and ``kirocrew update approve`` approves an update the dashboard asked for. Each
-presents this install's local secret through the peer proof in ``cli_server_peer``.
+tokens, ``kirocrew update approve`` approves an update the dashboard asked for, and
+``kirocrew grants`` answers an app's grant request (``_grants``, whose commands are in
+``kiro_crew.cli_grants``). Each presents this install's local secret through the peer
+proof in ``cli_server_peer``.
 
 Split out of ``kiro_crew.cli_server``, which stays the import path and the patch target: every
 name here is reached as ``kiro_crew.cli_server.<name>``, and a patch through that facade
@@ -293,6 +295,13 @@ def _token(args: argparse.Namespace) -> None:
     _print_gateway_id_line(port)
 
 
+def _grants(args: argparse.Namespace) -> None:
+    """``kirocrew grants <command>``: run it and exit with its code."""
+    from kiro_crew import cli_grants
+
+    sys.exit(cli_grants.run(args))
+
+
 def _emit_session_urls(port: int, token: str) -> None:
     """Print every origin the operator can open this session on.
 
@@ -516,7 +525,7 @@ def _update_approve() -> None:
     update overlay.
     """
     from kiro_crew.platform.update_capability import MANAGED_BY_ELECTRON, derive_capability
-    from kiro_crew.platform.update_stepup import read_pending
+    from kiro_crew.platform.update_stepup import read_pending_for_approve
 
     # A packaged desktop install has no host-side approval: the app's own
     # updater owns the bytes, and the human click in Settings › About is the
@@ -531,7 +540,7 @@ def _update_approve() -> None:
     # Default read: never writes. This runs in the CLI process, outside the
     # gateway's nonce mutex — expiry cleanup here could race a gateway
     # re-arm and delete a fresh request. Cleanup is the gateway's job.
-    pending = read_pending()
+    pending = read_pending_for_approve()
     if pending is None:
         print("❌ No armed update request (it may have expired).", file=sys.stderr)
         print(

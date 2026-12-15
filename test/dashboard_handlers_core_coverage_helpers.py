@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -39,6 +40,9 @@ def _req(
     req.query = query or {}
     req.app = app if app is not None else {}
     req.match_info = match_info or {}
+    # An empty body, as a request that sends none has.
+    req.content_length = 0
+    req.content = SimpleNamespace(read=AsyncMock(return_value=b""))
     claims: dict = {"user": user, "app": app_token}
     # The auth predicates read a claim three ways -- ``.get``, ``in`` and ``[]`` --
     # so all three answer from one dict instead of returning default MagicMocks.

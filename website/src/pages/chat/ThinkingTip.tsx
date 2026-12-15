@@ -11,7 +11,11 @@
  * The tip shows only once the turn has run `TIP_DELAY_MS`.
  *
  * One tip per turn, picked at random among the eligible, non-dismissed tips
- * when the turn starts; it never changes mid-turn and goes when the turn ends.
+ * when the turn starts; it goes when the turn ends. With contextual tips on
+ * (`dashboard.tips_contextual`; the gateway then answers `contextual: true`), the
+ * pick is made once more at the moment the tip first shows: when the composer
+ * holds a draft, a tip marked `turn_draft` replaces it. Only whether the draft
+ * is empty is read, never its text.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -21,6 +25,8 @@ import { useLanguage } from '../../i18n/LanguageProvider'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useFocusModeOffered } from '../../hooks/useFocusMode'
 import { clientSpeechAvailable } from '../../lib/clientSpeech'
+import { peekDrafts } from '../../utils/chatDrafts'
+import { composerDraftPresence } from '../../utils/composerDraftPresence'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import { useTerminalPoppedOut } from '../../utils/terminalPopout'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
@@ -35,6 +41,29 @@ export interface ExploratoryTip {
   body: string
   /** What the dashboard must have for the tip to be usable here. */
   requires: string[]
+  /** Moments the gateway prefers this tip for (contextual tips on); only `turn_draft` is read here. */
+  when?: string[]
+}
+
+/** True when the chat's composer holds any text. The composer reports it as it is
+ *  typed; a chat it has not reported yet falls back to the saved draft. Only
+ *  whether the text is empty is read, and the text goes nowhere. */
+function composerHasDraft(slotKey: string): boolean {
+  return composerDraftPresence(slotKey) ?? (peekDrafts()[slotKey] ?? '').trim() !== ''
+}
+
+/** `api.tipsFeedback`, naming how the tip was chosen only when it was (contextual tips on). */
+const sendFeedback = (id: string, action: 'shown' | 'dismiss', how?: 'context' | 'rotation') =>
+  how ? api.tipsFeedback(id, action, how) : api.tipsFeedback(id, action)
+
+/** A random eligible tip the gateway marked for typing (`turn_draft`), or null. */
+export function pickMomentTip(
+  tips: readonly ExploratoryTip[],
+  env: ReadonlySet<string>,
+  dismissed: ReadonlySet<string>,
+  randomIndex: (n: number) => number = uniformIndex,
+): ExploratoryTip | null {
+  return pickExploratoryTip(tips.filter(t => t.when?.includes('turn_draft')), env, dismissed, randomIndex)
 }
 
 /** True when every requirement is in `env`. An unknown key is never in `env`,
@@ -198,20 +227,44 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
     setTurn(`${slotKey}#${turnSeq.current}`)
   }, [active, slotKey, turnId])
 
+  const dismissed = useRef(new Set<string>())
+  // `how` is how the tip was chosen, set only while contextual tips are on (the
+  // gateway marks a tip with `when`); the gateway counts it with the feedback.
+  const [pick, setPick] = useState<{ turn: string; tip: ExploratoryTip | null; how?: 'context' | 'rotation' } | null>(null)
+  const contextual = data?.contextual === true
+  // What the delay below reads when it fires, so the timer need not restart.
+  const latest = useRef({ data, env, slotKey })
+  latest.current = { data, env, slotKey }
+  // The turn whose delay has passed, so a bank that arrives later still sees it.
+  const delayPassed = useRef<string | null>(null)
+
   // The turn that has run TIP_DELAY_MS; a turn that ends sooner never gets here.
   const [delayedTurn, setDelayedTurn] = useState<string | null>(null)
   useEffect(() => {
-    if (!turn) { setDelayedTurn(null); return }
-    const id = setTimeout(() => setDelayedTurn(turn), TIP_DELAY_MS)
+    if (!turn) { setDelayedTurn(null); delayPassed.current = null; return }
+    const id = setTimeout(() => {
+      delayPassed.current = turn
+      // Contextual tips: the moment the tip first shows is when typing is known.
+      // Both updates land in one render, so the replaced tip is never drawn.
+      const { data: bank, env: have, slotKey: slot } = latest.current
+      if (bank?.contextual === true && slot && composerHasDraft(slot)) {
+        const moment = pickMomentTip(bank.tips, have, dismissed.current)
+        if (moment) setPick({ turn, tip: moment, how: 'context' })
+      }
+      setDelayedTurn(turn)
+    }, TIP_DELAY_MS)
     return () => clearTimeout(id)
   }, [turn])
 
-  const dismissed = useRef(new Set<string>())
-  const [pick, setPick] = useState<{ turn: string; tip: ExploratoryTip | null } | null>(null)
   useEffect(() => {
     if (!turn || !data || pick?.turn === turn) return
-    setPick({ turn, tip: pickExploratoryTip(data.tips, env, dismissed.current) })
-  }, [turn, data, env, pick])
+    // A bank that arrives after the delay has no timer left to swap the tip, so it
+    // makes the typing choice itself.
+    const typing = contextual && delayPassed.current === turn && !!slotKey && composerHasDraft(slotKey)
+    const moment = typing ? pickMomentTip(data.tips, env, dismissed.current) : null
+    if (moment) { setPick({ turn, tip: moment, how: 'context' }); return }
+    setPick({ turn, tip: pickExploratoryTip(data.tips, env, dismissed.current), how: contextual ? 'rotation' : undefined })
+  }, [turn, data, env, pick, contextual, slotKey])
 
   // A `shown` that did not reach the gateway is named beside the tip, and is
   // not counted as reported, so the next mount of this turn's tip sends it again.
@@ -219,10 +272,10 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
   const [shownError, setShownError] = useState<{ turn: string; id: string; message: string } | null>(null)
   const onShown = useCallback(() => {
     if (!pick?.tip || shownTurn.current === pick.turn) return
-    const { turn: pickTurn, tip: { id } } = pick
+    const { turn: pickTurn, tip: { id }, how } = pick
     shownTurn.current = pickTurn
     setShownError(null)
-    api.tipsFeedback(id, 'shown').catch((err: unknown) => {
+    sendFeedback(id, 'shown', how).catch((err: unknown) => {
       if (shownTurn.current === pickTurn) shownTurn.current = null
       setShownError({ turn: pickTurn, id, message: err instanceof Error ? err.message : String(err) })
     })
@@ -237,16 +290,16 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
   const [dismissError, setDismissError] = useState<{ turn: string; id: string; message: string } | null>(null)
   const dismiss = useCallback(() => {
     if (!pick?.tip || dismissing.current) return
-    const { turn: pickTurn, tip: { id } } = pick
+    const { turn: pickTurn, tip: { id }, how } = pick
     dismissing.current = true
     setDismissError(null)
-    api.tipsFeedback(id, 'dismiss').then(() => {
+    sendFeedback(id, 'dismiss', how).then(() => {
       dismissed.current.add(id)
       // Matched by tip id, not turn: a switch to another running chat before
       // the reply may already show the same tip under a new turn key.
-      setPick(cur => (cur?.tip?.id === id ? { turn: cur.turn, tip: null } : cur))
-      queryClient.setQueryData<{ tips: ExploratoryTip[] }>(['tips-exploratory'], old =>
-        old ? { tips: old.tips.filter(t => t.id !== id) } : old)
+      setPick(cur => (cur?.tip?.id === id ? { turn: cur.turn, tip: null, how: cur.how } : cur))
+      queryClient.setQueryData<{ tips: ExploratoryTip[]; contextual?: boolean }>(['tips-exploratory'], old =>
+        old ? { ...old, tips: old.tips.filter(t => t.id !== id) } : old)
     }, (err: unknown) => {
       setDismissError({ turn: pickTurn, id, message: err instanceof Error ? err.message : String(err) })
     }).finally(() => { dismissing.current = false })

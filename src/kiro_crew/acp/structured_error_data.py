@@ -39,7 +39,15 @@ Split out of ``transport_errors.py`` to keep that module under the file-line cap
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+
+#: KAS's ``data.errorType`` for a request that failed on the network path:
+#: ``ClientNetworkError`` (KAS's name for ECONNREFUSED, ETIMEDOUT, ECONNABORTED or a
+#: timeout) and ``NetworkUnreachableError`` (ENOTFOUND, EAI_AGAIN, ENETUNREACH or
+#: EHOSTUNREACH). The ``message`` beside it names no such code, so the classifiers read
+#: the type name, which :func:`provider_data_text` keeps in the ``repr``.
+_RE_KAS_NETWORK_ERROR = re.compile(r"\b(?:ClientNetworkError|NetworkUnreachableError)\b")
 
 #: The ``data`` of the error reply the runtime hands a session in place of a chat
 #: prompt reply it dropped as oversize. ``transport_errors`` shows that error's
@@ -86,11 +94,11 @@ def _error_kind_from_frame(error: object) -> str:
     claude-agent-acp names some provider answers with a machine-readable kind
     alongside the prose (``{"code": -32603, "message": "Internal error",
     "data": {"errorKind": "cloud_credential_error"}}`` -- the same field the
-    ``{'errorKind': 'unknown'}`` wrapper note at ``transport_errors._RE_5XX_HINT``
-    describes). Only a ``data`` that IS a mapping is read: the formatter pastes a
-    non-mapping ``data`` verbatim into the user-visible message, so matching
-    the kind out of that string would be the prose path structured readers
-    exist to avoid. Returns "" when the frame names no kind.
+    ``{'errorKind': 'unknown'}`` wrapper note at
+    ``transport_errors_classification._RE_5XX_HINT`` describes). Only a ``data`` that
+    IS a mapping is read: the formatter pastes a non-mapping ``data`` verbatim into the
+    user-visible message, so matching the kind out of that string would be the prose
+    path structured readers exist to avoid. Returns "" when the frame names no kind.
     """
     if not isinstance(error, dict):
         return ""

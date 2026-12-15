@@ -24,6 +24,7 @@ from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.slack.agent_sessions.fence import note_message, turn_muted
 from kiro_crew.slack.channel_policy import require_channel
 from kiro_crew.slack.team_ids import use_channel_team_store
+from kiro_crew.slack.web_api import SlackRelayModeOff, async_web_client, relay_mode
 
 if TYPE_CHECKING:
     from kiro_crew.slack.agent_sessions.status import AgentSessionStatus
@@ -50,10 +51,10 @@ _HISTORY_PAGE_SIZE = 200
 # credential stays inside Slack either way.
 _SLACK_FILE_DOMAIN = "slack.com"
 
-# A download that stalls holds an ingest slot and a temp file. 60s is generous
-# for the 20 MiB document ceiling in ``messaging/attachments.py`` while still
-# bounded, where aiohttp's 5-minute default is not.
-_FILE_DOWNLOAD_TIMEOUT_SECS = 60
+# A stalled download holds an ingest slot and a temp file, so a silent peer is cut
+# at the idle bound; the total fits ``files._LIMITS``' 50 MiB cap at ~0.7 Mbit/s.
+_FILE_DOWNLOAD_TIMEOUT_SECS = 600
+_FILE_DOWNLOAD_IDLE_SECS = 60
 
 # Redirect hops ``download_file`` follows by hand. Slack's file and sign-in
 # redirects take one or two; more than this is a loop.
@@ -516,8 +517,11 @@ class RealSlackClient(SlackClientOps):
     agent_sessions: AgentSessionStatus | None = None
 
     def __init__(self, bot_token: str):
-        self._web = AsyncWebClient(
-            token=bot_token,
+        # In relay mode this client calls the relay's answer door on the host
+        # token (slack.web_api); *bot_token* is then empty and unused.
+        self._relay = relay_mode()
+        self._web: AsyncWebClient = async_web_client(
+            bot_token,
             retry_handlers=[_ConnectSetupRetryHandler(max_retry_count=_SLACK_CONNECT_RETRY_COUNT)],
         )
         # Channel→workspace team_id cache. Populated ONLY from
@@ -1503,10 +1507,18 @@ class RealSlackClient(SlackClientOps):
         ``discord/client.py::download_attachment``, which guards its
         (credential-free) CDN fetch the same way.
         """
+        if getattr(self, "_relay", False):
+            # The token here is the relay host token, which must never reach
+            # Slack's file host; relay mode carries no files.
+            raise SlackRelayModeOff("Slack files are not available in relay mode")
         _check_slack_file_url(url, "refusing non-Slack file URL")
 
         headers = {"Authorization": f"Bearer {self._web.token}"}
-        timeout = aiohttp.ClientTimeout(total=_FILE_DOWNLOAD_TIMEOUT_SECS)
+        timeout = aiohttp.ClientTimeout(
+            total=_FILE_DOWNLOAD_TIMEOUT_SECS,
+            sock_connect=_FILE_DOWNLOAD_IDLE_SECS,
+            sock_read=_FILE_DOWNLOAD_IDLE_SECS,
+        )
         redirected = False
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for _ in range(_FILE_DOWNLOAD_MAX_REDIRECTS + 1):

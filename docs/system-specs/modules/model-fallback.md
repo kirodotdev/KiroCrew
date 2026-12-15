@@ -39,7 +39,11 @@ is the shared derivation used by the fallback callers:
 - The automatic-routing sentinel is the field default; its configured value
   produces a chain containing that sentinel.
 - A concrete model value produces a chain that tries the configured value before
-  the automatic-routing sentinel.
+  the automatic-routing sentinel. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written whatever Claude Code's
+  cached model list holds, and its kiro id follows it in the chain: the walk tries
+  the alias only on a chat whose model list holds it, and judges the kiro id
+  after it as it judges any other entry.
 - An empty value produces an empty chain, so the fallback branch remains inert
   and the existing terminal error path handles the failure.
 
@@ -76,10 +80,12 @@ continue and then fails. On the dashboard each continue is its own turn, so a
 continue that fails before its first token takes the zero-activity ladder above;
 the swap after activity covers a continue that streamed and then failed. The
 sub-agent counts activity across the whole run, so its continue takes the
-post-activity branch. One case is sent again instead: on a run that applied no
-candidate, a continue that a throttle or capacity error refused before any event,
-with no candidate taking the error, waits on the dependency scope and is sent
-again when the coordinator holds the run, at most `TRANSIENT_RETRIES` times
+post-activity branch. A continue goes out again instead when, on a run that
+applied no candidate, a throttle or capacity error that no candidate takes ends a
+continue: the run waits on the dependency scope and sends a continue when the
+coordinator holds the run, at most `TRANSIENT_RETRIES` times for a continue
+refused before any event and as many for one that streamed first, because the
+sub-agent's whole run is one turn and its one continue would never renew
 ([subagent.md](subagent.md)).
 `stream_and_collect` does not swap after activity: its
 retry replays the original prompt, which could repeat a tool's side effect.
@@ -94,8 +100,8 @@ folds to the advertised spelling, and without a backend the generic fold applies
 persisted entry carrying a stale `<namespace>::<bare-id>` qualifier still matches a
 backend that advertises the bare id); an entry absent under both spellings stays
 skipped. An unavailable advertised set does not reject a
-candidate; this is load-bearing because entitlement cannot be determined
-without that set.
+candidate, except a Claude Code family alias, which is sent only to a harness that
+lists it; this is load-bearing because entitlement cannot be determined without that set.
 
 The helper calls the substitute `set_model` path and verifies that the serving
 model changed before it records the candidate, publishes `TURN_FALLBACK_ATTR`,
@@ -260,8 +266,12 @@ families — a different model routinely accepts what another's filter declined
   disables the feature (junk input collapses to disabled, never to enabled);
   the automatic sentinel defers to the `recommended_model` the provider's
   refusal envelope names, resolving to disabled when it names none; a concrete
-  id is used directly. The dashboard PATCH schema applies the same grammar and
-  validator as `agent.fallback_model`.
+  id is used directly. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written, and
+  `_resolve_refusal_fallback_target` sends it as written only to a chat whose model
+  list holds it; any other chat (KAS lists no models) is sent its kiro id. The
+  dashboard PATCH schema applies the same grammar and validator as
+  `agent.fallback_model`.
 - `chat_turn.model_fallback._refusal_fallback_retry` (called with the turn) gates the
   retry: interactive prompts only (no nested depth, and only a turn whose
   ledger actor is `user` — a cron, autonudge, or sub-agent wake keeps the
@@ -358,11 +368,13 @@ families — a different model routinely accepts what another's filter declined
   completion: dispatched as one, or a recovery entry `_queue_recovery`
   marked as its verbatim requeue (`_replays_completion`). It is a result the
   parent is still owed, so a
-  model-access or image-history requeue queues it as the completion it is
+  model-access, image-history, thinking-binding or lost-session requeue
+  queues it as the completion it is
   (`SUBAGENT_COMPLETION_KIND`, as the sign-in retry does), with no family
   record, and a soft Stop in flight does not skip the model-access swap
-  for it; a hard kill (`_stop_state == "killing"`) discards it like the rest
-  of the queue. Nothing else revokes it, the admission sweep exempts it like any queued
+  for it. The lost-session arm keeps its Stop gate for it, because it cannot
+  tell a hard kill that already settled from a soft Stop; a hard kill
+  (`_stop_state == "killing"`) discards it like the rest of the queue. Nothing else revokes it, the admission sweep exempts it like any queued
   completion, and a newer user message runs after it. Without a family
   record its turn refreshes the model-access one-shot like any completion
   turn; the bound on a second swap is then the candidate selector itself,
@@ -590,11 +602,25 @@ text before that call stays. When no model writes text after the hop and the
 turn ends `refusal`, the cut text is put back, so the reply is not empty. Text
 a loop already passed on as it streamed (`stream_and_collect`'s `on_chunk`) is
 not taken back, so `stream_and_collect`'s retries that replay only an attempt
-with no text still count it. Not cut yet (#42779): `kirocrew chat`
-(`cli_chat.py`) and `messaging/driver.TurnDriver`, which show text to the reader
-as it arrives; and cron's post-token resume
-(`slack/gateway_runtime/cron_dispatch.py`), which keeps the partial from
-`on_chunk` ahead of the continuation's text after a transient error.
+with no text still count it. A channel turn's `messaging/driver.TurnDriver`
+cuts the same run from the reply it returns. It first releases what its text
+filters and redactor hold, keeps the run's leading whitespace (the tool-call
+break), and hands the cut text to the renderer as `REFUSAL_HOP`.
+`Renderer.on_refusal_hop` takes it back only while the run is an exact tail of
+what the renderer still holds or edits, and returns whether it did; the default
+keeps what was shown. iMessage, Weixin, Feishu, Teams and Slack's channel
+renderer hold the whole reply until the turn ends. Discord, Telegram, WhatsApp,
+WeCom and Webex cut it from the message they still edit and redraw it; a run a
+rotation, seal or fold already put on a message of its own stays, and WhatsApp
+settles a flush in flight before it decides. A `refusal` terminal with no text
+after the hop sends `REFUSAL_KEPT`, which puts the text back on a renderer that
+took it. `kirocrew chat` (`cli_chat.py`) cannot take printed text back: plain
+mode prints a note on stderr at the hop, and another when no model answered
+after it; `--json` and the Stop hook get the reply with the run cut. The
+dashboard's live view of a channel turn (`messaging/dashboard_live.py`) keeps its
+streamed copy until the reply row replaces it. Not cut yet (#42779): cron's
+post-token resume (`slack/gateway_runtime/cron_dispatch.py`), which keeps the
+partial from `on_chunk` ahead of the continuation's text after a transient error.
 
 The dashboard appends the line once from the turn's `finally`, as a persisted
 notice, whatever path ended the turn. The unattended surfaces (cron sequential

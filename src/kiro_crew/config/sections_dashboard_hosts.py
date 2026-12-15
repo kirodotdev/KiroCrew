@@ -7,7 +7,6 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 import re as _re
 from collections.abc import Iterable
 from urllib.parse import urlsplit as _urlsplit
@@ -18,9 +17,6 @@ from kiro_crew.config.sections_dashboard import (
     LINK_PATTERNS_MAX,
     LinkPatternRule,
 )
-
-logger = logging.getLogger("kiro_crew.config.loader")
-
 
 _GITLAB_HOST_NAME_RE = _re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
 
@@ -39,17 +35,46 @@ _BROWSER_LOCAL_NAME = (
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
 )
 
+#: One IPv4 octet in canonical decimal: 0-255, no leading zero, so the entry is
+#: written exactly as the browser and ``urlsplit`` report the committed host.
+_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+
+#: A private-network IPv4 address an entry may name for the agent's browser only
+#: (a home router at ``10.0.0.1``, a NAS at ``192.168.1.20``): the three RFC 1918
+#: blocks, dotted-quad, nothing else. Link-local (``169.254.0.0/16``, the cloud
+#: metadata service), CGNAT, loopback other than the three spellings, and every
+#: alternate IPv4 encoding (``0x0a000001``, ``167772161``, ``010.0.0.1``) stay
+#: unlistable, so an entry opens one port on one LAN host and nothing more.
+_BROWSER_LOCAL_PRIVATE_IPV4 = (
+    rf"(?:10\.{_OCTET}\.{_OCTET}\.{_OCTET}"
+    rf"|172\.(?:1[6-9]|2[0-9]|3[01])\.{_OCTET}\.{_OCTET}"
+    rf"|192\.168\.{_OCTET}\.{_OCTET})"
+)
+
 #: The shape of one entry, as the Settings editor and ``PATCH /api/config/kirocrew``
-#: refuse it: a loopback host spelling or a host name the owner typed
-#: (``myapp.test``, ``kubernetes.docker.internal``), and a port in 1-65535 (no
-#: leading zero), nothing else. The loader's :func:`coerce_browser_local_origins`
-#: applies the same rule to a hand-edited file, so a PATCH never reports "saved" for
-#: an entry the loader would then drop (``localhost:0``, ``localhost:70000``).
+#: refuse it: a loopback host spelling, a host name the owner typed
+#: (``myapp.test``, ``kubernetes.docker.internal``) or a private-network IPv4
+#: address (``10.0.0.1``), and a port in 1-65535 (no leading zero), nothing else.
+#: The loader's :func:`coerce_browser_local_origins` applies the same rule to a
+#: hand-edited file, so a PATCH never reports "saved" for an entry the loader would
+#: then drop (``localhost:0``, ``localhost:70000``).
 BROWSER_LOCAL_ORIGIN_PATTERN = (
-    r"^(localhost|127\.0\.0\.1|\[::1\]|" + _BROWSER_LOCAL_NAME + r"):"
+    r"^(localhost|127\.0\.0\.1|\[::1\]|"
+    + _BROWSER_LOCAL_PRIVATE_IPV4
+    + "|"
+    + _BROWSER_LOCAL_NAME
+    + r"):"
     r"([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
 )
 _BROWSER_LOCAL_NAME_RE = _re.compile(_BROWSER_LOCAL_NAME + ":")
+_BROWSER_LOCAL_PRIVATE_IPV4_RE = _re.compile(_BROWSER_LOCAL_PRIVATE_IPV4)
+
+
+def is_private_ipv4_origin_host(host: str) -> bool:
+    """Whether *host* is a private-network IPv4 address a local-origins entry may name."""
+    return _BROWSER_LOCAL_PRIVATE_IPV4_RE.fullmatch(host) is not None
+
+
 #: Longest entry, ``host:port``: the PATCH route's ``max_item_len`` and the Settings
 #: editor use the same bound, so the loader never keeps an entry the editor refuses.
 BROWSER_LOCAL_ORIGIN_MAX_LEN = 64
@@ -59,12 +84,13 @@ def coerce_browser_local_origins(raw: object) -> list[str]:
     """Coerce ``dashboard.browser_local_origins`` to canonical ``host:port`` entries.
 
     Fails closed: a non-list yields ``[]`` and an entry is dropped unless it is
-    one of the three loopback host spellings in :data:`_BROWSER_LOCAL_HOSTS`, or a
+    one of the three loopback host spellings in :data:`_BROWSER_LOCAL_HOSTS`, a
     host name (:data:`_BROWSER_LOCAL_NAME`, for a dev name such as ``myapp.test``
-    that answers loopback), followed by a plain ASCII port in 1-65535. A scheme,
-    path, userinfo, wildcard, an IP address other than the loopback spellings or a
-    missing port is rejected rather than sanitized: a bare host would open every
-    port on the machine (the gateway included). The port is rebuilt canonically
+    that answers loopback), or a private-network IPv4 address
+    (:data:`_BROWSER_LOCAL_PRIVATE_IPV4`, a LAN device such as a router), followed
+    by a plain ASCII port in 1-65535. A scheme, path, userinfo, wildcard, any other
+    IP address or a missing port is rejected rather than sanitized: a bare host
+    would open every port on that host (the gateway included). The port is rebuilt canonically
     (``08080`` -> ``8080``) so it compares equal to what ``urlsplit`` reports for
     the navigated URL.
     """
@@ -78,6 +104,7 @@ def coerce_browser_local_origins(raw: object) -> list[str]:
         host, sep, port_text = text.rpartition(":")
         if not sep or not (
             host in _BROWSER_LOCAL_HOSTS
+            or is_private_ipv4_origin_host(host)
             or (
                 len(text) <= BROWSER_LOCAL_ORIGIN_MAX_LEN
                 and _BROWSER_LOCAL_NAME_RE.fullmatch(f"{host}:")
@@ -95,6 +122,22 @@ def coerce_browser_local_origins(raw: object) -> list[str]:
         if canonical not in out and len(out) < BROWSER_LOCAL_ORIGINS_MAX:
             out.append(canonical)
     return out
+
+
+def browser_local_hostnames(origins: Iterable[str]) -> frozenset[str]:
+    """The host names among canonical ``dashboard.browser_local_origins`` entries.
+
+    The candidates Kiro's Chromium is launched to resolve to loopback itself, those of
+    them that resolve nowhere on this machine (``browser_harness.supervisor``): such a
+    name is mapped only in the hosts file of the one the person browses from. The
+    loopback spellings need no mapping, and a private-network IPv4 entry is an
+    address, never a name to map to loopback.
+    """
+    return frozenset(
+        host
+        for host, _sep, _port in (o.rpartition(":") for o in origins)
+        if host not in _BROWSER_LOCAL_HOSTS and not is_private_ipv4_origin_host(host)
+    )
 
 
 #: The separator between the segments of a GitLab relative URL root. A URL path
@@ -294,20 +337,24 @@ def _coerce_github_hosts(raw: object, *, claimed: Iterable[str] = ()) -> list[st
     warning rather than kept: one host cannot name two providers, and keeping it
     on the GitLab or Jira side means this list never changes how those resolve.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     taken = set(claimed)
     out: list[str] = []
     for host in _coerce_gitlab_hosts(raw):
         if host in _GITHUB_PUBLIC_HOSTS:
             continue
         if ":" in host:
-            logger.warning(
+            _warn_agent_field_once(
                 "dashboard.github_hosts entry %r names a port; gh cannot reach a "
                 "GitHub host on a non-default port, so it is ignored",
                 host,
             )
             continue
         if host in taken:
-            logger.warning(
+            _warn_agent_field_once(
                 "dashboard.github_hosts entry %r is also listed in gitlab_hosts or "
                 "jira_hosts; it is ignored as a GitHub Enterprise host",
                 host,
@@ -330,13 +377,17 @@ def _coerce_bitbucket_server_hosts(raw: object, *, claimed: Iterable[str] = ()) 
     holds the hosts another provider allowlist already owns; such an entry is
     refused with a warning so this list never changes how those resolve.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     taken = set(claimed)
     out: list[str] = []
     for host in _coerce_gitlab_hosts(raw):
         if host in _BITBUCKET_CLOUD_HOSTS:
             continue
         if host in taken:
-            logger.warning(
+            _warn_agent_field_once(
                 "dashboard.bitbucket_server_hosts entry %r is also listed in gitlab_hosts, "
                 "jira_hosts or github_hosts; it is ignored as a Bitbucket Server host",
                 host,
@@ -355,11 +406,15 @@ def _coerce_gerrit_hosts(raw: object, *, claimed: Iterable[str] = ()) -> list[st
     ``claimed`` holds the hosts another provider allowlist already owns; such an
     entry is refused with a warning so this list never changes how those resolve.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     taken = set(claimed)
     out: list[str] = []
     for host in _coerce_gitlab_hosts(raw):
         if host in taken:
-            logger.warning(
+            _warn_agent_field_once(
                 "dashboard.gerrit_hosts entry %r is also listed in gitlab_hosts, jira_hosts, "
                 "github_hosts or bitbucket_server_hosts; it is ignored as a Gerrit host",
                 host,

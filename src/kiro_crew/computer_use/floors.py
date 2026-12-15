@@ -26,11 +26,23 @@ The rules:
   from the backend.
 * **Live-view mirror** (:func:`emit_live_frame`): only the frame that survived
   the floor and was spooled is offered to the dashboard, once, from one place.
+* **Live-stream frames** (:func:`live_hold_reason`, :func:`capture_between_walks`):
+  a frame of the owner's live stream is captured between two walks of its window,
+  passes the same screenshot floor on both, and is a JPEG.
 * **Pointer confinement** (:func:`check_point_in_window`): a coordinate gesture
   must land inside the target window, so a click cleared for app A cannot land in
-  app B. A backend with an occlusion-aware native hit test says so with
-  ``confines_points_natively``; every other backend is held to the window bounds,
-  and a backend that cannot report bounds is refused (fail closed).
+  app B. A backend with an occlusion-aware native hit test, or one that refuses
+  every point itself, says so with ``confines_points_natively``; every other backend
+  is held to the window bounds, and a backend that cannot report bounds is refused
+  (fail closed).
+* **The window a point was aimed from** (:func:`check_window_unmoved`, in
+  ``service.check_point_frame``): on a backend that sets
+  ``binds_points_to_snapshot``, a coordinate gesture is aimed from this session's
+  unexpired snapshot of the window, and is refused once the window's live rect differs
+  from the rect that snapshot recorded by more than :data:`WINDOW_MOVE_TOLERANCE` on
+  any side. A screen point read from a screenshot names a control only while the
+  window stays where it was, so a window that moved, resized or was never read refuses
+  with nothing sent.
 * **Self-window preference** (:func:`representative_window`, in the drivers): when
   one process owns several windows, the one whose title trips the built-in
   denylist (Kiro Crew's own dashboard in a browser tab) represents the process, so
@@ -51,11 +63,20 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
-from kiro_crew.computer_use import enable_state, policy
-from kiro_crew.computer_use.types import AppRef, Snapshot
+from kiro_crew.computer_use import enable_state, live_source, policy
+from kiro_crew.computer_use.types import (
+    OMITTED_BLANK_FRAME,
+    OMITTED_MINIMIZED,
+    OMITTED_WINDOW_CHANGED,
+    AppRef,
+    Snapshot,
+    SnapshotRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +93,22 @@ ERR_POINT_UNCONFINED = (
     "{app}'s window position is unknown, so a coordinate gesture cannot be confined to it; "
     "call computer_get_state again, or address an element by element_index"
 )
+ERR_WINDOW_MOVED = (
+    "{app}'s window has moved or changed size since computer_get_state read it, so the "
+    "point ({x}, {y}) may now be over a different control. Nothing was sent; call "
+    "computer_get_state again and aim from the new state"
+)
+ERR_WINDOW_FRAME_UNKNOWN = (
+    "{app}'s window position could not be compared with the one computer_get_state read, "
+    "so the point ({x}, {y}) cannot be placed in it. Nothing was sent; call "
+    "computer_get_state again, or address an element by element_index"
+)
+#: How far, in screen points, a window's live rect may differ on any side from the rect
+#: its snapshot recorded before a coordinate gesture aimed from that snapshot refuses.
+#: The two reads can come from two sources (macOS reads the snapshot's rect from
+#: accessibility and the live one from the window list), which may round apart; a
+#: control is never narrower than this.
+WINDOW_MOVE_TOLERANCE = 1.0
 ERR_LAUNCH_NOT_A_NAME = (
     "'{query}' is not an application name: give the app's name as the OS shows it "
     "(for example 'Calculator'), never a path, a command line or a URL"
@@ -128,6 +165,124 @@ def harden_snapshot(snap: Snapshot) -> Snapshot:
     return hardened
 
 
+#: The live stream's reason for each withheld screenshot and each omitted-image code it
+#: names; any other code, and a missing image, read as ``window_unavailable``.
+_LIVE_WITHHELD_REASONS = {
+    WITHHELD_SECURE: live_source.REASON_SECURE_FIELD,
+    WITHHELD_INCOMPLETE: live_source.REASON_WALK_INCOMPLETE,
+    WITHHELD_NO_WINDOW: live_source.REASON_WINDOW_UNAVAILABLE,
+}
+_LIVE_OMITTED_REASONS = {
+    OMITTED_MINIMIZED: live_source.REASON_MINIMIZED,
+    OMITTED_BLANK_FRAME: live_source.REASON_BLANK,
+}
+#: The JPEG start-of-image marker every frame on the live path begins with.
+_JPEG_SOI = b"\xff\xd8\xff"
+
+
+def live_hold_reason(snap: Snapshot) -> str:
+    """Why the live stream must hold *snap*'s frame, or ``""`` when it may leave.
+
+    Read on a hardened snapshot. The screenshot floor comes first, through
+    :func:`screenshot_withheld_reason`, so the stream and the model refuse on one
+    definition. A frame that is not a JPEG is refused, never relabelled.
+    """
+    withheld = screenshot_withheld_reason(snap)
+    if withheld is not None:
+        return _LIVE_WITHHELD_REASONS.get(withheld, live_source.REASON_WINDOW_UNAVAILABLE)
+    if not snap.image_jpeg:
+        return _LIVE_OMITTED_REASONS.get(snap.image_omitted, live_source.REASON_WINDOW_UNAVAILABLE)
+    if not snap.image_jpeg.startswith(_JPEG_SOI):
+        return live_source.REASON_WINDOW_UNAVAILABLE
+    return ""
+
+
+#: How long a live walk may serve as the walk before the next frame's capture: the
+#: longest gap the duty cap leaves between two ticks of a stream that has not stalled.
+#: A younger walk that permits a screenshot serves even after a pause, and the walk
+#: after that capture still decides whether its frame leaves; an older one never serves.
+LIVE_WALK_REUSE_SECS = live_source.LIVE_SLOW_CALL_SECS / live_source.LIVE_TARGET_DUTY
+
+
+class LiveWalks:
+    """The last walk of the owner's live stream, kept so the next frame is captured after it.
+
+    The walk after one frame's capture serves as the walk before the next frame's, so a
+    stream that keeps running walks once per frame. One walk is kept, with the window
+    and budget it read and when it was read, and it serves one capture at most.
+    Thread-safe; each backend holds its own.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._kept: "tuple[tuple[int, int, SnapshotRequest], float, Snapshot] | None" = None
+
+    def take(self, app: AppRef, req: SnapshotRequest) -> "Snapshot | None":
+        """The kept walk, once, when it read *app*'s window at *req*'s budget less than
+        :data:`LIVE_WALK_REUSE_SECS` ago and permits a screenshot; otherwise ``None``."""
+        with self._lock:
+            kept, self._kept = self._kept, None
+        if kept is None:
+            return None
+        key, read_at, snap = kept
+        if key != _walk_key(app, req) or not 0 <= self._clock() - read_at <= LIVE_WALK_REUSE_SECS:
+            return None
+        if snap.app.window_id != app.window_id or not screenshot_permitted(snap):
+            return None
+        return snap
+
+    def keep(self, app: AppRef, req: SnapshotRequest, snap: Snapshot) -> None:
+        """Keep *snap*, a walk of *app*'s window at *req*'s budget read just now."""
+        with self._lock:
+            self._kept = (_walk_key(app, req), self._clock(), snap)
+
+
+def _walk_key(app: AppRef, req: SnapshotRequest) -> "tuple[int, int, SnapshotRequest]":
+    """The window and the walk budget a walk read, without the picture rung."""
+    return (app.pid, app.window_id, replace(req, image_max_px=0, image_quality=0))
+
+
+def capture_between_walks(
+    app: AppRef,
+    req: SnapshotRequest,
+    walks: LiveWalks,
+    walk: Callable[[], Snapshot],
+    capture: Callable[[Snapshot], Snapshot],
+) -> Snapshot:
+    """One live frame of *app*'s window, captured between two walks of it.
+
+    The walk before is the one *walks* kept from the previous frame when
+    :meth:`LiveWalks.take` gives it, otherwise a fresh *walk*. *capture* applies the
+    screenshot floor to it first, so a window that walk withholds is never captured.
+    When the capture attached a JPEG, a fresh walk follows it, is kept for the next
+    frame, and decides: a secure element, a walk the budget cut short, or another
+    window in it holds the frame (that walk comes back without an image, so
+    :func:`live_hold_reason` names it); otherwise the JPEG leaves on that walk. A
+    password field that appeared before the capture therefore holds the frame whenever
+    the walk after it still shows the field. Raises what a walk raises; the backend's
+    guard holds the frame.
+    """
+    before = walks.take(app, req)
+    if before is None:
+        before = walk()
+    captured = capture(before)
+    if not captured.image_jpeg:
+        return captured
+    after = walk()
+    walks.keep(app, req, after)
+    if not screenshot_permitted(after):
+        return after
+    if after.app.window_id != captured.app.window_id:
+        return replace(after, image_omitted=OMITTED_WINDOW_CHANGED)
+    return replace(
+        after,
+        image_jpeg=captured.image_jpeg,
+        image_width=captured.image_width,
+        image_height=captured.image_height,
+    )
+
+
 def emit_live_frame(snap: Snapshot) -> bool:
     """Offer *snap*'s spooled frame to the dashboard live view. Never raises."""
     if not snap.image_jpeg or not snap.image_path or not screenshot_permitted(snap):
@@ -165,6 +320,26 @@ def check_point_in_window(
     for point in points:
         if not point_in_bounds(bounds, point):
             return ERR_POINT_OUTSIDE_WINDOW.format(x=int(point[0]), y=int(point[1]), app=app.name)
+    return None
+
+
+def check_window_unmoved(
+    app: AppRef,
+    recorded: "tuple[float, float, float, float] | None",
+    live: "tuple[float, float, float, float] | None",
+    point: "tuple[float, float]",
+) -> "str | None":
+    """Refuse a gesture at *point* once *app*'s window left the rect it was read at.
+
+    *recorded* is the rect the session's snapshot recorded and *live* the backend's
+    read now. Either one unknown refuses (fail closed); so does any side that moved
+    by more than :data:`WINDOW_MOVE_TOLERANCE`.
+    """
+    x, y = int(point[0]), int(point[1])
+    if recorded is None or live is None:
+        return ERR_WINDOW_FRAME_UNKNOWN.format(app=app.name, x=x, y=y)
+    if any(abs(a - b) > WINDOW_MOVE_TOLERANCE for a, b in zip(recorded, live)):
+        return ERR_WINDOW_MOVED.format(app=app.name, x=x, y=y)
     return None
 
 
@@ -208,10 +383,15 @@ __all__ = [
     "WITHHELD_INCOMPLETE",
     "WITHHELD_NO_WINDOW",
     "WITHHELD_SECURE",
+    "LIVE_WALK_REUSE_SECS",
+    "LiveWalks",
+    "capture_between_walks",
     "check_launch_query",
     "check_point_in_window",
+    "check_window_unmoved",
     "emit_live_frame",
     "harden_snapshot",
+    "live_hold_reason",
     "point_in_bounds",
     "representative_window",
     "screenshot_permitted",

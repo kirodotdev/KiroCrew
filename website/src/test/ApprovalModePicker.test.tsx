@@ -88,6 +88,18 @@ describe('ApprovalModePicker', () => {
     expect(trust).toContain('the sessions it starts')
   })
 
+  it('says, in the danger color, that only YOLO also passes the unlocked deny rules', () => {
+    renderPicker('normal')
+    fireEvent.click(screen.getByLabelText('Approval mode: Normal'))
+    const rows = screen.getAllByRole('menuitem')
+    const yolo = rows.find(r => r.textContent?.includes('YOLO')) as HTMLElement
+    const note = 'In dashboard chats you drive, YOLO also passes your unlocked deny rules.'
+    expect(describedBy(yolo)).toContain(note)
+    expect(rows.filter(r => r !== yolo).map(describedBy).some(d => d.includes(note))).toBe(false)
+    const span = document.getElementById(yolo.getAttribute('aria-describedby') as string)?.querySelector('.text-danger')
+    expect(span?.textContent).toContain(note)
+  })
+
   // Read-only shell commands are auto-approved in every mode, so Normal must not
   // promise to ask first and Reads must not claim them as its difference.
   it('says Normal runs read-only shell commands on its own', () => {

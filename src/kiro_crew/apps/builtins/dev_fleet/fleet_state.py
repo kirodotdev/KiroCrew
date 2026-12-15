@@ -13,10 +13,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.apps.builtins.dev_fleet import git_facts, live, repository, runtime
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.apps.builtins.dev_fleet import git_facts, live, pod_cli, repository, runtime
+from kiro_crew.apps.builtins.dev_fleet._host import is_link_or_junction, running_package_dir
+from kiro_crew.apps.builtins.dev_fleet.thread_pool import blocking_executor
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.platform_compat import is_link_or_junction
 
 # --- build-pending detection (server-side truth) ---
 _START_EPOCH = time.time()
@@ -36,7 +36,7 @@ def _build_pending() -> bool:
     try:
         # Path("") is Path("."), which would stat this process's own tree —
         # no checkout means nothing can be pending.
-        dist = Path(repository._repo()) / "src" / "kiro_crew" / "static" / "dist"
+        dist = repository._checkout_static_dist(repository._repo())
         if not dist.exists():
             return False
         # stat() follows a symlink on purpose: a source-tree install points
@@ -807,10 +807,12 @@ def _serving_install_reason_sync(main_repo: str, managed: "tuple[str, ...]") -> 
     outside it, and warning about a state this app just created would train the
     user to dismiss the one signal built for the takeover case.
     """
-    # __file__ is the strongest available evidence of which install is RUNNING:
-    # it is this very module, so it cannot disagree with the process the way a
-    # PATH-resolved binary can.
-    pkg = Path(__file__).resolve().parents[3]
+    # The loaded ``kiro_crew`` package is the strongest available evidence of which
+    # install is RUNNING: it is the very code this process executes, so it cannot
+    # disagree with the process the way a PATH-resolved binary can. (The built-in
+    # read its own ``__file__``, which sat inside that package; this app's files
+    # live in the app's own directory, so the SDK is asked for the package's.)
+    pkg = running_package_dir()
     for candidate in (main_repo, *managed):
         if not candidate:
             continue
@@ -851,7 +853,7 @@ async def _serving_install_reason(worktrees: "list[dict]") -> str | None:
         return _SERVING_REASON[1]
     loop = asyncio.get_running_loop()
     reason = await loop.run_in_executor(
-        subprocess_executor(),
+        blocking_executor(),
         functools.partial(_serving_install_reason_sync, repo, managed),
     )
     _SERVING_REASON = (key, reason)
@@ -888,30 +890,14 @@ async def _provision_reattach_ids() -> dict[str, str]:
 #
 # The pod units already have CPUAccounting/MemoryAccounting on and systemd
 # tracks MemoryCurrent / CPUUsageNSec / TasksCurrent per unit, plus the
-# unit's own MemoryMax ceiling. We PLUMB that through; we do not collect it.
-# Everything here is best-effort and Linux-only: on macOS (launchd, which
-# emits no MemoryMax/CPUQuota) or any host where the probe fails, the fields
-# are ABSENT (None), never fabricated zeros — the UI hides the readout when a
-# field is absent so a blank pod never reads as "0 B used / 0%".
+# unit's own MemoryMax ceiling. ``pod ls --json --usage`` reads them for every
+# running pod in one query and puts them on each row; we PLUMB that through, we
+# do not collect it. Everything here is best-effort and Linux-only: on macOS
+# (launchd) and Windows (Task Scheduler) a row's ``usage`` is null, as it is on
+# any host where the query fails, and the fields are ABSENT (None), never
+# fabricated zeros -- the UI hides the readout when a field is absent so a blank
+# pod never reads as "0 B used / 0%".
 # --------------------------------------------------------------------------- #
-
-# Properties fetched in the single batched ``systemctl --user show`` call.
-_POD_RES_PROPS = (
-    # Id first: it is what matches each emitted block back to the unit it
-    # describes. Without it the only pairing available is positional, and a unit
-    # systemd does not know emits no block -- shifting every later record onto
-    # the wrong pod.
-    "Id",
-    "MemoryCurrent",
-    "MemoryMax",
-    "CPUUsageNSec",
-    "TasksCurrent",
-    "MemoryAccounting",
-    "CPUAccounting",
-    # Changes on every unit start, so a CPU sample can be tied to the exact
-    # invocation it was taken from -- see _cpu_percent.
-    "InvocationID",
-)
 
 # CPU% needs two samples: CPUUsageNSec is a monotonic counter, so a percentage
 # is (Δcpu_ns / Δwall_ns) * 100. We keep the PREVIOUS (wall_ns, cpu_ns) per pod
@@ -928,62 +914,28 @@ _POD_HOME_SIZE_CACHE: dict[str, tuple[float, int]] = {}
 _POD_HOME_SIZE_TTL = 60.0  # seconds
 
 
-def _parse_systemctl_records(text: str) -> list[dict[str, str]]:
-    """Split a batched ``systemctl show`` dump into one dict per unit.
+def _usage_count(value: object) -> int | None:
+    """A ``usage`` counter or limit as a non-negative int, else None.
 
-    ``systemctl show a b c -p ...`` emits the property block for each unit in
-    argument order, separated by a blank line. Records are returned in that
-    same order so the caller can zip them back to the unit list it asked for.
-    Lines without ``=`` (there should be none) are ignored.
+    The CLI prints a property with no value as ``null`` already; anything else that
+    is not a non-negative int (a bool is not one) is not a measurement either.
     """
-    records: list[dict[str, str]] = []
-    current: dict[str, str] = {}
-    for line in text.splitlines():
-        if not line.strip():
-            if current:
-                records.append(current)
-                current = {}
-            continue
-        key, sep, val = line.partition("=")
-        if sep:
-            current[key.strip()] = val.strip()
-    if current:
-        records.append(current)
-    return records
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
 
 
-def _coerce_uint(raw: str | None) -> int | None:
-    """A non-negative int from a systemd property value, else None.
+def _pod_resources(units: dict[str, str], rows: dict[str, dict]) -> dict[str, dict]:
+    """Each running pod's resource readout, from the ``usage`` on its ``pod ls`` row.
 
-    systemd reports an unset/unknown numeric property as the sentinel
-    ``[not set]`` or the max-uint ``18446744073709551615`` (``infinity`` for
-    MemoryMax). Those are NOT measurements, so they collapse to None — the
-    caller renders "no ceiling" / absent rather than an absurd byte count.
+    *units* maps each running pod's name to its service unit and *rows* is the
+    listing's rows by name. ``pod ls --json --usage`` reads every pod's unit in ONE
+    ``systemctl --user show`` and applies the accounting switches, so this spawns
+    nothing. Returns ``{worktree_name: {mem_current, mem_max, cpu_pct, tasks,
+    home_bytes}}`` where any field the host cannot measure is ``None``. A row whose
+    ``usage`` is null has no entry, so the UI hides that pod's readout.
     """
-    if raw is None:
-        return None
-    raw = raw.strip()
-    if not raw or not raw.lstrip("-").isdigit():
-        return None
-    val = int(raw)
-    if val < 0 or val >= 0xFFFFFFFFFFFFFFFF:
-        return None
-    return val
-
-
-def _pod_resources_sync(cfg: Any, running_names: list[str]) -> dict[str, dict]:
-    """Batched per-pod resource probe for the RUNNING pods only.
-
-    ONE ``systemctl --user show`` invocation covering every running pod unit,
-    not one subprocess per row. Returns ``{worktree_name: {mem_current,
-    mem_max, cpu_pct, tasks, home_bytes}}`` where any field the host cannot
-    measure is ``None``.
-
-    Linux-only: ``rt.systemctl`` calls ``require_systemd`` which raises off
-    Linux, so the whole probe degrades to ``{}`` (all rows absent) there. Any
-    other failure degrades the same way — never partial fabricated data.
-    """
-    if not running_names:
+    if not units:
         # No pods running is still liveness information: every cached sample now
         # belongs to a pod that is gone. Returning early WITHOUT pruning left
         # both caches holding every entry forever -- the CPU samples would then
@@ -992,81 +944,59 @@ def _pod_resources_sync(cfg: Any, running_names: list[str]) -> dict[str, dict]:
         _POD_CPU_SAMPLES.clear()
         _POD_HOME_SIZE_CACHE.clear()
         return {}
-    units = [runtime.rt.pod_unit(cfg, n) for n in running_names]
-    prop_args: list[str] = []
-    for prop in _POD_RES_PROPS:
-        prop_args.extend(["-p", prop])
-    try:
-        cp = runtime.rt.systemctl("show", *units, *prop_args, timeout=10)
-    except Exception:  # noqa: BLE001 — off-Linux (require_systemd) or probe error
-        return {}
-    records = _parse_systemctl_records(cp.stdout or "")
     now = time.monotonic()
     out: dict[str, dict] = {}
-    # Match each record to its unit by the Id systemd echoes back, NOT by
-    # position. `systemctl show` emits blocks in argument order, but a unit it
-    # does not know contributes no block -- so a positional zip would shift every
-    # later record onto the wrong pod and publish one pod's memory and CPU under
-    # another pod's name. Misattributed resource figures are worse than absent
-    # ones: they read as measured. A record whose Id is missing or unknown is
-    # dropped, leaving that pod's fields absent.
-    by_unit = {rec["Id"]: rec for rec in records if rec.get("Id")}
-    for name, unit in zip(running_names, units):
-        rec = by_unit.get(unit)
-        if rec is None:
+    for name, unit in units.items():
+        readout = rows.get(name, {}).get("usage")
+        if not isinstance(readout, dict):
             continue
-        mem_current = (
-            _coerce_uint(rec.get("MemoryCurrent")) if rec.get("MemoryAccounting") == "yes" else None
-        )
-        mem_max = _coerce_uint(rec.get("MemoryMax"))
-        tasks = _coerce_uint(rec.get("TasksCurrent"))
-        cpu_pct = _cpu_percent(unit, rec, now)
+        invocation = readout.get("invocation_id")
         out[name] = {
-            "mem_current": mem_current,
-            "mem_max": mem_max,
-            "cpu_pct": cpu_pct,
-            "tasks": tasks,
+            "mem_current": _usage_count(readout.get("memory_current")),
+            "mem_max": _usage_count(readout.get("memory_max")),
+            "cpu_pct": _cpu_percent(
+                unit,
+                _usage_count(readout.get("cpu_usage_nsec")),
+                invocation if isinstance(invocation, str) else "",
+                now,
+            ),
+            "tasks": _usage_count(readout.get("tasks_current")),
             # Filled in by the caller: the pod-HOME `du` goes through the async
-            # routed chokepoint (`_run_cmd`), which cannot be awaited from this
-            # sync probe. Absent until then, never a fabricated 0.
+            # routed chokepoint (`_run_cmd`). Absent until then, never a
+            # fabricated 0.
             "home_bytes": None,
         }
     # Drop CPU samples for pods that are not running so a stopped-then-restarted
     # pod starts fresh (null on its first new observation) and the dict cannot
     # grow without bound across a long-lived gateway.
-    for stale in set(_POD_CPU_SAMPLES) - set(units):
+    for stale in set(_POD_CPU_SAMPLES) - set(units.values()):
         _POD_CPU_SAMPLES.pop(stale, None)
     # Same for the home-size cache. Letting it expire on its own TTL instead
     # leaves a worktree evicted mid-TTL holding a cached size that keeps being
     # summed into the fleet total, so the header reports disk for a pod that is
     # gone -- and the dict grows unbounded besides. Dropping it here ties both
     # to the same liveness signal.
-    for stale in set(_POD_HOME_SIZE_CACHE) - set(units):
+    for stale in set(_POD_HOME_SIZE_CACHE) - set(units.values()):
         _POD_HOME_SIZE_CACHE.pop(stale, None)
     return out
 
 
-def _cpu_percent(unit: str, rec: dict[str, str], now: float) -> float | None:
-    """CPU% from two CPUUsageNSec samples; None on the first observation.
+def _cpu_percent(unit: str, cpu_ns: int | None, invocation: str, now: float) -> float | None:
+    """CPU% from two ``cpu_usage_nsec`` samples; None on the first observation.
 
-    Reports None (not 0) the first time a pod is seen and whenever accounting
-    is off or the counter is unreadable, so the UI shows a blank rather than a
-    fabricated 0% on a busy pod.
+    Reports None (not 0) the first time a pod is seen and whenever the counter has
+    no value (the CLI prints null while CPU accounting is off), so the UI shows a
+    blank rather than a fabricated 0% on a busy pod.
 
-    Each sample is tied to the unit's ``InvocationID``, which systemd changes on
+    Each sample is tied to the unit's *invocation* id, which systemd changes on
     every start. Keying on the unit NAME alone is not enough: a pod that stops
-    and restarts between two polls keeps its name while ``CPUUsageNSec`` restarts
+    and restarts between two polls keeps its name while the counter restarts
     from zero, and the backwards-counter guard below only catches that when the
     new invocation has not yet burned past the old total. A fast restart with
     heavy startup work passes that guard and yields a positive delta spanning two
     different processes -- a number that looks like a measurement and is not. A
     changed invocation discards the previous sample instead.
     """
-    invocation = rec.get("InvocationID") or ""
-    if rec.get("CPUAccounting") != "yes":
-        _POD_CPU_SAMPLES.pop(unit, None)
-        return None
-    cpu_ns = _coerce_uint(rec.get("CPUUsageNSec"))
     if cpu_ns is None:
         _POD_CPU_SAMPLES.pop(unit, None)
         return None
@@ -1102,7 +1032,7 @@ def _dir_size_bytes(path: str) -> int | None:
     Never follows a symlink or a reparse point into a recursive walk. A junction
     is a reparse point, not a symlink, so ``follow_symlinks=False`` on the
     directory test alone does not exclude it -- ``is_dir()`` still reports True
-    for one, so this checks :func:`platform_compat.is_link_or_junction` before
+    for one, so this checks :func:`is_link_or_junction` before
     pushing any directory entry onto the walk stack. Without that check, a
     junction could make the walk recurse forever (there is no cycle guard or
     timeout on this walk otherwise), or walk through an ancestor-style
@@ -1156,7 +1086,7 @@ def _dir_size_bytes(path: str) -> int | None:
 async def _walk_dir_bytes(path: str) -> int | None:
     """Off-loop :func:`_dir_size_bytes` -- a tens-of-GB walk must not block."""
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(subprocess_executor(), _dir_size_bytes, path)
+    return await loop.run_in_executor(blocking_executor(), _dir_size_bytes, path)
 
 
 async def _measure_dir_bytes(path: str, timeout: int) -> int | None:
@@ -1200,12 +1130,12 @@ async def _measure_dir_mb(path: str, timeout: int) -> int | None:
     return None if size is None else size // (1024 * 1024)
 
 
-async def _pod_home_size(cfg: Any, name: str, unit: str, now: float) -> int | None:
+async def _pod_home_size(home: str, unit: str, now: float) -> int | None:
     """Pod HOME size in bytes, cached behind a TTL.
 
     ``du`` over a multi-GB tree is too expensive to run every poll, so the
-    result is cached per pod for ``_POD_HOME_SIZE_TTL`` seconds. The HOME path
-    is resolved through the existing ``rt.pod_home`` — never hardcoded. Any
+    result is cached per pod for ``_POD_HOME_SIZE_TTL`` seconds. *home* is the
+    pod's isolated home as ``pod ls --json`` names it — never hardcoded. Any
     failure (missing tree, unmeasurable path) yields None, not 0.
 
     Measurement goes through :func:`_measure_dir_bytes`, which prefers ``du``
@@ -1221,11 +1151,9 @@ async def _pod_home_size(cfg: Any, name: str, unit: str, now: float) -> int | No
     cached = _POD_HOME_SIZE_CACHE.get(unit)
     if cached is not None and (now - cached[0]) < _POD_HOME_SIZE_TTL:
         return cached[1]
-    try:
-        home = runtime.rt.pod_home(cfg, name)
-    except Exception:  # noqa: BLE001
+    if not home:
         return cached[1] if cached is not None else None
-    size = await _measure_dir_bytes(str(home), timeout=20)
+    size = await _measure_dir_bytes(home, timeout=20)
     if size is None:
         return cached[1] if cached is not None else None
     _POD_HOME_SIZE_CACHE[unit] = (now, size)
@@ -1248,17 +1176,16 @@ async def _pod_home_size(cfg: Any, name: str, unit: str, now: float) -> int | No
 # readout, so summing it is free) and the orphan count (a directory scan).
 
 
-def _orphan_count_sync(cfg: Any) -> int | None:
-    """Count of pod HOMEs left on disk with no live pod. None on failure.
+def _orphan_count(pods: pod_cli.PodListing | None) -> int | None:
+    """Count of pod HOMEs left on disk with no live pod. None when unknown.
 
-    Reuses ``rt.orphan_homes`` (a directory scan plus one ``/proc`` pass, no
-    ``du``) — the same predicate the prune flow uses — so the header's "N to
-    clean" agrees with what a prune would actually reclaim.
+    The ``unused`` rows of ``pod ls --json --orphans``, the homes ``pod ls`` lists and
+    ``pod prune`` reclaims, so the header's "N to clean" agrees with what a prune would
+    actually reclaim. A home something still uses is not one to clean.
     """
-    try:
-        return len(runtime.rt.orphan_homes(cfg))
-    except Exception:  # noqa: BLE001
+    if pods is None or pods.orphans is None:
         return None
+    return sum(1 for row in pods.orphans if row.get("unused") is True)
 
 
 def _completed_cutover_undo_target(
@@ -1331,22 +1258,26 @@ async def _build_fleet() -> dict:
         # live": the two invite opposite actions (check the gateway vs. stage a
         # cutover). The badges below stay unset; this one field says why.
         live_state_known = False
+    # The snapshot as read, or None for the outage stand-in: the service facts must not
+    # read a stand-in's missing service object as an answer.
+    read_pointer = pointer if live_state_known else None
     live_path = pointer.live
     staged_path = pointer.staged
     previous_path = Path(pointer.previous) if pointer.previous is not None else None
     worktrees = await repository._discover_worktrees()
-    cfg = runtime._load_cfg()
     loop = asyncio.get_running_loop()
-    active_pod_names: set[str] = set()
-    if runtime._POD_AVAILABLE and cfg and any(not wt.get("is_main", False) for wt in worktrees):
+    # One point-in-time listing keeps every row consistent and costs one CLI
+    # process per refresh: the running pods with their ports, health and resource
+    # use, and the homes left behind. Never `pod status`, which is one process per
+    # worktree and on Windows one scheduled task each. None where pods cannot run,
+    # or when the CLI could not answer.
+    pods: pod_cli.PodListing | None = None
+    if runtime._POD_AVAILABLE:
         try:
-            # One point-in-time service-manager snapshot keeps every row
-            # consistent and avoids repeating the same subprocess per worktree.
-            active_pod_names = await loop.run_in_executor(
-                subprocess_executor(), runtime.rt.active_names, cfg
-            )
+            pods = await pod_cli.listing(orphans=True, usage=True)
         except Exception:  # noqa: BLE001
             pass
+    active_pods = pods.pods if pods is not None else {}
     legacy_prefixes = tuple(
         f"{r.split('/')[-1].lower()}-wt-" for r in (repository._FALLBACK_REPOS or [])
     )
@@ -1380,38 +1311,31 @@ async def _build_fleet() -> dict:
         # by Pull + Build, which never writes the provision stamp, so main
         # gets the presence-only venv probe (``require_stamp=False``); every
         # other worktree keeps the stamp requirement. The ``not is_main``
-        # restriction on pods belongs to the POD-state check below.
+        # restriction on pods belongs to the POD-state check below. The pod CLI
+        # names build state only in `pod status`, one process per worktree, which
+        # a refresh must not run, so this read stays on the pod runtime.
         if runtime._POD_IMPORTED:
             try:
                 has_venv = await loop.run_in_executor(
-                    subprocess_executor(),
+                    blocking_executor(),
                     functools.partial(runtime.prov.has_venv, Path(path), require_stamp=not is_main),
                 )
                 has_dist = await loop.run_in_executor(
-                    subprocess_executor(), runtime.prov.has_dist, Path(path)
+                    blocking_executor(), runtime.prov.has_dist, Path(path)
                 )
             except Exception:  # noqa: BLE001
                 pass
         # Pod state, by contrast, only exists where pods can run.
-        if runtime._POD_AVAILABLE and cfg and not is_main:
-            running = name in active_pod_names
-            if running:
-                try:
-                    port = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.derive_port, cfg, name
-                    )
-                    # Identity-gated: ``rt.health`` takes the pod NAME as well as
-                    # the port because a derived port can be held by another pod
-                    # or by the live gateway, and a bare port probe would report
-                    # that squatter's 200 as this worktree's health — the row
-                    # would show a healthy dot for a pod that never bound its
-                    # port. A foreign responder comes back as
-                    # ``rt.HEALTH_FOREIGN`` and renders as unhealthy.
-                    health = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.health, cfg, name, port, 2
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+        if not is_main and name in active_pods:
+            running = True
+            # Identity-gated: the CLI's health probe takes the pod NAME as well as
+            # the port because a derived port can be held by another pod or by the
+            # live gateway, and a bare port probe would report that squatter's 200
+            # as this worktree's health — the row would show a healthy dot for a
+            # pod that never bound its port. A foreign responder comes back as
+            # the runtime's ``HEALTH_FOREIGN`` and renders as unhealthy.
+            port = active_pods[name].get("port")
+            health = active_pods[name].get("health")
 
         # "shipped" drives the UI's "safe to remove" affordance — require a
         # POSITIVELY clean worktree (dirty is False, not merely unknown), so
@@ -1477,18 +1401,19 @@ async def _build_fleet() -> dict:
     git_facts._git_facts_retain(seen)
     for p in [p for p in _CTX_LOG_CACHE if p not in seen]:
         del _CTX_LOG_CACHE[p]
-    # ONE batched resource probe for every running pod, off the row loop so the
-    # payload never spawns a subprocess per row per poll. Best-effort and
-    # Linux-only (the probe itself degrades to {} off Linux / on failure), so a
-    # miss simply leaves ``pod_resources`` None and the UI hides the readout.
-    if runtime._POD_AVAILABLE and cfg:
+    # The resource readout of every running pod comes from the one listing above,
+    # so the payload never spawns a subprocess per row per poll. Best-effort and
+    # Linux-only (a row's ``usage`` is null off Linux and when the CLI's query
+    # failed), so a miss simply leaves ``pod_resources`` None and the UI hides the
+    # readout.
+    if pods is not None:
         # Rows are keyed by the worktree's BASENAME, and a pod is identified by
         # that same name -- so two worktrees under different parents that share a
         # basename resolve to ONE pod unit. Probing under that name would then
         # publish that single pod's memory, CPU and disk on BOTH rows, as though
-        # each had its own. We cannot tell which row owns the pod (this module
+        # each had its own. We cannot tell which row owns the pod (the pod guard
         # already treats a basename collision as unattributable -- see
-        # `_reclaim_pod_locked`), so a collided name is withheld from the probe
+        # `_pod_checkout_guard`), so a collided name is withheld from the readout
         # entirely and both rows keep `pod_resources` absent. Duplicated figures
         # would read as measured; absent ones are honest.
         live_row_names = [w["name"] for w in wts if w.get("running") and not w.get("is_main")]
@@ -1500,24 +1425,25 @@ async def _build_fleet() -> dict:
                 "basename(s) -- a shared basename cannot be attributed to one pod",
                 len(collided),
             )
-        if running_names:
-            try:
-                res = await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(),
-                    functools.partial(_pod_resources_sync, cfg, running_names),
-                )
-            except Exception:  # noqa: BLE001
-                res = {}
-            # Pod-HOME size is the one figure the sync probe cannot take: its
+        # The unit and home of each pod are the listing's own names for them.
+        units = {
+            nm: active_pods[nm]["unit"]
+            for nm in running_names
+            if isinstance(active_pods[nm].get("unit"), str) and active_pods[nm]["unit"]
+        }
+        if units:
+            res = _pod_resources(units, active_pods)
+            # Pod-HOME size is the one figure the listing does not carry: its
             # `du` goes through the async routed chokepoint. TTL-cached, so this
             # is a no-op on most polls.
             now = time.monotonic()
-            for nm in running_names:
+            for nm, unit in units.items():
                 if nm not in res:
                     continue
+                home = active_pods[nm].get("home")
                 try:
                     res[nm]["home_bytes"] = await _pod_home_size(
-                        cfg, nm, runtime.rt.pod_unit(cfg, nm), now
+                        home if isinstance(home, str) else "", unit, now
                     )
                 except Exception:  # noqa: BLE001
                     res[nm]["home_bytes"] = None
@@ -1525,14 +1451,14 @@ async def _build_fleet() -> dict:
                 if w["name"] in res:
                     w["pod_resources"] = res[w["name"]]
     # Fleet-level totals for the header: worktree disk (batched du, TTL-cached),
-    # pod-home disk (summed from the resource probe above), and orphan count.
+    # pod-home disk (summed from the resource readout above), and orphan count.
     # All best-effort — a field stays None and the header omits it rather than
     # rendering a fabricated 0.
     fleet_totals: dict[str, Any] = {
         "pod_home_bytes": None,
         "orphan_pods": None,
     }
-    if runtime._POD_AVAILABLE and cfg:
+    if pods is not None:
         # A TOTAL has to cover everything it claims to. Summing only the pods
         # that reported would publish a partial figure under a total's label --
         # the operator reads "Pod-home disk: 2.1GB" and cannot tell that a pod
@@ -1555,18 +1481,12 @@ async def _build_fleet() -> dict:
         expected = sum(1 for w in wts if w.get("running") and not w.get("is_main"))
         if measured and len(measured) == expected:
             fleet_totals["pod_home_bytes"] = sum(measured)
-        try:
-            fleet_totals["orphan_pods"] = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(),
-                functools.partial(_orphan_count_sync, cfg),
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        fleet_totals["orphan_pods"] = _orphan_count(pods)
     # Undo exists only for a COMPLETED cutover: while a pointer is staged the
     # existing Cancel staged cutover action is the truthful inverse. Bind the
     # payload to a currently discovered row so a pruned/foreign checkout never
-    # becomes a clickable target; the cutover re-checks the pointer history under
-    # its mutation lock before acting.
+    # becomes a clickable target; Kiro Crew's cutover route re-checks the target
+    # before acting.
     undo_target = _completed_cutover_undo_target(
         worktrees,
         wts,
@@ -1588,7 +1508,10 @@ async def _build_fleet() -> dict:
         "main_repo_inferred": repository.MAIN_REPO_INFERRED,
         "base_branch": repository.BASE_BRANCH,
         "build_pending": _build_pending(),
-        "gateway_service_active": await live._gateway_service_active(),
+        # The service facts come from the same pointer read as the rows: whether a
+        # restart from here runs by itself is Kiro Crew's own restart check. Unknown
+        # (not active) while that read failed.
+        "gateway_service_active": live._gateway_service_active(read_pointer),
         # Non-null while a cutover is staged but not yet running: the UI renders a
         # persistent pending-restart state from this, so the instruction outlives
         # the toast that announced it.
@@ -1596,10 +1519,10 @@ async def _build_fleet() -> dict:
         # One-level post-cutover inverse. Null for legacy pointers, invalid or
         # pruned previous checkouts, and every still-staged transition.
         "undo_target": undo_target,
-        # Whether the pointer-only cancel of that stage would be accepted (see
-        # _staged_cancel_available). From the same snapshot as the stage itself, so
-        # the two can never disagree; false with no stage so the dashboard's cancel
-        # control stays hidden.
+        # Whether the pointer-only cancel of that stage would be accepted, as Kiro
+        # Crew's live-target route answers it. From the same snapshot as the stage
+        # itself, so the two can never disagree; false with no stage so the
+        # dashboard's cancel control stays hidden.
         "staged_cancel_available": (staged_path is not None and pointer.staged_cancel_available),
         # False only while the gateway's pointer state could not be read: the
         # live/staged fields above are then UNKNOWN, not empty.
@@ -1608,13 +1531,13 @@ async def _build_fleet() -> dict:
         # packaged gateway cannot confirm it runs that checkout, so the row shows
         # "live?". An outage is live_state_known above, not this field.
         "live_verified": live_path is None or pointer.live_verified,
-        "manual_restart": live._manual_restart_command(),
+        "manual_restart": live._manual_restart_command(read_pointer),
         # WHY the gateway cannot be restarted/repointed from here, when it
         # cannot. Same lesson as pods_unavailable_reason below: the previous
         # behaviour was to hide Restart and Make live with no explanation, so a
         # macOS user saw a Pull+Build succeed with no way to apply it and
         # nothing on screen saying why. ``None`` when the service is drivable.
-        "gateway_service_reason": await live._gateway_service_reason(),
+        "gateway_service_reason": live._gateway_service_reason(read_pointer),
         # Non-null when the backend answering this request is NOT the checkout
         # below. Reported for the same reason as gateway_service_reason: the
         # controls stay clickable and keep succeeding, so nothing else on screen
@@ -1686,18 +1609,15 @@ async def _worktree_detail(name: str) -> dict:
 
     pod_running = False
     pod_port = None
-    cfg = runtime._load_cfg()
-    if runtime._POD_AVAILABLE and cfg and not is_main:
+    if runtime._POD_AVAILABLE and not is_main:
+        # One `pod ls` on this user action; its row carries the port.
         try:
-            loop = asyncio.get_running_loop()
-            active = await loop.run_in_executor(subprocess_executor(), runtime.rt.active_names, cfg)
-            pod_running = name in active
-            if pod_running:
-                pod_port = await loop.run_in_executor(
-                    subprocess_executor(), runtime.rt.derive_port, cfg, name
-                )
-        except Exception:
-            pass
+            row = (await pod_cli.listing()).pods.get(name)
+        except Exception:  # noqa: BLE001
+            row = None
+        if row is not None:
+            pod_running = True
+            pod_port = row.get("port")
 
     # Context (issue/ticket links + purpose one-liner) assembled from the
     # commits already fetched above (their subjects) + the PR body — no extra
@@ -1875,7 +1795,6 @@ __all__ = (
     "_POD_CPU_SAMPLES",
     "_POD_HOME_SIZE_CACHE",
     "_POD_HOME_SIZE_TTL",
-    "_POD_RES_PROPS",
     "_PROVISION_INFLIGHT",
     "_PROVISION_LOCK",
     "_PR_CACHE",
@@ -1887,7 +1806,6 @@ __all__ = (
     "_build_context",
     "_build_fleet",
     "_build_pending",
-    "_coerce_uint",
     "_context_cached",
     "_cpu_percent",
     "_dir_size_bytes",
@@ -1915,12 +1833,11 @@ __all__ = (
     "_log_fleet_rebuild_failure",
     "_measure_dir_bytes",
     "_measure_dir_mb",
-    "_orphan_count_sync",
+    "_orphan_count",
     "_parse_html_repo_base",
-    "_parse_systemctl_records",
     "_pick_summary",
     "_pod_home_size",
-    "_pod_resources_sync",
+    "_pod_resources",
     "_pr_payload",
     "_pr_query_one",
     "_pr_status_cached",
@@ -1930,6 +1847,7 @@ __all__ = (
     "_resolve_context",
     "_serving_install_reason",
     "_serving_install_reason_sync",
+    "_usage_count",
     "_walk_dir_bytes",
     "_worktree_detail",
 )

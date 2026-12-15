@@ -65,6 +65,7 @@ from kiro_crew.llm_helpers import (
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.session_directive import strip_quoted_markers
+from kiro_crew.unattended_fail_closed import unattended_kwargs
 from kiro_crew.workflows import WorkflowStepInterrupted, shared_nodes
 from kiro_crew.workflows.shared_nodes import acquire_step_session
 
@@ -635,6 +636,7 @@ def build_agent_fn(
             backend_kwargs=backend_kwargs,
             named=not ephemeral,
             memory_scope=memory_scope,
+            on_notice=opts.get("_on_notice"),
             **shared_nodes.owning_app_kwargs(app),
         )
         shared = shared_nodes.is_placed(key)
@@ -691,6 +693,7 @@ def build_agent_fn(
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=SessionSpecGate(provider, key),
                     **step_gate_app_kwargs(app),
+                    **(await unattended_kwargs()),
                 )
             text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()

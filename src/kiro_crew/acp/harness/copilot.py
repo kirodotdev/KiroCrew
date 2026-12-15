@@ -56,7 +56,7 @@ from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_COPILOT
 from kiro_crew.config.paths import config_dir
 from kiro_crew.hidden_leaf_staging import auth_store_staging_dir
-from kiro_crew.security.paths import is_sensitive_path
+from kiro_crew.security.paths import is_sensitive_canonical_path, is_sensitive_path
 
 __all__ = [
     "COPILOT_DROPPED_ENV",
@@ -341,6 +341,20 @@ def note_copilot_identity_record(records: set[str], ambiguous: set[str], key: st
 _GIT_POINTER_MAX_BYTES = 4096
 
 
+def _is_sensitive_pointer(marker: str) -> bool:
+    """The sensitive-path verdict for the ``.git`` file *marker*, inline when that is sound.
+
+    A strict ``realpath`` is canonical, so off the event loop (the repo-config search runs
+    under ``asyncio.to_thread``) ``is_sensitive_canonical_path`` answers it with no resolver
+    pool request; a ``.git`` it cannot resolve goes to the re-resolving gate.
+    """
+    try:
+        canonical = os.path.realpath(marker, strict=True)
+    except OSError:
+        return is_sensitive_path(os.path.realpath(marker))
+    return is_sensitive_canonical_path(canonical)
+
+
 def _is_git_root(directory: str) -> bool:
     """Whether *directory* holds a ``.git`` git itself would stop at.
 
@@ -369,7 +383,7 @@ def _is_git_root(directory: str) -> bool:
         not stat.S_ISREG(seen.st_mode)
         or seen.st_nlink != 1
         or seen.st_size > _GIT_POINTER_MAX_BYTES
-        or is_sensitive_path(os.path.realpath(marker))
+        or _is_sensitive_pointer(marker)
     ):
         return False
     flags = (

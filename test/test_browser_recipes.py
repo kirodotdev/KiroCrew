@@ -26,7 +26,7 @@ from kiro_crew.apps import browser_recipes as br
 from kiro_crew.apps import browser_sites, hooks_integration, manager_records
 from kiro_crew.apps.manifest_sections import Permissions
 from kiro_crew.browser_harness import live_hub as hub_mod
-from kiro_crew.browser_harness import ops, recipes
+from kiro_crew.browser_harness import ops, recipes, windows
 from kiro_crew.dashboard.handlers import browser_media
 from kiro_crew.dashboard.handlers import browser_media_watch as watch
 from kiro_crew.dashboard.handlers import browser_ops
@@ -645,7 +645,7 @@ async def test_approval_withdrawn_while_the_recipe_waits_for_the_lock_refuses(
     route.approved = (_one(PLAY),)
     monkeypatch.setattr(browser_media, "LOCK_WAIT_S", FALLBACK_TIMEOUT_SECS)
     async with TestClient(TestServer(_app())) as client:
-        lock = browser_ops._OP_LOCK
+        lock = windows.window_lock(KEY)
         await lock.acquire()
         pending = asyncio.create_task(_ask(client, "play"))
         try:

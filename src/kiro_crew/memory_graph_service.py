@@ -18,19 +18,12 @@ One :class:`StoreGraph` per store database, from :func:`graph_for`:
   :data:`BACKGROUND_BUILD_CAP` builds per process, so at most one build child
   runs from it.
 * A build child exits once its stdin pipe, which this process writes, closes,
-  or once this process's pid, which it was given, is gone
+  or once this process's pid, which it was given, is gone; on Windows, where the
+  child reads no pipe, once that pid is gone
   (:mod:`kiro_crew.memory_graph_build_child`, which states the worst case: one
-  child finishing its one build, adopted by nobody, only across an in-place
-  restart while a forked copy of the gateway still holds the pipe).
+  child finishing its one build, adopted by nobody).
   :func:`stop_builds`, on the normal stop, ends the children sooner and removes
   their files; nothing depends on it.
-* On Windows neither item above applies
-  (:func:`~kiro_crew.memory_graph_files.child_tied_to_gateway`): the
-  child is the plain one, with no tie to the gateway; the gateway builds no
-  layout before its first open, which builds it; and the stop leaves a running
-  child alone. If the gateway stops or dies during a build, the child finishes
-  that one build and exits, nobody adopts its output, and the next build's start
-  removes its work file.
 * The look is cheap when nothing changed: it compares the store files' stat
   (database and WAL) with the last one it reconciled against.
 * Each row's weight is recall's own weight for it
@@ -56,7 +49,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import memory_graph_files
 from kiro_crew import memory_graph_forgotten as forgotten
 from kiro_crew import memory_graph_layout as gl
 from kiro_crew import shutdown_event
@@ -191,17 +183,7 @@ def _drop_unadopted_builds(store_dir: Path) -> None:
 def _remove_output(out: Path) -> None:
     """Remove a build's output and the side files beside it: the journal of the
     child's connections (SQLite's default ``delete`` journal, ``<out>-journal``)
-    and the attempt's status file with its stage (:mod:`kiro_crew.memory_graph_progress`).
-
-    On Windows only the output is removed, and only a missing file is tolerated;
-    the next build's start drops a journal left beside it. The plain child there
-    writes no status file."""
-    if not memory_graph_files.child_tied_to_gateway():
-        try:
-            out.unlink()
-        except FileNotFoundError:
-            pass
-        return
+    and the attempt's status file with its stage (:mod:`kiro_crew.memory_graph_progress`)."""
     for p in (out, Path(f"{out}-journal"), progress_path(out), staging_path(progress_path(out))):
         try:
             p.unlink()
@@ -567,12 +549,35 @@ class StoreGraph:
         )
         if forced:
             self._forced_at = clock
-        if forced or stamp != self._stamp or self._revisions_moved():
-            self._reconcile(tier, now)
-            self._stamp = stamp
-        elif self._weights_key != self._weight_key(tier, now):
-            self._refresh_weights(tier, now)
+        # SQLite's own check of the layout file reads every page: once per file,
+        # again on a forced reconcile and on a SQLite error, never in a request.
+        if self._rebuild_damaged(again=forced):
+            return self._unbuilt_status()
+        try:
+            if forced or stamp != self._stamp or self._revisions_moved():
+                self._reconcile(tier, now)
+                self._stamp = stamp
+            elif self._weights_key != self._weight_key(tier, now):
+                self._refresh_weights(tier, now)
+        except sqlite3.DatabaseError:
+            # A SQLite error, the layout file's or the store's: only a damaged layout is rebuilt.
+            if not self._rebuild_damaged(again=not forced):
+                raise
+            return self._unbuilt_status()
         return STATUS_READY
+
+    def _rebuild_damaged(self, again: bool) -> bool:
+        """:meth:`LayoutSidecar.find_damage`; a damaged file is logged by store
+        (never path) and its build started."""
+        if not self.sidecar.find_damage(again):
+            return False
+        logger.warning(
+            "memory graph layout of store %s is damaged; rebuilding it from the store", self.name
+        )
+        with self._lock:
+            if self._build is None and not self._retry_wait():
+                self._start_build()
+        return True
 
     def due_to_ask(self) -> bool:
         """Whether :meth:`start_if_due` would look at this store at all: not yet
@@ -715,12 +720,8 @@ class StoreGraph:
         Each attempt writes its own work file (the pid and 64 random bits), so a
         child left from before an in-place restart, which keeps the pid, writes a
         file this gateway never adopts.
-
-        On Windows neither rule applies: a child is spawned
-        whatever the stop signal says, and its work file is named by the pid.
         """
-        tied = memory_graph_files.child_tied_to_gateway()
-        if tied and shutdown_event.is_set():
+        if shutdown_event.is_set():
             return False
         # The same guard as a request's: a build this SQLite could never serve
         # is not started (logged once).
@@ -728,7 +729,7 @@ class StoreGraph:
             _require_sqlite()
         except LayoutUnsupported:
             return False
-        attempt = f"{os.getpid()}.{secrets.token_hex(8)}" if tied else os.getpid()
+        attempt = f"{os.getpid()}.{secrets.token_hex(8)}"
         out = self.sidecar.path.with_name(building_name(attempt))
         # A build an earlier attempt started and never adopted (a restart or a
         # crash mid-build) left its work file: drop every such file, whatever
@@ -756,14 +757,16 @@ class StoreGraph:
         _close_pipe(build.proc)
         # Only exit 0 on this gateway's own process handle is adopted: a watcher
         # that sees the gateway gone exits OWNER_GONE_EXIT, so a half-written file
-        # is never served.
-        if rc == 0 and build.out.exists():
-            # The child tied to the gateway files its own time in the built
-            # file's meta (kiro_crew.memory_graph_build_child). The plain child
-            # on Windows files none: its file is not read for it, and logs no line.
-            tied = memory_graph_files.child_tied_to_gateway()
-            built_file = LayoutSidecar(build.out)
-            built = (built_file.meta() or {}) if tied else {}
+        # is never served. Nor is a file whose meta this process cannot read: the
+        # child imports the package from disk, so one started after an update that
+        # changed LAYOUT_VERSION writes a version this gateway reads as stale.
+        # Adopted, it would replace a file that serves, and every read would start
+        # another build.
+        built_file = LayoutSidecar(build.out) if rc == 0 and build.out.exists() else None
+        built = built_file.meta() if built_file is not None else None
+        if built_file is not None and built is not None:
+            # The child files its own time in the built file's meta
+            # (kiro_crew.memory_graph_build_child).
             timed = gl.BUILD_SECONDS in built
             # The built file's size, read before the reconcile writes to it.
             size = build.out.stat().st_size if timed else 0
@@ -802,15 +805,21 @@ class StoreGraph:
                     built[gl.BUILD_SECONDS],
                     size,
                 )
-            if tied:
-                # The work file is renamed in; this drops the status file left
-                # beside it. The plain child on Windows writes none.
-                _remove_output(build.out)
+            # The work file is renamed in; this drops the status file left
+            # beside it.
+            _remove_output(build.out)
             self._failed_at = 0.0
             self._stamp = stamp
         else:
             self._build = None
-            logger.warning("memory graph build for store %s exited %s", self.name, rc)
+            if built_file is None:
+                logger.warning("memory graph build for store %s exited %s", self.name, rc)
+            else:
+                logger.warning(
+                    "memory graph build for store %s wrote a layout this process cannot read; "
+                    "if kirocrew was updated since the gateway started, restart it",
+                    self.name,
+                )
             self._failed_at = time.monotonic()
             _remove_output(build.out)
         return True
@@ -829,7 +838,7 @@ class StoreGraph:
 
     def stop(self) -> None:
         """End a running build and remove its half-written file, with its journal
-        off Windows (:func:`_remove_output`). Also ends the background upkeep
+        and status file (:func:`_remove_output`). Also ends the background upkeep
         for good: its pass stops at its next batch and is joined, and no pass
         starts after this (:meth:`refresh`, inline, still runs)."""
         with self._lock:
@@ -846,13 +855,6 @@ class StoreGraph:
         with self._lock:
             build, self._build = self._build, None
         if build is None:
-            return
-        if not memory_graph_files.child_tied_to_gateway():
-            # Windows: a wait that times out raises before the file is removed.
-            if build.proc.poll() is None:
-                build.proc.kill()
-                build.proc.wait(timeout=10)
-            _remove_output(build.out)
             return
         if build.proc.poll() is None:
             # The child is a plain Python process with no children of its own
@@ -1215,9 +1217,8 @@ def stop_builds() -> None:
 
     The normal stop calls it so the children end now and leave no file. Nothing
     depends on it running or finishing: a child it misses exits when its pipe
-    closes, its result is never adopted, and the next build's start removes its
-    file. Not called on Windows: the plain child there finishes its one
-    build and exits.
+    closes, on Windows when the gateway's pid is gone; its result is never
+    adopted, and the next build's start removes its file.
     """
     with _GRAPHS_LOCK:
         graphs = list(_GRAPHS.values())

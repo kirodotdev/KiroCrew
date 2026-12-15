@@ -420,6 +420,10 @@ async def _stop_services_and_sessions(
         cleanup_tasks.append(self._dashboard_runner.cleanup())
     if self._socket_client:
         cleanup_tasks.append(asyncio.wait_for(self._socket_client.close(), timeout=1.0))
+    if getattr(self, "_slack_relay_door", None) is not None:
+        from kiro_crew.slack.relay_inbound import close_relay_door
+
+        close_relay_door(self)
     # A reconnect the config applier scheduled must not race the close below
     # by starting a fresh transport into a gateway that is going away.
     for restart in list(self._channel_restart_tasks):
@@ -628,17 +632,22 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
                 # Single shot: a repeat signal while the force exit drains must
                 # neither start a second drain nor exit over the unwritten tail.
                 return
-            if sig == signal.SIGTERM:
+            if sig is not None and sig != signal.SIGINT:
                 # A repeat SIGTERM is a stop request for a stop already under
                 # way, not an operator's "force it": a service manager can
                 # deliver two in one stop (an older unit's control-group kill
                 # plus a forwarded one). Force-exiting on it would cut the
                 # graceful shutdown short. The shutdown is bounded on its own,
                 # the manager's stop timeout SIGKILLs past that, and Ctrl-C
-                # (SIGINT) stays the escape.
+                # (SIGINT) stays the escape. A hangup can come twice the same
+                # way: the shell hands it on to its jobs, and the kernel sends
+                # it again once that shell has exited.
                 if not _repeat_term_logged:
                     _repeat_term_logged = True
-                    logger.warning("Repeat SIGTERM ignored: graceful shutdown already running")
+                    logger.warning(
+                        "Repeat %s ignored: graceful shutdown already running",
+                        getattr(sig, "name", sig),
+                    )
                 return
             force_exit_claimed.set()
             # A Ctrl+C that forces a stop already under way (after a SIGTERM, or a
@@ -701,7 +710,15 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
                 self._ctrl_c_marking = marking
         shutdown_event.set()
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    stop_signals = [signal.SIGINT, signal.SIGTERM]
+    # A hangup (the terminal closing, a killed tmux session) stops the gateway
+    # the way SIGTERM does, instead of ending it with no shutdown. Only while it
+    # is at its default: the ignore a gateway started under ``nohup`` inherits
+    # is kept (``inherited_signal_ignores``). Windows has no SIGHUP.
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is not None and signal.getsignal(hangup) is signal.SIG_DFL:
+        stop_signals.append(hangup)
+    for sig in stop_signals:
         try:
             loop.add_signal_handler(sig, _on_signal, sig)
         except NotImplementedError:
@@ -731,7 +748,13 @@ async def _shutdown_and_exit(
     """Use the same bounded cleanup for early owner stop and normal shutdown."""
     from kiro_crew.session import cleanup_orphaned_sessions
 
-    print("👻 Shutting down…")
+    # Best-effort, like the force exit's line: a gateway detached from a terminal
+    # that has since closed fails every write to stdout, and that must not stop
+    # the shutdown before its drains and its exit.
+    try:
+        print("👻 Shutting down…")
+    except Exception:
+        pass  # the shutdown must never be blocked by output
 
     # Exit status for the os._exit below. 0 for an operator stop (SIGTERM,
     # `systemctl stop`, Ctrl-C) so a restart-on-failure supervisor leaves
@@ -849,7 +872,10 @@ async def _shutdown_and_exit(
     except Exception:  # noqa: BLE001 - shutdown must not raise
         logger.warning("stopping app backends at exit failed", exc_info=True)
 
-    print("👻 Goodbye!")
+    try:
+        print("👻 Goodbye!")
+    except Exception:
+        pass  # the shutdown must never be blocked by output
     # Kill any kiro-cli processes that survived graceful shutdown.
     # Off-loop: still inside the orchestrator coroutine here.
     #

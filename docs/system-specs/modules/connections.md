@@ -355,7 +355,31 @@ mint again or the mint refuses it; its own recorded text with no Try again where
 the provider left the feed or got connected (the card's state check refuses the
 press); no line and Try again while the read is pending; and its recorded text
 with Try again when the read failed or Crew's own sign-in now holds the provider.
-Every refresh frame re-reads that row while the card stays shown. A server that reports a failure, or asks for sign-in
+Every refresh frame re-reads that row while the card stays shown. A Connect card
+for a pre-registered provider whose OAuth app is not entered shows that app's form
+in its body (`ConnectionConnectBody` in `website/src/cards/ConnectionAppSetup.tsx`):
+the Settings → Connections form (`OAuthAppPanel`), for a Google product with the
+other Google products listed after it so one Save sets up all six. The card reads
+the provider's status row (the read above), shows the form while the row carries
+`needsClientConfig`, and holds its Connect button until it does not; a card not
+pressed yet also holds it while that read is out. The flag is the status feed's:
+it is unset for a provider whose record the registry (`Provider.client_id`) or the
+environment completes, and for one whose sign-in the mint refuses for another
+reason (`needsCrewSignIn`, `crewSignInNotOwned`), so such a card shows no form and
+its press gets the gateway's own answer. A read that failed shows an `ErrorNotice`
+with the hand-off, beside the form when one is open, and holds nothing. The form writes through
+`PUT /api/connections/oauth-clients/{slug}` as on the Settings page, and each write
+the gateway takes re-reads the row; the card's plan stays the mint and its poll, so
+the agent that proposed the card sees neither half of the app. A form that holds
+unsaved input, a shared Google Save that missed a product, or a save the agent
+spec did not follow (`agent_spec_rewritten: false`, reported through
+`OAuthNotAppliedContext`), stays shown after the card's own provider has its app,
+so its notice and its retry are kept. Connect is offered beside a form kept
+only for its notice; while a form holds unsaved input or an unfinished shared
+Save, the card holds Connect too (`ConnectionDraftHoldContext`), since a
+connected card shows no body and the input would be dropped. `list_change_kinds` lists the slugs the gallery shows as
+the `enum` of the kind's `slug`, and the agent prompt tells the agent to propose
+the card in the turn the user asks for something in a service with no tools. A server that reports a failure, or asks for sign-in
 with no usable URL, ends `failed` with `reason=mint_server_failed`; a kiro-cli
 process that exits first ends `mint_process_gone`; a server that never reports
 ends `mint_timeouterror`. kiro-cli fails closed when it cannot read the account's
@@ -421,10 +445,27 @@ the slug for the visit and treats that grant as unconfirmed: the card shows
 saved sign-in no longer works) in place of the indeterminate hedge, under the
 `mint_failure_grant_unproven` reason line. The attempt's chat-banner fence stays
 too: a banner from before the attempt cannot say Connected or Waiting, unless it
-completes only after the failure (a new consent in chat). A later mint for that
-card that reports `granted` clears it. A
-reload or a remount forgets it, and the card is back on the artifact verdict:
-the known limit above.
+completes only after the failure (a new consent in chat). Only proof ends the
+fence, in one of three ways: this tab's own later mint reports `granted`; a
+chat consent completes after the failure; or a status answer whose read started
+after the failure carries `mintGranted` (the provider's mint row is `granted`
+and is not an unclaimed premint). The status feed is the record every tab
+shares, so a Connect that ends `granted` in another tab, a chat Connect card or
+a KAS sign-in ends the fence in this tab too. The page numbers its status reads
+and records the count when it sets the fence, because a cached or older answer
+can carry a `mintGranted` from before the failure; an answer the page rewrote
+itself has no read number and proves nothing. The number is kept beside the
+answer the query hands back, through the status query's own structural-sharing
+function, since that object is often not the one the fetch returned. When the fence ends this way the
+card reads as if there had been no fence (no forced `not-verified`, no
+`grant_unproven_help` line, no grant hedge), and the attempt's failure line goes
+too while it is still the card's line. An answer that only stops reporting
+`mintFailure` is no proof: a Cancel of a later Connect, an OAuth app change or a
+gateway restart removes the failed row while the disproved files stay on disk.
+A sign-in outside any Connect (kiro-cli) writes no mint row, so that card stays
+`not-verified` until a later Connect succeeds or the page reloads. A
+reload or a remount forgets the fence, and the card is back on the artifact
+verdict: the known limit above.
 
 ### Boot path
 
@@ -1238,8 +1279,8 @@ pipx/venv install, use that environment's interpreter). `--min-exercised 1`
 reproduces the lane's gate; `--concurrency`/`--timeout` are in `--help`. Both
 `l0_probe` and `l1_smoke` send each request through the proxy
 `http_proxy.resolve_proxy` picks for its URL (the environment's HTTPS, HTTP or
-ALL entry, else the OS settings when no proxy variable is set, honouring the
-host's bypass list; a lone `NO_PROXY` keeps the probe direct), so a probe
+ALL entry, else, when no proxy variable besides `NO_PROXY` is set, the OS
+settings, honouring `NO_PROXY` and the host's bypass list), so a probe
 behind a corporate proxy reaches the provider. A configured route whose scheme
 is not HTTP or HTTPS raises a credential-redacted `ProxyUnavailable`; neither
 probe silently connects around it.

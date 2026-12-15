@@ -73,8 +73,9 @@ def test_no_pattern_starts_a_match_after_a_dash(pattern) -> None:
     assert pattern.match(f"x---{word}---", 1) is not None
 
 
-def test_a_long_run_of_dashes_is_left_alone() -> None:
-    text = "-" * 5000
+@pytest.mark.parametrize("dash", ["-", "\u2013"], ids=["hyphen", "en-dash"])
+def test_a_long_run_of_dashes_is_left_alone(dash) -> None:
+    text = dash * 5000
     assert _scrub_caller_fences(text) == text
     assert _scrub_caller_fences(text + "tail") == text + "tail"
 

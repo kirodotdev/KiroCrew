@@ -105,7 +105,6 @@ src/kiro_crew/sel.py
 src/kiro_crew/service/apparmor.py
 src/kiro_crew/service/common.py
 src/kiro_crew/service/macos.py
-src/kiro_crew/skill_usage.py
 src/kiro_crew/skills_dedupe.py
 src/kiro_crew/skills_script_validator.py
 src/kiro_crew/testing/channel_fixtures.py
@@ -209,8 +208,6 @@ test/test_chat_title.py
 test/test_cli_desktop.py
 test/test_cli_lazy_imports.py
 test/test_cloud_ec2.py
-test/test_computer_use_apps.py
-test/test_computer_use_overlay.py
 test/test_config_meta_stamp.py
 test/test_connections_kiro_spec_fields.py
 test/test_connections_l0_probe.py
@@ -284,8 +281,6 @@ test/test_deploy_web_iam.py
 test/test_deploy_web_lifecycle.py
 test/test_deploy_web_profiles.py
 test/test_deploy_web_render_scan.py
-test/test_dev_fleet_node_toolchain.py
-test/test_dev_fleet_server_more_coverage.py
 test/test_display_time_redaction.py
 test/test_doc_parser.py
 test/test_docker_entrypoint.py
@@ -305,7 +300,6 @@ test/test_file_search.py
 test/test_file_search_dirs.py
 test/test_file_send_channel.py
 test/test_file_send_units.py
-test/test_file_sheet.py
 test/test_file_stream.py
 test/test_fire_tool_hooks.py
 test/test_fixtures_helper.py

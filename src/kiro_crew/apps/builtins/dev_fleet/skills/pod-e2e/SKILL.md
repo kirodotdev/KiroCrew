@@ -7,12 +7,16 @@ triggers: e2e test, smoke test, pod test, verify worktree, test pod, run e2e, en
 # pod-e2e — test a worktree against an isolated full-stack pod
 
 A worktree's full stack (backend API **and** frontend SPA) runs as **one process
-on one port** — exactly like a Docker container. The `kirocrew pod` CLI is the
-only interface you need: spin one up, get a `{base_url, token}` handle, test
-against it, tear it down and have the teardown VERIFIED. The live gateway is
-**never touched**.
+on one port**, exactly like a Docker container. An agent boots one with the
+pod tools, reads its API with `pod_api`, and stops it with `pod_down`, the teardown
+VERIFIED. Nothing an agent gets carries the pod's token, so the steps that need it
+(a config write, the Kiro sign-in, the browser phases) are the owner's, in their own
+terminal or on the pod's Dev Fleet card. The live gateway is **never touched**.
 
-## Quickstart — run the bundled e2e suite
+## Quickstart: the owner runs the bundled e2e suite
+
+The suite signs in to the pod and drives a browser, so it is the owner's to run, in
+their own terminal. Ask them to run:
 
 ```bash
 bash <app-skills-dir>/pod-e2e/scripts/pod-e2e.sh <worktree-name> --video
@@ -27,8 +31,9 @@ ARTIFACT_DIR=~/.kirocrew-pods/.e2e-artifacts/<worktree-name>
 ```
 Exit code = number of failed phases (0 = all green) once phases run. Setup
 errors exit before any phase with their own codes (see the flag table below);
-a production-port SAFETY refusal exits 1. Then **look at the
-evidence**: `Read` the screenshots in that `ARTIFACT_DIR`
+a production-port SAFETY refusal exits 1. Then, once they name the
+`ARTIFACT_DIR`, **look at the
+evidence**: `Read` the screenshots in it
 (`fe-smoke.png`, plus any spec screenshots) to confirm the real UI rendered —
 not a 403/blank page.
 
@@ -53,66 +58,48 @@ systemd part -- so they are the portable choice, and the only one on a host that
 denies you the bus.
 
 ```
-pod_up     {"worktree": "<wt>"}   -> prose: port, base_url, checkout, token (+ its two limits)
+pod_up     {"worktree": "<wt>"}   -> prose: port, base_url, checkout; no token
            (+ optional "memory": "16G", "cpu": "800%"; defaults 4G / 200%)
            (+ optional "env": ["KIROCREW_KIRO_BIN=/abs/fake-kiro-cli"])
 pod_restart {"worktree": "<wt>"}  -> same handle, HOME KEPT (apps, config, models)
 pod_status {"worktree": "<wt>"}   -> status + port + health
 pod_ls     {}                     -> every pod active on this host
 pod_api    {"worktree": "<wt>", "method": "GET", "path": "/api/health"}
-                                  -> HTTP status + body; the token never reaches you
-           (+ "data": "<json>", "allow_write": true for anything but GET/HEAD)
+                                  -> HTTP status + body; GET and HEAD only
 pod_provision_start  {"worktree": "<wt>"}             -> run_id (venv + SPA build)
 pod_provision_status {"worktree": "<wt>", "run_id": …} -> running / exit code + tail
 pod_down   {"worktree": "<wt>"}   -> stopped, HOME reclaimed
 ```
 
-**`pod_api` instead of a token.** It is `kirocrew pod api` as a tool: the gateway
-mints the pod token, spends it on one request over the pod's private socket and
-scrubs it from the reply, so an API test has no 5-minute window to race. GET and
-HEAD go through as they are; any other method needs `"allow_write": true`, and every
-call is in the Security Event Log. Playwright still needs the `pod_up` token: use it
-straight away.
+**`pod_api` reads, and only reads.** The gateway mints the pod token, spends it on
+one request over the pod's private socket and scrubs it from the reply, so you never
+hold it. Only GET and HEAD are sent. A route that mints, returns or manages a
+credential, and a read only the pod's owner may make (such as
+`GET /api/config/kirocrew`), are refused with nothing sent. The pod must be running
+from this worktree's checkout, and every call is in the Security Event Log.
 
-**Configuring a pod from the tool.** To test Crew's own engine (the bundle route):
+**Configuring a pod (the owner's step).** To test Crew's own engine (the bundle route):
 
 1. Start it with `pod_up {"worktree": "<wt>"}`.
-2. Set the config field with `pod_api {"worktree": "<wt>", "method": "PATCH",
-   "path": "/api/config/kirocrew", "data": "{\"path\": \"agent.kas_bundle\", \"value\": true}",
-   "allow_write": true}`. PATCH takes one dotted `path` and its `value`, not a
-   nested config object.
+2. Ask the owner to set the config field in their own terminal:
+   `kirocrew pod api <wt> PATCH config/kirocrew --data '{"path": "agent.kas_bundle", "value": true}' --allow-write`.
+   PATCH takes one dotted `path` and its `value`, not a nested config object.
 3. Call `pod_restart {"worktree": "<wt>"}`. It keeps the pod's data directory,
    so `config.json` survives and a restart-marked key such as `agent.kas_bundle`
    takes effect.
-4. Confirm with `pod_api {"worktree": "<wt>", "method": "GET",
-   "path": "/api/config/kirocrew"}`.
+4. Confirm with `pod_api {"worktree": "<wt>", "method": "GET", "path": "/api/kas-bundle"}`.
 
 Windows has no `pod_restart`: the tool is refused there. `pod_down` then `pod_up`
 starts a fresh home and loses the config, so it cannot preserve this configuration.
 A source pod otherwise runs KAS through kiro-cli's relay.
 
-**Signing a pod in to Kiro (bundle route).** A pod's Crew sign-in lives in the
-pod's own data directory, and the pod's gateway serves the same sign-in endpoints
-the dashboard card uses, so `pod_api` does it without any host credential:
-
-```
-pod_api {"worktree": "<wt>", "method": "GET",  "path": "/api/kas-login"}
-        -> "authenticated": true/false
-pod_api {"worktree": "<wt>", "method": "POST", "path": "/api/kas-login/device",
-         "data": "{\"provider\": \"builder_id\"}", "allow_write": true}
-        -> verification_uri_complete, user_code, login_id, expires_at
-# give the user the link and the code, then every ~5 s until it is not "pending":
-pod_api {"worktree": "<wt>", "method": "POST", "path": "/api/kas-login/poll",
-         "data": "{\"login_id\": \"<login_id>\"}", "allow_write": true}
-```
-
-When you hand the user the link, say that **this sign-in is for pod `<wt>`**, not
-for their own Kiro Crew: the pod runs the worktree's code, which can read the
-sign-in it stores. Ask which provider to use rather than guessing: `builder_id`
-for AWS Builder ID, or `idc` with the company `start_url` (and `region`) in `data`.
-The poll only stores the sign-in when it is called after approval, so keep polling
-until it answers `authorized` (or `choose_profile`: poll again with
-`"profile_arn"` set to the `selected` value it returns).
+**Signing a pod in to Kiro (the owner's step).** A pod's Crew sign-in lives in the
+pod's own data directory. Check it with
+`pod_api {"worktree": "<wt>", "method": "GET", "path": "/api/kas-login"}`, which
+answers `"authenticated": true/false`. To sign it in, ask the owner to click **Open**
+on the pod's Dev Fleet row and sign in on the pod's own page. Say that **this sign-in
+is for pod `<wt>`**, not for their own Kiro Crew: the pod runs the worktree's code,
+which can read the sign-in it stores.
 
 **Reproducing an agent error state.** A pod starts from the service manager's
 clean environment, so a `KIROCREW_KIRO_BIN` you export never reaches it. To see
@@ -128,61 +115,47 @@ an unbuilt worktree, `pod_provision_start` starts the build and returns a run id
 and `pod_provision_status` reports it until it ends. The Dev Fleet page's Provision
 button and `kirocrew pod provision <wt>` do the same build.
 
-Everything after step 1 below -- curl against the handle, drive the SPA with
-Playwright, read the screenshots -- is unaffected: those are ordinary loopback
-HTTP, which a sandbox does not block. Only the systemd control path is walled off.
-
 The tools need the Dev Fleet app enabled; a disabled app refuses with
 `app_not_enabled`.
 
-The CLI is the same operations for a human at a terminal:
+The CLI is the same operations for the owner at a terminal:
 
 ```bash
-# 1. bring the pod up, get a handle (JSON: base_url + token + port)
+# 1. bring the pod up (JSON: base_url, port, checkout, and a token for the owner)
 kirocrew pod up <wt> --json
-#    → {"name":"<wt>","status":"up","port":7958,
-#       "base_url":"http://127.0.0.1:7958","token":"…","ttl":"2h",
-#       "checkout":"/home/u/clone-a/<wt>"}
 
-# 2. test against the handle — full stack, ONE port:
-curl -s "$base_url/api/<anything>?token=$token"      # backend API
-#    open  $base_url/?token=$token  in Playwright     # frontend SPA (same port)
+# 2. test against it, full stack, ONE port: one authenticated API request
+kirocrew pod api <wt> GET health
+#    or the bundled suite above, which signs in and drives the browser
 
 # 3. destroy it — deletes the HOME and verifies it is gone (nonzero if not),
 #    live gateway untouched
 kirocrew pod down <wt>
 ```
 
-The token is a link with two limits. The pod accepts the raw token for 5 minutes,
+The token `pod up --json` prints is the owner's. The pod accepts it for 5 minutes,
 and the first request that carries it opens a session, kept in a cookie, that lasts
-2h (`ttl` in the JSON is that session lifetime). So use the token straight away and
-drive the pod with the session: keep curl's cookie jar from that first request
-(`curl -c jar -b jar ...`) or let Playwright keep its context. A `?token=` sent after
-the window is refused with `403 token expired`; `pod_up` (or `kirocrew pod token
-<wt>`) on the running pod leaves it running and returns a fresh token.
+2h (`ttl` in the JSON is that session lifetime).
 
 **Showing a pod to the user.** Do not emit a `web-preview` marker for a pod. The
 dashboard's Preview tab frames the URL, and a pod's gateway refuses to be framed
 by any other origin (`X-Frame-Options: SAMEORIGIN`, CSP `frame-ancestors 'self'`),
-so the tab stays blank even when the pod answers 200 on the same host. Hand the
-user a link to open in a browser tab instead: the `open:` line `pod_up` prints,
-with the `token:` line's value put in place of `<token>` (the line leaves it out),
-opened within its 5-minute window. The pod binds loopback only, so when it runs on
-a remote dev box and the user browses from a laptop, give them an SSH tunnel to
-start first (`ssh -L <port>:127.0.0.1:<port> <host>`). An agent cannot mint that
-link from its shell: the safety policy blocks `kirocrew pod token` from agent
-sessions by design, so the agent's only source is `pod_up`. If `pod_up` is not
-available in the session, ask the user to open the pod themselves: the **Open**
-button on its Dev Fleet row, or `kirocrew pod up <wt>` run on the pod's host,
-which leaves a running pod running and prints an `open` line with the link
-(`kirocrew pod token <wt>` prints the bare token only). Do not look for another
-way to mint it. When the user only needs to *see* the states, show the harness's
-screenshots from `ARTIFACT_DIR` inline instead.
+so the tab stays blank even when the pod answers 200 on the same host. Ask the user
+to open it themselves: the **Open** button on its Dev Fleet row opens a signed-in
+tab, and `kirocrew pod up <wt>` run on the pod's host leaves a running pod running
+and prints an `open` line with the link. The pod binds loopback only, so when it
+runs on a remote dev box and the user browses from a laptop, give them an SSH tunnel
+to start first (`ssh -L <port>:127.0.0.1:<port> <host>`). An agent cannot mint that
+link: no pod tool returns a token, and the safety policy blocks `kirocrew pod token`
+from agent sessions by design. Do not look for another way to mint it. When the
+user only needs to *see* the states, show the harness's screenshots from
+`ARTIFACT_DIR` inline instead.
 
 Other verbs: `ls` (list running pods) · `status <wt>` · `token <wt>` · `url <wt>`
 · `logs <wt>` · `provision <wt>`. Run `kirocrew pod --help` for the full list.
-`token`, `url` and `logs` have no tool of their own: `pod_up` already returns the
-token and url, `pod_api` covers API calls, and pod logs stay a human-facing read.
+`token`, `url` and `logs` have no tool of their own: the owner's Open button signs
+a browser in, `pod_up` returns the url, `pod_api` covers API reads, and pod logs
+stay a human-facing read.
 
 **Isolation guarantees** (enforced by the pod runtime):
 own `KIROCREW_HOME`, own port, **no tunnel** (can't grab the real Slack identity),
@@ -217,13 +190,14 @@ and `Restart=on-failure` instead of silently reverting to a blank instance.
 bash <app-skills-dir>/pod-e2e/scripts/pod-e2e.sh <worktree-name>
 ```
 
-Runs the bundled orchestrator end-to-end. Prints a `POD-E2E SUMMARY` ending in
+The owner's command: it runs the bundled orchestrator end-to-end, signing in with
+the token `kirocrew pod up --json` prints. Prints a `POD-E2E SUMMARY` ending in
 `ARTIFACT_DIR=<path>` and exits with the **number of failed phases** (0 = all
 green). Before any phase runs it exits with a setup code instead:
 
 | exit | meaning |
 |---|---|
-| `64` | bad arguments, bad worktree name, or unusable `--handle-json` |
+| `64` | bad arguments or bad worktree name |
 | `65` | no `kirocrew` CLI with `pod` on PATH, or the artifact dir escapes `.e2e-artifacts` |
 | `66` | the worktree checkout could not be resolved |
 | `67` | no usable CLI in the worktree venv (`kirocrew pod provision <wt> --venv-only`) |
@@ -234,87 +208,15 @@ Flags:
 
 | flag | effect |
 |---|---|
-| `--handle-json <path>` | run against a pod the CALLER started, from the handle in that file (see below) |
 | `--keep` / `--no-stop` | leave the pod running after tests (debug) |
 | `--api-only` | skip the Playwright phase (leaves a boot + auth check) |
 | `--fe-only` | accepted no-op — no test-suite phase exists to skip |
 | `--video` | record the session at 1080p → `.webm` + `.mp4` (finalization is time-capped) |
 | `--no-suppress-first-run` | let first-run modals appear (onboarding tests only) |
 
-### Running the suite when you cannot reach the bus
-
-The script drives the pod with `kirocrew pod` verbs, and those need the systemd
-user bus, so on a host whose outer sandbox denies it the harness cannot start --
-even though every phase after the first is ordinary loopback HTTP. `--handle-json`
-is that path: boot the pod with the `pod_up` tool, then build the JSON object shown
-below out of the values it reports and hand that file over. Do not paste the tool's
-own reply into the file: it is labelled prose, and `json.load` rejects it with exit
-64.
-
-```bash
-# pod_up {"worktree": "<wt>"} -> {"name": "<wt>", "base_url": ..., "token": ..., "port": ..., "checkout": ...}
-# pod_status {"worktree": "<wt>"} -> health
-# keep pod_up's name and write the fresh health code into that object, then:
-bash <app-skills-dir>/pod-e2e/scripts/pod-e2e.sh <wt> --handle-json "$H/handle.json" --video
-# ... and when you are done, pod_down {"worktree": "<wt>"}
-```
-
-The file is a JSON object you build: `name` is the `<wt>` you passed to `pod_up`
-(its reply names it but carries no `name` field), `base_url`, `token`, `port` and
-`checkout` are the values its reply prints, and `health` is the code `pod_status`
-reports:
-
-```json
-{"name": "<wt>", "base_url": "http://127.0.0.1:7813", "token": "...", "port": 7813, "checkout": "/home/u/clone-a/<wt>", "health": 200}
-```
-
-`name` must be a non-empty string exactly equal to the `<wt>` argument. The
-harness refuses a missing, non-string, empty, or different name before any phase
-runs; it never normalizes this field. Use exactly the worktree string you passed to
-`pod_up`. `base_url` must be an HTTP loopback address carrying
-an explicit port that is none of: the configured live-plane port
-(`KIROCREW_POD_LIVE_PORT`), its default `5476`, and the reserved `7777`. The
-default stays refused even when the variable names another port, because that
-variable is read from the harness's own environment: a deployment that sets it only
-in the gateway's unit would otherwise leave `5476` open here. Export it in the
-shell that runs the harness so the configured port is refused too.
-It and `token` may contain no whitespace or
-control characters. `token`
-must use the generated-token alphabet (`A-Z`, `a-z`, `0-9`, `-_.~+/=`), and
-`port` must be a canonical decimal integer from 1 through 65535 that matches the
-URL port. The harness validates these fields once, then runs from a canonical
-payload: `base_url` is rebuilt as `http://<loopback-host>:<port>` with no path,
-`port` is plain decimal, and the token is the validated value. No raw handle
-field reaches the production-port refusal, curl configuration, or Playwright.
-That is not shape pedantry: validating one representation and using another can
-point the harness at the live plane. The `pod_up` producer already emits the
-canonical URL, token, port and checkout; add only the fresh `health` code from
-`pod_status`.
-
-In that mode the script calls no pod verb at all, and three things follow:
-
-- **The pod is yours, not the harness's.** It is never stopped on exit, whether
-  the run passes or crashes. Call `pod_down` yourself.
-- **The health verdict is read, not measured.** The summary says
-  `health — supplied by the caller`, and a stale handle means the run is judging a
-  pod that has already died. Re-read it with `pod_status` immediately before the
-  run, and pass what it reports rather than a remembered 200.
-- **The lifecycle ran on the gateway's build, not the worktree's.** The CLI path
-  deliberately pins the worktree's own `kirocrew` so `pod up` / `pod down`
-  exercise the branch under test. Nothing pins the gateway. So for a diff that
-  changes pod lifecycle code itself, the CLI path is the one that tests it -- a
-  green handle-mode run says the branch's *gateway* boots and renders, not that
-  the branch's *pod code* works.
-- **`checkout` ties the handle to a clone.** A pod name is a worktree basename,
-  and two clones on one host can each hold a worktree of that name, so `name`
-  alone passes for both. The harness refuses a handle whose `checkout` is not the
-  checkout it resolved for `<wt>` (symlinks resolved), because the specs and the
-  artifact directory would come from here while the requests go there, and the
-  verdict would be filed under the wrong checkout. A handle without `checkout`
-  skips that check, so copy it from the `pod_up` reply.
-
-A missing or malformed handle is refused before any phase runs, naming the field
-that is wrong.
+The script drives the pod with `kirocrew pod` verbs, so it needs the systemd user
+bus, which the owner's terminal has. A pod that is already up is reused and left
+running on exit.
 
 **It does not run the worktree's test suite.** There is no pytest phase, on
 purpose: the suite is large and none of it needs a pod, CI runs it on the merge
@@ -326,8 +228,7 @@ full suite.
 ## What each phase does
 
 1. **up** — `kirocrew pod up <wt> --json`. If already active, reuses it (and
-   won't stop it on exit). With `--handle-json` nothing is started at all: the
-   handle IS this phase. Boots the worktree's own gateway with `--no-crons`,
+   won't stop it on exit). Boots the worktree's own gateway with `--no-crons`,
    blank-seed DB, isolated HOME. If this phase fails with `gateway still
    starting after Ns` in `pod-up.log`, the gateway was alive but slower than
    the health-wait budget (default 90s): re-run with
@@ -344,9 +245,9 @@ full suite.
 3. **auth** — proves auth: `/api/sessions` → 200 with token, 403 without.
    Token comes from `kirocrew pod up --json` output (no manual minting needed).
 4. **Playwright** — `pod-playwright.py` (run with a Playwright venv + bundled
-   chromium) loads `/?token=` headless, asserts the SPA rendered (screenshots
-   `fe-smoke.png`), then exec's the optional `PLAYWRIGHT_SPEC` with a live authed
-   `page` in scope.
+   chromium) loads the SPA headless, signed in with that token, asserts it
+   rendered (screenshots `fe-smoke.png`), then exec's the optional
+   `PLAYWRIGHT_SPEC` with a live authed `page` in scope.
    - If the Playwright interpreter is not executable, the FE phase **fails** — it
      does not skip. A run that captured zero screenshots must never report a green
      summary. `--api-only` is the one clean skip.
@@ -452,11 +353,8 @@ D=$(mktemp -d); printf '{"instances":{"enabled":true}}' > "$D/config.json"
 kirocrew pod up <wt> --seed "$D" --json          # Set-up tab reachable
 ```
 
-To then drive a spec against that pod with the harness, pass its handle to
-`pod-e2e.sh --handle-json` — build that file exactly as the
-"Running the suite when you cannot reach the bus" section above describes
-(it needs the `health` code from `kirocrew pod status <wt> --json`, which
-`pod up --json` does not emit).
+Then run the harness against that pod: it reuses a pod that is already up, and
+leaves it running on exit.
 
 This does NOT change the shipped product default — the seed only affects this
 one pod's home. The same recipe works for any flag off by default, with two
@@ -478,8 +376,9 @@ the pod's agent — seeding either of those is silently overridden.
 
 When you (the agent building a feature) want it tested, spawn a *separate QA
 agent* via `spawn_run` and hand it the worktree name. You keep coding; the QA
-agent runs the isolated pod, inspects the evidence, triages failures, and reports
-a verdict back as a completion event.
+agent boots the isolated pod, reads what it can through `pod_api`, has the owner
+run the browser suite, inspects the evidence, triages failures, and reports a
+verdict back as a completion event.
 
 ### The QA agent prompt (copy, fill `<wt>` + the feature one-liner)
 
@@ -488,22 +387,23 @@ spawn_run(task="""
 You are a QA engineer verifying the KiroCrew feature in worktree '<wt>'.
 Feature under test: <one-line description of what this branch adds>.
 
-Run the isolated end-to-end suite (it spins a throwaway pod on its own port,
-never touches the live instance, and tears it down after):
+1. Boot the pod with pod_up {"worktree": "<wt>"} and read pod_status until its
+   health is 200.
+2. Read the endpoints the feature adds or changes with pod_api (GET and HEAD
+   only), and record each status and the part of the body that proves it.
+3. Ask the owner to run the browser suite in their own terminal and to tell you
+   the ARTIFACT_DIR it prints:
 
-    bash <app-skills-dir>/pod-e2e/scripts/pod-e2e.sh <wt> --video
+       bash <app-skills-dir>/pod-e2e/scripts/pod-e2e.sh <wt> --video
+
+4. Call pod_down {"worktree": "<wt>"} once the verdict is written.
 
 Rules:
-- Do NOT `cat` any .local_secret yourself (credential-read blocked). The script
-  mints the token internally via the CLI — just run the one command above.
-- If that command dies with a `Permission denied` from systemd, your sandbox
-  denies you the user bus. Do NOT hand-roll curl and Playwright in its place:
-  boot the pod with the `pod_up` tool, build one JSON file holding its `name`,
-  `base_url`, `token` and `port` plus the `health` from `pod_status`, re-run the
-  same command with `--handle-json <file>`, and call `pod_down` when the verdict
-  is written. Every one of those fields is required and `name` must equal `<wt>`,
-  so a file missing one is refused with exit 64 before any phase runs.
-- After it finishes, READ the artifacts in the printed ARTIFACT_DIR:
+- Do NOT `cat` any .local_secret yourself (credential-read blocked), and do not
+  look for a pod token: no tool hands one out, by design.
+- A config change or a Kiro sign-in on the pod is the owner's step (the pod-e2e
+  skill says how); ask for it, then confirm it with pod_api.
+- After the suite finishes, READ the artifacts in the ARTIFACT_DIR:
   verdict.jsonl (Playwright rows, written as decided — trust this even if the
   run was killed; up/health/auth are only in the printed summary),
   playwright.log, fe-*.png screenshots (use the Read tool on the .png to
@@ -514,7 +414,7 @@ Rules:
 
 Then return a QA VERDICT, not a raw dump:
   1. Overall: PASS / FAIL / BLOCKED (couldn't even boot the pod).
-  2. Per check (auth / playwright): pass|fail + one-line evidence.
+  2. Per check (pod_api reads / auth / playwright): pass|fail + one-line evidence.
   3. For each FAIL: triage it — is it (a) a real regression in the feature,
      (b) a flaky/timing issue, or (c) an environment problem (missing venv,
      missing dist, port clash)? Cite the log line or screenshot that proves it.

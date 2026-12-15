@@ -8,10 +8,10 @@ gateway serves today. A planned operation enters the client when the spec marks 
 | Directory | What is in it |
 |---|---|
 | `spec/crew-api.openapi.json` | The available operations as one OpenAPI document. Generated |
-| `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview, not published) |
+| `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview), released to npm under the `preview` dist-tag |
 | `typescript/src/generated/` | Types and one function per operation. Generated |
 | `typescript/src/index.ts` | The hand-written part: address, Bearer credential, `Crew-API-Version`, typed errors, streaming |
-| `../kirocrew-client-py/kirocrew_client/` | The Python client (preview, not published) in the `kirocrew-client` package, beside its App Kit client |
+| `../kirocrew-client-py/kirocrew_client/` | The Python client (preview) in the `kirocrew-client` package, released to PyPI as a pre-release, beside its App Kit client |
 | `../kirocrew-client-py/kirocrew_client/_generated/` | Pydantic models and one function per operation, sync and async. Generated |
 | `tools/` | `build_spec.py` (bundles the spec), the pinned generators, `gen_python_ops.py`, `regenerate.sh` |
 
@@ -86,5 +86,15 @@ The live tests call a real gateway with the owner's Bearer credential and are sk
 
 ## Version
 
-`1.0.0-preview.0` (TypeScript) and `1.0.0a0` (Python). The first two numbers follow the Crew API
-version; the third is the client's own fixes. Neither package is published.
+`1.0.0-preview.0` (TypeScript) and `1.0.0a1` (Python). The first two numbers follow the Crew API
+version; the third is the client's own fixes.
+
+`@aws/kiro-crew` is released to npm by `.github/workflows/publish-crew-sdk-ts.yml`
+when a maintainer pushes a `kiro-crew-ts-v<version>` tag that matches `package.json`;
+install it with `npm i @aws/kiro-crew@preview`. Until its first release is on npm,
+or to use changes that are not released, build it from `typescript/`.
+
+`kirocrew-client` is released to PyPI by `.github/workflows/publish-client-py.yml`
+when a maintainer pushes a `kirocrew-client-v<version>` tag that matches `pyproject.toml`;
+install it with `pip install kirocrew-client==1.0.0a1`. To use changes that are not
+released, install it from `../kirocrew-client-py/`.

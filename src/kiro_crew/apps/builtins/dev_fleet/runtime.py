@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import functools
+import inspect
 import logging
 import os
 import re
@@ -19,30 +19,55 @@ from typing import Any, Awaitable, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.builtins.dev_fleet import npm_preflight, sync_runner
-from kiro_crew.env import find_node_tool, node_bin_dirs
-from kiro_crew.executors import subprocess_executor
-from kiro_crew.git_config_hooks import (
-    ConfigHookScanError,
-    config_hook_disable_args,
-    config_hook_disable_args_sandboxed_async,
+from kiro_crew.apps.builtins.dev_fleet._host import (
+    APP_NAME,
+    INSTALL_SANDBOX_MODE,
+    IS_POSIX,
+    IS_WINDOWS,
+    GitHookScanError,
+    SandboxUnavailableError,
+    audit_log,
+    find_node_tool,
+    git_hook_disable_args,
+    git_hook_disable_args_async,
+    isolated_python_argv,
+    kill_and_reap,
+    node_bin_dirs,
+    sandboxed_argv_async,
+    scrub_outbound,
+    trusted_system_bin,
 )
+from kiro_crew.apps.builtins.dev_fleet._vendored import PodEnvFiles, env_key_allowed, pod_env_files
+from kiro_crew.apps.builtins.dev_fleet.thread_pool import blocking_executor
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.sandbox import (
-    RLIMIT_PROFILE_BUILD,
-    create_subprocess_limited,
-    sandboxed_spawn_argv,
-    shielded_prepare_off_loop,
-)
+from kiro_crew.sandbox import RLIMIT_PROFILE_BUILD, create_subprocess_limited
 
 logger = logging.getLogger("kiro_crew.apps.builtins.dev_fleet.server")
 
 
-def _redact(text: str) -> str:
-    """Apply both credential and exfiltration-URL redaction to output text."""
-    from kiro_crew.security import redact
+def _spawn_takes_keep_session_services() -> bool:
+    """Whether this gateway's ``sandboxed_argv_async`` accepts ``keep_session_services``.
 
-    text = redact(text)
-    return text
+    Decided on the function itself, not on an App Kit level: a level says how many seams
+    have shipped, not that this keyword is one of them. A signature that cannot be read
+    leaves the keyword out, which is the behaviour before it existed.
+    """
+    try:
+        params = inspect.signature(sandboxed_argv_async).parameters
+    except (TypeError, ValueError):
+        return False
+    return "keep_session_services" in params
+
+
+def _redact(text: str) -> str:
+    """*text* with credentials and exfiltration URLs removed, by the gateway's outbound pass.
+
+    The backend SDK's ``scrub_outbound``, the pass an app's context runs: the two
+    baseline passes (credentials, exfiltration URLs), then the active policy's own
+    patterns, then each link the dashboard would hold back replaced whole. Only its text
+    is kept.
+    """
+    return scrub_outbound(text).text
 
 
 def _redact_pr(pr: dict | None) -> dict | None:
@@ -103,8 +128,6 @@ _POD_AVAILABLE = False
 _POD_ERROR = ""
 try:
     from kiro_crew.pod import provision as prov
-    from kiro_crew.pod import runtime as rt
-    from kiro_crew.pod.config import PodConfig
 
     _POD_IMPORTED = True
     # Pods are per-user service-manager units: systemd --user on Linux, launchd
@@ -114,11 +137,14 @@ try:
     # NOTE this gate is about PODS only. Make-live (repointing the LIVE gateway's
     # unit) is a separate feature with its own Linux-only gates further down —
     # macOS support for pods deliberately does not imply macOS make-live.
+    #
+    # On Windows the check is the pod CLI's own: ``schtasks.exe`` found in the fixed
+    # system folders, never through PATH (the backend SDK's ``trusted_system_bin``).
     if sys.platform == "linux" and shutil.which("systemctl"):
         _POD_AVAILABLE = True
     elif sys.platform == "darwin" and shutil.which("launchctl"):
         _POD_AVAILABLE = True
-    elif sys.platform == "win32" and rt.win_backend.schtasks_bin():
+    elif sys.platform == "win32" and trusted_system_bin("schtasks"):
         _POD_AVAILABLE = True
     elif sys.platform == "darwin":
         _POD_ERROR = (
@@ -163,8 +189,11 @@ def _find_cli() -> list[str]:
     keeps running, the confirmed "Stopped but still up" bug). The package
     ``__main__`` also performs the SSL-cert / UTF-8-console setup that must run
     before ``kiro_crew.cli`` is imported, so it is the only correct ``-m`` entry.
+
+    The argv is the backend SDK's ``isolated_python_argv``, the one the gateway gives its
+    own CLI children, so ``-s`` is added exactly where theirs get it.
     """
-    return platform_compat.isolated_python_argv("-P", "-m", "kiro_crew")
+    return isolated_python_argv("-P", "-m", "kiro_crew")
 
 
 # Git hardening injected as ENVIRONMENT (same precedence as `git -c`, which
@@ -298,19 +327,21 @@ def _sanitize_helper_value(val: str) -> str | None:
             return None
         if len(argv) != 3 or argv[1:] != ["auth", "git-credential"]:
             return None
-        gh_names = ("gh", "gh.exe") if platform_compat.IS_WINDOWS else ("gh",)
+        gh_names = ("gh", "gh.exe") if IS_WINDOWS else ("gh",)
         if Path(argv[0]).name not in gh_names:
             return None
         trusted_gh = _trusted_bin("gh")
         if trusted_gh is None:
             return None
-        return f"!{trusted_gh} auth git-credential"
+        # git runs a ``!`` helper through ``sh -c``; quote the path so one with a
+        # space or backslashes (``C:\Program Files\GitHub CLI\gh.exe``) stays one word.
+        return f"!{shlex.quote(trusted_gh)} auth git-credential"
     if len(val.split()) != 1:
         return None
     return val if val in _KEYCHAIN_HELPER_NAMES else None
 
 
-if platform_compat.IS_WINDOWS:  # pragma: no cover - exercised on Windows hosts
+if IS_WINDOWS:  # pragma: no cover - exercised on Windows hosts
     _TRUSTED_BIN_DIRS = tuple(
         str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / sub)
         for sub in (r"Git\cmd", r"Git\bin", "GitHub CLI", "nodejs")
@@ -330,6 +361,10 @@ else:
 _TRUSTED_PATH = os.pathsep.join(_TRUSTED_BIN_DIRS)
 _TRUSTED_BIN_CACHE: dict[str, str | None] = {}
 _BUILD_PATH_CACHE: str | None = None
+#: Set by :func:`_invalidate_toolchain_cache`: the next :func:`_build_path` has the Node
+#: search walk again (``node_bin_dirs(refresh=True)``) instead of answering from the
+#: result the process kept.
+_NODE_DIRS_STALE = False
 
 
 def _build_path() -> str:
@@ -341,13 +376,17 @@ def _build_path() -> str:
     request and health check behind one directory scan.
 
     Callers on an async path therefore await :func:`_warm_build_path` first,
-    which resolves it on ``subprocess_executor()``. After that the underlying
+    which resolves it on the app's thread pool. After that the underlying
     resolver is ``lru_cache``d and this is a pure in-memory read, which is why
     :func:`_build_env` can stay synchronous.
     """
-    global _BUILD_PATH_CACHE
+    global _BUILD_PATH_CACHE, _NODE_DIRS_STALE
     if _BUILD_PATH_CACHE is None:
-        _BUILD_PATH_CACHE = os.pathsep.join([*node_bin_dirs(), _TRUSTED_PATH])
+        refresh = _NODE_DIRS_STALE
+        dirs = node_bin_dirs(refresh=True) if refresh else node_bin_dirs()
+        if refresh:
+            _NODE_DIRS_STALE = False
+        _BUILD_PATH_CACHE = os.pathsep.join([*dirs, _TRUSTED_PATH])
     return _BUILD_PATH_CACHE
 
 
@@ -363,7 +402,7 @@ async def _warm_build_path() -> None:
     if _BUILD_PATH_CACHE is not None:
         return
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(subprocess_executor(), _build_path)
+    await loop.run_in_executor(blocking_executor(), _build_path)
 
 
 def _invalidate_toolchain_cache() -> None:
@@ -376,10 +415,14 @@ def _invalidate_toolchain_cache() -> None:
     without dropping both caches a long-lived gateway would keep serving the same
     error after the user had already fixed the host. Called only from the
     not-found path, so a working resolution is never discarded.
+
+    The walk itself waits for the next :func:`_build_path`, which the retry resolves
+    off the event loop: walking here would search before the user ran the remedy, keep
+    that answer, and fail the retry the banner promises.
     """
-    global _BUILD_PATH_CACHE
+    global _BUILD_PATH_CACHE, _NODE_DIRS_STALE
     _BUILD_PATH_CACHE = None
-    node_bin_dirs.cache_clear()
+    _NODE_DIRS_STALE = True
 
 
 # Upper bound on a propagated "sandbox unavailable" message. Wide enough to
@@ -457,7 +500,7 @@ def _trusted_bin(name: str) -> str | None:
     ):
         _TRUSTED_BIN_CACHE[name] = override
         return override
-    suffixes = ("", ".exe", ".cmd") if platform_compat.IS_WINDOWS else ("",)
+    suffixes = ("", ".exe", ".cmd") if IS_WINDOWS else ("",)
     for d in _TRUSTED_BIN_DIRS:
         for suffix in suffixes:
             cand = Path(d) / (name + suffix)
@@ -476,7 +519,7 @@ def _trusted_bin(name: str) -> str | None:
                 # the resolved target must not be writable by US and must
                 # carry no group/other write bits. A user-planted shim is
                 # writable by its planter; real system binaries are not.
-                if platform_compat.IS_POSIX and (os.access(real, os.W_OK) or st.st_mode & 0o022):
+                if IS_POSIX and (os.access(real, os.W_OK) or st.st_mode & 0o022):
                     continue
                 # Pin the RESOLVED target, not the entry we searched: a bin-dir
                 # entry can itself be a user-writable symlink (Homebrew's
@@ -519,48 +562,55 @@ def _toolchain_bin(name: str) -> str | None:
     return find_node_tool(name, _TRUSTED_PATH) or _trusted_bin(name)
 
 
-def _with_config_hooks_off(cmd: list[str], cwd: str | None, env: dict | None = None) -> list[str]:
+def _hook_scan_target(cmd: list[str], cwd: str | None) -> str | None:
+    """The repository a git ``cmd`` reads (its ``-C`` path, else *cwd*), or ``None``
+    when ``cmd`` does not run git."""
+    if not cmd or os.path.splitext(os.path.basename(cmd[0]))[0].lower() != "git":
+        return None
+    base = cwd if cwd is not None else os.getcwd()
+    target = cmd[2] if len(cmd) > 2 and cmd[1] == "-C" else base
+    return os.path.join(base, target)
+
+
+def _with_config_hooks_off(
+    cmd: list[str], cwd: str | None, env: dict | None = None, mode: str = "standard"
+) -> list[str]:
     """``cmd`` with every config-defined git hook disabled, when ``cmd`` runs git.
 
     A hook defined in config (``hook.<name>.command``, git 2.54+) is not reached by the
     ``core.hooksPath`` pin in :data:`_GIT_ENV_NEUTRALIZERS`, and its name is the
-    repository's choice, so each one git can see is disabled by name. See
-    :mod:`kiro_crew.git_config_hooks`. Any other command is returned unchanged. Raises
-    :class:`~kiro_crew.git_config_hooks.ConfigHookScanError` when the names cannot be
-    listed safely.
+    repository's choice, so each one git can see is disabled by name. The names come
+    from the backend SDK's ``git_hook_disable_args``, which lists them with the git the
+    call runs, ``cmd[0]``, inside the OS sandbox at *mode* with *env*: pass the mode and
+    env the real call runs with. Any other command is returned unchanged. BLOCKING: call
+    it on a worker thread. Raises :class:`GitHookScanError` when the names cannot be
+    listed safely, :class:`SandboxUnavailableError` when the host cannot sandbox the
+    listing, and ``ValueError`` when ``cmd[0]`` is not the absolute path of an
+    executable file.
     """
-    if not cmd or os.path.splitext(os.path.basename(cmd[0]))[0].lower() != "git":
+    target = _hook_scan_target(cmd, cwd)
+    if target is None:
         return cmd
-    base = cwd if cwd is not None else os.getcwd()
-    target = cmd[2] if len(cmd) > 2 and cmd[1] == "-C" else base
-    target = os.path.join(base, target)
-    return [cmd[0], *config_hook_disable_args(target, git=cmd[0], env=env), *cmd[1:]]
+    return [cmd[0], *git_hook_disable_args(target, mode=mode, env=env, git=cmd[0]), *cmd[1:]]
 
 
 async def _with_config_hooks_off_sandboxed(
     cmd: list[str], cwd: str | None, env: dict, mode: str
 ) -> list[str]:
-    """``cmd`` with config-defined git hooks disabled, the hook-name scan run SANDBOXED.
+    """:func:`_with_config_hooks_off` for a caller on the event loop.
 
-    The sandboxed twin of :func:`_with_config_hooks_off`, for a caller whose real git
-    call reaches an agent-selected remote from the gateway process. The hook-name scan
-    git is wrapped by ``sandboxed_spawn_argv`` at this call's ``mode``/``env`` (via
-    :func:`~kiro_crew.git_config_hooks.config_hook_disable_args_sandboxed_async`), matching
-    ``dashboard/handlers/worktree.py``'s ``_run_git``: the scan is confined exactly like
-    the call it protects, so listing a repo-controlled config's hook names never runs a
-    git less confined than that call. Non-git ``cmd`` is returned unchanged. Raises
-    :class:`~kiro_crew.git_config_hooks.ConfigHookScanError` when the names cannot be
-    listed, and ``RuntimeError`` when no OS sandbox backend exists and unsandboxed
-    execution is not permitted.
+    The backend SDK's ``git_hook_disable_args_async``: the same listing with the same
+    git, sandboxed at *mode* with *env*, run on a worker pool, for a caller whose real
+    git call reaches an agent-selected remote from the gateway process. *mode* may be
+    ``INSTALL_SANDBOX_MODE``, which the gateway resolves to the install's own tier for
+    the listing as it does for the real call, so the scan is confined like the call it
+    protects (the backend SDK's ``run_git_isolated`` does the same). Non-git
+    ``cmd`` is returned unchanged. Raises as :func:`_with_config_hooks_off` does.
     """
-    if not cmd or os.path.splitext(os.path.basename(cmd[0]))[0].lower() != "git":
+    target = _hook_scan_target(cmd, cwd)
+    if target is None:
         return cmd
-    base = cwd if cwd is not None else os.getcwd()
-    target = cmd[2] if len(cmd) > 2 and cmd[1] == "-C" else base
-    target = os.path.join(base, target)
-    disable = await config_hook_disable_args_sandboxed_async(
-        target, spawn_argv=sandboxed_spawn_argv, mode=mode, env=env
-    )
+    disable = await git_hook_disable_args_async(target, mode=mode, env=env, git=cmd[0])
     return [cmd[0], *disable, *cmd[1:]]
 
 
@@ -591,7 +641,7 @@ async def _communicate_capped(
 
     async def _kill_once() -> None:
         # Kill, never read. Both drains are already awaiting the two pipes and read them
-        # to EOF, so `platform_compat.kill_and_reap` -- whose reap is a `communicate()` --
+        # to EOF, so `kill_and_reap` -- whose reap is a `communicate()` --
         # would read the streams they hold, which asyncio refuses with a RuntimeError.
         # The exit status is collected by the `wait()` after the drains finish.
         nonlocal killed
@@ -656,19 +706,37 @@ async def _run_cmd(
     pre_spawn: Callable[[], Awaitable[str | None]] | None = None,
     sandboxed_hook_scan: bool = False,
     max_output_bytes: int | None = None,
+    at_install_tier: bool = False,
+    keep_session_services: bool = False,
 ) -> tuple[int, str, str]:
     """Run a subprocess asynchronously, return (returncode, stdout, stderr).
 
-    ``sandboxed_hook_scan`` and ``max_output_bytes`` are opt-in and BOTH default to the
-    behavior every existing caller already gets, so this signature is additive and the
-    shared path is unchanged for them. They exist for the one caller that reaches an
-    agent-selected REMOTE from the gateway process (``release_worktree``'s network steps,
-    through ``_run_network_git``): ``sandboxed_hook_scan=True`` runs the hook-name scan
-    inside the sandbox (``_with_config_hooks_off_sandboxed``) rather than as an unsandboxed
-    gateway git, and ``max_output_bytes`` caps and incrementally drains stdout/stderr,
-    killing the child and refusing past the cap (``_communicate_capped``) so a hostile
-    advertisement cannot fill the gateway. With the defaults the scan is the unsandboxed
-    ``_with_config_hooks_off`` and the read is ``proc.communicate()``, exactly as before.
+    ``keep_session_services`` is for the pod CLI calls that start, stop or read pod
+    units only. On a gateway whose sandboxed spawn takes that keyword it asks the SDK to
+    leave the user service manager reachable for that one child, which Kiro Crew's
+    sandbox keeps from every other sandboxed child; a gateway without it reaches the
+    manager anyway.
+
+    *mode* is ``standard`` or ``strict``: the tier the hook-name scan and the child are
+    prepared at, and the one the credential helpers follow (added at ``standard`` only).
+
+    ``sandboxed_hook_scan``, ``max_output_bytes`` and ``at_install_tier`` are opt-in and
+    each defaults to the behavior every other caller gets, so the shared path is
+    unchanged for them. They exist for two callers. The first reaches an agent-selected
+    REMOTE from the gateway process (``release_worktree``'s network steps, through
+    ``_run_network_git``) and passes all three. ``sandboxed_hook_scan=True`` runs the hook-name
+    scan through the SDK's async form (``_with_config_hooks_off_sandboxed``) and refuses on any
+    error it raises; ``max_output_bytes`` caps and incrementally drains stdout/stderr, killing
+    the child and refusing past the cap (``_communicate_capped``) so a hostile
+    advertisement cannot fill the gateway; and ``at_install_tier=True`` prepares the
+    scan and the child at ``INSTALL_SANDBOX_MODE``, the install's own tier, which the
+    gateway resolves and floor-clamps itself and which can be ``cc``. *mode* is then
+    the tier the caller read from the same install (``release_worktree._network_tier``),
+    and it decides only the credential helpers. The second, ``release_worktree._local_git``
+    (the local steps, where the SDK's strict git runner refuses), passes ``sandboxed_hook_scan``
+    alone, because the route runner's scan it stands in for answered any error as a refusal.
+    With the defaults the scan is ``_with_config_hooks_off`` on the app's thread pool and the
+    read is ``proc.communicate()``. Both scans list the names through the SDK's sandbox.
 
     ``pre_spawn`` is a last gate evaluated AFTER sandbox preparation and IMMEDIATELY
     before the child is spawned — the spawn is the only await that follows it. It
@@ -677,8 +745,8 @@ async def _run_cmd(
     a cutover from this worktree" is proven with nothing of unbounded duration —
     the preparation hop included — left between the proof and the mutation.
 
-    Every spawn routes through ``sandboxed_spawn_argv`` (OS isolation +
-    credential-scrubbed env): these commands run against agent-influenced
+    Every spawn is prepared by the backend SDK's ``sandboxed_argv_async`` (OS
+    isolation + credential-scrubbed env): these commands run against agent-influenced
     repositories whose config can execute code, so the gateway's
     credential-bearing environment must never reach them.
 
@@ -696,27 +764,32 @@ async def _run_cmd(
         # A cache miss stats and resolves candidates under _TRUSTED_PATH: filesystem
         # work, so it hops off the loop like the preparation step below.
         trusted = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _trusted_bin, cmd[0]
+            blocking_executor(), _trusted_bin, cmd[0]
         )
         if trusted is None:
             return -1, "", (f"{_UNRESOLVED_TOOL_PREFIX}{cmd[0]!r} in {_TRUSTED_PATH}")
         cmd = [trusted, *cmd[1:]]
     base_env["PATH"] = _TRUSTED_PATH
     base_env.update(_GIT_ENV_NEUTRALIZERS)
+    spawn_mode = INSTALL_SANDBOX_MODE if at_install_tier else mode
     try:
         if sandboxed_hook_scan:
-            cmd = await _with_config_hooks_off_sandboxed(cmd, cwd, dict(base_env), mode)
+            cmd = await _with_config_hooks_off_sandboxed(cmd, cwd, dict(base_env), spawn_mode)
         else:
             cmd = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), _with_config_hooks_off, cmd, cwd, dict(base_env)
+                blocking_executor(), _with_config_hooks_off, cmd, cwd, dict(base_env), spawn_mode
             )
-    except ConfigHookScanError as exc:
+    except GitHookScanError as exc:
         return -1, "", f"git hook config refused: {exc}"
+    except ValueError as exc:
+        # The SDK checks the git it lists with before it starts one; a git it cannot
+        # vouch for is one the call does not run.
+        return -1, "", f"git hook config refused: {exc}"
+    except SandboxUnavailableError as exc:
+        # Either scan fails closed where the real call's preparation below would.
+        return -1, "", f"sandbox unavailable: {exc}"
     except RuntimeError as exc:
-        # A sandboxed scan fails closed where no OS sandbox backend exists and unsandboxed
-        # execution is not permitted, exactly as the real call's sandboxed_spawn_argv
-        # below does. The unsandboxed scan does not raise RuntimeError, so re-raising
-        # there leaves every other caller unchanged.
+        # Scoped to the opt-in scan, so any other error on the default path stays loud.
         if not sandboxed_hook_scan:
             raise
         return -1, "", f"sandbox unavailable: {exc}"
@@ -727,12 +800,14 @@ async def _run_cmd(
         base_env.update(_GIT_TRUSTED_HELPERS)
     cleanup: str | None = None
     try:
-        # sandboxed_spawn_argv can cold-probe the sandbox backend with a
-        # synchronous subprocess (blocking base rule) — run it on the executor.
-        cmd, env, cleanup = await shielded_prepare_off_loop(
-            functools.partial(sandboxed_spawn_argv, cmd, mode, env=base_env),
-            executor=subprocess_executor(),
+        # Off the loop and shielded from cancellation: the preparation can cold-probe
+        # the sandbox backend with a blocking subprocess.
+        keep = (
+            {"keep_session_services": True}
+            if keep_session_services and _spawn_takes_keep_session_services()
+            else {}
         )
+        cmd, env, cleanup = await sandboxed_argv_async(cmd, mode=spawn_mode, env=base_env, **keep)
     except RuntimeError as exc:
         # Fail closed: no sandbox backend and unsandboxed exec not opted in.
         return -1, "", f"sandbox unavailable: {exc}"
@@ -756,10 +831,10 @@ async def _run_cmd(
             # mem / CPU) — required for every chokepoint-routed spawn.
             # Own process group so a timeout kill reaps descendants (e.g.
             # `pod up` spawning pip), matching _start_run.
-            start_new_session=platform_compat.IS_POSIX,
+            start_new_session=IS_POSIX,
             creationflags=(
                 subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-                if platform_compat.IS_WINDOWS
+                if IS_WINDOWS
                 else 0
             ),
         )
@@ -791,7 +866,7 @@ async def _run_cmd(
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
             await _kill_tree(proc.pid)
-            await platform_compat.kill_and_reap(proc)
+            await kill_and_reap(proc)
             return -1, "", f"timeout ({timeout}s)"
         except asyncio.CancelledError:
             # Backend shutdown/restart cancels in-flight handlers: the child
@@ -801,7 +876,7 @@ async def _run_cmd(
             # child cannot REPLACE the in-flight CancelledError with
             # ProcessLookupError and swallow the cancellation.
             await _kill_tree(proc.pid)
-            await platform_compat.kill_and_reap(proc)
+            await kill_and_reap(proc)
             raise
         return (
             # An unknown status is a FAILURE, not a success. ``or 0`` mapped None to
@@ -890,7 +965,7 @@ async def _kill_tree(pid: int) -> None:
     are synchronous syscalls/subprocesses — run them on the executor)."""
     loop = asyncio.get_running_loop()
     try:
-        await loop.run_in_executor(subprocess_executor(), _kill_tree_sync, pid)
+        await loop.run_in_executor(blocking_executor(), _kill_tree_sync, pid)
     except (ProcessLookupError, OSError):
         pass
 
@@ -993,7 +1068,7 @@ async def _start_run(
     """Start a background subprocess with output streaming and watchdog.
 
     ``cleanup_paths``: sandbox launcher/profile temp files from
-    ``sandboxed_spawn_argv`` — deleted when the run finishes.
+    ``sandboxed_argv_async`` — deleted when the run finishes.
 
     ``on_finish``: invoked once when the run reaches ANY terminal state
     (done, timeout, spawn failure, shutdown abort, cancellation) — a killed
@@ -1055,10 +1130,10 @@ async def _start_run(
                         profile=RLIMIT_PROFILE_BUILD,
                         # Own process group so a timeout kill reaps descendants
                         # (pip/npm children), not just the immediate CLI process.
-                        start_new_session=platform_compat.IS_POSIX,
+                        start_new_session=IS_POSIX,
                         creationflags=(
                             subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-                            if platform_compat.IS_WINDOWS
+                            if IS_WINDOWS
                             else 0
                         ),
                     )
@@ -1084,7 +1159,7 @@ async def _start_run(
             async with _SHUTDOWN_ADMISSION_LOCK:
                 if _SHUTDOWN_IN_PROGRESS:
                     await _kill_tree(proc.pid)
-                    await platform_compat.kill_and_reap(proc)
+                    await kill_and_reap(proc)
                     async with _RUNS_LOCK:
                         _RUNS[rid]["status"] = "done"
                         _RUNS[rid]["exit_code"] = -1
@@ -1188,7 +1263,7 @@ async def _start_run(
                         proc = None
             if proc is not None and proc.returncode is None:
                 await _kill_tree(proc.pid)
-                await platform_compat.kill_and_reap(proc)
+                await kill_and_reap(proc)
             raise
         except Exception as exc:  # noqa: BLE001
             # readline() raising (e.g. a single output line exceeding the
@@ -1197,7 +1272,7 @@ async def _start_run(
             # so a worktree-controlled build can't outlive its run record.
             if proc is not None and proc.returncode is None:
                 await _kill_tree(proc.pid)
-                await platform_compat.kill_and_reap(proc)
+                await kill_and_reap(proc)
             async with _RUNS_LOCK:
                 _RUNS[rid]["status"] = "done"
                 _RUNS[rid]["exit_code"] = -1
@@ -1248,11 +1323,17 @@ async def _start_run(
 
 
 # --- pod helpers ---
-def _load_cfg():
+def _load_cfg() -> PodEnvFiles | None:
+    """Where the pod CLI keeps each pod's env file, or ``None`` where pods cannot run.
+
+    The part of the pod config the pin guard reads (``_vendored.pod_env_files``, the
+    pod CLI's own ``PodConfig``). ``None`` also when that location cannot be worked
+    out, which the guard reads as "cannot verify" and refuses.
+    """
     if not _POD_AVAILABLE:
         return None
     try:
-        return PodConfig.load()
+        return pod_env_files()
     except Exception:  # noqa: BLE001
         return None
 
@@ -1328,9 +1409,7 @@ _WINDOWS_SAFE_ENV_KEYS = (
     "PROCESSOR_ARCHITECTURE",
 )
 
-_SAFE_ENV_KEYS = _POSIX_SAFE_ENV_KEYS + (
-    _WINDOWS_SAFE_ENV_KEYS if platform_compat.IS_WINDOWS else ()
-)
+_SAFE_ENV_KEYS = _POSIX_SAFE_ENV_KEYS + (_WINDOWS_SAFE_ENV_KEYS if IS_WINDOWS else ())
 
 
 def _is_safe_env_key(key: str) -> bool:
@@ -1341,9 +1420,9 @@ def _is_safe_env_key(key: str) -> bool:
     literal membership test silently drops ``SystemRoot`` on Windows, so a
     spawned ``git`` cannot initialize Winsock and a fetch dies with
     ``getaddrinfo() thread failed to start``, and why POSIX must stay exact)
-    lives on :func:`platform_compat.env_key_allowed`.
+    lives on :func:`._vendored.env_key_allowed`.
     """
-    return platform_compat.env_key_allowed(key, _SAFE_ENV_KEYS)
+    return env_key_allowed(key, _SAFE_ENV_KEYS)
 
 
 def _sanitized_npm_registry_env(value: str) -> "str | None":
@@ -1426,16 +1505,18 @@ def _build_env(*, with_credentials: bool = False) -> dict:
     return out
 
 
-def _sel():
-    """Structured audit-log sink. In standalone backend context, imports
-    kiro_crew.sel directly (no _handlers_pkg indirection needed)."""
-    from kiro_crew.sel import sel as _sel_singleton
+def _audit():
+    """This app's writer to the gateway's security event log (the backend SDK's ``audit_log``).
 
-    return _sel_singleton()
+    ``record(operation, outcome, *, resources="", error="")`` appends one row attributed
+    ``app:dev-fleet``, with the operation prefixed ``dev-fleet.``, and never raises. The
+    name is passed rather than read from ``KIROCREW_APP_NAME`` because the hook routes and
+    agent tools also write rows, from inside the gateway, where that variable is unset.
+    """
+    return audit_log(APP_NAME)
 
 
 __all__ = (
-    "PodConfig",
     "_ACTIVE_RUNS",
     "_BUILD_PATH_CACHE",
     "_GIT_ENV_NEUTRALIZERS",
@@ -1464,6 +1545,7 @@ __all__ = (
     "_TRUSTED_PATH",
     "_UNRESOLVED_TOOL_PREFIX",
     "_WINDOWS_SAFE_ENV_KEYS",
+    "_audit",
     "_bin_override_var",
     "_build_env",
     "_build_path",
@@ -1480,7 +1562,6 @@ __all__ = (
     "_run_uninterruptible",
     "_sanitize_helper_value",
     "_sanitized_npm_registry_env",
-    "_sel",
     "_start_run",
     "_toolchain_bin",
     "_trusted_bin",
@@ -1489,5 +1570,4 @@ __all__ = (
     "logger",
     "prov",
     "remote_url_locator",
-    "rt",
 )

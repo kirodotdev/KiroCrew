@@ -435,4 +435,13 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
       }
     },
   )
+
+  it.each(['added', 'removed', 'changed'] as const)(
+    'a %s ssh tunnel-port list in denied_commands.json asks first',
+    change => {
+      expect(securityHints('denied_commands.json', {
+        path: ['ssh_self_forwarded_ports'], change, before: [1053], after: [1053, 2222],
+      })).toEqual([i18nT('pages.settings.securityPanel.configPending.hint_deny_rules')])
+    },
+  )
 })

@@ -91,6 +91,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
     _restore_moved_aside,
     _sweep_stale_checkouts,
     app_source_dir,
+    checkout_write_carveout,
 )
 from kiro_crew.apps.registry_pipeline.sources import (
     _owner_designated_repo_target,
@@ -286,6 +287,7 @@ async def install_from_registry(
     before_replace: Callable[[], Awaitable[None]] | None = None,
     via: str = "store",
     agent_tools_consent: list[str] | tuple[str, ...] = (),
+    grants_consent: object = None,
 ) -> dict[str, Any]:
     """Clone an app from its git repo and install it.
 
@@ -325,6 +327,10 @@ async def install_from_registry(
         agent_tools_consent: The ``agentTools`` entries the owner's trust card
             listed, approved by a fresh install where the manifest declares them
             (``install_app``). An update approves no tool of its own.
+        grants_consent: The request's ``grantsConsent``, as sent: the ``pods`` and
+            ``api`` entries the owner's trust card listed. A fresh install records the
+            held ones the resolved row's card lists too (``builtin_owner_held``); an
+            update records none.
 
     Steps:
     1. Validate the app exists in the trusted registry JSON
@@ -1130,6 +1136,8 @@ async def install_from_registry(
                 mode="standard",
                 _prepare=wrap_argv,
                 extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+                # The script builds in its own checkout; ``app-sources`` is read-only.
+                extra_writable_dirs=await asyncio.to_thread(checkout_write_carveout, clone_root),
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
             proc = await create_subprocess_limited(
@@ -1648,8 +1656,14 @@ async def install_from_registry(
             if existing:
                 result = await asyncio.to_thread(update_app, str(app_source))
             else:
+                # Function-local, so this facade owner gains no module name.
+                from kiro_crew.apps.builtin_owner_held import card_consent
+
                 result = await asyncio.to_thread(
-                    install_app, str(app_source), agent_tools_consent=agent_tools_consent
+                    install_app,
+                    str(app_source),
+                    agent_tools_consent=agent_tools_consent,
+                    held_consent=card_consent(name, entry, grants_consent),
                 )
         log_lines.append(result.message or result.error or "done")
         if not result.ok:

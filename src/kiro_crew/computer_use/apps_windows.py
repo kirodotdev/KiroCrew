@@ -29,6 +29,7 @@ import logging
 from kiro_crew.computer_use import (
     app_identity,
     enable_state,
+    overlay,
     policy,
     windows_ffi,
     windows_program_identity,
@@ -385,6 +386,58 @@ def find_window_for(name: str) -> "AppRef | None":
     return None
 
 
+def windows_of(app: AppRef) -> tuple[AppRef, ...]:
+    """The on-screen top-level windows of *app*'s program, front to back.
+
+    For ``window_change``. The same program, never the same pid: the system window host
+    fronts unrelated apps under one pid (module docstring), so a pid match would name
+    another app's window as this one's. A window anchored on its program file matches
+    another anchored on the same reported file. A hosted window, whose only identity is
+    its title, matches only a hosted window of that title in the same process. The
+    window acted on is listed whenever it is on screen, whatever its title says now.
+    An enumeration failure propagates, as in :func:`list_apps`.
+    """
+    return tuple(
+        ref for ref in list_apps() if ref.window_id == app.window_id or _same_program(ref, app)
+    )
+
+
+def blocking_window(app: AppRef) -> "AppRef | None":
+    """The dialog of *app*'s own process that holds its input while *app*'s window is disabled.
+
+    A modal dialog (Save As, a message box) disables the window that owns it until it
+    closes, so a click on that window is refused. The dialog named
+    here is a window :func:`list_apps` lists (on screen, titled, not shell furniture) of
+    the same pid, whose owner chain ends at *app*'s window, and that is enabled itself:
+    in a chain of dialogs, the front one holds the input. ``None`` when *app*'s window is
+    enabled or no listed window holds its input. Names only, for ``window_change``: the
+    dialog is not read, and *app* stays the target. An enumeration failure propagates,
+    as in :func:`list_apps`.
+    """
+    if app.window_id <= 0 or not windows_ffi.window_is_disabled(app.window_id):
+        return None
+    # The window itself is disabled, so the last test below passes it over.
+    for ref in list_apps():
+        if ref.pid != app.pid:
+            continue
+        if windows_ffi.window_root_owner(ref.window_id) != app.window_id:
+            continue
+        if not windows_ffi.window_is_disabled(ref.window_id):
+            return ref
+    return None
+
+
+def _same_program(ref: AppRef, app: AppRef) -> bool:
+    """Whether the window *ref* belongs to the program *app* identifies."""
+    if ref.anchor != app.anchor:
+        return False
+    if app.anchor == ANCHOR_IMAGE_PATH:
+        return bool(app.image_path) and ref.image_path == app.image_path
+    if app.anchor == ANCHOR_HOST_TITLE:
+        return ref.pid == app.pid and bool(app.bundle_id) and ref.bundle_id == app.bundle_id
+    return False
+
+
 def window_bounds(app: AppRef) -> "tuple[float, float, float, float] | None":
     """Screen rect of *app*'s window, or ``None`` if it is gone.
 
@@ -405,7 +458,7 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
     """Does *app*'s own top-level window sit under the screen point?
 
     THE confinement check for any pointer-moving gesture, and the Windows
-    replacement for ``apps_macos.pid_owns_point``. It compares HANDLES, not pids,
+    replacement for ``apps_macos.point_verdict``. It compares HANDLES, not pids,
     and that is the whole point of the function:
 
     * a pid does not identify an application here. ``ApplicationFrameHost.exe``
@@ -424,6 +477,13 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
     it authorizes and clicks the wrong window while both halves agree with each
     other.
 
+    The agent cursor's own window is passed over. It is drawn directly above the
+    target, at the very point a click aims at; it is click-through, so a hit test
+    should not name it, and if one does, the window beneath it at the point is the
+    answer (``root_window_beneath``). Only the window the live overlay child
+    reported is passed over, and only while that child's pid owns it
+    (:func:`_is_agent_cursor`).
+
     Fails CLOSED (``False``) on a zero handle, a mismatched root, a window that is
     not live, or any error. Refusing a legitimate click costs the model one
     clear refusal; permitting a mis-aimed one is an irreversible action in an app
@@ -436,6 +496,8 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
             if not windows_ffi.window_is_live(app.window_id):
                 return False
             root = windows_ffi.root_window_at_point(x, y)
+            if root and _is_agent_cursor(int(root)):
+                root = windows_ffi.root_window_beneath(int(root), x, y)
             if not root:
                 # The point belongs to nobody we can name, so we cannot prove it
                 # belongs to the authorized window.
@@ -444,6 +506,19 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
     except Exception:
         logger.debug("point ownership check failed", exc_info=True)
         return False
+
+
+def _is_agent_cursor(hwnd: int) -> bool:
+    """Whether *hwnd* is the agent cursor's window, owned by its live child.
+
+    The handle alone is not enough: once the child is gone, Windows may give the same
+    handle to another app's window, which must be seen again.
+    """
+    own = overlay.overlay_window()
+    if own is None:
+        return False
+    pid, handle = own
+    return hwnd == handle and windows_ffi.window_pid(hwnd) == pid
 
 
 __all__ = [

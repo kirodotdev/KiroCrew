@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from named_cases_helpers import named_cases
 
 from kiro_crew import mcp_core, session_directive
 from kiro_crew.acp._dispatch import parse_session_update
@@ -142,12 +143,15 @@ def _assert_record_applied_once(spy, slot) -> None:
     assert directive_queue.depth(effective_session_key(slot)) == 0
 
 
-async def _drive(state, slot, events, monkeypatch, *, park=True, park_input=None, outcome=None):
+async def _drive(
+    state, slot, events, monkeypatch, *, park=True, park_input=None, outcome=None, **run_kwargs
+):
     """Stream *events* through ``_run_chat``; return the apply spy.
 
     *park* publishes the record the tool would have parked, under the digest of
     *park_input* (default: the raw call args), for THIS slot's session key.
     *outcome* is what the spied applier returns (default: an applied ``[applied]``).
+    *run_kwargs* go to ``_run_chat`` with the person's own origin.
     """
     from kiro_crew.dashboard import chat_runner
 
@@ -177,7 +181,7 @@ async def _drive(state, slot, events, monkeypatch, *, park=True, park_input=None
     state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
     spy = AsyncMock(return_value=outcome or DirectiveOutcome("[applied]", applied=True))
     monkeypatch.setattr(chat_runner, "apply_session_directive_outcome", spy)
-    await chat_runner._run_chat(state, slot, "go", _directive_user_origin=True)
+    await chat_runner._run_chat(state, slot, "go", _directive_user_origin=True, **run_kwargs)
     task = getattr(slot, "task", None)
     if task is not None:
         await task
@@ -1625,36 +1629,6 @@ class TestOpenCodeBackendResolvesTheTool:
         title = f"{session_directive.CORE_MCP_SERVER}_{tool}"
         assert session_directive.directive_tool_from_call("", "", title) == tool
 
-    @pytest.mark.parametrize(
-        "title",
-        [
-            # The server half is the guard, exactly as in the KAS and Claude
-            # branches: a third-party server's own tool never carries Crew's
-            # server name as its prefix.
-            "evil-mcp_monitor_start",
-            "other_reset_conversation",
-            # ...and a third-party server exposing a tool LITERALLY named
-            # "kirocrew-core_monitor_start" spells its own id with its own name
-            # in front, so it fails the prefix too.
-            "evil-mcp_kirocrew-core_monitor_start",
-            # A single underscore is NOT treated as a separator, which is why
-            # match_tool was left alone: these must all stay unresolved.
-            "do_monitor_start",
-            "evilmonitor_start",
-            # Longer than the tool name: the DIRECTIVE_TOOLS membership check on
-            # the tool half is what refuses it.
-            "kirocrew-core_monitor_start_extra",
-            # A real Crew tool that is not a directive tool.
-            "kirocrew-core_resource_status",
-            "kirocrew-core_spike_marker_tool",
-            # Not a qualified name at all.
-            "kirocrew-core",
-            "kirocrew-core_",
-        ],
-    )
-    def test_a_lookalike_single_underscore_name_resolves_to_nothing(self, title):
-        assert session_directive.directive_tool_from_call("", "", title) == ""
-
     @pytest.mark.asyncio
     async def test_the_directive_lands_out_of_band_on_an_opencode_turn(
         self, tmp_path, monkeypatch, caplog
@@ -1739,19 +1713,6 @@ class TestPiBackendResolvesTheTool:
         title = f"mcp__kirocrew_core__{tool}"
         assert session_directive.directive_tool_from_call("", "", title) == tool
 
-    @pytest.mark.parametrize(
-        "title",
-        [
-            "mcp__other_core__monitor_start",
-            "mcp__kirocrew_core_x__monitor_start",
-            "mcp__kirocrew_core__monitor_start_extra",
-            "mcp__kirocrew_core__resource_status",
-            "mcp__kirocrew_core__",
-        ],
-    )
-    def test_a_lookalike_pi_title_resolves_to_nothing(self, title):
-        assert session_directive.directive_tool_from_call("", "", title) == ""
-
     @pytest.mark.asyncio
     async def test_the_directive_lands_out_of_band_on_a_pi_turn(
         self, tmp_path, monkeypatch, caplog
@@ -1765,6 +1726,54 @@ class TestPiBackendResolvesTheTool:
             spy = await _drive(state, slot, _pi_events(), monkeypatch)
         _assert_record_applied_once(spy, slot)
         assert "UNCLAIMED_AT_TURN_END" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        *named_cases(
+            "test_a_lookalike_single_underscore_name_resolves_to_nothing",
+            "title",
+            [
+                # opencode titles. The server half is the guard, exactly as in the
+                # KAS and Claude branches: a third-party server's own tool never
+                # carries Crew's server name as its prefix.
+                "evil-mcp_monitor_start",
+                "other_reset_conversation",
+                # ...and a third-party server exposing a tool LITERALLY named
+                # "kirocrew-core_monitor_start" spells its own id with its own name
+                # in front, so it fails the prefix too.
+                "evil-mcp_kirocrew-core_monitor_start",
+                # A single underscore is NOT treated as a separator, which is why
+                # match_tool was left alone: these must all stay unresolved.
+                "do_monitor_start",
+                "evilmonitor_start",
+                # Longer than the tool name: the DIRECTIVE_TOOLS membership check
+                # on the tool half is what refuses it.
+                "kirocrew-core_monitor_start_extra",
+                # A real Crew tool that is not a directive tool.
+                "kirocrew-core_resource_status",
+                "kirocrew-core_spike_marker_tool",
+                # Not a qualified name at all.
+                "kirocrew-core",
+                "kirocrew-core_",
+            ],
+        ),
+        *named_cases(
+            "test_a_lookalike_pi_title_resolves_to_nothing",
+            "title",
+            [
+                "mcp__other_core__monitor_start",
+                "mcp__kirocrew_core_x__monitor_start",
+                "mcp__kirocrew_core__monitor_start_extra",
+                "mcp__kirocrew_core__resource_status",
+                "mcp__kirocrew_core__",
+            ],
+        ),
+    ],
+)
+def test_a_lookalike_opencode_or_pi_title_resolves_to_nothing(title):
+    assert session_directive.directive_tool_from_call("", "", title) == ""
 
 
 @pytest.mark.asyncio

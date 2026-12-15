@@ -55,9 +55,11 @@ Usage:
         Electron specs are not selected because Docs Contract Tests runs the
         whole Electron suite.
         Best-effort and over-broad in the safe direction; main's push CI still
-        runs every suite.
+        runs every suite. A reader whose name cannot be listed one per line
+        (a line break, outer whitespace, not normal POSIX form) prints nothing
+        and exits 3, naming the file and the ``ci-full-run`` label.
 
-Exit 0 = answer printed; 2 = usage error.
+Exit 0 = answer printed; 2 = usage error; 3 = a reader cannot be listed.
 """
 
 from __future__ import annotations
@@ -67,9 +69,11 @@ import json
 import os
 import re
 import sys
+from pathlib import PurePosixPath
 
 # The compare endpoint lists at most 300 files; a larger PR is never excused.
 MAX_FILES = 250
+
 
 # None under ``src/``: what ships in the package is not prose (module doc).
 _DOC_TREES = ("docs/", "website/docs/")
@@ -90,6 +94,32 @@ def is_prose_doc(path: str) -> bool:
     return path.endswith(".md") and path.startswith(_DOC_TREES)
 
 
+_LETTER_OF = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
+
+
+#: Besides the ASCII controls: DEL, and the code points str.splitlines() also ends a
+#: line at. Each is printed as the octal UTF-8 bytes git writes for it.
+_LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
+
+
+def shown(name: str) -> str:
+    """*name* for a line of output: ``scripts/git_names.shown``, copied because the
+    sparse checkouts that run this file hold ``.github/scripts`` alone (a test
+    keeps the two equal)."""
+    if not name.startswith('"') and not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+        return name
+    out = []
+    for c in name:
+        code = ord(c)
+        if code in _LETTER_OF:
+            out.append("\\" + _LETTER_OF[code])
+        elif code < 0x20 or c in _LINE_BREAKING:
+            out.extend("\\{:03o}".format(byte) for byte in c.encode("utf-8"))
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
 def classify(paths: list[str]) -> tuple[bool, str]:
     """Decide docs-only for a list of changed paths; returns (answer, reason)."""
     if not paths:
@@ -98,8 +128,9 @@ def classify(paths: list[str]) -> tuple[bool, str]:
         return False, f"{len(paths)} paths is more than this check reads"
     other = sorted({p for p in paths if not is_prose_doc(p)})
     if other:
-        shown = ", ".join(other[:5]) + (" ..." if len(other) > 5 else "")
-        return False, f"{len(other)} non-doc path(s): {shown}"
+        listed = ", ".join(shown(p) for p in other[:5])
+        listed += " ..." if len(other) > 5 else ""
+        return False, f"{len(other)} non-doc path(s): {listed}"
     return True, f"all {len(set(paths))} changed path(s) are prose docs"
 
 
@@ -122,6 +153,16 @@ def paths_from_compare(body: str, expect_files: int) -> tuple[list[str], str]:
         if isinstance(entry.get("previous_filename"), str):
             paths.append(entry["previous_filename"])
     return paths, ""
+
+
+def _listable(rel: str) -> bool:
+    """Whether *rel* comes back unchanged from its line of the readers list: one
+    ``str.splitlines`` line, no outer whitespace, its normal POSIX form.
+
+    The same rule as ``listable`` in ``scripts/ci_test_selection_enforce.py``, kept
+    here because PR Readiness and CodeQL check out this file without ``scripts/``.
+    """
+    return rel.splitlines() == [rel] and rel == rel.strip() and PurePosixPath(rel).as_posix() == rel
 
 
 def _repo_root() -> str:
@@ -232,7 +273,20 @@ def readers(changed: list[str], root: str | None = None) -> list[str]:
 
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "readers":
-        for rel in readers(argv[2:]):
+        found = readers(argv[2:])
+        # Docs Contract Tests reads this list one name per line
+        # (scripts/ci_file_shards.py), and a docs-only run has no fuller scope to
+        # fall back to, so the step fails by name rather than reach pytest split.
+        unlistable = [rel for rel in found if not _listable(rel)]
+        if unlistable:
+            print(
+                f"::error::test file {unlistable[0]!r} reads a changed doc, but its name "
+                "cannot be listed one per line; rename it, or add the ci-full-run label "
+                "and push again to run the full suite",
+                file=sys.stderr,
+            )
+            return 3
+        for rel in found:
             print(rel)
         return 0
     if len(argv) < 2 or argv[1] != "classify":
