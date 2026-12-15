@@ -1,0 +1,2 @@
++27
+The Python stdin body check moves out of argv_floor_self.py into argv_floor_self_python.py, as main already has it, because the backported spelling checks put argv_floor_self.py over the 2,000-line cap on this branch. The new module's docstring and imports, and the re-export block in argv_floor_self.py and the facade, account for these lines.

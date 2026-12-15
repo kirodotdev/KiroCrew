@@ -236,14 +236,24 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
 #: the rest of its owners; the module count rose by that one file and nothing new loads. The
 #: other servers had room.
+#: Raised by 1 for ``mcp-core`` (528 to 529) and ``mcp-dashboard`` (384 to 385): the
+#: credential plan's NFKC and joined readings live in the new owner
+#: ``security.redaction_structured.readings``, which ``redaction_structured.compat`` imports;
+#: the module count rose by that one file, which imports only ``string``, ``unicodedata`` and
+#: ``kiro_crew.default_ignorable``. The other servers had room.
+#: Raised by 1 for ``mcp-core`` (529 to 530): the Python inert-body classifier the heredoc
+#: data view asks lives in the new owner ``security.argv_floor_self_python``
+#: (``security.argv_floor_self`` sits at the line cap), which ``argv_floor_self`` imports;
+#: the module count rose by that one file, which imports only ``ast``. The other servers had
+#: room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 528,
+    "mcp-core": 530,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,
     "mcp-work": 382,
     "mcp-panel": 457,
-    "mcp-dashboard": 384,
+    "mcp-dashboard": 385,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
