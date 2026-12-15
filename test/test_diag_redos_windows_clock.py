@@ -2,6 +2,7 @@
 
 import sys
 import time
+import warnings
 
 from kiro_crew.security import is_denied
 
@@ -32,4 +33,4 @@ def test_diag_push_gate_thread_time_readings():
             f"flags={flags} single={[round(x, 4) for x in single]} "
             f"wall={[round(x, 4) for x in wall]} batched={batched:.4f} calls={calls}"
         )
-    raise AssertionError("DIAG\n" + "\n".join(lines))
+    warnings.warn("REDOS-DIAG " + " || ".join(lines), stacklevel=1)
