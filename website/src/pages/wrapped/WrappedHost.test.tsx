@@ -403,6 +403,7 @@ describe('Wrapped', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
 
     expect(await within(sheet).findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent('config unreachable')
+    expect(screen.getByTestId('wrapped-save-all')).toBeDisabled()
     expect(screen.getByTestId('wrapped-save-row')).toBeDisabled()
     expect(screen.getByTestId('wrapped-share')).toBeDisabled()
     expect(toBlobMock).not.toHaveBeenCalled()
@@ -607,6 +608,9 @@ describe('Wrapped', () => {
     const arg = (share.mock.calls[0] as unknown as [{ files: File[] }])[0]
     expect(arg.files.map(f => f.name)).toEqual([1, 2, 3, 4, 5].map(n => `kiro-crew-wrapped-2026-${n}.png`))
     expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
+    // Share never opens the menu here, so both saves stay in the row.
+    expect(screen.getByTestId('wrapped-save-all')).toBeEnabled()
+    expect(screen.getByTestId('wrapped-save-row')).toBeEnabled()
   })
 
   /** Opens the sheet on "All 5 cards" with no device share panel. */
@@ -630,13 +634,13 @@ describe('Wrapped', () => {
 
   it('saves all five cards as ONE zip download, in order', async () => {
     await openAllCards()
-    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
-    fireEvent.click(screen.getByTestId('wrapped-share'))
-    const item = await screen.findByTestId('wrapped-save-all', {}, EXPORT_CHAIN)
-    await waitFor(() => expect(item).toBeEnabled(), EXPORT_CHAIN)
-    fireEvent.click(item)
+    const save = screen.getByTestId('wrapped-save-all')
+    expect(save).toHaveTextContent('Save all 5')
+    expect(save).toHaveClass('kw-primary')
+    await waitFor(() => expect(save).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(save)
 
-    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent('Saved kiro-crew-wrapped-2026.zip')
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent('Saved 5 cards (kiro-crew-wrapped-2026.zip)')
     const { blobs, names } = downloads()
     expect(names).toEqual(['kiro-crew-wrapped-2026.zip'])
     expect(blobs[0].type).toBe('application/zip')
@@ -646,9 +650,45 @@ describe('Wrapped', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order)
   })
 
+  it('keeps both saves in the row: the Share menu on all 5 cards holds only the sites', async () => {
+    await openAllCards()
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const menu = await screen.findByTestId('wrapped-share-menu', {}, EXPORT_CHAIN)
+
+    expect(within(menu).getAllByRole('menuitem').map(b => b.textContent)).toEqual(['X', 'LinkedIn', 'Instagram'])
+    expect(screen.getAllByTestId('wrapped-save-all')).toHaveLength(1)
+  })
+
+  it('draws no Share on all 5 cards when no site is allowed', async () => {
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: [] })
+    await openAllCards()
+    await waitFor(() => expect(screen.getByTestId('wrapped-save-all')).toBeEnabled(), EXPORT_CHAIN)
+
+    await waitFor(() => expect(screen.queryByTestId('wrapped-share')).toBeNull(), EXPORT_CHAIN)
+    expect(screen.getByTestId('wrapped-save-row')).toBeEnabled()
+  })
+
+  it('on all 5 cards, a failed site read at the tap says why and leaves no menu open', async () => {
+    await openAllCards()
+    const share = screen.getByTestId('wrapped-share')
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(share)
+
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(/Couldn't check which sites/)
+    expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
+    expect(share).toHaveAttribute('aria-expanded', 'false')
+    // One more tap reads again and opens the menu.
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(share)
+    expect(await screen.findByTestId('wrapped-share-menu', {}, EXPORT_CHAIN)).toBeInTheDocument()
+  })
+
   it('saves all five cards side by side as one image', async () => {
     await openAllCards()
     const save = screen.getByTestId('wrapped-save-row')
+    expect(save).toHaveTextContent('Save as a row')
     await waitFor(() => expect(save).toBeEnabled(), EXPORT_CHAIN)
     fireEvent.click(save)
 

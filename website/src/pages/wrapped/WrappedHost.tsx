@@ -229,8 +229,12 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const exportAll = useRef<HTMLDivElement>(null)
   const exportRow = useRef<HTMLDivElement>(null)
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 2400); return () => clearTimeout(id) }, [toast])
+  // On "All 5 cards" the menu holds only the sites: both saves are in the row.
+  // With no site to list (none allowed, or the read failed) the menu is not open.
+  const menuSites = policy && !policy.failed ? SITES.filter(({ id }) => policy.sites.includes(id)) : []
+  const menuOpen = menu && !(mode === 'all' && menuSites.length === 0)
   const dlg = useRef<HTMLDivElement>(null)
-  const onEscape = useCallback(() => { if (menu) setMenu(false); else onClose() }, [menu, onClose])
+  const onEscape = useCallback(() => { if (menuOpen) setMenu(false); else onClose() }, [menuOpen, onClose])
   useDialogFocusTrap(dlg, onEscape)
   // Keys stay in the dialog, so the page's own shortcuts do not fire behind it.
   const isolateKeys = (e: ReactKeyboardEvent) => { if (e.key !== 'Escape') e.stopPropagation() }
@@ -276,7 +280,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
     }
     const files = await Promise.all(blobs.map(async (b, i) => ({ name: allName(i), bytes: new Uint8Array(await b.arrayBuffer()) })))
     await saveBlob(zipStore(files), zipName)
-    return i18nT('pages.wrapped.toast_saved', { name: zipName })
+    return i18nT('pages.wrapped.toast_saved_zip', { count: files.length, name: zipName })
   }
   const shareText = mode === 'all' || (isSum ? on.hours : init.card === 1)
     ? i18nT('pages.wrapped.share_text', { year: d.year, count: Math.round(d.hours), hours: fmtNumber(Math.round(d.hours)), url: SHARE_REPO_URL })
@@ -376,19 +380,21 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
     })
   }
 
-  const shareBtn = (
+  // No site is allowed: Share has nothing to offer on "All 5 cards", so it is
+  // not shown. A failed read keeps it: the tap reads again and shows why it failed.
+  const shareBtn = mode === 'all' && policy && !policy.failed && menuSites.length === 0 ? null : (
     <div className="kw-share-wrap">
-      <KwBtn className="kw-act" disabled={busy || held || !policy || (mayShareNatively && !ready && !prepFailed)} aria-haspopup="menu" aria-expanded={menu} data-testid="wrapped-share" onClick={() => (menu ? setMenu(false) : onShare())}>
+      <KwBtn className="kw-act" disabled={busy || held || !policy || (mayShareNatively && !ready && !prepFailed)} aria-haspopup="menu" aria-expanded={menuOpen} data-testid="wrapped-share" onClick={() => (menuOpen ? setMenu(false) : onShare())}>
         <Share2 size={15} className="lucide-inline" />{t('pages.wrapped.share')}
       </KwBtn>
-      {menu && (
+      {menuOpen && (
         <div className="kw-menu" role="menu" data-testid="wrapped-share-menu">
-          {policy && !policy.failed && SITES.filter(({ id }) => policy.sites.includes(id)).map(site => (
+          {menuSites.map(site => (
             <KwBtn key={site.id} role="menuitem" disabled={busy || held} className="kw-menu-item" data-site={site.id} onClick={() => toSite(site)}>{site.name}</KwBtn>
           ))}
-          <KwBtn role="menuitem" disabled={busy || held} data-testid={mode === 'one' ? 'wrapped-copy' : 'wrapped-save-all'} className="kw-menu-item" onClick={() => { setMenu(false); if (mode === 'one') onCopy(); else onSaveAll() }}>
-            {mode === 'one' ? t('pages.wrapped.copy') : t('pages.wrapped.save_all', { count: CARD_COUNT })}
-          </KwBtn>
+          {mode === 'one' && (
+            <KwBtn role="menuitem" disabled={busy || held} data-testid="wrapped-copy" className="kw-menu-item" onClick={() => { setMenu(false); onCopy() }}>{t('pages.wrapped.copy')}</KwBtn>
+          )}
         </div>
       )}
     </div>
@@ -437,8 +443,9 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
                 <div className="kw-thumb" key={i}><div className="kw-thumb-scale"><WrappedCard i={i} d={d} credits={credits} /></div><span className="kw-nb">{i + 1}</span></div>
               ))}
             </div>
-            <div className="kw-acts">
-              <KwBtn className="kw-act kw-primary" disabled={busy || held} data-testid="wrapped-save-row" onClick={onSaveRow}>{t('pages.wrapped.save_row')}</KwBtn>
+            <div className="kw-acts kw-acts-all">
+              <KwBtn className="kw-act kw-primary" disabled={busy || held} data-testid="wrapped-save-all" onClick={onSaveAll}>{t('pages.wrapped.save_all', { count: CARD_COUNT })}</KwBtn>
+              <KwBtn className="kw-act" disabled={busy || held} data-testid="wrapped-save-row" onClick={onSaveRow}>{t('pages.wrapped.save_row')}</KwBtn>
               {shareBtn}
             </div>
           </>
