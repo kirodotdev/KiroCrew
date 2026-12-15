@@ -651,7 +651,7 @@ export type ErrorCode = string;
 export type ErrorType = string;
 
 /**
- * In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor.
+ * In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned.
  */
 export type Event = {
     conversation?: string | null;
@@ -671,7 +671,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started';
 };
 
 export type EventPage = {

@@ -26,7 +26,8 @@ from test_update_provider import _UNALLOCATABLE_PID
 import kiro_crew.acp.runtime as runtime_mod
 import kiro_crew.acp.runtime_start as runtime_start
 import kiro_crew.config.live as live_mod
-from kiro_crew.acp.runtime import AcpRuntime
+from kiro_crew.acp.runtime import AcpRuntime, AcpSessionStartTimeout
+from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout
 from kiro_crew.acp.types import METHOD_SESSION_NEW
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
@@ -255,3 +256,71 @@ async def test_get_bg_session_starts_on_the_bg_runtime_gate(priority):
     assert len(calls) == 1
     assert calls[0].get("bg_runtime_start") is True
     assert calls[0].get("start_priority") is priority
+
+
+def _recorded_starts(monkeypatch) -> list[dict]:
+    """Every sample ``create_session`` hands the adaptive controller."""
+    recorded: list[dict] = []
+
+    def _record(start_t0, *, ok, attributable_timeout=False):
+        recorded.append({"ok": ok, "attributable_timeout": attributable_timeout})
+        return len(recorded)
+
+    monkeypatch.setattr(runtime_start, "_record_session_start", _record)
+    return recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bg", [True, False])
+async def test_only_a_person_start_feeds_the_start_signals(monkeypatch, bg):
+    """A ``_bg`` start, answered or failed, feeds no ``start_latency`` /
+    ``timeouts`` sample; any other start still does."""
+    rt = _make_runtime()
+    recorded = _recorded_starts(monkeypatch)
+    replies = iter([{"sessionId": "sid-ok"}, RuntimeError("host refused")])
+
+    async def _fake_send(method, params, timeout=None):
+        if method != METHOD_SESSION_NEW:
+            return {}
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+    await bounded(rt.create_session(cwd="/a", mcp_servers=[], bg_runtime_start=bg), "answered")
+    with pytest.raises(RuntimeError):
+        await bounded(rt.create_session(cwd="/b", mcp_servers=[], bg_runtime_start=bg), "failed")
+    assert recorded == (
+        []
+        if bg
+        else [
+            {"ok": True, "attributable_timeout": False},
+            {"ok": False, "attributable_timeout": False},
+        ]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bg", [True, False])
+async def test_a_timed_out_bg_start_is_not_an_attributable_timeout(monkeypatch, bg):
+    """The case that cut the spawn gate: a ``_bg`` host stuck past the budget.
+    It raises the same timeout, with no controller sample behind it."""
+    rt = _make_runtime()
+    recorded = _recorded_starts(monkeypatch)
+
+    async def _fake_send(method, params, timeout=None):
+        if method == METHOD_SESSION_NEW:
+            raise AcpRequestTimeout("session/new timed out")
+        return {}
+
+    monkeypatch.setattr(rt, "_send_and_await", _fake_send)
+    monkeypatch.setattr(rt, "_collect_late_start", MagicMock(return_value=None))
+    with pytest.raises(AcpSessionStartTimeout) as raised:
+        await bounded(rt.create_session(cwd="/t", mcp_servers=[], bg_runtime_start=bg), "timed out")
+    if bg:
+        assert recorded == []
+        assert raised.value.start_sample == 0
+    else:
+        assert recorded == [{"ok": False, "attributable_timeout": True}]
+        assert raised.value.start_sample == 1

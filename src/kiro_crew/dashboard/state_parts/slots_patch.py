@@ -19,6 +19,7 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.dashboard import crew_api_chat_list_events
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.state_parts.slots_frame import (
     _attach_slot_parents,
@@ -75,6 +76,9 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
     if slot is None or key in under_construction or key in unlisted_ready_workers(self):
         self.push_slots_update()
         return
+    if "title" in field_names:
+        # A rename can reach every socket as a patch, with no slots pass after it.
+        crew_api_chat_list_events.observe_soon(self)
     row: dict[str, Any] | None = None
     if "title" in field_names:
         # A renamed title must also be the name a closed-creator label reads once this
@@ -166,6 +170,8 @@ def push_lineage_patch(self: DashboardState) -> None:
         changed.append(patch)
     if not changed:
         return
+    # A moved parent is a chat row's ``parent_id``; no slots pass may follow.
+    crew_api_chat_list_events.observe_soon(self)
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
@@ -281,6 +287,8 @@ def push_slot_removed(self: DashboardState, key: str) -> None:
         ]
         self._send_slot_patch({"slots": restated, "removed": [key]})
     self._emit_member_slot_transitions()
+    # A close can reach every socket as a patch, with no slots pass after it.
+    crew_api_chat_list_events.observe_soon(self)
 
 
 #: A row outside every Crew Mode tree: no root to name, not a root itself.

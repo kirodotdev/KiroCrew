@@ -350,7 +350,9 @@ async def create_session(
     instead, so those starts never hold or queue for a user's permit
     (``runtime_start.bg_runtime_session_start_gate``). It also marks the handle
     ``crew_background``: nothing resumes a one-liner, so its teardown deletes the
-    host's record (``AcpSessionHandle._cleanup_transcript``).
+    host's record (``AcpSessionHandle._cleanup_transcript``). And it records no
+    adaptive-controller start sample, so a one-liner's latency or timeout never
+    reads as host pressure.
 
     ``kas_memory_mode`` is the KAS local-memory mode this session states for
     itself (:mod:`kiro_crew.acp.kas_memory`), and ``""`` states none. ``None``
@@ -885,6 +887,15 @@ async def create_session(
     # cost, not the runtime's, and the adaptive controller reads these
     # samples for its ``start_latency`` / ``timeouts`` signals.
     start_t0 = time.monotonic()
+
+    def record_start_sample(*, ok: bool, attributable_timeout: bool = False) -> int:
+        # A ``_bg`` one-liner has its own gate and no user work: its stall is not host pressure.
+        if bg_runtime_start:
+            return 0
+        return runtime_start._record_session_start(
+            start_t0, ok=ok, attributable_timeout=attributable_timeout
+        )
+
     # This start's own app snapshot, before anything of it can outlive the call.
     capture_start_snapshot(session_key)
     # Wall time the request went out, for the session-open mount check.
@@ -954,10 +965,10 @@ async def create_session(
         if not session_id:
             # One failed start, one sample: the ``except`` below records it.
             raise AcpRuntimeError(f"session/new did not return sessionId: {resp}")
-        runtime_start._record_session_start(start_t0, ok=True)
+        record_start_sample(ok=True)
     except AcpRuntimeDead as exc:
         permit.release()
-        runtime_start._record_session_start(start_t0, ok=False)
+        record_start_sample(ok=False)
         # Runtime death wakes every pending request with the same exception, so
         # only the failed session start may carry attribution. Its own tag, not
         # ``session_start_failed``: a death feeds the self-wake start streak but
@@ -972,12 +983,12 @@ async def create_session(
         # Cleaned up exactly like the catch-all below, which this arm precedes.
         exc.session_start_failed = True
         permit.release()
-        runtime_start._record_session_start(start_t0, ok=False)
+        record_start_sample(ok=False)
         raise
     except AcpRequestTimeout as exc:
         # A start that outlived its budget is the congestion signal the
         # controller keys its decrease on (attributable timeout).
-        sample = runtime_start._record_session_start(start_t0, ok=False, attributable_timeout=True)
+        sample = record_start_sample(ok=False, attributable_timeout=True)
         # Read the staged MCP reports before the finally below clears them.
         stalled = self._session_start_stalled(exc, METHOD_SESSION_NEW, wire_servers)
         collector = self._collect_late_start(
@@ -1028,7 +1039,7 @@ async def create_session(
         ) from exc
     except BaseException:
         permit.release()
-        runtime_start._record_session_start(start_t0, ok=False)
+        record_start_sample(ok=False)
         raise
     finally:
         _add_start_phase(phases, "session_new.rpc", start_t0)

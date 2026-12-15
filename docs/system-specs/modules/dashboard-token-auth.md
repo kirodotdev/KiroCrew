@@ -701,7 +701,9 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `conversations:read`, any other conversation being `404 not_found`, and
      its own grant's instance stream for a credential that holds `chats:list`
      (`chat.turn.completed` for the chats its chat list shows,
-     `crew_api_chat_turn_events`) or `bots:wake` (`bot.turn.completed` for its
+     `crew_api_chat_turn_events`, and `chat.created`, `chat.updated`,
+     `chat.closed` and `chat.turn.started` for the same chats,
+     `crew_api_chat_list_events`) or `bots:wake` (`bot.turn.completed` for its
      own wakes, `crew_api_bot_wake`), `403 insufficient_scope` without either; the
      credential is judged again
      (`app_credential_refusal_now`) while its stream or its wait is open (a

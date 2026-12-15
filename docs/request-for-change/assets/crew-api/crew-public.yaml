@@ -1438,6 +1438,10 @@ paths:
               - bot.reply
               - bot.turn.completed
               - chat.turn.completed
+              - chat.created
+              - chat.updated
+              - chat.closed
+              - chat.turn.started
               example: |
                 id: 43
                 event: approval.requested
@@ -1654,7 +1658,28 @@ paths:
         every event after `since` that the credential is sent, up to `latest_seq`, so a client continues from
         `latest_seq`. (2) On SSE, when the gateway reads past the last event it sent over events the credential
         is not sent, it sends one frame that holds only `id:`, the last `seq` it read; it sets the client''s
-        last event id and is no event.'
+        last event id and is no event.
+        Chat list events amendment, 2026-12-14, proposed: (1) Four more events are sent on the instance stream
+        for the user''s dashboard chats, to the readers and under the rule of chat.turn.completed: chat.created
+        when a chat the list shows opens or comes into the list, chat.closed when it closes or leaves the list,
+        chat.updated when a field of its row in GET /v1/crew/chats changes, and chat.turn.started when a turn
+        opens in the chat''s crew log. Each carries `chat`; chat.created and chat.updated also carry `status`,
+        the row''s status now; chat.updated also carries `changed`, the names of the fields that changed, in
+        the row''s order; chat.turn.started also carries `turn`, the number chat.turn.completed carries for the
+        same turn. None carries a title, message text, tool, model or person. (2) A grant whose rows carry no
+        titles is not told of a change of `title` alone, and its `changed` never names `title`. (3) While a
+        chat''s status is `running`, a change of `last_activity_at` alone sends no event; the chat''s next
+        event names it in `changed`. (4) The gateway compares each list it sends the dashboard with the rows it
+        last reported, so a burst of changes between two lists is reported once, and the events of one chat
+        are in the order the changes were seen. (5) A gateway that stops with its shutdown step keeps the rows
+        it last reported. After a gateway restart, an app may receive chat.created for a chat it already
+        knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only
+        from the first complete list after the restore for saved chats that never returned; a gateway that
+        stops without that step leaves the streams to resync, as (5) of the chat turn event delivery amendments
+        says. (6) A client applies these events to its copy of the list: chat.created creates or replaces the
+        chat by chat id, chat.updated sets its status, and chat.closed removes it. After a 410 it reads
+        GET /v1/crew/chats and continues from `latest_seq`. (7) Served on both forms of the instance stream, to the machine owner and to a local
+        app credential whose grant holds chats:list.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals

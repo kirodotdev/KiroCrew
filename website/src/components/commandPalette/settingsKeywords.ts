@@ -269,6 +269,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Computer use
   'computer-use.attach-screenshots': ['screen capture', 'screenshot', 'pixels', 'window image'],
   'computer-use.enable-computer-use': ['accessibility', 'desktop', 'click', 'keyboard', 'screenshot', 'a11y', 'automation', 'gui', 'control my computer'],
+  'computer-use.live-view-of-the-agent-s-window': ['watch the agent work', 'stream the desktop', 'live desktop stream', 'see what the agent clicks', 'watch my screen live'],
+  'computer-use.max-frame-rate': ['desktop fps', 'desktop stream frame rate', 'live desktop fps', 'smoother desktop stream'],
   'computer-use.max-tree-nodes': ['accessibility tree size', 'ui tree limit', 'element limit'],
   'computer-use.screenshot-width': ['screenshot size', 'screenshot resolution', 'image width'],
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
