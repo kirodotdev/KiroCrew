@@ -719,3 +719,38 @@ async def test_a_steer_to_a_client_that_cannot_steer_is_queued_not_held(tmp_path
     assert not target._deferred_steers
     assert len(target._queue) == deferred_steer.MAX_DEFERRED_STEERS + 1
     client.steer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_held_steer_a_failed_turn_parked_runs_before_a_later_plain_send(tmp_path):
+    """A turn that fails holds its queue, so the held steer waits there on an idle slot.
+
+    A plain send that arrives next joins the queue behind it and starts the steer's
+    turn first; it never runs ahead of an instruction sent before it.
+    """
+    state = _make_state(tmp_path)
+    caller, target, _client = _loss_recovery_target(state)
+    assert (await _send(state, caller)).get("pending_steer") is True
+    with patch.object(chat_runner, "_finish_queue_cycle", new=AsyncMock()):
+        await chat_runner._hand_off_queue(
+            state, target, drain=False, allow_automatic_successor=False
+        )
+    target.task.cancel()
+    assert not target._deferred_steers and TEXT in target._queue[0]["content"]
+
+    started: list[str] = []
+    first_turn = asyncio.Event()
+
+    async def _record_turn(_state, _slot, prompt, **_kwargs):
+        started.append(prompt)
+        first_turn.set()
+
+    later = "a plain note sent after the steer"
+    with patch.object(chat_runner, "_run_chat", new=_record_turn):
+        out = await _send_plain(state, caller, later)
+        await await_until(first_turn, what="the first turn after the plain send")
+
+    assert TEXT in started[0], started
+    assert later not in started[0]
+    assert out["started"] is False
+    assert len(target._queue) == 1 and later in target._queue[0]["content"], target._queue
