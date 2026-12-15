@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -32,6 +33,20 @@ _needs_real_jj = pytest.mark.skipif(
     reason="needs jj and git on a POSIX host",
 )
 _LABEL = "kmxnxoxp main"
+
+#: Opens of a ``.jj/repo`` that is a link at the moment of the open, while armed.
+#: An audit hook cannot be removed, so it is installed once and records only while armed.
+_LINK_OPENS: dict = {"armed": False, "paths": []}
+
+
+def _record_link_opens(event: str, args: tuple) -> None:
+    if not _LINK_OPENS["armed"] or event != "open" or not isinstance(args[0], str):
+        return
+    if args[0].endswith(os.path.join(".jj", "repo")) and os.path.islink(args[0]):
+        _LINK_OPENS["paths"].append(args[0])
+
+
+sys.addaudithook(_record_link_opens)
 
 
 def _git(cwd, *args, stdin: str | None = None) -> str:
@@ -323,7 +338,7 @@ class TestProjectChipLabel:
         ],
     )
     def test_a_link_or_a_loose_pointer_in_the_workspace_gets_no_label_and_jj_never_runs(
-        self, repo, jj, tmp_path, monkeypatch, request, breakage
+        self, repo, jj, tmp_path, request, breakage
     ):
         jj_repo = repo / ".jj" / "repo"
         decoy = tmp_path / "decoy" / "repo"
@@ -357,15 +372,36 @@ class TestProjectChipLabel:
             deny(jj_repo / "sub", 0o755)
         else:
             point_at(decoy)
-            pointer = os.path.relpath(decoy, repo / ".jj")
-            read = files_mod._read_git_meta_prefix
-            monkeypatch.setattr(
-                files_mod,
-                "_read_git_meta_prefix",
-                lambda path, *a, **kw: pointer if path == str(jj_repo) else read(path, *a, **kw),
-            )
             deny(jj_repo, 0o644)
         _today(_answer(repo))
+        assert not jj.ran
+
+    def test_a_pointer_swapped_for_a_link_after_its_gated_read_is_never_opened(
+        self, repo, jj, tmp_path, monkeypatch
+    ):
+        jj_repo = repo / ".jj" / "repo"
+        shared = tmp_path / "shared" / "repo"
+        shared.mkdir(parents=True)
+        shutil.rmtree(jj_repo)
+        jj_repo.write_text(os.path.relpath(shared, repo / ".jj"))
+        read = files_mod.safe_read_prefix
+
+        def read_then_swap(path, *a, **kw):
+            data = read(path, *a, **kw)
+            if os.path.realpath(path) == os.path.realpath(jj_repo) and not jj_repo.is_symlink():
+                jj_repo.unlink()
+                jj_repo.symlink_to(tmp_path / "lure")
+                _LINK_OPENS["armed"] = True
+            return data
+
+        monkeypatch.setattr(files_mod, "safe_read_prefix", read_then_swap)
+        _LINK_OPENS["paths"] = []
+        try:
+            info = _answer(repo)
+        finally:
+            _LINK_OPENS["armed"] = False
+        assert _LINK_OPENS["paths"] == []
+        _today(info)
         assert not jj.ran
 
 

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
         _GIT_ROOT_WALK_LIMIT,
+        _HEAD_READ_LIMIT,
         _JJ_LABEL_ARGS,
         _JJ_LABEL_OUTPUT_CAP,
         _JJ_LABEL_TIMEOUT_S,
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
         _ceiling_dirs,
         _read_git_meta_prefix,
         _run_git_bounded,
+        safe_read_prefix,
         safe_terminal_line,
     )
 
@@ -107,22 +109,23 @@ def _jj_repo_dir(root: str) -> str | None:
     """The repository directory behind the ``.jj`` of *root*, or ``None`` if its pointer is not trusted.
 
     A secondary workspace's ``.jj/repo`` is a file naming the shared repository, relative to
-    ``.jj``. jj reads the pointer's raw bytes, so it must be exactly what is screened: anything
-    a decoded, stripped read would change (a NUL, whitespace, bad UTF-8, a value past the read),
-    an unreadable file, or a path that crosses a link is refused.
+    ``.jj``. It is read once, through the sensitive-path gate: a second open would follow a
+    link swapped in after the first. jj reads the pointer's raw bytes, so they must be exactly
+    what is screened: a NUL, surrounding whitespace, bad UTF-8, a value past
+    ``_HEAD_READ_LIMIT``, an unreadable file, or a path that crosses a link is refused.
     """
     jj_dir = os.path.join(root, ".jj")
     repo_dir = os.path.join(jj_dir, "repo")
     if not os.path.isfile(repo_dir):
         return repo_dir
-    pointer = _read_git_meta_prefix(repo_dir)
-    if not pointer or "\0" in pointer:
+    raw = safe_read_prefix(repo_dir, _HEAD_READ_LIMIT + 1, canonical_gate=True)
+    if not raw or len(raw) > _HEAD_READ_LIMIT:
         return None
     try:
-        with open(repo_dir, "rb") as f:
-            if f.read(4097) != pointer.encode():
-                return None
-    except OSError:
+        pointer = raw.decode()
+    except UnicodeDecodeError:
+        return None
+    if "\0" in pointer or pointer != pointer.strip():
         return None
     target = os.path.join(jj_dir, pointer)
     return target if os.path.realpath(target) == os.path.normpath(target) else None
