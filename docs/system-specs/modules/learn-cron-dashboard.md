@@ -4967,7 +4967,21 @@ Contract:
   or by a session that created this one (`session_end_wait`, via
   `POST /api/session-control/end-wait`). A session-requested end also carries
   `{"end_wait_by": "<caller slot key>"}`, which the tool reads only from a reply
-  naming its own `wait_id` and uses to say which session ended the sleep. The
+  naming its own `wait_id` and uses to say which session ended the sleep. A
+  steer that reaches the backend after the sleep began ends it too. So does an
+  entry in the slot's queue (a cron or build notice, a sub-agent completion, a
+  message sent in queue mode) that no earlier sleep this turn ended for: a
+  queued entry reaches the agent only once its turn ends, and a sleeping turn
+  cannot end. That end carries `{"end_wait_reason": "queued"}`. An entry that
+  was already queued when the turn began counts too, so the turn's first `wait`
+  ends at once when entries are stacked up behind it. Only an entry the turn's
+  end may start counts: `turn_end_starts` (`chat_turn/queue_hold.py`) applies
+  the drain's own Pause all, user hold and restored-card rules, and the drain
+  reads the same `_user_hold` and `released_by_hold`. So a restored card waiting
+  for a person, or a peer's message held behind running sub-agents, does not end
+  a sleep for a message that will not come. The ids that
+  ended a sleep are kept in `_wait_queue_seen` until the turn ends, so the same
+  entry never ends a second sleep and a repeated `wait` sleeps normally. The
   tool breaks its loop and returns a normal string — deliberately **not**
   `ToolCancelled`, whose response is suppressed.
 - **Result text** states the time measured on the sleep's own monotonic clock,
@@ -4975,8 +4989,11 @@ Contract:
   `Waited 300.2s of the requested 300s. Resuming: <reason>` at the deadline,
   `Wait ended early by the user after 42.0s of the requested 300s. Resuming: …`
   for the End-wait button or a steer (the reply cannot tell those two apart),
-  and ``Wait ended early by session `<key>` (session_end_wait) after …`` for a
-  session-requested end. A cancelled sleep returns no text.
+  ``Wait ended early by session `<key>` (session_end_wait) after …`` for a
+  session-requested end, and
+  `Wait ended early after …: a message is queued for this session. It reaches
+  you only after this turn ends, so end the turn instead of waiting again. Was
+  waiting for: <reason>` for a queued entry. A cancelled sleep returns no text.
 - **`until_pid`** (optional int) ends the sleep when that process exits. The
   check is a local `platform_compat.pid_exists` call (a zombie counts as exited
   on Linux and macOS, `pid_is_zombie`) every `WAIT_PING_SECS` (5s), even on an
