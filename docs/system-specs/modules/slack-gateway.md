@@ -920,7 +920,9 @@ take the hold in `cli.main` after argument parsing.
   or releases. While that hold stands the cron service claims no new run
   (`CronService.hold_claims`, wired as `DashboardState._hold_cron_claims`, set
   before `cron_claims` is counted): the timer claims nothing and keeps its last
-  tick time, a manual run is refused with 409, and a due job stays due until
+  tick time, a manual run (the Run button, "Allow once and rerun now", an app's
+  `run_job_async`, which returns `False`) is refused, the two routes with 409
+  `code: restarting`, and a due job stays due until
   the release, the expiry or a hand-over to an in-place restart ends the hold; the CLI sends `{"release": true}` when its restart fails, which reopens
   only a hold this route armed. The Remote Crew Update and Restart
   actions run that command on the remote ([instances](instances.md)).

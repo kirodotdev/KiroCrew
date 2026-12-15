@@ -856,7 +856,8 @@ class CronSDK:
         """Run a job this app owns now, off schedule, leaving its schedule as it is.
 
         ``True`` means the run was dispatched, as by the dashboard's Run button (a
-        paused job runs too); ``False`` means a run of it is already in flight.
+        paused job runs too); ``False`` means a run of it is already in flight, or
+        the gateway is restarting.
         Raises ``PermissionError`` (SEL-audited) for a job this app does not own.
         Async only: the run starts as a task on the running loop.
         """

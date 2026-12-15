@@ -27,7 +27,8 @@ from kiro_crew import quiescence, restart_admission
 from kiro_crew.cron import CronJob, CronService
 from kiro_crew.cron_service import fields as fields_mod
 from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS
-from kiro_crew.dashboard.handlers import cron_runs, restart_gate
+from kiro_crew.dashboard import cron_deny_allow
+from kiro_crew.dashboard.handlers import cron_runs, job_deny_rules, restart_gate
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
 
@@ -222,6 +223,36 @@ async def test_a_manual_run_during_the_hold_is_refused(tmp_path: Path, clock: Ma
         assert stored.last_run_ts == job.last_run_ts
         await _ask(state, {"release": True})
         assert svc.trigger_run(job.id) is True
+    finally:
+        restart_gate._cancel_commit_hold(state)
+        await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_allow_once_and_rerun_during_the_hold_says_restarting(
+    tmp_path: Path, clock: ManualClock
+) -> None:
+    runs: list[str] = []
+    svc = await _service(tmp_path, runs)
+    state = _gate(svc)
+    try:
+        job = await svc.add_job_async("job", "m", every_secs=3600, strict_schedule=True)
+        await _ask(state, {"commit": True})
+        req = SimpleNamespace(app={"state": SimpleNamespace(crons=svc)})
+        with (
+            patch.object(job_deny_rules, "_sel"),
+            patch.object(cron_deny_allow, "refusal_offered", return_value=True),
+            patch.object(cron_deny_allow, "allow_once") as allow_once,
+        ):
+            work = cron_deny_allow.work_digest(job)
+            resp = await job_deny_rules._decide(req, job.id, "once", "rule-a", work)
+        assert resp.status == 409
+        assert json.loads(resp.body) == {
+            "error": "the gateway is restarting; connect again once it is back",
+            "code": "restarting",
+        }
+        allow_once.assert_not_called()
+        assert (runs, svc.is_running(job.id)) == ([], False)
     finally:
         restart_gate._cancel_commit_hold(state)
         await svc.stop()
