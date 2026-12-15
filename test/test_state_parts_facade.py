@@ -461,6 +461,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_binding": ("type", "kiro_crew.dashboard.transcript_binding.TranscriptBinding"),
     "_batch_rejected": ("value", "False"),
     "_batch_rejected_cause": ("value", "''"),
+    "_background_waits": ("value", "0"),
     "_buffers": ("type", "kiro_crew.dashboard.slot_buffers.SlotBufferCoordinator"),
     "_carried_ttft_clock": ("value", "None"),
     "_prev_turn_ctx_used": ("value", "0"),

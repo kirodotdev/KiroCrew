@@ -449,8 +449,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "a turn the user is waiting on, or "
                 "when work is still unfinished — the host REFUSES it on a turn a person "
                 "opened, unless its own note allows it, and the normal empty-reply "
-                "handling then runs. The optional note is recorded as a quiet transcript "
-                "step the user can inspect; it is not a message to them."
+                "handling then runs. The user can see the optional note in the chat's "
+                "steps pane, not as a chat reply; a linked thread may post it. Write it "
+                "in your reply language."
             ),
             "inputSchema": {
                 "type": "object",
@@ -459,8 +460,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "Optional one-line reason there is nothing to report, "
-                            "e.g. 'patrol: no new activity on the watched PRs'. Recorded "
-                            "on the transcript step only."
+                            "e.g. 'patrol: no new activity on the watched PRs'."
                         ),
                     },
                 },

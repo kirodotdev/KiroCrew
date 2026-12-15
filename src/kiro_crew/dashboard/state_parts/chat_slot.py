@@ -106,6 +106,7 @@ class _ChatSlot:
         "_turn_lineage",
         "_turns_started",
         "_unstarted_generation",
+        "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
         "_unsent_resends",
@@ -633,6 +634,7 @@ class _ChatSlot:
     _turn_lineage: tuple[int, int]
     _turns_started: int
     _unstarted_generation: int
+    _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
     _unsent_resends: tuple[dict[str, Any], str, dict[str, Any]] | None

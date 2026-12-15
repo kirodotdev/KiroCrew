@@ -123,21 +123,9 @@ import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 // an iPhone photo with no type, so the extension is what offers it. The upload
 // converts it to JPEG in the browser (utils/heicImage.ts).
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,image/heic,image/heif,.heic,.heif'
-// Video containers the server accepts (see `_ALLOWED_VIDEO_EXT`). MIME form, not
-// extensions, because this string is also what the MOBILE photo picker filters
-// the library by: iOS shows videos only when a video MIME type is listed, so an
-// extension-only hint is what made a phone able to attach photos and nothing else.
-// One MIME per accepted extension — `video/x-m4v` is NOT covered by `video/mp4`
-// in a picker's filter, so omitting it hides a file the server would accept.
-// test_accept_list_covers_every_accepted_extension pins this set against the
-// server's, from the Python side, since a vitest cannot read the Python constant.
-const VIDEO_ACCEPT = 'video/mp4,video/x-m4v,video/quicktime,video/webm'
-// Audio keeps the normal 50 MB cap while streaming through the server's media
-// gate. Extensions align the picker exactly with the verified server allowlist
-// instead of broadening the dialog to neighboring unsupported formats.
-const AUDIO_ACCEPT = '.mp3,.m4a,.wav,.ogg,.oga,.opus,.flac'
+// The general file picker sets no filter: the server accepts any file type.
+const FILE_ACCEPT = ''
 const NO_FOLLOW_UP_OPTIONS: readonly string[] = Object.freeze([])
-const FILE_ACCEPT = IMAGE_ACCEPT + ',' + VIDEO_ACCEPT + ',' + AUDIO_ACCEPT + ',.txt,.text,.xwiki,.md,.json,.jsonl,.excalidraw,.har,.yaml,.yml,.xml,.drawio,.csv,.tsv,.log,.rem,.ret,.eml,.vtt,.srt,.msg,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.sh,.bash,.rb,.go,.rs,.java,.c,.cpp,.h,.hpp,.php,.sql,.kt,.swift,.cs,.vue,.toml,.pdf,.doc,.docx,.dotx,.xls,.xlsx,.xltx,.ppt,.pptx,.potx,.odt,.ods,.odp,.rtf,.zip,.tar,.gz,.tgz'
 
 import ApprovalModePicker, { APPROVAL_MODE_ADJUSTED_LS_KEY } from './ApprovalModePicker'
 // Effort vocabulary lives in lib/effort.ts (mirrors backend effort.py).
@@ -203,6 +191,7 @@ function ChatInput({
   onProjectClick,
   environmentSlot,
   sessionControls,
+  appSpots,
   composerActions,
   onSessionControlClick,
   contextPct,
@@ -766,6 +755,7 @@ function ChatInput({
   useEscapeLayer(optimizing || lockedRichClosesPanel, e => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(optimizingRef.current || lockedRichClosesPanel)) return 'pass'
     const target = e.target as Element | null
+    if (target?.closest?.('[data-app-spot]')) return 'pass'
     const own = optimizingRef.current ? target : target?.closest?.('[data-lexical-composer]') ?? null
     const inside = !!own && !!wrapperRef.current?.contains(own)
     if (!inside && !(target === document.body && ownsFocusRef.current)) return 'pass'
@@ -1276,7 +1266,7 @@ function ChatInput({
         </Glass>
       )}
 
-      <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />
+      <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple className="sr-only" onFiles={onUploadFiles} />
       {onUploadFiles && (
         <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />
       )}
@@ -1790,6 +1780,7 @@ function ChatInput({
               </button>
               )}
             </>)}
+            {appSpots?.({ empty: !composerHasDraft && !hasSessionRefs, canSend: !terminal.active && !typingLocked && sendSlot.slot !== 'compacting' })}
           </div>
         </div>
 

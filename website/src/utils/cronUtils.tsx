@@ -179,20 +179,6 @@ export function fmtCron(expr: string): string {
 }
 
 /**
- * The Schedule column's value for a job — ONE definition, because the cell and
- * the column's sort comparator must agree. They did not before: the cell showed
- * a compact label while the comparator keyed on the verbose backend string, so
- * sorting ordered rows by text the user could not see.
- *
- * A cron job renders through `fmtCron` over the payload's `cron_expr`. An
- * interval or one-shot has no `cron_expr` and its backend string ("every 600s")
- * is already compact, so that is kept as-is.
- */
-export function scheduleLabel(j: CronJob): string {
-  return j.cron_expr ? fmtCron(j.cron_expr) : (j.schedule || '')
-}
-
-/**
  * Minutes-since-midnight of a job's rendered clock, or null when it has none.
  *
  * The Schedule column's sort needs this because the LABEL sorts wrongly as text:
