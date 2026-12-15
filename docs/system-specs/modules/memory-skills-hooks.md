@@ -2743,7 +2743,8 @@ its cluster in a deeper (light theme) or paler (dark theme) shade of its colour,
 semibold, one size for every topic (13 px on a canvas under 600 px, 15 wider),
 with no count. The build names each topic from the terms its rows share
 (`memory_graph_names`): their tags and key namespaces, and two-word phrases that
-at least 15% of its rows' text repeats, scored by class-based TF-IDF (how many
+at least 15% of its rows' text repeats (whole words in the Latin script, since
+the stop words are English ones), scored by class-based TF-IDF (how many
 of the cluster's rows carry a term, against how many across all clusters), tags
 weighted 3 times a phrase. A term with a digit (an id, a hash, a PR number) is
 never a name; one that looks like a handle (no vowel, a short all-caps code) or
