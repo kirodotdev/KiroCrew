@@ -33,7 +33,9 @@ local day of its first row's timestamp, or of the file's modification time when
 its rows lack a timestamp. A message is a user prompt or an assistant reply: a kiro-cli
 `Prompt` or `AssistantMessage` row, or a KAS `user` row or `assistant` row of
 operation type `Say`, which leaves out the KAS reasoning rows. A tool call is a
-kiro-cli `ToolResults` row or a KAS `tool_call` row. A KAS record without a
+`toolResult` in a kiro-cli `ToolResults` row (one row answers every tool use of
+the reply before it, so parallel calls share a row; a row that lists none counts
+once) or a KAS `tool_call` row. A KAS record without a
 messages file is skipped and stays out of `refused_transcripts`: The record holds
 only its `session.json`, or the harness deleted it at session teardown after the
 scan listed it. A KAS directory that disappears or becomes a non-directory during
@@ -71,12 +73,14 @@ session is counted from its rows and keeps its activity once its record is gone.
 A KAS row counts only with its `acp_session_id`, which is the name of the
 record's `sess_<uuid>` directory. A KAS record whose id any such row names is not
 counted as a session of its own: when the rows count that session, the record
-adds only the tool calls it holds beyond the sum of the rows' `tool_calls`, to
-the session's day (the record holds every turn, the rows only those written
-since the field, so a session with older rows keeps them); when the rows leave it out (a
+adds only the tool calls it holds inside the window beyond the sum of the rows'
+`tool_calls`, to the session's day (the record holds every turn, the rows only
+the window's turns written since the field, so a session with older rows in the
+window keeps their calls, and its calls from before the window stay out, as its
+messages do); when the rows leave it out (a
 sub-agent, a background one-liner) it adds nothing. A KAS record no row names (a
 turn written before the `harness` or `acp_session_id` field) is still counted
-from the record as above. Every ACP harness other than Claude
+from the record, whole, as a kiro-cli transcript is. Every ACP harness other than Claude
 records `provider: acp`, the same value kiro-cli does, so it is the row's
 `harness` that tells their turns apart. A row is parsed only when its text holds
 one of those providers or a counted `"harness": "<id>"` member, so on an install
