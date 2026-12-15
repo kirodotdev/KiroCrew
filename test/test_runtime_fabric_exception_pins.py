@@ -164,7 +164,7 @@ def test_s5_the_gateway_freezes_the_switch_through_that_one_call():
     assert not any("environ" in ast.unparse(n) for n in ast.walk(run) if isinstance(n, ast.Assign))
 
 
-# ── S6: private names no longer importable from their old modules ──
+# ── S6: private names their old modules do not bind ──
 
 MOVED = REPO / "test" / "runtime_fabric_moved_names.tsv"
 SCANNED = ("src", "scripts", "docs", "test")
