@@ -307,7 +307,10 @@
     "metrics_card_cores_other": "{{count}} cores",
     "relay_remote_control_off": "Remote access to this Crew is off",
     "relay_remote_control_off_detail": "The Crew's owner turned off remote access. Only they can turn it back on, from the Crew's computer.",
-    "relay_remote_control_off_waits": "This page reconnects by itself once it's back on."
+    "relay_remote_control_off_waits": "This page reconnects by itself once it's back on.",
+    "kiro_usage_window_short_five_hour": "5h",
+    "kiro_usage_window_short_weekly": "Wk",
+    "kiro_usage_window_short_monthly": "Mo"
   },
   "appSdk": {
     "chatEmbed": {
@@ -1094,7 +1097,12 @@
       "credit_usage_not_ready": "Your balance isn’t ready yet.",
       "crew_runs_on_account": "This Crew runs on this Kiro account for everyone who uses it.",
       "owner_check_failed": "Couldn't confirm this is your Crew, so this Kiro account may not be your own.",
-      "teammate_name_failed": "Couldn't load your name on this Crew, so your account icon shows no initials."
+      "teammate_name_failed": "Couldn't load your name on this Crew, so your account icon shows no initials.",
+      "usage_window_five_hour": "5-hour limit",
+      "usage_window_weekly": "Weekly limit",
+      "usage_window_monthly": "Monthly limit",
+      "usage_window_pack": "Add-on pack",
+      "usage_window_used": "{{percent}} used"
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",
@@ -2892,6 +2900,7 @@
       "registry_host_not_found": "{{host}} could not be found for {{names}}. Connect to your VPN or check your network, then try again.",
       "registry_unreachable": "{{names}} could not be reached. Check your network, VPN or proxy, then try again.",
       "registry_host_key_untrusted": "This machine does not trust the SSH host key of {{host}}, so {{names}} could not be fetched. Run ssh {{host}} once in a terminal to add or fix its entry in ~/.ssh/known_hosts, then try again.",
+      "registry_no_access": "The account this machine uses for {{host}} has no read access to {{names}}. Ask for read access, then try again.",
       "registry_gh_missing": "{{names}} is in the private GitHub repository {{repo}}. Install the GitHub CLI (gh) on the computer that runs {{productName}} and sign in with an account that can read {{repo}}, then try again. {{productName}} uses that computer's GitHub sign-in.",
       "registry_gh_signed_out": "Sign in to the GitHub CLI (gh) on the computer that runs {{productName}}, with an account that can read {{repo}}, then try again. {{names}} is in that private repository, and {{productName}} uses that computer's GitHub sign-in.",
       "registry_gh_no_access": "The GitHub CLI (gh) sign-in on the computer that runs {{productName}} cannot read {{repo}}, so {{names}} could not be fetched. Sign in there with an account that has access, then try again.",
@@ -11399,6 +11408,8 @@
         "visual_refresh_desc": "An in-progress new look for the dashboard. Nothing is restyled yet.",
         "worker_grill": "Quick worker check before a hard choice",
         "worker_grill_desc": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
+        "usage_limit_windows": "Usage limit windows",
+        "usage_limit_windows_desc": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
         "app_browser_sdk": "App browser access",

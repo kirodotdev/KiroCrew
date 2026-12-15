@@ -202,6 +202,18 @@ class TestEnvDumpGrepAwsNarrowing:
         "conda env list | grep aws",
     )
 
+    # PowerShell reads of the same variables. Neither tier reads these spellings, on
+    # purpose: the agent environment scrub leaves an agent's inherited environment no
+    # such variable (security.md, "Stated residuals of the command-text checks").
+    RESIDUAL_POWERSHELL_READS = (
+        "echo $env:AWS_SECRET_ACCESS_KEY",
+        "echo $Env:AWS_SESSION_TOKEN",
+        "cat env:AWS_SECRET_ACCESS_KEY",
+        "Get-Content env:AWS_SECRET_ACCESS_KEY",
+        "gci env:AWS*",
+        "[Environment]::GetEnvironmentVariable('AWS_SECRET_ACCESS_KEY')",
+    )
+
     ALLOWED = (
         # A named non-secret variable.
         "env | grep AWS_REGION",
@@ -419,6 +431,13 @@ class TestEnvDumpGrepAwsNarrowing:
         # in ``DENIED`` rather than delete a comment.
         assert self._keystone(cmd), cmd
         assert self._catalog_matches(cmd), cmd
+
+    @pytest.mark.parametrize("cmd", RESIDUAL_POWERSHELL_READS)
+    def test_powershell_environment_reads_are_a_stated_residual(self, cmd: str) -> None:
+        # Not refused by either tier. A change that refuses one of these changes the
+        # stated residual, so it updates the spec paragraph in the same commit.
+        assert not self._keystone(cmd), cmd
+        assert not self._catalog_matches(cmd), cmd
 
     @pytest.mark.parametrize("cmd", ALLOWED)
     def test_benign_commands_pass_both_tiers(self, cmd: str) -> None:

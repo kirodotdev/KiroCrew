@@ -342,7 +342,10 @@
     "relay_remote_control_off_waits": "다시 켜지면 이 페이지가 자동으로 다시 연결됩니다.",
     "terminal_owner_only": "터미널은 Crew 소유자만 사용할 수 있습니다.",
     "do_not_disturb_manual": "방해 금지가 직접 끌 때까지 켜져 있습니다",
-    "do_not_disturb_until_off_short": "끌 때까지"
+    "do_not_disturb_until_off_short": "끌 때까지",
+    "kiro_usage_window_short_five_hour": "5시간",
+    "kiro_usage_window_short_weekly": "주",
+    "kiro_usage_window_short_monthly": "월"
   },
   "appSdk": {
     "chatSession": {
@@ -2764,7 +2767,12 @@
       "credit_usage_not_ready": "잔액이 아직 준비되지 않았습니다.",
       "crew_runs_on_account": "이 Crew는 사용하는 모든 사람에게 동일하게 이 Kiro 계정으로 실행됩니다.",
       "owner_check_failed": "이 Crew가 내 것인지 확인하지 못해, 이 Kiro 계정이 내 계정이 아닐 수도 있어요.",
-      "teammate_name_failed": "이 Crew에서 내 이름을 불러오지 못해, 계정 아이콘에 이니셜이 표시되지 않아요."
+      "teammate_name_failed": "이 Crew에서 내 이름을 불러오지 못해, 계정 아이콘에 이니셜이 표시되지 않아요.",
+      "usage_window_five_hour": "5시간 한도",
+      "usage_window_weekly": "주간 한도",
+      "usage_window_monthly": "월간 한도",
+      "usage_window_pack": "추가 팩",
+      "usage_window_used": "{{percent}} 사용"
     },
     "artifactChatPanel": {
       "agent_chat": "에이전트 채팅",
@@ -5368,6 +5376,7 @@
       "registry_host_not_found": "{{host}}을(를) 찾을 수 없어 {{names}}을(를) 가져오지 못했습니다. VPN에 연결하거나 네트워크를 확인한 뒤 다시 시도하세요.",
       "registry_unreachable": "{{names}}에 연결할 수 없습니다. 네트워크, VPN 또는 프록시를 확인한 뒤 다시 시도하세요.",
       "registry_host_key_untrusted": "이 컴퓨터가 {{host}}의 SSH 호스트 키를 신뢰하지 않아 {{names}}을(를) 가져오지 못했습니다. 터미널에서 ssh {{host}}을(를) 한 번 실행해 ~/.ssh/known_hosts의 항목을 추가하거나 수정한 뒤 다시 시도하세요.",
+      "registry_no_access": "이 컴퓨터가 {{host}}에 사용하는 계정에는 {{names}}에 대한 읽기 권한이 없습니다. 읽기 권한을 요청한 뒤 다시 시도하세요.",
       "registry_gh_missing": "{{names}}은(는) 비공개 GitHub 저장소 {{repo}}에 있습니다. {{productName}}을(를) 실행하는 컴퓨터에 GitHub CLI(gh)를 설치하고 {{repo}}을(를) 읽을 수 있는 계정으로 로그인한 뒤 다시 시도하세요. {{productName}}은(는) 그 컴퓨터의 GitHub 로그인을 사용합니다.",
       "registry_gh_signed_out": "{{productName}}을(를) 실행하는 컴퓨터에서 {{repo}}을(를) 읽을 수 있는 계정으로 GitHub CLI(gh)에 로그인한 뒤 다시 시도하세요. {{names}}은(는) 그 비공개 저장소에 있으며, {{productName}}은(는) 그 컴퓨터의 GitHub 로그인을 사용합니다.",
       "registry_gh_no_access": "{{productName}}을(를) 실행하는 컴퓨터의 GitHub CLI(gh) 로그인으로는 {{repo}}을(를) 읽을 수 없어 {{names}}을(를) 가져오지 못했습니다. 권한이 있는 계정으로 로그인한 뒤 다시 시도하세요.",
@@ -13026,6 +13035,8 @@
         "visual_refresh_desc": "작업 중인 대시보드의 새 모습입니다. 아직 바뀐 것은 없습니다.",
         "worker_grill": "어려운 선택 전에 워커가 빠르게 점검",
         "worker_grill_desc": "되돌리기 어려운 선택 전에 conductor가 작업자 두세 명에게 사실을 확인하게 하고 짧은 요약을 건넬 수 있습니다.",
+        "usage_limit_windows": "사용 한도 기간",
+        "usage_limit_windows_desc": "Kiro 사용 한도가 기간(5시간, 주간 또는 월간)을 알려 주면, 오류 카드에 어떤 한도를 다 썼고 언제 초기화되는지 표시하고, 사용량 배지와 팝업에 기간마다 막대를 표시합니다.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "설정 > 원격 크루의 Crew 추가에 Kiro가 관리하는 원격 머신을 더합니다. 그 회사 로그인을 쓰는 동안에는 이 컴퓨터의 에이전트와 채팅할 수 없습니다.",
         "app_browser_sdk": "앱 브라우저 접근",

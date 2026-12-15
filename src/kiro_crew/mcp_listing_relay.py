@@ -159,6 +159,7 @@ _LISTING_IMPORTS = (
     "session_ledger.py",
     "slack/__init__.py",
     "slack/features.py",
+    "slack/shared_access.py",
     "spawn_label.py",
     "subagent_ending.py",
     "subagent_read_collected.py",

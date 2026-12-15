@@ -12653,6 +12653,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.usage_limit_windows",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: usage_limit_windows",
+      "help": "Turn on the 'usage_limit_windows' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.visual_refresh",
       "kind": "core",
       "type": "boolean",

@@ -562,6 +562,7 @@ POST /api/shutdown
 POST /api/slack-history
 POST /api/slack-profile
 POST /api/slack/code-channel/tool
+POST /api/slack/permissions
 POST /api/slack/pins
 POST /api/slack/reactions
 POST /api/slack/upload-file

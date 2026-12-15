@@ -2126,6 +2126,14 @@
       "guidable": true
     },
     {
+      "id": "developer.usage-limit-windows",
+      "label": "Usage limit windows",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.usage-limit-windows",
+      "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
+      "guidable": true
+    },
+    {
       "id": "developer.visual-refresh",
       "label": "Visual refresh",
       "tab": "developer",

@@ -376,7 +376,10 @@
     "relay_remote_control_off_waits": "Questa pagina si ricollega da sola appena viene riattivato.",
     "terminal_owner_only": "Solo il proprietario della Crew può usare il terminale.",
     "do_not_disturb_manual": "Non disturbare è attivo finché non lo disattivi",
-    "do_not_disturb_until_off_short": "Fino allo spegnimento"
+    "do_not_disturb_until_off_short": "Fino allo spegnimento",
+    "kiro_usage_window_short_five_hour": "5h",
+    "kiro_usage_window_short_weekly": "Sett",
+    "kiro_usage_window_short_monthly": "Mese"
   },
   "appSdk": {
     "chatSession": {
@@ -2328,7 +2331,12 @@
       "credit_usage_not_ready": "Il tuo saldo non è ancora pronto.",
       "crew_runs_on_account": "Questa Crew funziona con questo account Kiro per tutte le persone che la usano.",
       "owner_check_failed": "Impossibile confermare che questa Crew sia tua, quindi questo account Kiro potrebbe non essere il tuo.",
-      "teammate_name_failed": "Impossibile caricare il tuo nome su questa Crew, quindi l’icona del tuo account non mostra le iniziali."
+      "teammate_name_failed": "Impossibile caricare il tuo nome su questa Crew, quindi l’icona del tuo account non mostra le iniziali.",
+      "usage_window_five_hour": "Limite di 5 ore",
+      "usage_window_weekly": "Limite settimanale",
+      "usage_window_monthly": "Limite mensile",
+      "usage_window_pack": "Pacchetto aggiuntivo",
+      "usage_window_used": "{{percent}} usato"
     },
     "agentDropdownList": {
       "active_in_this_session": "Attivo in questa sessione",
@@ -5580,6 +5588,7 @@
       "registry_host_not_found": "{{host}} non trovato per {{names}}. Connettiti alla tua VPN o controlla la rete, poi riprova.",
       "registry_unreachable": "Impossibile raggiungere {{names}}. Controlla la rete, la VPN o il proxy, poi riprova.",
       "registry_host_key_untrusted": "Questo computer non considera attendibile la chiave host SSH di {{host}}, quindi non è stato possibile recuperare {{names}}. Esegui una volta ssh {{host}} in un terminale per aggiungere o correggere la sua voce in ~/.ssh/known_hosts, poi riprova.",
+      "registry_no_access": "L'account che questo computer usa per {{host}} non ha accesso in lettura a {{names}}. Chiedi l'accesso in lettura e riprova.",
       "registry_gh_missing": "{{names}} si trova nel repository GitHub privato {{repo}}. Installa GitHub CLI (gh) sul computer che esegue {{productName}}, accedi con un account che può leggere {{repo}} e riprova. {{productName}} usa l'accesso GitHub di quel computer.",
       "registry_gh_signed_out": "Accedi a GitHub CLI (gh) sul computer che esegue {{productName}}, con un account che può leggere {{repo}}, e riprova. {{names}} si trova in quel repository privato, e {{productName}} usa l'accesso GitHub di quel computer.",
       "registry_gh_no_access": "L'accesso GitHub CLI (gh) sul computer che esegue {{productName}} non può leggere {{repo}}, quindi non è stato possibile recuperare {{names}}. Accedi lì con un account che ha accesso e riprova.",
@@ -13698,6 +13707,8 @@
         "visual_refresh_desc": "Un nuovo aspetto della dashboard, ancora in lavorazione. Per ora non cambia nulla.",
         "worker_grill": "Controllo rapido dei worker prima di una scelta difficile",
         "worker_grill_desc": "Prima di una scelta difficile da annullare, un conductor può far verificare i fatti a due o tre esecutori e darti un breve riepilogo.",
+        "usage_limit_windows": "Finestre del limite di utilizzo",
+        "usage_limit_windows_desc": "Quando un limite di utilizzo di Kiro indica la sua finestra (di 5 ore, settimanale o mensile), la scheda di errore dice quale si è esaurito e quando si reimposta, e il badge di utilizzo e il suo popup mostrano una barra per finestra.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Aggiunge macchine remote gestite da Kiro ad Aggiungi Crew in Impostazioni > Crew remota. Finché usi il loro accesso aziendale, non puoi chattare con l’agente su questo computer.",
         "app_browser_sdk": "Accesso delle app al browser",

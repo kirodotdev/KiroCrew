@@ -305,6 +305,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.folder-conductor': ['folder parent chat', 'conductor at top of folder', 'folder lead chat'],
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kas-sub-agents': ['kas subagents', 'engine sub-agents', 'in-engine subagents'],
+  'developer.usage-limit-windows': ['5-hour limit', 'weekly limit', 'usage window', 'credit limit reset'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],

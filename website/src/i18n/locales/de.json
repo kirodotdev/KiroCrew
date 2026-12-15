@@ -359,7 +359,10 @@
     "relay_remote_control_off_waits": "Diese Seite verbindet sich von selbst neu, sobald er wieder eingeschaltet ist.",
     "terminal_owner_only": "Nur der Besitzer der Crew kann das Terminal nutzen.",
     "do_not_disturb_manual": "Nicht stören ist aktiv, bis du es ausschaltest",
-    "do_not_disturb_until_off_short": "Bis zum Ausschalten"
+    "do_not_disturb_until_off_short": "Bis zum Ausschalten",
+    "kiro_usage_window_short_five_hour": "5h",
+    "kiro_usage_window_short_weekly": "Wo",
+    "kiro_usage_window_short_monthly": "Mon"
   },
   "appSdk": {
     "chatSession": {
@@ -2282,7 +2285,12 @@
       "credit_usage_not_ready": "Dein Guthaben ist noch nicht bereit.",
       "crew_runs_on_account": "Diese Crew läuft für alle, die sie nutzen, über dieses Kiro-Konto.",
       "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes.",
-      "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen."
+      "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen.",
+      "usage_window_five_hour": "5-Stunden-Limit",
+      "usage_window_weekly": "Wochenlimit",
+      "usage_window_monthly": "Monatslimit",
+      "usage_window_pack": "Zusatzpaket",
+      "usage_window_used": "{{percent}} verbraucht"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
@@ -5474,6 +5482,7 @@
       "registry_host_not_found": "{{host}} wurde für {{names}} nicht gefunden. Verbinde dich mit deinem VPN oder prüfe dein Netzwerk und versuche es dann erneut.",
       "registry_unreachable": "{{names}} war nicht erreichbar. Prüfe dein Netzwerk, VPN oder deinen Proxy und versuche es dann erneut.",
       "registry_host_key_untrusted": "Dieser Rechner vertraut dem SSH-Hostschlüssel von {{host}} nicht, daher konnte {{names}} nicht abgerufen werden. Führe einmal ssh {{host}} in einem Terminal aus, um den Eintrag in ~/.ssh/known_hosts hinzuzufügen oder zu korrigieren, und versuche es dann erneut.",
+      "registry_no_access": "Das Konto, das dieser Rechner für {{host}} nutzt, hat keinen Lesezugriff auf {{names}}. Bitte um Lesezugriff und versuche es dann erneut.",
       "registry_gh_missing": "{{names}} liegt im privaten GitHub-Repository {{repo}}. Installiere die GitHub CLI (gh) auf dem Rechner, auf dem {{productName}} läuft, melde dich mit einem Konto an, das {{repo}} lesen darf, und versuche es dann erneut. {{productName}} nutzt die GitHub-Anmeldung dieses Rechners.",
       "registry_gh_signed_out": "Melde dich auf dem Rechner, auf dem {{productName}} läuft, bei der GitHub CLI (gh) mit einem Konto an, das {{repo}} lesen darf, und versuche es dann erneut. {{names}} liegt in diesem privaten Repository, und {{productName}} nutzt die GitHub-Anmeldung dieses Rechners.",
       "registry_gh_no_access": "Die Anmeldung der GitHub CLI (gh) auf dem Rechner, auf dem {{productName}} läuft, kann {{repo}} nicht lesen, daher konnte {{names}} nicht abgerufen werden. Melde dich dort mit einem Konto mit Zugriff an und versuche es dann erneut.",
@@ -13362,6 +13371,8 @@
         "visual_refresh_desc": "Ein neues Aussehen für das Dashboard, noch in Arbeit. Bisher ist nichts umgestaltet.",
         "worker_grill": "Kurzer Worker-Check vor einer schweren Wahl",
         "worker_grill_desc": "Vor einer schwer umkehrbaren Entscheidung kann ein conductor zwei oder drei Worker die Fakten prüfen und dir eine kurze Zusammenfassung geben lassen.",
+        "usage_limit_windows": "Zeiträume des Nutzungslimits",
+        "usage_limit_windows_desc": "Wenn ein Kiro-Nutzungslimit seinen Zeitraum nennt (5 Stunden, wöchentlich oder monatlich), sagt die Fehlerkarte, welches aufgebraucht ist und wann es zurückgesetzt wird, und die Nutzungsanzeige und ihr Pop-up zeigen einen Balken pro Zeitraum.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Fügt unter Einstellungen > Remote-Crew bei „Crew hinzufügen“ von Kiro verwaltete entfernte Rechner hinzu. Solange du deren Firmenanmeldung nutzt, kannst du auf diesem Computer nicht mit dem Agenten chatten.",
         "app_browser_sdk": "App-Browserzugriff",

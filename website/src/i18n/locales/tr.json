@@ -179,7 +179,10 @@
     "update_available_2": "güncelleme mevcut",
     "updates": "güncellemeler",
     "updates_count_one": "{{count}} güncelleme",
-    "updates_count_other": "{{count}} güncelleme"
+    "updates_count_other": "{{count}} güncelleme",
+    "kiro_usage_window_short_five_hour": "5s",
+    "kiro_usage_window_short_weekly": "Hft",
+    "kiro_usage_window_short_monthly": "Ay"
   },
   "appChatLaunch": {
     "cancelled": "Oturum değiştirdiğiniz için gönderme iptal edildi.",
@@ -5332,7 +5335,12 @@
       "switch_in_settings": "Ayarlar'da hesap değiştir",
       "teammate_name_failed": "Bu ekipteki adınız yüklenemediği için hesap simgenizde baş harfler görünmüyor.",
       "usage_scope": "Bu hesabın sohbet, ajanlar, MCP ve alt ajanlardaki aylık Kiro kredi kullanımı.",
-      "used_credits": "Kullanılan: {{used}} / {{total}}"
+      "used_credits": "Kullanılan: {{used}} / {{total}}",
+      "usage_window_five_hour": "5 saatlik sınır",
+      "usage_window_weekly": "Haftalık sınır",
+      "usage_window_monthly": "Aylık sınır",
+      "usage_window_pack": "Ek paket",
+      "usage_window_used": "{{percent}} kullanıldı"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",
@@ -6922,6 +6930,7 @@
       "registry_host_key_untrusted": "Bu makine {{host}} için SSH ana makine anahtarına güvenmiyor, bu yüzden {{names}} getirilemedi. ~/.ssh/known_hosts dosyasındaki girdisini eklemek veya düzeltmek için bir terminalde ssh {{host}} komutunu bir kez çalıştırın, ardından yeniden deneyin.",
       "registry_host_not_found": "{{names}} için {{host}} bulunamadı. VPN bağlantınızı kurun veya ağınızı kontrol edin, ardından yeniden deneyin.",
       "registry_id": "id: {{id}}",
+      "registry_no_access": "Bu makinenin {{host}} için kullandığı hesabın {{names}} için okuma erişimi yok. Okuma erişimi isteyin, ardından yeniden deneyin.",
       "registry_unreachable": "{{names}} için bağlantı kurulamadı. Ağınızı, VPN bağlantınızı veya proxy ayarınızı kontrol edin, ardından yeniden deneyin.",
       "registry_url_install_public_repos_only": "Kayıt defteri URL'siyle yükleme yalnızca herkese açık depolarda çalışır. Özel bir depo için önce depoyu yerel olarak klonlayın, ardından aşağıdaki Yoldan Yükle seçeneğini kullanın.",
       "remove_registry": "{{name}} kayıt defterini kaldır",
@@ -14158,7 +14167,9 @@
         "widgets": "Telefon widget'ları",
         "widgets_desc": "Bot'lar, Panolarıyla birlikte ana ekran widget'ları kaydedebilir. Kiro Mobile uygulaması bunları henüz gösteremiyor.",
         "worker_grill": "Zor bir seçimden önce hızlı işçi denetimi",
-        "worker_grill_desc": "Geri alınması zor bir seçimden önce bir şef, iki veya üç çalışana olguları denetletip size kısa bir özet sunabilir."
+        "worker_grill_desc": "Geri alınması zor bir seçimden önce bir şef, iki veya üç çalışana olguları denetletip size kısa bir özet sunabilir.",
+        "usage_limit_windows": "Kullanım sınırı süreleri",
+        "usage_limit_windows_desc": "Bir Kiro kullanım sınırı süresini (5 saatlik, haftalık veya aylık) bildirdiğinde, hata kartı hangisinin dolduğunu ve ne zaman sıfırlanacağını söyler; kullanım rozeti ve açılır penceresi her süre için bir çubuk gösterir."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",

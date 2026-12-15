@@ -376,7 +376,10 @@
     "relay_remote_control_off_waits": "Cette page se reconnectera d'elle-même dès qu'il sera réactivé.",
     "terminal_owner_only": "Seul le propriétaire de la Crew peut utiliser le terminal.",
     "do_not_disturb_manual": "Ne pas déranger est activé jusqu'à ce que tu le désactives",
-    "do_not_disturb_until_off_short": "Jusqu'à l'arrêt"
+    "do_not_disturb_until_off_short": "Jusqu'à l'arrêt",
+    "kiro_usage_window_short_five_hour": "5h",
+    "kiro_usage_window_short_weekly": "Sem",
+    "kiro_usage_window_short_monthly": "Mois"
   },
   "appSdk": {
     "chatSession": {
@@ -2328,7 +2331,12 @@
       "credit_usage_not_ready": "Ton solde n’est pas encore prêt.",
       "crew_runs_on_account": "Cette Crew fonctionne avec ce compte Kiro pour toutes les personnes qui l’utilisent.",
       "owner_check_failed": "Impossible de confirmer que cette Crew est la tienne, donc ce compte Kiro n’est peut-être pas le tien.",
-      "teammate_name_failed": "Impossible de charger ton nom sur cette Crew, donc ton icône de compte n’affiche pas d’initiales."
+      "teammate_name_failed": "Impossible de charger ton nom sur cette Crew, donc ton icône de compte n’affiche pas d’initiales.",
+      "usage_window_five_hour": "Limite sur 5 heures",
+      "usage_window_weekly": "Limite hebdomadaire",
+      "usage_window_monthly": "Limite mensuelle",
+      "usage_window_pack": "Pack supplémentaire",
+      "usage_window_used": "{{percent}} utilisés"
     },
     "agentDropdownList": {
       "active_in_this_session": "Actif dans cette session",
@@ -5580,6 +5588,7 @@
       "registry_host_not_found": "{{host}} est introuvable pour {{names}}. Connecte-toi à ton VPN ou vérifie ton réseau, puis réessaie.",
       "registry_unreachable": "Impossible de joindre {{names}}. Vérifie ton réseau, ton VPN ou ton proxy, puis réessaie.",
       "registry_host_key_untrusted": "Cette machine ne fait pas confiance à la clé d’hôte SSH de {{host}}, donc {{names}} n’a pas pu être récupéré. Exécute une fois ssh {{host}} dans un terminal pour ajouter ou corriger son entrée dans ~/.ssh/known_hosts, puis réessaie.",
+      "registry_no_access": "Le compte que cette machine utilise pour {{host}} n’a pas accès en lecture à {{names}}. Demande un accès en lecture, puis réessaie.",
       "registry_gh_missing": "{{names}} se trouve dans le dépôt GitHub privé {{repo}}. Installe GitHub CLI (gh) sur l'ordinateur qui exécute {{productName}}, connecte-toi avec un compte qui peut lire {{repo}}, puis réessaie. {{productName}} utilise la connexion GitHub de cet ordinateur.",
       "registry_gh_signed_out": "Connecte-toi à GitHub CLI (gh) sur l'ordinateur qui exécute {{productName}}, avec un compte qui peut lire {{repo}}, puis réessaie. {{names}} se trouve dans ce dépôt privé, et {{productName}} utilise la connexion GitHub de cet ordinateur.",
       "registry_gh_no_access": "La connexion GitHub CLI (gh) de l'ordinateur qui exécute {{productName}} ne peut pas lire {{repo}}, donc {{names}} n'a pas pu être récupéré. Connecte-toi sur cet ordinateur avec un compte qui y a accès, puis réessaie.",
@@ -13698,6 +13707,8 @@
         "visual_refresh_desc": "Un nouveau style du tableau de bord, encore en cours. Rien n’a encore changé.",
         "worker_grill": "Vérification rapide par les workers avant un choix difficile",
         "worker_grill_desc": "Avant un choix difficile à annuler, un conductor peut demander à deux ou trois exécutants de vérifier les faits et de te remettre un court résumé.",
+        "usage_limit_windows": "Fenêtres de limite d'utilisation",
+        "usage_limit_windows_desc": "Quand une limite d'utilisation de Kiro indique sa fenêtre (5 heures, hebdomadaire ou mensuelle), la carte d'erreur dit laquelle est atteinte et quand elle est réinitialisée, et la pastille d'utilisation et sa fenêtre contextuelle affichent une barre par fenêtre.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Ajoute des machines distantes gérées par Kiro au bouton Ajouter une Crew, dans Paramètres > Crew distante. Tant que tu utilises leur connexion d’entreprise, tu ne peux pas discuter avec l’agent sur cet ordinateur.",
         "app_browser_sdk": "Accès des apps au navigateur",

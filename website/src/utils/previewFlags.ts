@@ -281,6 +281,16 @@ export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-a
 export const PREVIEW_WORKER_GRILL = `${PREVIEW_FLAG_PREFIX}worker-grill`
 
 /**
+ * Usage limit windows: a Kiro usage limit that names its window (5-hour, weekly or
+ * monthly) shows which one ran out and when it resets, on the limit's error card
+ * and in the usage readout (`kiro_crew/usage_limit_contract.py`). Server-only: the
+ * gateway reads `dashboard.feature_previews.usage_limit_windows` through
+ * `usage_limit_windows_on`, and the dashboard renders what the gateway sends.
+ * Default OFF, and OFF is every limit and usage reading as before.
+ */
+export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-windows`
+
+/**
  * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
  * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
  * that a conductor hands one kind of worker, and `conductor.md` rules after the
@@ -369,6 +379,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_WIDGETS,
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
+  PREVIEW_USAGE_LIMIT_WINDOWS,
 ]
 
 /**

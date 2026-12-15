@@ -376,7 +376,10 @@
     "relay_remote_control_off_waits": "Esta página se volverá a conectar sola cuando se active de nuevo.",
     "terminal_owner_only": "Solo el propietario de la Crew puede usar el terminal.",
     "do_not_disturb_manual": "No molestar está activado hasta que lo desactives",
-    "do_not_disturb_until_off_short": "Hasta apagarlo"
+    "do_not_disturb_until_off_short": "Hasta apagarlo",
+    "kiro_usage_window_short_five_hour": "5h",
+    "kiro_usage_window_short_weekly": "Sem",
+    "kiro_usage_window_short_monthly": "Mes"
   },
   "appSdk": {
     "chatSession": {
@@ -2328,7 +2331,12 @@
       "credit_usage_not_ready": "Tu saldo aún no está listo.",
       "crew_runs_on_account": "Esta Crew funciona con esta cuenta de Kiro para todas las personas que la usan.",
       "owner_check_failed": "No se pudo confirmar que esta es tu Crew, así que puede que esta cuenta de Kiro no sea la tuya.",
-      "teammate_name_failed": "No se pudo cargar tu nombre en esta Crew, así que tu icono de cuenta no muestra iniciales."
+      "teammate_name_failed": "No se pudo cargar tu nombre en esta Crew, así que tu icono de cuenta no muestra iniciales.",
+      "usage_window_five_hour": "Límite de 5 horas",
+      "usage_window_weekly": "Límite semanal",
+      "usage_window_monthly": "Límite mensual",
+      "usage_window_pack": "Paquete adicional",
+      "usage_window_used": "{{percent}} usado"
     },
     "agentDropdownList": {
       "active_in_this_session": "Activo en esta sesión",
@@ -5580,6 +5588,7 @@
       "registry_host_not_found": "No se encontró {{host}} para {{names}}. Conéctate a tu VPN o revisa tu red y vuelve a intentarlo.",
       "registry_unreachable": "No se pudo acceder a {{names}}. Revisa tu red, VPN o proxy y vuelve a intentarlo.",
       "registry_host_key_untrusted": "Este equipo no confía en la clave de host SSH de {{host}}, así que no se pudo obtener {{names}}. Ejecuta ssh {{host}} una vez en una terminal para añadir o corregir su entrada en ~/.ssh/known_hosts y vuelve a intentarlo.",
+      "registry_no_access": "La cuenta que este equipo usa para {{host}} no tiene acceso de lectura a {{names}}. Pide acceso de lectura y vuelve a intentarlo.",
       "registry_gh_missing": "{{names}} está en el repositorio privado de GitHub {{repo}}. Instala GitHub CLI (gh) en el equipo que ejecuta {{productName}}, inicia sesión con una cuenta que pueda leer {{repo}} y vuelve a intentarlo. {{productName}} usa el inicio de sesión de GitHub de ese equipo.",
       "registry_gh_signed_out": "Inicia sesión en GitHub CLI (gh) en el equipo que ejecuta {{productName}}, con una cuenta que pueda leer {{repo}}, y vuelve a intentarlo. {{names}} está en ese repositorio privado, y {{productName}} usa el inicio de sesión de GitHub de ese equipo.",
       "registry_gh_no_access": "El inicio de sesión de GitHub CLI (gh) en el equipo que ejecuta {{productName}} no puede leer {{repo}}, así que no se pudo obtener {{names}}. Inicia sesión allí con una cuenta que tenga acceso y vuelve a intentarlo.",
@@ -13698,6 +13707,8 @@
         "visual_refresh_desc": "Un nuevo aspecto del panel, aún en desarrollo. Todavía no cambia nada.",
         "worker_grill": "Revisión rápida de workers antes de una decisión difícil",
         "worker_grill_desc": "Antes de una decisión difícil de deshacer, un conductor puede pedir a dos o tres trabajadores que comprueben los hechos y te den un resumen breve.",
+        "usage_limit_windows": "Ventanas del límite de uso",
+        "usage_limit_windows_desc": "Cuando un límite de uso de Kiro indica su ventana (de 5 horas, semanal o mensual), la tarjeta de error dice cuál se agotó y cuándo se restablece, y la píldora de uso y su ventana emergente muestran una barra por ventana.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Añade máquinas remotas gestionadas por Kiro a Añadir Crew en Configuración > Crew remoto. Mientras uses su inicio de sesión de empresa, no puedes chatear con el agente en este equipo.",
         "app_browser_sdk": "Acceso de apps al navegador",

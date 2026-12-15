@@ -359,7 +359,10 @@
     "relay_remote_control_off_waits": "इसके फिर से चालू होते ही यह पेज अपने आप फिर से कनेक्ट हो जाएगा।",
     "terminal_owner_only": "टर्मिनल सिर्फ़ Crew के मालिक इस्तेमाल कर सकते हैं।",
     "do_not_disturb_manual": "परेशान न करो तब तक चालू है जब तक तुम इसे बंद न करो",
-    "do_not_disturb_until_off_short": "बंद करने तक"
+    "do_not_disturb_until_off_short": "बंद करने तक",
+    "kiro_usage_window_short_five_hour": "5घं",
+    "kiro_usage_window_short_weekly": "सप्ताह",
+    "kiro_usage_window_short_monthly": "माह"
   },
   "appSdk": {
     "chatSession": {
@@ -2282,7 +2285,12 @@
       "credit_usage_not_ready": "तुम्हारा बैलेंस अभी तैयार नहीं है।",
       "crew_runs_on_account": "यह Crew इसे इस्तेमाल करने वाले सभी लोगों के लिए इसी Kiro खाते पर चलता है।",
       "owner_check_failed": "यह पक्का नहीं हो सका कि यह तुम्हारा Crew है, इसलिए हो सकता है कि यह Kiro खाता तुम्हारा अपना न हो।",
-      "teammate_name_failed": "इस Crew पर तुम्हारा नाम लोड नहीं हो सका, इसलिए खाते के आइकन पर तुम्हारे नाम के पहले अक्षर नहीं दिखते।"
+      "teammate_name_failed": "इस Crew पर तुम्हारा नाम लोड नहीं हो सका, इसलिए खाते के आइकन पर तुम्हारे नाम के पहले अक्षर नहीं दिखते।",
+      "usage_window_five_hour": "5 घंटे की सीमा",
+      "usage_window_weekly": "साप्ताहिक सीमा",
+      "usage_window_monthly": "मासिक सीमा",
+      "usage_window_pack": "अतिरिक्त पैक",
+      "usage_window_used": "{{percent}} उपयोग हुआ"
     },
     "agentDropdownList": {
       "active_in_this_session": "इस सत्र में सक्रिय",
@@ -5474,6 +5482,7 @@
       "registry_host_not_found": "{{names}} के लिए {{host}} नहीं मिला। अपने VPN से जुड़ो या अपना नेटवर्क जाँचो, फिर दोबारा कोशिश करो।",
       "registry_unreachable": "{{names}} तक नहीं पहुँच सके। अपना नेटवर्क, VPN या प्रॉक्सी जाँचो, फिर दोबारा कोशिश करो।",
       "registry_host_key_untrusted": "यह मशीन {{host}} की SSH होस्ट कुंजी पर भरोसा नहीं करती, इसलिए {{names}} नहीं लाया जा सका। टर्मिनल में एक बार ssh {{host}} चलाओ ताकि ~/.ssh/known_hosts में इसकी एंट्री जुड़ जाए या ठीक हो जाए, फिर दोबारा कोशिश करो।",
+      "registry_no_access": "यह मशीन {{host}} के लिए जो खाता इस्तेमाल करती है, उसके पास {{names}} पढ़ने की पहुँच नहीं है। पढ़ने की पहुँच माँगो, फिर दोबारा कोशिश करो।",
       "registry_gh_missing": "{{names}} निजी GitHub रिपॉज़िटरी {{repo}} में है। जिस कंप्यूटर पर {{productName}} चलता है, उस पर GitHub CLI (gh) इंस्टॉल करो और ऐसे खाते से साइन इन करो जो {{repo}} पढ़ सके, फिर दोबारा कोशिश करो। {{productName}} उसी कंप्यूटर के GitHub साइन-इन का उपयोग करता है।",
       "registry_gh_signed_out": "जिस कंप्यूटर पर {{productName}} चलता है, उस पर ऐसे खाते से GitHub CLI (gh) में साइन इन करो जो {{repo}} पढ़ सके, फिर दोबारा कोशिश करो। {{names}} उसी निजी रिपॉज़िटरी में है, और {{productName}} उसी कंप्यूटर के GitHub साइन-इन का उपयोग करता है।",
       "registry_gh_no_access": "जिस कंप्यूटर पर {{productName}} चलता है, उसका GitHub CLI (gh) साइन-इन {{repo}} नहीं पढ़ सकता, इसलिए {{names}} लाया नहीं जा सका। वहाँ ऐसे खाते से साइन इन करो जिसके पास पहुँच हो, फिर दोबारा कोशिश करो।",
@@ -13362,6 +13371,8 @@
         "visual_refresh_desc": "डैशबोर्ड का बन रहा नया रूप। अभी कुछ नहीं बदला है।",
         "worker_grill": "कठिन फ़ैसले से पहले workers की तेज़ जांच",
         "worker_grill_desc": "जिस फ़ैसले को पलटना मुश्किल हो, उससे पहले conductor दो या तीन कार्यकर्ताओं से तथ्य जँचवाकर तुम्हें एक छोटा सार दे सकता है।",
+        "usage_limit_windows": "उपयोग सीमा की अवधियाँ",
+        "usage_limit_windows_desc": "जब Kiro की उपयोग सीमा अपनी अवधि (5 घंटे, साप्ताहिक या मासिक) बताए, तो त्रुटि कार्ड बताता है कि कौन-सी खत्म हुई और कब रीसेट होगी, और उपयोग पिल व उसका पॉपअप हर अवधि के लिए एक बार दिखाते हैं।",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "सेटिंग्स > रिमोट क्रू के “Crew जोड़ो” में Kiro द्वारा संभाली जाने वाली रिमोट मशीनें जोड़ता है। जब तक तुम उनका कंपनी साइन-इन इस्तेमाल करते हो, इस कंप्यूटर पर एजेंट से चैट नहीं कर सकते।",
         "app_browser_sdk": "ऐप ब्राउज़र एक्सेस",

@@ -342,7 +342,10 @@
     "relay_remote_control_off_waits": "重新开启后，此页面会自动重新连接。",
     "terminal_owner_only": "只有 Crew 所有者可以使用终端。",
     "do_not_disturb_manual": "勿扰模式已开启，直到你关闭",
-    "do_not_disturb_until_off_short": "直到关闭"
+    "do_not_disturb_until_off_short": "直到关闭",
+    "kiro_usage_window_short_five_hour": "5小时",
+    "kiro_usage_window_short_weekly": "周",
+    "kiro_usage_window_short_monthly": "月"
   },
   "appSdk": {
     "chatSession": {
@@ -2236,7 +2239,12 @@
       "credit_usage_not_ready": "你的余额还没准备好。",
       "crew_runs_on_account": "此 Crew 使用这个 Kiro 账户运行，对所有使用它的人都一样。",
       "owner_check_failed": "无法确认这是你的 Crew，因此这个 Kiro 账户可能不是你自己的。",
-      "teammate_name_failed": "无法加载你在此 Crew 中的名字，因此账户图标不显示你的姓名首字母。"
+      "teammate_name_failed": "无法加载你在此 Crew 中的名字，因此账户图标不显示你的姓名首字母。",
+      "usage_window_five_hour": "5 小时限额",
+      "usage_window_weekly": "每周限额",
+      "usage_window_monthly": "每月限额",
+      "usage_window_pack": "附加包",
+      "usage_window_used": "已用 {{percent}}"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",
@@ -5368,6 +5376,7 @@
       "registry_host_not_found": "找不到 {{host}}，因此无法获取 {{names}}。请连接 VPN 或检查网络，然后重试。",
       "registry_unreachable": "无法连接 {{names}}。请检查网络、VPN 或代理，然后重试。",
       "registry_host_key_untrusted": "这台机器不信任 {{host}} 的 SSH 主机密钥，因此无法获取 {{names}}。请在终端中运行一次 ssh {{host}}，添加或修正它在 ~/.ssh/known_hosts 中的条目，然后重试。",
+      "registry_no_access": "这台机器访问 {{host}} 所用账号没有 {{names}} 的读取权限。请申请读取权限，然后重试。",
       "registry_gh_missing": "{{names}} 位于私有 GitHub 仓库 {{repo}}。请在运行 {{productName}} 的电脑上安装 GitHub CLI（gh），并用能读取 {{repo}} 的账号登录，然后重试。{{productName}} 使用那台电脑上的 GitHub 登录。",
       "registry_gh_signed_out": "请在运行 {{productName}} 的电脑上登录 GitHub CLI（gh），使用能读取 {{repo}} 的账号，然后重试。{{names}} 位于这个私有仓库，{{productName}} 使用那台电脑上的 GitHub 登录。",
       "registry_gh_no_access": "运行 {{productName}} 的电脑上的 GitHub CLI（gh）登录无法读取 {{repo}}，因此无法获取 {{names}}。请在那台电脑上用有权限的账号登录，然后重试。",
@@ -13026,6 +13035,8 @@
         "visual_refresh_desc": "正在制作的仪表板新外观。目前还没有任何变化。",
         "worker_grill": "难选的事，先让 worker 快速过一遍",
         "worker_grill_desc": "遇到难以撤销的选择前，conductor 可以让两三个执行者核实事实，再交给你一份简短结论。",
+        "usage_limit_windows": "用量上限时段",
+        "usage_limit_windows_desc": "当 Kiro 用量上限标明时段（5 小时、每周或每月）时，错误卡片会说明用完的是哪一个以及何时重置，用量徽标及其弹窗会为每个时段显示一条进度条。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "在“设置 > 远程 Crew”的“添加 Crew”里加入由 Kiro 管理的远程机器。使用它们的公司登录期间，无法在这台电脑上与代理聊天。",
         "app_browser_sdk": "应用浏览器访问",
