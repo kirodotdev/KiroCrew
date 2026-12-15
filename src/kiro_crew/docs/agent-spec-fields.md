@@ -711,7 +711,9 @@ itself:
   the key present, not non-empty: an entry without it is not registered and the
   session falls back to KAS's `vibe` mode. Crew's own `kirocrew-lite` is the one
   exception and gets the short `_KAS_FALLBACK_PROMPT` brief for its one-shot text
-  tasks.
+  tasks. On claude it gets the same brief as the session's system prompt, in
+  place of Claude Code's coding preset, which describes tools the agent does
+  not have.
 
 On Windows these Crew readers of a `file://` declaration take `file:///C:/...`,
 the form `Path.as_uri()` writes, as the absolute `C:/...`: the KAS and

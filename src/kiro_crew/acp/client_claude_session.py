@@ -54,6 +54,7 @@ from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
 from kiro_crew.acp.harness import claude as claude_mod
 from kiro_crew.acp.harness_tool_names import CLAUDE_READ_ONLY_BUILTINS
+from kiro_crew.acp.kas_prompt import _KAS_FALLBACK_PROMPT, _KAS_FALLBACK_PROMPT_AGENTS
 from kiro_crew.acp.raw_sdk_tasks import session_meta_filter
 from kiro_crew.acp.spec_tools_allowlists import (
     CLAUDE_SHELL_ASK_RULES,
@@ -924,7 +925,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     empty, so no built-in exists for an allow rule in any settings file to
     pre-approve, ``strictMcpConfig`` keeps the harness's own user, project and
     plugin servers out, and bypass is off. The wire array it ships beside must be
-    empty too, which :func:`refuse_claude_zero_tool_mounts` checks first.
+    empty too, which :func:`refuse_claude_zero_tool_mounts` checks first. On
+    ``kirocrew-lite`` itself the envelope also carries ``systemPrompt``, the short
+    text-only brief KAS sends that agent (``kas_prompt._KAS_FALLBACK_PROMPT``), in
+    place of Claude Code's coding preset.
 
     A Bot's worker session (``members.is_crewmate_worker_session``) gets
     ``strictMcpConfig`` too, so a worker runs only the servers its spec grants.
@@ -1203,7 +1207,19 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     raw_filter = session_meta_filter(self.backend)
     if raw_filter is not None:
         claude_code["emitRawSDKMessages"] = raw_filter
-    return {"claudeCode": claude_code}
+    meta: dict[str, Any] = {"claudeCode": claude_code}
+    if (
+        getattr(self, "_spec_zero_tools", False)
+        and getattr(self, "_agent", None) in _KAS_FALLBACK_PROMPT_AGENTS
+    ):
+        # Crew's own tool-less background agent has no prompt of its own, and the
+        # adapter's default is Claude Code's coding preset, which tells the model to
+        # read files and run commands. With no tool to call, a request that names a
+        # file is answered with tool-call markup written as text, until the caller
+        # gives up. A string here replaces the preset (claude-agent-acp
+        # ``_meta.systemPrompt``), as KAS gets the same brief.
+        meta["systemPrompt"] = _KAS_FALLBACK_PROMPT
+    return meta
 
 
 def refuse_claude_zero_tool_mounts(spec_zero_tools: bool, mcp_servers: Any) -> None:
