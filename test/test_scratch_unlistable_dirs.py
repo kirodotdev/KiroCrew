@@ -304,3 +304,34 @@ class TestSiblingSweeps:
 
         assert wr.sweep_work_root(now=WRITTEN + wr.IDLE_GRACE_SECONDS + DAY) == 1
         assert not os.path.lexists(tree)
+
+    def test_the_work_root_keeps_a_recent_rewrite_behind_one(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(wr, "config_dir", lambda: home)
+        tree = wr.allocate_work("k")
+        locked = tree / "locked"
+        locked.mkdir()
+        (locked / "data").write_text("x")
+        _age(tree)
+        now = WRITTEN + wr.IDLE_GRACE_SECONDS + DAY
+        # Rewritten in place a minute ago: no directory time moves.
+        os.utime(locked / "data", (now - 60, now - 60))
+        _lock(locked)
+
+        assert wr.sweep_work_root(now=now) == 0
+        assert (locked / "data").read_text() == "x"
+
+
+class TestRecentRewriteBehindALockedDoor:
+    def test_the_scratch_sweep_keeps_it(self, scratch_root: Path) -> None:
+        tree = _dead_tree("rewritten", with_file=True)
+        locked = tree / "fx" / "locked"
+        os.chmod(locked, stat.S_IRWXU)
+        os.utime(locked / "out.txt", (LATER - 60, LATER - 60))
+        _lock(locked)
+
+        assert sc.sweep_dead_scratch(now=LATER) == 0
+        assert (locked / "out.txt").read_text() == "x"

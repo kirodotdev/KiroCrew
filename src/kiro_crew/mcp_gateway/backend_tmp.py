@@ -60,7 +60,7 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import config_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.work_root import _tree_newest_mtime
+from kiro_crew.work_root import _still_idle_once_opened, _tree_newest_mtime
 
 logger = logging.getLogger(__name__)
 
@@ -431,8 +431,9 @@ def _sweep_root(root: Path) -> int:
         if not _is_plain_dir(child):
             # Symlinks and stray files are never swept.
             continue
+        unlistable: list[str] = []
         try:
-            idle = reference - _tree_newest_mtime(child, fallback=reference)
+            idle = reference - _tree_newest_mtime(child, fallback=reference, unlistable=unlistable)
         except OSError:
             continue
         if idle < _UNOWNED_GRACE_SECONDS:
@@ -460,6 +461,8 @@ def _sweep_root(root: Path) -> int:
             # Unowned or garbled: never delete on absence of evidence.
             continue
         if _pgroup_alive(pid):
+            continue
+        if unlistable and not _still_idle_once_opened(child, reference, _UNOWNED_GRACE_SECONDS):
             continue
         if not platform_compat.rmtree_force(child):
             # rmtree reaches ``.owner`` before a file it cannot delete, and an

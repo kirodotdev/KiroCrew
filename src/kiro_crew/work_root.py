@@ -301,6 +301,22 @@ def _tree_newest_mtime(
     return newest
 
 
+def _still_idle_once_opened(child: Path, reference: float, grace: float) -> bool:
+    """Confirm an idle reading whose walk skipped unlistable directories.
+
+    That reading is provisional: an in-place rewrite of a file inside a shut
+    directory changes no directory time the walk could read. So the owner gets
+    ``rwx`` back on its own directories and the whole tree is walked again. The
+    tree is idle only if that full walk lists everything and still finds no
+    write within *grace*; a directory that stays shut keeps the tree.
+    """
+    if platform_compat.grant_owner_dir_access(child):
+        return False
+    unlistable: list[str] = []
+    newest = _tree_newest_mtime(child, fallback=reference, unlistable=unlistable)
+    return not unlistable and reference - newest >= grace
+
+
 def _lock_path(root: Path, key: str) -> Path:
     """The lock file serializing *key*'s rejoin against the sweep."""
     return root / f".{key}{_LOCK_SUFFIX}"
@@ -415,11 +431,14 @@ def _reclaim_if_idle(child: Path, reference: float, grace: float) -> bool:
     Runs under the caller's per-entry lock, so no rejoin can land between the
     mtime read and the ``rmtree``.
     """
+    unlistable: list[str] = []
     try:
-        idle = reference - _tree_newest_mtime(child, fallback=reference)
+        idle = reference - _tree_newest_mtime(child, fallback=reference, unlistable=unlistable)
     except OSError:
         return False
     if idle < grace:
+        return False
+    if unlistable and not _still_idle_once_opened(child, reference, grace):
         return False
     if platform_compat.rmtree_force(child):
         return True

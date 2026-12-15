@@ -112,7 +112,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
-from kiro_crew.work_root import _activity_time, _tree_newest_mtime
+from kiro_crew.work_root import _activity_time, _still_idle_once_opened, _tree_newest_mtime
 
 logger = logging.getLogger(__name__)
 
@@ -1410,7 +1410,13 @@ def _expire_quarantine(now: float) -> int:
         if now - moved_at < QUARANTINE_TTL_SECONDS:
             _strip_regenerable(path)
             continue
-        if now - _tree_newest_mtime(path, fallback=now) < _UNOWNED_GRACE_SECONDS:
+        unlistable: list[str] = []
+        if (
+            now - _tree_newest_mtime(path, fallback=now, unlistable=unlistable)
+            < _UNOWNED_GRACE_SECONDS
+        ):
+            continue
+        if unlistable and not _still_idle_once_opened(path, now, _UNOWNED_GRACE_SECONDS):
             continue
         failed: list[str] = []
         if not platform_compat.rmtree_force(path, failures=failed):
@@ -1561,6 +1567,15 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
         # fixture a killed test left): open the owner's own directories first,
         # so the repository search sees what they hold instead of doubting.
         shut = platform_compat.grant_owner_dir_access(child) if pids and unlistable else []
+        # Once opened, a full walk must still find the tree idle: a file
+        # rewritten in place inside a shut directory left no time to read.
+        if (
+            pids
+            and unlistable
+            and not shut
+            and not _still_idle_once_opened(child, reference, quiet_for)
+        ):
+            continue
         # Walked before the lock (a large checkout lists slowly); a spawn that
         # marks the tree active meanwhile still wins at the final look under it.
         holds_git = bool(pids) and holds_git_repository(child)
