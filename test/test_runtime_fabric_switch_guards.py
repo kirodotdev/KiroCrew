@@ -111,17 +111,33 @@ def _is_switch_call(node: ast.AST, proxies: Mapping[str, str]) -> bool:
     return name == "runtime_fabric_on" or name in proxies
 
 
-def _carries_switch(value: ast.AST, proxies: Mapping[str, str]) -> bool:
-    """*value* is the switch, or the switch in an ``and``/``or``/``not``/``bool()``."""
-    if _is_switch_call(value, proxies):
+def _carries_switch(
+    value: ast.AST, proxies: Mapping[str, str], local: frozenset[str] = frozenset()
+) -> bool:
+    """*value* is the switch, or the switch in an ``and``/``or``/``not``/``bool()``, the
+    test of an ``x if ... else y``, or a local assigned one of those (*local*)."""
+    if _is_switch_call(value, proxies) or (isinstance(value, ast.Name) and value.id in local):
         return True
     if isinstance(value, ast.BoolOp):
-        return any(_carries_switch(v, proxies) for v in value.values)
+        return any(_carries_switch(v, proxies, local) for v in value.values)
     if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not):
-        return _carries_switch(value.operand, proxies)
+        return _carries_switch(value.operand, proxies, local)
+    if isinstance(value, ast.IfExp):
+        return _carries_switch(value.test, proxies, local)
     if isinstance(value, ast.Call) and getattr(value.func, "id", "") == "bool" and value.args:
-        return _carries_switch(value.args[0], proxies)
+        return _carries_switch(value.args[0], proxies, local)
     return False
+
+
+def _switch_locals(fn: ast.AST, proxies: Mapping[str, str]) -> frozenset[str]:
+    """Names *fn* assigns a switch-carrying value (``v = runtime_fabric_on() and x``)."""
+    return frozenset(
+        t.id
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Assign) and _carries_switch(n.value, proxies)
+        for t in n.targets
+        if isinstance(t, ast.Name)
+    )
 
 
 def _switch_returners(
@@ -157,7 +173,7 @@ def _switch_returners(
             elif any(
                 isinstance(r, ast.Return)
                 and r.value is not None
-                and _carries_switch(r.value, proxies)
+                and _carries_switch(r.value, proxies, _switch_locals(node, proxies))
                 for r in ast.walk(node)
             ):
                 valued.add((module, qual))
@@ -176,10 +192,17 @@ def _callers_by_name(name: str, is_fabric: Callable[[str], bool]) -> set[tuple[s
             continue
         tree = ast.parse(src)
         parents = g._parents(tree)
+        names = {name} | {  # ``from m import name as alias``
+            a.asname
+            for n in ast.walk(tree)
+            if isinstance(n, ast.ImportFrom)
+            for a in n.names
+            if a.name == name and a.asname
+        }
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Call)
-                and getattr(node.func, "id", getattr(node.func, "attr", "")) == name
+                and getattr(node.func, "id", getattr(node.func, "attr", "")) in names
             ):
                 found.add((module, g._qualname(g._scope_chain(node, parents))))
     return found
@@ -234,6 +257,13 @@ def test_the_returner_scan_finds_a_method_and_the_boolean_shapes() -> None:
 
     def plain():
         return 1 if runtime_fabric_on() else 0
+
+    def kept():
+        v = runtime_fabric_on() and x
+        return v
+
+    def other():
+        return 1 if ready else 0
     """
     exact, valued = _switch_returners("kiro_crew.m", textwrap.dedent(src), {"proxy": "m"})
     assert exact == {"proxy": "kiro_crew.m"}
@@ -242,6 +272,8 @@ def test_the_returner_scan_finds_a_method_and_the_boolean_shapes() -> None:
         ("kiro_crew.m", "neg"),
         ("kiro_crew.m", "Box.on"),
         ("kiro_crew.m", "Box.wrapped"),
+        ("kiro_crew.m", "plain"),
+        ("kiro_crew.m", "kept"),
     }
 
 

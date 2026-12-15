@@ -198,6 +198,20 @@ SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
         # Fabric module: its callers are fabric modules.
         ("kiro_crew.worker_mcp_selection", "takes_default"),
         ("kiro_crew.worker_mcp_selection", "bare_of"),
+        # Seams that return ``x if runtime_fabric_on() else y`` (main's value off).
+        ("kiro_crew.acp.chat_runtime_sharing_fabric", "_chat_floor"),
+        ("kiro_crew.acp.kas_engine_subagents", "engine_subagents_on"),
+        ("kiro_crew.dashboard.listen_backlog", "dashboard_listen_backlog"),
+        ("kiro_crew.executors", "_embed_admission_width"),
+        ("kiro_crew.executors", "_embed_workers"),
+        ("kiro_crew.llm_helpers_parts.backend_errors", "wide_fanout_transient_retries"),
+        ("kiro_crew.mcp_gateway.shutdown_budget", "copy_scope_stops_secs"),
+        ("kiro_crew.metrics.chat_runtime_share", "tenants_bucket"),
+        ("kiro_crew.validation_parts.input_bounds", "max_broadcast_targets"),
+        ("kiro_crew.work_ledger_records", "max_goal_concurrency_cap"),
+        ("kiro_crew.work_ledger_records", "max_items_per_conductor"),
+        ("kiro_crew.work_vocab", "work_stored_item_limit"),
+        ("kiro_crew.worker_mcp_selection", "guard_scope"),
     }
 )
 
@@ -799,6 +813,26 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.turn_timing", "phase"),
         ("kiro_crew.acp.harness.kas_spec_projection", "withheld_servers"),
         ("kiro_crew.acp.kas_agents", "_project_tools"),
+        # Main callers of the ternary seams (S-c).
+        ("kiro_crew.acp.kas_engine_subagents", "contract_engine_subagent_mode"),
+        ("kiro_crew.acp.kas_native_batch", "native_batch"),
+        ("kiro_crew.dashboard.handlers.session_control", "_broadcast"),
+        ("kiro_crew.dashboard.listen_backlog", "site_backlog_kwargs"),
+        ("kiro_crew.dashboard.server_runtime.listener", "_bind_once"),
+        ("kiro_crew.dashboard.session_control_parts.session_messaging", "_too_many_targets"),
+        ("kiro_crew.dashboard.session_control_parts.session_messaging", "broadcast_to_targets"),
+        ("kiro_crew.executors", "_memory_admission"),
+        ("kiro_crew.executors", "embed_executor"),
+        ("kiro_crew.executors", "recall_executor"),
+        ("kiro_crew.metrics.chat_runtime_share", "record_kas_queued"),
+        ("kiro_crew.metrics.chat_runtime_share", "record_placed"),
+        ("kiro_crew.metrics.chat_runtime_share", "record_process_died"),
+        ("kiro_crew.metrics.chat_runtime_share", "record_rss_sample"),
+        ("kiro_crew.metrics.chat_runtime_share", "record_turn_ended"),
+        ("kiro_crew.metrics.chat_runtime_share", "record_turn_started"),
+        ("kiro_crew.work_ledger_records", "_stored_concurrency_cap"),
+        ("kiro_crew.work_ledger_writes", "_admit_create_on"),
+        ("kiro_crew.workflows.agent_pool", "_run_step"),
     }
 )
 
