@@ -182,6 +182,8 @@ def learn_add(name: str, args: dict[str, Any]) -> str:
         trigger_value = parsed.to_value()
     d = mcp_core._post("/api/lessons", payload)
     reply = _with_pin_note(d, _learn_add_reply(d, rule, repo_scope))
+    if d.get("scope_unmatched") is True:
+        reply += _SCOPE_UNMATCHED_NOTE
     if trigger_value is None or not (
         isinstance(d, dict) and d.get("ok", True) and not d.get("error")
     ):
@@ -208,6 +210,16 @@ def _trigger_set_note(repo_scope: str) -> str:
         )
     return "Trigger set: it is checked at matching tool calls."
 
+
+# The save still stands: a lesson meant for another repository is a legitimate one.
+_SCOPE_UNMATCHED_NOTE = (
+    "\n\nWARNING -- this repo_scope matches nothing from this session's project, so the "
+    "lesson does not load here. A repo_scope must be a path inside the repository, "
+    "looked up from the project folder and each folder above it up to the repository "
+    "root; the repository's own folder name is not a path inside it. Unless the "
+    "lesson is meant for another repository, learn_remove it and add it again with a "
+    "path inside this one, and tell the user."
+)
 
 _AUTO_PIN_NOTES = {
     "pinned": " Pinned to this chat: a person taught it here, so it is sent again after "
