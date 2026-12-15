@@ -6927,6 +6927,7 @@
       "registry_host_key_untrusted": "Bu makine {{host}} için SSH ana makine anahtarına güvenmiyor, bu yüzden {{names}} getirilemedi. ~/.ssh/known_hosts dosyasındaki girdisini eklemek veya düzeltmek için bir terminalde ssh {{host}} komutunu bir kez çalıştırın, ardından yeniden deneyin.",
       "registry_host_not_found": "{{names}} için {{host}} bulunamadı. VPN bağlantınızı kurun veya ağınızı kontrol edin, ardından yeniden deneyin.",
       "registry_id": "id: {{id}}",
+      "registry_no_access": "Bu makinenin {{host}} için kullandığı hesabın {{names}} için okuma erişimi yok. Okuma erişimi isteyin, ardından yeniden deneyin.",
       "registry_unreachable": "{{names}} için bağlantı kurulamadı. Ağınızı, VPN bağlantınızı veya proxy ayarınızı kontrol edin, ardından yeniden deneyin.",
       "registry_url_install_public_repos_only": "Kayıt defteri URL'siyle yükleme yalnızca herkese açık depolarda çalışır. Özel bir depo için önce depoyu yerel olarak klonlayın, ardından aşağıdaki Yoldan Yükle seçeneğini kullanın.",
       "remove_registry": "{{name}} kayıt defterini kaldır",

@@ -5373,6 +5373,7 @@
       "registry_host_not_found": "找不到 {{host}}，因此无法获取 {{names}}。请连接 VPN 或检查网络，然后重试。",
       "registry_unreachable": "无法连接 {{names}}。请检查网络、VPN 或代理，然后重试。",
       "registry_host_key_untrusted": "这台机器不信任 {{host}} 的 SSH 主机密钥，因此无法获取 {{names}}。请在终端中运行一次 ssh {{host}}，添加或修正它在 ~/.ssh/known_hosts 中的条目，然后重试。",
+      "registry_no_access": "这台机器访问 {{host}} 所用账号没有 {{names}} 的读取权限。请申请读取权限，然后重试。",
       "registry_gh_missing": "{{names}} 位于私有 GitHub 仓库 {{repo}}。请在运行 {{productName}} 的电脑上安装 GitHub CLI（gh），并用能读取 {{repo}} 的账号登录，然后重试。{{productName}} 使用那台电脑上的 GitHub 登录。",
       "registry_gh_signed_out": "请在运行 {{productName}} 的电脑上登录 GitHub CLI（gh），使用能读取 {{repo}} 的账号，然后重试。{{names}} 位于这个私有仓库，{{productName}} 使用那台电脑上的 GitHub 登录。",
       "registry_gh_no_access": "运行 {{productName}} 的电脑上的 GitHub CLI（gh）登录无法读取 {{repo}}，因此无法获取 {{names}}。请在那台电脑上用有权限的账号登录，然后重试。",
