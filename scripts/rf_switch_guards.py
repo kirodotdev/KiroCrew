@@ -1436,6 +1436,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "switch-reads",
             "fabric-imports",
             "off-start",
+            "off-settings",
             "main-tests",
             "off-projection",
             "pin",
@@ -1513,6 +1514,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             data,
             "Guard 2 off-start",
         )
+    if args.guard == "off-settings":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import rf_switch_guards_settings as gs
+
+        with tempfile.TemporaryDirectory(prefix="rf-guard-settings-") as tmp:
+            (home := Path(tmp) / "home").mkdir()
+            extract_base(data.MAIN_BASE, Path(tmp), ["src"])
+            lines = gs.judge_off_settings(
+                gs.off_setting_paths(SRC, home),
+                gs.off_setting_paths(Path(tmp) / "src", home),
+                data.OFF_SETTINGS_EXTRA,
+            )
+        print("\n".join(lines) + f"\nGuard off-settings: {len(lines)} finding(s)")
+        return 1 if lines else 0
     files = list(args.paths or [])
     if not files:
         files = modified_test_files(data.MAIN_BASE)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "b355acc73b7"
+MAIN_BASE = "c42fc83deec"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -186,6 +186,20 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 SWITCH_PROXIES: dict[str, str] = {
     "_fabric_on": "kiro_crew.crew_log.session_tree_projection_seed",
 }
+
+#: Functions whose returned value is the switch AND something (``and``/``or``/``not``/
+#: ``bool()``), or a method proxy: no proxy Guard 1 reads by name, so every main-module
+#: caller of one must be on ``SWITCH_SEAMS`` or ``OFF_PINNED``
+#: (``test_every_caller_of_a_switch_valued_function_is_pinned``).
+SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("kiro_crew.env", "_launch_hint"),
+        ("kiro_crew.fabric_fields", "tool_off"),
+        # Fabric module: its callers are fabric modules.
+        ("kiro_crew.worker_mcp_selection", "takes_default"),
+        ("kiro_crew.worker_mcp_selection", "bare_of"),
+    }
+)
 
 SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
     {
@@ -764,6 +778,19 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._run_watchdog"),
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._liveness_probe_loop"),
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._spawn_once"),
+        # Callers of a switch-valued function (SWITCH_VALUE_PROXIES).
+        ("kiro_crew.env", "sanitize_spec_env"),
+        ("kiro_crew.mcp_tools.table", "ToolTable.list"),
+        ("kiro_crew.mcp_tools.table", "ToolTable.validate"),
+        # Readers of switch-derived state: _spare_evicted and _spawns_cut are written
+        # True only with the switch on.
+        ("kiro_crew.crew_log.session_tree_projection", "SessionTreeProjection.forget"),
+        ("kiro_crew.crew_log.session_tree_projection_seed", "_install_seed_locked"),
+        ("kiro_crew.crew_log.session_tree_projection_seed", "_seed_inner"),
+        # Callees of a parameter a seam fills from the switch (False or unread off).
+        ("kiro_crew.shared_crew.identity", "derive_principal"),
+        ("kiro_crew.work_ledger_records", "ConductorRecord._as_dict"),
+        ("kiro_crew.mcp_shared", "run_mcp_stdio_loop"),
     }
 )
 
@@ -777,6 +804,10 @@ G2_EXCEPTIONS: dict[tuple[str, str, str], str] = {
     ): "ruled (L6a fix check S2): the import sits under `if busy is not None:`; only "
     "runtime_wire._busy_probe makes busy non-None, and it reads the switch first",
 }
+
+#: ``off-settings``: the one settings path the head serves off that main's registry at
+#: MAIN_BASE lacks (exception S1, the switch's own key).
+OFF_SETTINGS_EXTRA: frozenset[str] = frozenset({"dashboard.feature_previews.runtime_fabric"})
 
 #: Guard 2 (ii): the entry modules main's import-only baseline loaded.
 OFF_START_ENTRIES: tuple[str, ...] = (
