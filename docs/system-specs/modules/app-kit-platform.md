@@ -15024,7 +15024,8 @@ call, and a pending synthesis), because `_run_chat`'s end-of-turn block runs on 
 and would start the next prompt: `_hand_off_queue` runs `deferred_steer.requeue_all`
 before it drains. Held steers go through `deferred_steer.discard_all`, whose notice
 tells each sender with the hard stop's cause, as `turn_stop` does; a `discard_queued`
-called with no dashboard state to hand drops them without a notice. `stop_turn` asks `sessions.stop_turn(force=False)` unless
+called with no dashboard state to hand drops them without a notice. A sub-agent report it drops, queued or held, has its delivery
+settled (`settle_drained_subagent_notices`), so a restart does not announce it again; with no running loop or manager the next start does. `stop_turn` asks `sessions.stop_turn(force=False)` unless
 `compaction_in_flight` says a compaction holds the session (it would decline), then
 cancels the task it read before that await, never a successor that took `slot.task`
 meanwhile, and waits `TURN_CANCEL_WAIT_SECS` (2s). `archive` acts only while the

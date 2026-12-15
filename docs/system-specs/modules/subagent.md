@@ -2678,7 +2678,8 @@ way the discard lands (the deferred discard of `/clear`, Fresh start and
 `reset_conversation`; a native clear the session confirms; the `reset-conversation`
 route without replay). A rewind takes the reports of the suffix it cuts, queued or held
 when it began, wherever they are by its commit. An app's `discard_queued` drops them
-with its queue. A tab bound to another session since the Stop (a channel, cron or
+with its queue and settles their delivery, and a queued report's, the same way (with no running loop or manager
+the next start announces those runs). A tab bound to another session since the Stop (a channel, cron or
 workflow binding) ends its hold at the next drain, report or turn there
 (`end_if_rebound`): what was held is dropped, settled, since it was the dashboard
 session's, and the bound session's own reports run as they would without a Stop. A
