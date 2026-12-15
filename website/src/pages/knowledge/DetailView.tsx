@@ -8,7 +8,7 @@ import MarkdownRenderer from '../../components/MarkdownRenderer'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { knowledgeApi } from './api'
-import { typeBadgeVariant, formatDate, useCopy, itemTypeLabel, itemStatusLabel } from './helpers'
+import { typeBadgeVariant, formatDate, useCopy, itemTypeLabel, itemStatusLabel, itemTags } from './helpers'
 import type { KnowledgeItem, Entity } from './types'
 import { fmtNumber } from '../../i18n/format'
 
@@ -89,6 +89,8 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
   const ime = useImeGuard()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
+  // Stored as a JSON array string ("[]" when empty) or, after an edit, a comma list.
+  const tags = itemTags(currentTags)
   const [value, setValue] = useState(currentTags)
   // The Edit button that opens the field. Closing the field unmounts whatever
   // had focus in it (the input, or its Save or Cancel button), and a browser
@@ -125,14 +127,14 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
     return (
       <div className="flex items-center gap-2 text-[12px]">
         <Tag size={11} className="text-muted" />
-        {currentTags ? (
+        {tags.length > 0 ? (
           <div className="flex flex-wrap gap-1">
-            {(typeof currentTags === 'string' ? currentTags.split(',') : []).map((t, i) => (
-              <span key={i} className="px-1.5 py-0.5 bg-bg-elevated border border-border rounded text-[11px] text-text">{t.trim()}</span>
+            {tags.map((t, i) => (
+              <span key={i} className="px-1.5 py-0.5 bg-bg-elevated border border-border rounded text-[11px] text-text">{t}</span>
             ))}
           </div>
         ) : <span className="text-muted">{i18nT('pages.knowledge.detailView.no_tags')}</span>}
-        <button ref={triggerRef} onClick={() => { setValue(currentTags); setEditing(true) }} className="text-accent text-[11px] bg-transparent border-none cursor-pointer hover:underline">{i18nT('pages.knowledge.detailView.edit')}</button>
+        <button ref={triggerRef} onClick={() => { setValue(tags.join(', ')); setEditing(true) }} className="text-accent text-[11px] bg-transparent border-none cursor-pointer hover:underline">{i18nT('pages.knowledge.detailView.edit')}</button>
       </div>
     )
   }

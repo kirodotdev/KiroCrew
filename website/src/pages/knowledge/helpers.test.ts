@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { formatRelativeDate } from './helpers'
+import { formatRelativeDate, itemTags, sourceLocation } from './helpers'
 
 // formatRelativeDate renders the "last synced" label on a knowledge source row
 // (SourcesList.tsx -> StalenessIndicator). "today" and "yesterday" are
@@ -34,5 +34,48 @@ describe('formatRelativeDate', () => {
   it('labels a future timestamp (clock skew) as "today"', () => {
     viewAt(new Date(2026, 9, 26, 12, 0, 0))
     expect(formatRelativeDate(new Date(2026, 9, 27, 1, 0, 0).toISOString())).toBe('today')
+  })
+})
+
+// The store writes tags as a JSON array string, so an item with no tags
+// arrives as "[]" and must read as none, not as the tag "[]".
+describe('itemTags', () => {
+  it('reads "[]", an empty string and no value as no tags', () => {
+    expect(itemTags('[]')).toEqual([])
+    expect(itemTags(' [ ] ')).toEqual([])
+    expect(itemTags('')).toEqual([])
+    expect(itemTags(undefined)).toEqual([])
+  })
+
+  it('reads a JSON array string as its tags', () => {
+    expect(itemTags('["design", " review ", ""]')).toEqual(['design', 'review'])
+  })
+
+  it('reads a comma-separated string, as a tag edit sends it', () => {
+    expect(itemTags('design, review,')).toEqual(['design', 'review'])
+  })
+
+  it('reads an array as its tags', () => {
+    expect(itemTags(['design', ' ', 'review'])).toEqual(['design', 'review'])
+  })
+
+  it('keeps a bracketed text that is not JSON as a comma list', () => {
+    expect(itemTags('[draft')).toEqual(['[draft'])
+  })
+})
+
+describe('sourceLocation', () => {
+  it('shows nothing for an internal handle', () => {
+    for (const uri of ['artifact://', 'upload://notes.md', 'agent://x', 'code://repo', 'bedrock-kb://us-east-1/ABC']) {
+      expect(sourceLocation(uri)).toBe('')
+    }
+  })
+
+  it('keeps a folder path, a Windows path and a web or file address', () => {
+    expect(sourceLocation('/home/u/notes')).toBe('/home/u/notes')
+    expect(sourceLocation('C:\\notes')).toBe('C:\\notes')
+    expect(sourceLocation('https://example.com/doc')).toBe('https://example.com/doc')
+    expect(sourceLocation('file:///srv/doc.md')).toBe('file:///srv/doc.md')
+    expect(sourceLocation(undefined)).toBe('')
   })
 })

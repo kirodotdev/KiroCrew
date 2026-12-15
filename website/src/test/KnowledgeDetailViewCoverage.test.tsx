@@ -307,6 +307,22 @@ describe('DetailView — tag editor', () => {
     expect(await screen.findByText('No tags')).toBeInTheDocument()
   })
 
+  // The store writes tags as a JSON array string: "[]" is no tags, and a
+  // stored list shows one chip per tag and opens the editor as a comma list.
+  it('reads the stored JSON tag string: "[]" as no tags, a list as chips', async () => {
+    itemFixture = item({ tags: '[]' })
+    const { unmount } = renderDetail()
+    expect(await screen.findByText('No tags')).toBeInTheDocument()
+    expect(screen.queryByText('[]')).not.toBeInTheDocument()
+    unmount()
+    itemFixture = item({ tags: '["ops","ledger"]' })
+    renderDetail()
+    expect(await screen.findByText('ops')).toBeInTheDocument()
+    expect(screen.getByText('ledger')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'edit' }))
+    expect(screen.getByLabelText('Comma-separated tags')).toHaveValue('ops, ledger')
+  })
+
   it('saves edited tags on Enter and closes the editor', async () => {
     itemFixture = item({ tags: 'ops' })
     renderDetail()
