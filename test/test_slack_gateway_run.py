@@ -26,6 +26,7 @@ from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
 from slack_gateway_helpers import (
     _LOST_RUN_SECS,
     _fake_async_proc,
+    _HungUpTerminal,
     _make_orchestrator,
     _mock_context_builder,
     _mock_dashboard_state,
@@ -1499,6 +1500,98 @@ class TestBgSessionDashboardBranch:
             f"{entry_lines}"
             "   Credential for a Crew API client: kirocrew token --bearer --port 6779\n"
         ) in capsys.readouterr().out
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stdout", ["writable", "hung-up"])
+    @pytest.mark.parametrize(
+        ("boot", "lines"),
+        [
+            pytest.param(
+                "terminal",
+                ["Checking for updates", "Probing MCP servers", "gateway running"],
+                id="terminal",
+            ),
+            pytest.param(
+                "headless",
+                ["Checking for updates", "Headless: API on", "Probing MCP", "gateway running"],
+                id="headless",
+            ),
+            pytest.param(
+                "probe-timed-out",
+                ["Checking for updates", "Probing MCP", "probe timed out", "gateway running"],
+                id="probe-timed-out",
+            ),
+        ],
+    )
+    async def test_a_terminal_closed_after_the_ready_line_does_not_end_the_boot(
+        self, capsys, monkeypatch, boot, lines, stdout
+    ):
+        """A gateway detached from a terminal that has since closed fails every write
+        to stdout. No status line boot prints after the ready line may end the boot:
+        it still warms the session after the MCP probe and reaches its stop. On a
+        writable stdout the lines print in order."""
+        orch = _make_orchestrator(no_dashboard=False, no_open=True)
+        orch._headless = boot == "headless"
+        for name in (
+            "_init_services",
+            "_start_embeddings",
+            "_auto_migrate_memory",
+            "_init_cron",
+            "_init_heartbeat",
+            "_init_autonudge",
+            "_check_for_updates",
+            "_shutdown",
+        ):
+            setattr(orch, name, AsyncMock())
+        for name in ("_init_mcp_discovery", "_init_subagents", "_init_task_runner"):
+            setattr(orch, name, MagicMock())
+        warmed = asyncio.Event()
+        orch.sessions = MagicMock()
+        orch.sessions.start_pool = AsyncMock(side_effect=lambda **_kwargs: warmed.set())
+
+        async def _init_dash():
+            orch._local_only = True
+            orch._configured_host = None
+            orch._dashboard_port = 6779
+
+        orch._init_dashboard = _init_dash
+        probe = AsyncMock(side_effect=asyncio.TimeoutError if boot == "probe-timed-out" else None)
+        if stdout == "hung-up":
+            monkeypatch.setattr(sys, "stdout", _HungUpTerminal())
+
+        fresh_event = asyncio.Event()
+        fresh_event.set()
+        loop = asyncio.get_running_loop()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(loop, "add_signal_handler"))
+            stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
+            stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1")
+            )
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.format_dashboard_urls", return_value=["url"])
+            )
+            stack.enter_context(patch("kiro_crew.slack.events.init_socket_mode"))
+            stack.enter_context(patch("kiro_crew.slack.interactions.init"))
+            stack.enter_context(patch("kiro_crew.slack.events.SeenCache"))
+            stack.enter_context(patch("kiro_crew.session.cleanup_orphaned_sessions"))
+            stack.enter_context(patch("kiro_crew.dashboard.handlers._bg_mcp_probe", probe))
+            stack.enter_context(patch("os._exit"))
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.platform_compat.raise_nofile_soft_limit")
+            )
+            try:
+                await finished(orch.run(), "the gateway boot")
+            except OSError as exc:
+                pytest.fail(f"a status line print ended the boot: {exc}")
+            await await_until(warmed, what="the session warm after the MCP probe")
+
+        orch._shutdown.assert_awaited_once_with()
+        if stdout == "writable":
+            out = capsys.readouterr().out
+            positions = [out.index(line) for line in lines]
+            assert positions == sorted(positions), out
 
     @pytest.mark.parametrize(
         ("tty", "ssm"),
