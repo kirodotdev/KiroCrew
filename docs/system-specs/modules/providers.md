@@ -1701,8 +1701,13 @@ answered: Crew rewinds that one prompt before it re-sends
 before any model output (no text, no tool call: a throttle, a dropped connection,
 an exception) therefore leaves the earlier acknowledgments standing on every
 harness, and its own candidates unacknowledged; a turn that failed after output
-still voids every receipt. Harness Radar evidence: 174 of its 466 full injections
-followed a turn with no first token. Claude Code
+still voids every receipt. On kiro-cli the same holds by its own log contract: it
+appends a prompt to its session log only once the model has answered it
+(`replay.build_interrupted_turn_preamble`, the rule `_native_session_lacks_the_prompt`
+reads), so an unanswered prompt never enters the history the next turn runs on; and
+a failure that kills the process serving the turn leaves a new `context_incarnation`
+for the next turn, which no earlier acknowledgment names. Harness Radar evidence: 174
+of its 466 full injections followed a turn with no first token. Claude Code
 evidence (claude-agent-acp 0.113.0 with Claude Code 2.1.331, and 2.1.323): after a
 turn cancelled before the model answered, while it streamed, or while a tool ran,
 the next model request still carried every earlier turn and the cancelled prompt,

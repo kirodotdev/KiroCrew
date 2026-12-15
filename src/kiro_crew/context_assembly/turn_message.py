@@ -710,9 +710,13 @@ def build_message(
                 if _held_resume and not resume_anchors:
                     # Built like a warm turn: the essentials go out as on one, so
                     # the delivery takes out an unchanged snapshot and a changed one
-                    # still reaches the model.
+                    # still reaches the model. A V1 member has no essentials, and
+                    # its current section (rules edited while the session idled)
+                    # has no receipt to compare against, so it goes out whole.
                     if _essentials:
                         parts.append(_essentials)
+                    if _resume_member:
+                        parts.append(_resume_member)
                 else:
                     # Names no place for the session start: an engine that holds the
                     # agent prompt as its own never had it in the history, and a head

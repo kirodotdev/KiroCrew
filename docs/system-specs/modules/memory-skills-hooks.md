@@ -12079,7 +12079,9 @@ holds the session start (the mark read and unset, a provider that reports
 compaction) like a warm turn: no `[SESSION RESUMED` block, so none of the
 re-anchored rows below (critical rules, date and runtime header, reply-style
 frame); the per-turn reply-language line goes out as on a warm turn, and the
-essentials go out as on one, so the delivery takes out an unchanged snapshot. A
+essentials go out as on one, so the delivery takes out an unchanged snapshot. A V1
+member has no essentials, so its current member section (the `[Refreshed member
+identity` block, with the rules as they are now) still goes out whole. A
 Bot's goal check-in passes it from its job's `minimal_context`
 (`goal_reminder.fire` → `mate_welcome.dispatch_hidden_turn`), so a Heartbeat that
 resumes a quiet thread carries its note and goals only. A resume after a
