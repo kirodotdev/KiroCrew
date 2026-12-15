@@ -430,7 +430,8 @@ Known limits:
 
 ## 8. Answered questions
 
-Answered by the maintainer on 2026-12-09.
+Answered by the maintainer (owner decision 2026-12-09), recorded in
+[this comment on #49321](https://github.com/kirodotdev/KiroCrew/pull/49321#issuecomment-7742725858).
 
 1. #40609 (Connection tools refused through the loader): the build does not wait
    for it. Until it merges, Connection servers stay on `neverDefer` (section 2,
