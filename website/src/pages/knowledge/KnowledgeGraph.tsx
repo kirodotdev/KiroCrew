@@ -437,7 +437,7 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
         </div>
         {!canvasError && <GraphViewControls touch={touch} outOff={outOff} onFit={fit} onZoom={zoomBy} />}
         {/* An entity the graph does not draw (past the top 200, or outside the source filter) still lists its documents. */}
-        {selectedEntity !== null && onOpenItem && <KnowledgeEntityDetail key={node?.id ?? `name:${selectedEntity}`} name={node?.name ?? selectedEntity} type={node?.type} phone={phone} peekHost={peekHost} onClose={close} onOpenItem={onOpenItem} />}
+        {selectedEntity !== null && onOpenItem && <KnowledgeEntityDetail key={node?.id ?? `name:${selectedEntity}`} name={node?.name ?? selectedEntity} type={node?.type} phone={phone} touch={touch} peekHost={peekHost} onClose={close} onOpenItem={onOpenItem} />}
       </div>
     </div>
   )

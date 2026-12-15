@@ -38,8 +38,9 @@ const cosmos = vi.hoisted(() => {
 })
 vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 
-const view = vi.hoisted(() => ({ phone: false }))
+const view = vi.hoisted(() => ({ phone: false, touch: false }))
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => view.phone }))
+vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => view.touch }))
 
 const mockKnowledgeApi = vi.fn()
 vi.mock('../pages/knowledge/api', () => ({ knowledgeApi: (...args: unknown[]) => mockKnowledgeApi(...args) }))
@@ -92,6 +93,7 @@ type Handlers = { onPointClick: (i: number) => void; onBackgroundClick: () => vo
 beforeEach(() => {
   cosmos.instances.length = 0
   view.phone = false
+  view.touch = false
   mockKnowledgeApi.mockReset()
   mockKnowledgeApi.mockImplementation(api)
 })
@@ -256,6 +258,15 @@ describe('KnowledgeGraph', () => {
     // The first view handed over is the fit view; the flight then zooms in on Loner.
     await waitFor(() => expect(g.transforms.length).toBeGreaterThan(1))
     await waitFor(() => expect(g.transforms[g.transforms.length - 1].k).toBeGreaterThan(g.transforms[0].k))
+  })
+
+  it('on a wide touch screen keeps the panel above the row of fit and zoom buttons', async () => {
+    view.touch = true
+    renderGraph({ selectedEntity: 'Python', onOpenItem: () => {} })
+    await canvas()
+    const panel = await screen.findByTestId('knowledge-entity-detail')
+    expect(panel.style.bottom).toBe('64px')
+    expect(panel).not.toHaveClass('right-14')
   })
 
   it('closes the open entity from its panel', async () => {

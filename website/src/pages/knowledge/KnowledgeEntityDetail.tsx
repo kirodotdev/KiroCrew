@@ -18,6 +18,7 @@ import { i18nT } from '../../i18n/t'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { GraphPeek } from '../overview/memoryPage/GraphPeek'
 import { PANEL_PX } from '../overview/memoryPage/MemoryGraphDetail'
+import { CONTROLS_BOX } from '../overview/memoryGraph/graphTabConfig'
 import { knowledgeApi } from './api'
 import type { KnowledgeItem, Source } from './types'
 import { pathBasename } from '../../utils/pathBasename'
@@ -31,7 +32,7 @@ export function documentLine(it: KnowledgeItem, sourceName: (id?: string) => str
   return { file: file || it.title, where: parts.filter(Boolean).join(' · ') }
 }
 
-export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, onClose, onOpenItem }: {
+export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, touch = false, onClose, onOpenItem }: {
   name: string
   /** The entity's type, as the legend names it. */
   type?: string
@@ -40,6 +41,8 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, onClos
   peekHost?: HTMLElement | null
   /** A wide screen's panel top, in px from the graph area's; else 12. */
   top?: number
+  /** A touch screen: the fit and zoom buttons are one row along the bottom, so the panel sits above it. */
+  touch?: boolean
   onClose: () => void
   onOpenItem: (id: string) => void
 }) {
@@ -88,9 +91,10 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, onClos
   }
   if (phone) return <Modal open title={name} onClose={onClose}>{error}{list}</Modal>
   return <aside aria-label={name} data-testid="knowledge-entity-detail"
-    // Left of the zoom and fit buttons (bottom right), so they stay in reach while it is open.
-    className="absolute bottom-3 right-14 z-10 flex flex-col overflow-hidden rounded-2xl border border-border bg-card"
-    style={{ top: top ?? 12, width: PANEL_PX, maxWidth: 'calc(100% - 68px)' }}>
+    // Clear of the zoom and fit buttons, so they stay in reach while it is open: left of their
+    // column with a mouse, above their bottom row (CONTROLS_BOX's 56 px, plus 8) on a touch screen.
+    className={`absolute z-10 flex flex-col overflow-hidden rounded-2xl border border-border bg-card ${touch ? 'right-3' : 'bottom-3 right-14'}`}
+    style={{ top: top ?? 12, width: PANEL_PX, maxWidth: touch ? 'calc(100% - 24px)' : 'calc(100% - 68px)', ...(touch ? { bottom: CONTROLS_BOX({ width: 0, height: 0 }, true).height + 8 } : {}) }}>
     <div className="flex shrink-0 items-start gap-2 px-5 pb-2 pt-4">
       <div className="min-w-0 flex-1">
         <h3 className="m-0 text-[15px] font-semibold text-text [overflow-wrap:anywhere]">{name}</h3>
