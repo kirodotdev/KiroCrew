@@ -815,16 +815,16 @@ def test_only_the_resolver_reads_an_agents_guards_and_every_start_goes_through_i
 def test_a_prompt_and_the_line_open_alike_and_each_ends_with_its_own_way_forward(lost):
     """What does not run is said the same way on a prompt and on the line said once,
     with the agent's guards as the subject; the line then says where to switch, the
-    prompt alone ends with what "Allow once" does, and a hold reads as its prompt. An
+    prompt alone ends with what approving does, and a hold reads as its prompt. An
     unreadable file names no other harness."""
     other = guards._label(ACP_BACKEND_KAS)
     said = guards.guard_sentence(_HOOKED, lost, _OFF)
     prompt = guards.guard_prompt(_HOOKED, lost, _OFF, other)
     line = guards.guard_notice(_HOOKED, lost, _OFF, other)
 
-    allow = guards._allow_once(lost)
+    allow = guards._approving(lost)
     assert prompt.startswith(said) and line.startswith(said)
-    assert prompt.endswith(f" {allow}") and "Allow once" not in line
+    assert prompt.endswith(f" {allow}") and "Approving" not in line
     assert said.startswith(f"{_HOOKED}'s ") and said.index(guards._label(_OFF)) > len(_HOOKED)
     if guards.GUARD_UNREADABLE in lost:
         assert prompt == f"{said} {allow}" and other not in line and len(line) > len(said)
@@ -868,7 +868,7 @@ def test_the_named_harness_runs_what_is_lost_and_is_never_the_one_that_loses_it(
 @pytest.mark.parametrize("kiro_installed", [True, False])
 def test_a_lost_limit_names_kiro_cli_only_when_it_is_installed(monkeypatch, kiro_installed):
     """Only Kiro CLI is checked for a lost limit, so without it the answer is not
-    known and the prompt is the guard sentence and what "Allow once" does."""
+    known and the prompt is the guard sentence and what approving does."""
     others = [b for b in sorted(ACP_BACKENDS_KNOWN) if b not in (_OFF, ACP_BACKEND_KIRO)]
     _installed(monkeypatch, others + [_OFF] + ([ACP_BACKEND_KIRO] if kiro_installed else []))
     lost = (GUARD_HOOK, guards.GUARD_SHELL)
@@ -880,7 +880,7 @@ def test_a_lost_limit_names_kiro_cli_only_when_it_is_installed(monkeypatch, kiro
     else:
         assert other is None
         assert guards.guard_prompt(_HOOKED, lost, _OFF, other) == (
-            f"{guards.guard_sentence(_HOOKED, lost, _OFF)} {guards._allow_once(lost)}"
+            f"{guards.guard_sentence(_HOOKED, lost, _OFF)} {guards._approving(lost)}"
         )
 
 
@@ -920,7 +920,7 @@ def test_a_hold_built_without_a_name_names_no_harness_and_copies_whole():
     bare = BackendGuardHold(_HOOKED, _OFF, lost)
     named = BackendGuardHold(_HOOKED, _OFF, lost, guards._label(ACP_BACKEND_KAS))
 
-    assert str(bare) == f"{guards.guard_sentence(_HOOKED, lost, _OFF)} {guards._allow_once(lost)}"
+    assert str(bare) == f"{guards.guard_sentence(_HOOKED, lost, _OFF)} {guards._approving(lost)}"
     assert len(named) > len(bare) and bare.consent == named.consent == (_HOOKED, _OFF, lost)
     for hold in (bare, named):
         for made in (copy.copy(hold), copy.deepcopy(hold)):
@@ -975,7 +975,7 @@ async def test_the_name_is_read_with_the_reading_off_the_loop_and_not_when_read_
     assert inline is not None and inline.other is None
     assert str(inline) == (
         f"{guards.guard_sentence(inline.consent[0], (GUARD_HOOK,), _OFF)} "
-        f"{guards._allow_once((GUARD_HOOK,))}"
+        f"{guards._approving((GUARD_HOOK,))}"
     )
     assert named == [_OFF]
 

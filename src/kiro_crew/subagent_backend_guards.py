@@ -387,19 +387,21 @@ def _runs_elsewhere(lost: tuple[str, ...], other: str | None) -> str:
     return f"They apply on {other}." if other else ""
 
 
-def _allow_once(lost: tuple[str, ...]) -> str:
-    """What the prompt's "Allow once" does: the one start goes ahead, the next is asked again."""
+def _approving(lost: tuple[str, ...]) -> str:
+    """What approving the prompt does: this one run goes ahead, the next is asked again."""
     what = "the check" if lost == (GUARD_HOOK,) else "them"
-    return f"Allow once runs only this start without {what}; the next start asks again."
+    return (
+        f"Approving lets only this sub-agent run go ahead without {what}; the next one asks again."
+    )
 
 
 def guard_prompt(agent: str, lost: tuple[str, ...], backend: str, other: str | None = None) -> str:
     """The line on an approval prompt: :func:`guard_sentence`, the harness that runs *lost*,
-    then what "Allow once" does (:func:`_allow_once`)."""
+    then what approving does (:func:`_approving`)."""
     sentence = guard_sentence(agent, lost, backend)
     if GUARD_UNREADABLE in lost:
-        return f"{sentence} {_allow_once(lost)}"
-    parts = (sentence, _runs_elsewhere(lost, other), _allow_once(lost))
+        return f"{sentence} {_approving(lost)}"
+    parts = (sentence, _runs_elsewhere(lost, other), _approving(lost))
     return " ".join(part for part in parts if part)
 
 

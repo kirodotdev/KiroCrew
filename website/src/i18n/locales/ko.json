@@ -33,7 +33,7 @@
     "dashboard": "개요",
     "approvals": "승인",
     "approval_needed": "승인 필요",
-    "approve": "한 번만 허용",
+    "approve": "이번만 승인",
     "reject": "이번만 거부",
     "running": "실행 중",
     "idle": "유휴",

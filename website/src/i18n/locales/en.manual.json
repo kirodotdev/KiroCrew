@@ -34,7 +34,7 @@
     "dashboard": "Overview",
     "approvals": "Approvals",
     "approval_needed": "Approval required",
-    "approve": "Allow once",
+    "approve": "Approve once",
     "reject": "Reject once",
     "running": "Running",
     "idle": "Idle",

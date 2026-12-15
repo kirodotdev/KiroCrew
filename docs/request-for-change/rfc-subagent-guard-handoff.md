@@ -173,7 +173,7 @@ names none. For a lost limit only Kiro CLI is checked.
 On the approval prompt only, a last sentence says what approving does, at the
 maintainer's request in review of #53238:
 
-> Allow once runs only this start without the check; the next start asks again.
+> Approving lets only this sub-agent run go ahead without the check; the next one asks again.
 
 The one notice line also says where to switch, when it names a harness
 (`guard_notice`). In a dashboard chat it ends with a link, "Open Agent
