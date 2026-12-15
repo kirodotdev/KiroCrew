@@ -1,9 +1,10 @@
 """The whole command with each Windows-suffixed program word read as Windows runs it.
 
 Windows runs ``curl.exe`` as ``curl``; :mod:`kiro_crew.security.deny_gate` matches this
-view after the raw command, for the rows that span a separator. Every submodule a function
-reads, other than ``shell_normalizer``, is imported when the function runs, so importing
-this module loads none of them.
+view after the raw command, for the rows that span a separator. On Windows it also judges
+:func:`script_block_view` first, the command with blanks added beside its braces.
+Every submodule a function reads, other than ``shell_normalizer``, is imported when the
+function runs, so importing this module loads none of them.
 """
 
 from __future__ import annotations
@@ -62,3 +63,43 @@ def _unsuffixed_whole_views(lower: str) -> list[str]:
         logger.debug("unsuffixed view failed; raw text only", exc_info=True)
         return []
     return [view] if view != lower else []
+
+
+def script_block_view(text: str) -> str:
+    """*text* with blanks added beside its braces.
+
+    PowerShell opens a script block at ``{`` and closes it at ``}`` with or without a space,
+    so ``&{x}`` runs ``x`` while the shared reader takes ``{x`` for a program word. One pass
+    that reads no quotes, comments or here-strings. A backtick with the character after it,
+    ``{}``, a ``${name}`` whose name is only letters, digits, ``_`` and ``:``, and the ``${``
+    of any other ``${`` stay as written; a ``$`` right after a ``$`` starts no ``${``. Every
+    other ``{`` gets a blank after it where it touches a character that is not a blank, and
+    one before it only where it touches ``&``, ``.`` or ``$``, the words the shared reader
+    would keep it in (``&{x}``, ``.{x}``, ``$${x}``), so ``$HOME/*{a,b}`` keeps its prefix
+    as one word; every other ``}`` gets a blank before it where it touches one, and none
+    after it.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            ch, i = text[i : i + 2], i + 1
+        elif text.startswith("${", i) and text[i - 1 : i] != "$":
+            end = i + 2
+            while end < n and (text[end].isalnum() or text[end] in "_:"):
+                end += 1
+            if end > i + 2 and text[end : end + 1] == "}":
+                ch, i = text[i : end + 1], end
+            else:
+                ch, i = "${", i + 1
+        elif text.startswith("{}", i):
+            ch, i = "{}", i + 1
+        elif ch in "{}":
+            last = out[-1][-1] if out else " "
+            before = " " if (last in "&.$" if ch == "{" else not last.isspace()) else ""
+            after = " " if ch == "{" and text[i + 1 : i + 2].strip() else ""
+            ch = before + ch + after
+        out.append(ch)
+        i += 1
+    return "".join(out)
