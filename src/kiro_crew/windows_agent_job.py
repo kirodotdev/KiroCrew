@@ -220,6 +220,18 @@ def _session_process_sids() -> dict[int, str]:
     return sids
 
 
+def may_be_running(pid: object) -> bool:
+    """Whether *pid* may name a live process that would run outside the job.
+
+    A real spawn always yields a pid that fits a Windows DWORD; anything else (a
+    test's synthetic number or object) names no process, so there is nothing
+    to contain. A real pid counts as running unless it is proven gone.
+    """
+    if type(pid) is not int or pid <= 0 or pid > platform_compat._WINDOWS_PID_MAX:
+        return False
+    return platform_compat.pid_exists(pid)
+
+
 def join(pid: int) -> bool:
     """Put *pid* in the agent job. Call it while *pid* is suspended when possible.
 

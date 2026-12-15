@@ -598,7 +598,7 @@ def test_a_suspended_script_cron_child_joins_the_agent_job_before_it_runs(monkey
     monkeypatch.setattr(
         pc, "resume_process_main_thread", lambda pid: calls.append(("resume", pid)) or True
     )
-    monkeypatch.setattr(pc, "pid_exists", lambda pid: True)  # a live child
+    monkeypatch.setattr(windows_agent_job, "may_be_running", lambda pid: True)  # a live child
     child = SimpleNamespace(pid=_AGENT, kill=lambda: calls.append(("kill", _AGENT)))
     cron_script._finish_spawn(None, child)
     expected = "resume" if joins else "kill"

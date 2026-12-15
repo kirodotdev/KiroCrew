@@ -839,7 +839,9 @@ def finish_suspended_spawn(
     owned = not platform_compat.IS_WINDOWS or platform_compat.get_ppid(pid) == os.getpid()
     # An unconfirmed pid that names no live process has nothing to contain: the
     # handshake reports why the child is gone, as before.
-    contained = owned or not platform_compat.pid_exists(pid)
+    from kiro_crew import windows_agent_job
+
+    contained = owned or not windows_agent_job.may_be_running(pid)
     try:
         if owned and platform_compat.IS_WINDOWS:
             # Before the ceiling job, so that job nests inside the agent job.

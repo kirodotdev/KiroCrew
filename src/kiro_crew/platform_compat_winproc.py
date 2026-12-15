@@ -701,14 +701,13 @@ def windows_lineage_tree_pids(pid: int) -> Iterator[set[int] | None]:
 # race note in :func:`apply_job_limits` for why that pid must be SUSPENDED.
 _JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
 _JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
-# JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) is deliberately NOT set. It would
-# terminate the agent tree as soon as the last job handle closed, changing
-# process LIFECYCLE (a gateway exit would kill running agents) rather than merely
-# adding a resource ceiling. Omitting it also means the limits do not depend on a
-# held handle: a job object stays alive while processes are assigned to it. The
-# handle is kept only for a root admitted to Windows tree cleanup, whose teardown
-# ends the job after its exact-handle drain (``adopt_windows_tree_job``); a
-# gateway exit just closes it, and the agents keep running.
+# JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) is NOT set on this ceiling job: the
+# limits do not depend on a held handle, and a job object stays alive while
+# processes are assigned to it. The handle is kept only for a root admitted to
+# Windows tree cleanup, whose teardown ends the job after its exact-handle drain
+# (``adopt_windows_tree_job``). What ends agents when the gateway exits is the
+# agent job this one nests inside (``kiro_crew.windows_agent_job``), which is
+# kill-on-close for the owner-token check.
 _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9  # JobObjectExtendedLimitInformation
 #: ``adopt_windows_tree_job``, bound by ``platform_compat_wintree`` when it loads:
 #: that module sits above this one, so this one cannot import it.
