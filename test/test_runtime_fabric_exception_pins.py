@@ -4,8 +4,9 @@ Each test goes red when its exception widens: S2 (the eight stored fabric settin
 keys), S5 (the one environment variable an off gateway hands its children), S6 (the
 private names that moved out of their old modules) and the in-flight report a server
 declares only together with offloaded calls, and S12 (the names the agent_sdk sharing
-module answers), and S16 (at a depth-1 checkout of CI's merge, which G4 findings
-Guard 4 may set aside). Only ``test_s6_the_rows_are_every_private_name_main_binds_and_the_tree_lacks``
+module answers), and S16 (at a depth-1 checkout of CI's merge (macOS), what needs
+main's side is not judged there: the G4 rows main moved, and a pin of main's value that
+does not match; the depth-2 jobs judge them). Only ``test_s6_the_rows_are_every_private_name_main_binds_and_the_tree_lacks``
 reads main's source, at ``MAIN_BASE``; it skips, naming MAIN_BASE, when this clone lacks
 that commit (CI's depth-2 merge holds it only while it is main's tip).
 """
@@ -819,8 +820,10 @@ def test_s15_off_a_helper_loads_mains_modules_plus_only_the_ruled_splits():
     assert fabric == []
 
 
-# ── S16: at a depth-1 checkout of CI's merge (macOS) the G4 rows main moved are not
-#    judged; the depth-2 jobs (Linux, Windows) judge them ──
+# ── S16: at a depth-1 checkout of CI's merge (macOS) what needs main's side is not
+#    judged there (the G4 rows main moved, and a pin of main's value that does not
+#    match); the depth-2 jobs (Linux, Windows) judge them. The tests below pin the G4
+#    half; the main-value pins are runtime_fabric_main_parent.py's callers ──
 
 
 def _merge_guard():
