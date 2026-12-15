@@ -1707,6 +1707,14 @@ parked inside an active stream — the ACP runtime holds a reader task on the
 backend's stdout and a drain task on its stderr — so a read on the loop thread
 would stop draining those pipes until the human answers.
 
+**Input already waiting on the terminal does not answer the question.** Right
+before each prompt line is written, what the terminal holds is discarded
+(`tcflush(TCIFLUSH)` on POSIX, `FlushConsoleInputBuffer` on Windows): the rest of
+a multi-line paste at `you>`, or a key typed while the agent worked, was not typed
+at this question, and doing nothing after it appears still denies. The `o` reply
+is read the same way. The REPL's own `you>` read keeps its type-ahead, except a
+line typed before a question of that turn appears.
+
 **A cancelled prompt ends the session.** A blocking terminal read cannot be
 retracted: cancelling the await frees the coroutine, not the thread, and that
 reader stays parked and takes the next line the user types. So cancellation
