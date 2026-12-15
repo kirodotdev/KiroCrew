@@ -9984,6 +9984,15 @@ findings rather than foresight:
 The invariant to preserve when touching this code: editing a modelled field leaves
 every unmodelled field byte-identical.
 
+A value the splice writes keep-chomped (`|+`, the form a description typed with two
+or more trailing line breaks gets) has no blank line below it. Under keep chomping
+every blank line below a block scalar is part of its value, so one the author left
+under the field, or one that a field dropped below it exposes, would be saved into
+the typed text. The splice drops those lines down to the break that ends the value.
+When only the gap before the closing fence follows, the line break before the fence
+ends the value and the gap goes too, so nothing is left between the value and the
+fence, unless a field appended below takes the gap over.
+
 The auto-skill (`auto/*`) write paths rebuild frontmatter from the generator's
 template rather than editing it, so each lifecycle key they must not lose is
 carried forward explicitly from the LIVE skill: `version` (dropping it makes the
