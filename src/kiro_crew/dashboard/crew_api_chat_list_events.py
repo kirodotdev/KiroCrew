@@ -485,6 +485,10 @@ def _compare(
         readers = readers or _readers()
         _write(CHAT_CLOSED, readers.keys, chat=chat)
         before.pop(chat, None)
+        # The chat's own stream goes with it (``crew_api_chat_events``).
+        from kiro_crew.dashboard import crew_api_chat_events
+
+        crew_api_chat_events.closed(chat)
     for chat, row in built.items():
         old = before.get(chat)
         if old is None or chat in book.held:

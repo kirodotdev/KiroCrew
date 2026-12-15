@@ -582,6 +582,29 @@ class TestTheRunnersApprovalWindow:
         [steer] = _steers(record)
         assert "the turn had no budget left to host its approval prompt" in steer
 
+    @pytest.mark.asyncio
+    async def test_only_a_prompt_that_waits_is_announced_on_the_chat_stream(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A prompt declined for lack of budget is unregistered before its record
+        # could be read: announcing it would mark the chat's stream lost.
+        from kiro_crew.dashboard import crew_api_chat_events
+
+        raised: list[str] = []
+        monkeypatch.setattr(
+            crew_api_chat_events,
+            "approval_raised",
+            lambda _state, _slot, request_id, _future: raised.append(request_id),
+        )
+        await run_turn(
+            _prompt_turn(Wait(_CEILING - 5)),
+            slot=SlotSpec(autonudge=True),
+            config={"agent": {"chat_turn_timeout_secs": _CEILING}},
+        )
+        assert raised == []
+        await run_turn(_prompt_turn(answers={"req-1": REJECTED}))
+        assert raised == ["req-1"]
+
     def test_the_decline_cause_key_is_the_wire_literal_the_dashboard_reads(self) -> None:
         # turnPolicyBlock.ts mirrors this literal; read off the module so the
         # behaviour tests below fail on their assertions, not at import.
