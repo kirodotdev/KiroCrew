@@ -1407,8 +1407,12 @@ open the app's card:
   token an edition's autolink rule already linked stays that link.
 - Hovering the span calls `show({ text, rect })` on the app whose pattern matches
   the span's whole text. On touch, where nothing hovers, a tap on the span calls it
-  at once, and the card stays until the next tap (on the span again, or anywhere
-  outside the card); a tap on a link still follows the link. The span carries no
+  at once (a drag or a long-press is not a tap). The next tap, on the span again or
+  anywhere outside the card, sends `leave`, as the pointer leaving does; Escape, the
+  window losing focus, and a scroll that moves the span before the card opened send
+  `hide`, as for a hover, and a scroll after it opened leaves the card where it is
+  until that next tap. A card the app closed or pinned itself opens again on the
+  span's next tap. A tap on a link still follows the link. The span carries no
   owner: the host re-derives it from the text, so a span written in raw message
   HTML reaches nothing a pattern would not.
 - `ctx.setTextPatternsOff(ids)` reports which ids the app's own settings turn off.

@@ -835,10 +835,23 @@ would end a hover before its delay ran out, so on touch `LinkPreviewLayer` ignor
 `pointerover` / `pointerout` / `pointermove` and listens for a touch `pointerup`
 instead. A tap on a plain-text span (`data-link-preview-text`) opens its card with
 no delay. The next tap closes it, on the span or anywhere else in this document
-(not in the card's own frame, which never reaches it). A tap on a link keeps its
-native meaning and follows it. A drag that scrolls ends in `pointercancel`, so it
-never opens or closes a card. It is `pointerup` and not `click` because iOS does
-not send a click to a non-clickable element through a document listener.
+(not in the card's own frame, which never reaches it). When the app closed or
+pinned the card itself, the span's next tap opens it again. A tap on a link keeps
+its native meaning and follows it. It is `pointerup` and not `click` because iOS
+does not send a click to a non-clickable element through a document listener.
+
+Only a tap counts: a `pointerup` that lands `LONG_PRESS_SLOP_PX` or more from its
+`pointerdown`, or comes `LONG_PRESS_MS` or more after it (`useLongPressReorder`),
+opens and closes nothing. A drag that scrolls ends in `pointercancel` and never
+gets here; a drag the page does not scroll (a drawer swipe that starts on a span)
+and a long-press to select the text do, and are left alone.
+
+A scroll that moves the span leaves a card already open where it is, as it does
+for a hover (`docs/app-kit/manifest-reference.md`, card mode): a finger sends no
+move to end it, so it stays until the next tap. The failure card's `onPointerLeave`
+skips a touch pointer, so the finger lifting off its Retry does not close it while
+the new frame loads, and when Retry shows the app's card the tap-opened hover goes
+on instead of being told `leave`.
 
 ## A panel that gains a gesture must be bound LIVE to its offset
 

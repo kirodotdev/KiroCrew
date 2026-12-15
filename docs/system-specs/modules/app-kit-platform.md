@@ -6182,8 +6182,8 @@ The boundary:
   after page load waits for that attribute first
   (`playwright/link-preview-frame-sandbox.spec.ts`). A finger has no hover, so a
   touch pointer's hover events are ignored: a tap on a text span opens its card at
-  once and the next tap closes it (`website/docs/narrow-viewport.md`, "A
-  link-preview span opens on a tap").
+  once and the next tap closes it; a drag or a long-press is not a tap
+  (`website/docs/narrow-viewport.md`, "A link-preview span opens on a tap").
 - **What the frame gets.** Only `postMessage` traffic: the hovered URL or text, the
   anchor rect, the theme, the modifier keys, and plain key presses while a card
   shows (`linkPreviewProtocol.ts`). Never the chat DOM, a cookie (its requests are

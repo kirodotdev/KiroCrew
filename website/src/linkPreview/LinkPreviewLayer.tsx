@@ -30,6 +30,7 @@ import { currentTheme } from '../appFrame/sandboxFrame'
 import { FrameHost, mintFrame, type FailureCause, type FrameHostOptions } from './linkPreviewFrames'
 import { resolveTextPreview, setLinkPreviewTextPatterns, setTextPatternsOff } from './textPatterns'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { LONG_PRESS_MS, LONG_PRESS_SLOP_PX } from '../hooks/useLongPressReorder'
 
 const HOVER_DELAY_MS = 300
 /** A provider whose frame failed to load or activate is tried again on a hover this long after. */
@@ -128,9 +129,12 @@ export default function LinkPreviewLayer() {
   // Set by the hover effect: the pointer left the failure card for somewhere
   // other than its link, which ends the hover like leaving the link does.
   const leaveCardRef = useRef<(to: EventTarget | null) => void>(() => setNotice(null))
-  // Set by the hover effect: the card's ✕ or a successful Retry ends the hover
-  // the card belongs to, so a pending show is dropped and the app is told `leave`.
+  // Set by the hover effect: the card's ✕ ends the hover the card belongs to, so
+  // a pending show is dropped and the app is told `leave`.
   const closeCardRef = useRef<() => void>(() => setNotice(null))
+  // Set by the hover effect: a Retry's frame showed the app's card. A hover then
+  // ends as if the pointer had moved into that card; a tap-opened card stays.
+  const retriedRef = useRef<() => void>(() => setNotice(null))
   // The live frames, for the link bridge: a card's links open through it.
   const [frameRefs, setFrameRefs] = useState<RefObject<HTMLIFrameElement | null>[]>([])
   const hostRef = useRef<FrameHost | null>(null)
@@ -190,7 +194,7 @@ export default function LinkPreviewLayer() {
     const host = hostRef.current
     if (!host) return
     const doc = document
-    let current: { a: HTMLElement; key: string } | null = null
+    let current: { a: HTMLElement; key: string; touch: boolean } | null = null
     let timer: number | undefined
     // The link the latest card belongs to and where it was when the hover began.
     // Kept after the pointer moves on into the card: a scroll only dismisses the
@@ -209,6 +213,9 @@ export default function LinkPreviewLayer() {
     // pointer has not moved since. The pointer-out the browser fires for that
     // scroll is not the user leaving; the next real move outside the link is.
     let kept = false
+    // Where and when a finger last went down, so a drag or a long-press that ends
+    // in `pointerup` is not read as a tap.
+    let press: { id: number; x: number; y: number; at: number } | null = null
 
     const linkOf = (e: Event) => {
       const path = e.composedPath()
@@ -260,7 +267,7 @@ export default function LinkPreviewLayer() {
       // pointerout ended it (the failure card's leave grace defers that): its
       // pending show, a Retry's included, is dropped and its app told `leave`.
       if (current) host.leave(current.key)
-      current = { a: hit.a, key }
+      current = { a: hit.a, key, touch: e.pointerType === 'touch' }
       anchorRef.current = { el: hit.a, key, appName: hit.p.appName, link }
       kept = false
       // No move seen yet (a link slid under a still pointer): this hover's own
@@ -295,15 +302,25 @@ export default function LinkPreviewLayer() {
         })
       }, delay)
     }
+    const onPress = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: Date.now() }
+    }
     // Touch: a tap on a matched span opens its card now, and the card stays until
     // the next tap (on it again, or anywhere else in this document). A link keeps
     // its own tap, which follows it. A drag that scrolls ends in `pointercancel`,
-    // never here.
+    // never here; a drag the page does not scroll (a drawer swipe) and a
+    // long-press end here, and are not taps.
     const onTap = (e: PointerEvent) => {
       if (e.pointerType !== 'touch') return
+      const p = press
+      press = null
+      if (!p || p.id !== e.pointerId) return
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) >= LONG_PRESS_SLOP_PX || Date.now() - p.at >= LONG_PRESS_MS) return
       // The failure card is this document's: its Retry is a tap on the card.
       if (e.target instanceof Node && cardRef.current?.contains(e.target)) return
       const hit = linkOf(e)
+      // The app closed or pinned the card itself: the span's next tap opens it again.
+      if (current && hit?.a === current.a && !pending && !noticeRef.current && !host.isShown(current.key)) endHover()
       if (hit && hit.url === undefined && hit.a !== current?.a) { begin(hit, e, 0); return }
       if (current) endHover()
     }
@@ -336,6 +353,11 @@ export default function LinkPreviewLayer() {
     closeCardRef.current = () => {
       cancelGraceOf(graceRef)
       endHover()
+    }
+    retriedRef.current = () => {
+      cancelGraceOf(graceRef)
+      if (current?.touch) setNotice(null)
+      else endHover()
     }
     // A move inside a card's frame never reaches this document, so a move seen
     // here is outside every card.
@@ -377,7 +399,8 @@ export default function LinkPreviewLayer() {
     // settling after load) leaves its card. A scroll that moves the link (the
     // chat, or a streaming reply pulling it along) cancels a show still in its
     // delay, but a card already shown stays where it is: it closes when the
-    // pointer moves off, through the usual leave. Only the latest hover's link
+    // pointer moves off, through the usual leave (a tap-opened one on the next
+    // tap, since a finger sends no move). Only the latest hover's link
     // is known, so a card from an earlier hover (pinned, then unpinned) still
     // goes on any scroll.
     const onScroll = () => {
@@ -404,6 +427,7 @@ export default function LinkPreviewLayer() {
     doc.addEventListener('pointerover', onOver, true)
     doc.addEventListener('pointerout', onOut, true)
     doc.addEventListener('pointermove', onMove, true)
+    doc.addEventListener('pointerdown', onPress, true)
     doc.addEventListener('pointerup', onTap, true)
     doc.addEventListener('keydown', onKey)
     window.addEventListener('scroll', onScroll, true)
@@ -425,9 +449,11 @@ export default function LinkPreviewLayer() {
       hideAllRef.current = () => {}
       leaveCardRef.current = () => setNotice(null)
       closeCardRef.current = () => setNotice(null)
+      retriedRef.current = () => setNotice(null)
       doc.removeEventListener('pointerover', onOver, true)
       doc.removeEventListener('pointerout', onOut, true)
       doc.removeEventListener('pointermove', onMove, true)
+      doc.removeEventListener('pointerdown', onPress, true)
       doc.removeEventListener('pointerup', onTap, true)
       doc.removeEventListener('keydown', onKey)
       window.removeEventListener('scroll', onScroll, true)
@@ -527,10 +553,10 @@ export default function LinkPreviewLayer() {
         return
       }
       failedAt.current.delete(n.key)
-      // The app's card now stands where this one was: end the hover as if the
-      // pointer had moved from the link into it, so the app is told `leave`.
-      // Only this Retry's own hover: a newer one (even on the same provider) is left alone.
-      if (anchorRef.current === a) closeCardRef.current()
+      // The app's card now stands where this one was: a hover ends as if the
+      // pointer had moved from the link into it, so the app is told `leave`; a
+      // tap-opened card stays until the next tap. Only this Retry's own hover: a newer one (even on the same provider) is left alone.
+      if (anchorRef.current === a) retriedRef.current()
       else setNotice((cur) => (cur?.key === n.key ? null : cur))
     })
   }
@@ -548,7 +574,10 @@ export default function LinkPreviewLayer() {
           className="fixed z-[2147482000] flex flex-col gap-2 rounded-lg border border-border bg-bg-elevated p-3 text-text shadow-lg"
           style={{ left: notice.left, top: notice.top, width: notice.width }}
           onPointerEnter={() => cancelGraceOf(graceRef)}
-          onPointerLeave={(e) => leaveCardRef.current(e.relatedTarget)}
+          onPointerLeave={(e) => {
+            // A finger lifting off the card is no leave: a tap-opened card stays until the next tap.
+            if (e.pointerType !== 'touch') leaveCardRef.current(e.relatedTarget)
+          }}
         >
           {/* No hand-off: the chat composer's unsent draft sits beside this card, and the hand-off navigates away from it. */}
           <ErrorNotice variant="inline" className="w-full" messageClassName="flex-1" message={i18nT(FAILED_LINE[notice.cause])} onDismiss={() => closeCardRef.current()} />
