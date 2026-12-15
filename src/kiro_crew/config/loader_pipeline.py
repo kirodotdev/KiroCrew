@@ -1449,6 +1449,12 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    if (doc.base_unreadable or doc.overlay_unreadable) and (
+        "sandbox_allow_unsandboxed_exec" not in agent_data
+    ):
+        # The platform default answers "never decided", which the file this load
+        # could not read may contradict, so the field keeps its fail-closed default.
+        cfg.agent.sandbox_allow_unsandboxed_exec = False
     cfg._read_degraded_sections = frozenset(_degraded)
     return cfg
 

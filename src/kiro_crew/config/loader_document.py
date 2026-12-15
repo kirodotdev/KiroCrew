@@ -68,6 +68,10 @@ def unsandboxed_exec_platform_default() -> bool:
     default-config write, CLI one-shots) would turn "never decided" into a
     declaration that outranks the platform default.
 
+    A load that could not read a present config file does not apply this default:
+    that file may hold the declaration, so an undeclared key keeps the fail-closed
+    ``False`` there (``build_config``).
+
     A function rather than a module constant so tests can pin the verdict without
     patching ``sys.platform`` process-wide.
     """

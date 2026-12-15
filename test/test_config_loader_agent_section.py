@@ -124,6 +124,53 @@ def test_sandbox_allow_unsandboxed_exec_default_resolves_per_platform(monkeypatc
         assert declared_true.agent.sandbox_allow_unsandboxed_exec is True, plat
 
 
+_READABLE = b'{"agent": {"approval_mode": "auto"}}'
+_UNREADABLE = {
+    "overlay-trailing-comma": (
+        "config.local.json",
+        b'{"agent": {"sandbox_allow_unsandboxed_exec": false},}',
+    ),
+    "overlay-not-utf8": (
+        "config.local.json",
+        b'{"agent": {"sandbox_allow_unsandboxed_exec": false, "bot_name": "\xff"}}',
+    ),
+    "base-trailing-comma": (
+        "config.json",
+        b'{"agent": {"sandbox_allow_unsandboxed_exec": false},}',
+    ),
+}
+
+
+@pytest.mark.parametrize("broken", sorted(_UNREADABLE))
+def test_a_config_file_that_cannot_be_read_keeps_the_windows_default_off(
+    tmp_path, monkeypatch, broken
+) -> None:
+    """The file that cannot be read may hold the owner's ``false``, so an undeclared key
+    reads ``False`` instead of the platform default until that file reads again, and a
+    save still leaves the key undeclared on disk."""
+    monkeypatch.setattr("sys.platform", "win32")
+    files = {name: tmp_path / name for name in ("config.json", "config.local.json")}
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: files["config.json"])
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.config_local_path", lambda: files["config.local.json"]
+    )
+    name, unreadable = _UNREADABLE[broken]
+    other = "config.json" if name == "config.local.json" else "config.local.json"
+    files[other].write_bytes(_READABLE)
+    files[name].write_bytes(unreadable)
+
+    assert KiroCrewConfig.load().agent.sandbox_allow_unsandboxed_exec is False
+    # A second load is served from the cache and answers the same.
+    assert KiroCrewConfig.load().agent.sandbox_allow_unsandboxed_exec is False
+    if name == "config.local.json":
+        KiroCrewConfig.load().save()
+        written = json.loads(files["config.json"].read_text(encoding="utf-8"))["agent"]
+        assert "sandbox_allow_unsandboxed_exec" not in written
+
+    files[name].write_bytes(_READABLE)
+    assert KiroCrewConfig.load().agent.sandbox_allow_unsandboxed_exec is True
+
+
 def _saved_agent_section(tmp_path, monkeypatch, cfg) -> dict:
     """Run ``cfg.save()`` against a tmp config dir and return the agent section written."""
     main = tmp_path / "config.json"
