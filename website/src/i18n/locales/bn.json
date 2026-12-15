@@ -8293,6 +8293,8 @@
       "search_older": "আরও পুরোনো বার্তা খোঁজো",
       "preview_label": "বার্তার প্রিভিউ",
       "back": "ফলাফলে ফিরে যাও",
+      "show_in_chat": "চ্যাটে দেখাও",
+      "show_in_chat_hint": "চ্যাটে দেখাও ({{shortcut}})",
       "preview_day": "{{date}}-এর আশেপাশে",
       "show_earlier": "আগের বার্তা দেখাও",
       "show_later": "পরের বার্তা দেখাও",

@@ -3263,6 +3263,8 @@
     },
     "chatHistorySearch": {
       "back": "Sonuçlara dön",
+      "show_in_chat": "Sohbette göster",
+      "show_in_chat_hint": "Sohbette göster ({{shortcut}})",
       "cancel": "İptal",
       "clear": "Aramayı temizle",
       "counts_error": "Bu sohbetteki eşleşmeler sayılamadı.",

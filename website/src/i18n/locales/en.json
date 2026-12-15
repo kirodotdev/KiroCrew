@@ -3604,6 +3604,8 @@
       "search_older": "Search older messages",
       "preview_label": "Message preview",
       "back": "Back to results",
+      "show_in_chat": "Show in chat",
+      "show_in_chat_hint": "Show in chat ({{shortcut}})",
       "preview_day": "Around {{date}}",
       "show_earlier": "Show earlier messages",
       "show_later": "Show later messages",
