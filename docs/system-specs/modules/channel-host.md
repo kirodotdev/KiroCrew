@@ -4,11 +4,27 @@ Issue: [#51389](https://github.com/kirodotdev/KiroCrew/issues/51389). The
 built-in channels ([messaging.md](messaging.md)) are unchanged and keep working;
 this is a second, opt-in path beside them.
 
-A channel server is a process that serves one chat app account over MCP. It does
-not ship with core: each one ships from its own repository, as an app does, and
-imports nothing from `kiro_crew`. Core keeps only the generic host below, and
-names no chat app. What a server must do is the contract on this page: the
+A channel server is a process that serves one chat app account over MCP. It runs
+as its own process, never inside the gateway or the core MCP server, and imports
+nothing from `kiro_crew`. The host below is generic and names no chat app. What a server must do is the contract on this page: the
 `CHANNEL_*` environment the host sets, the per-key tool list, and `events_poll`.
+
+## The Slack server (`kirocrew_channel_slack`)
+
+Kiro Crew ships one channel server in its package: `src/kirocrew_channel_slack/`,
+a top-level package beside `kiro_crew` that `kiro_crew` never imports. It runs as
+its own process, started by the host from an entry such as
+`"command": ["<the gateway's python>", "-P", "-m", "kirocrew_channel_slack"]`; its one
+added dependency, `mcp==2.3.0`, is in `install_requires`, and Slack's Web API and
+Socket Mode come through `slack-sdk`, which core already pins. Its environment is
+listed in `server.py`'s docstring: `SLACK_ENV_FILE` (an owner-only file holding
+`SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`, so the gateway config names a path, never a
+token), `CHANNEL_REAL=1` for real Slack (Socket Mode inbound, journaled and fsynced
+before each ack, an envelope from a workspace other than the token's acked and dropped, history backfilled on connect; a message from a channel, private channel or group DM is backfilled only when it mentions the bot, until a live message of that kind shows the app subscribes to every message of it, so a mention-only app is not handed other bots' requests; a reaction's author is looked up with `users.info`, so a bot's reaction is a bot's under `"*"`), `SLACK_REPLY_ONLY` (per bot: a message opens its conversation only for the bots whose sender list hears its author),
+`SLACK_SEED_SINCE_S`. Bot token scopes: `chat:write`, `reactions:write`,
+`files:read`, `files:write` and the `*:history` scopes. Its unit tests are `test/channel_slack/`; the end-to-end runs
+against a fake Slack, and the live scripts a person runs against real Slack, are in
+`scripts/channel_slack/`.
 
 ## What the bot sees
 
@@ -232,6 +248,6 @@ bad entry is skipped with a warning that names the field, never a value.
 
 `test/test_channel_host.py` (settings, cursor rules, delivery, boot, connect, the
 upload gate command) and `test/test_channel_host_runtime.py` (the CLI, the MCP
-client, the server process loop, boot wiring, delivery lookups). A chat
-app's server, its own tests and its end-to-end runs against a fake of that chat
-app live in the server's own repository, not here.
+client, the server process loop, boot wiring, delivery lookups);
+`test/channel_slack/` for the Slack server. The `scripts/channel_slack/e2e_*.py`
+runs start real processes and are not pytest tests.
