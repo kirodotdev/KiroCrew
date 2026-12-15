@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.jsonl_util import RECORD_CAP, UndecodableRecord, UnreadableRecord
+from kiro_crew.member_memory_merge import _space
 from kiro_crew.memory_stores import (
     MEMORY_STORES_DIR_NAME,
     is_host_local_store_state,
@@ -206,6 +207,13 @@ def _merge_memory(src_db: Path, dst_db: Path) -> bool:
             conn.rollback()
             print(f"  ⚠️  Source DB integrity check failed: {result} — skipping merge")
             return False
+        # Vectors compare only within one embedding space: rows from a bundle not provably
+        # in the live space come in with no vector, and the gateway re-embeds them.
+        try:
+            live_space = _space(conn)
+            keep_vectors = live_space[0] is not None and _space(conn, "src") == live_space
+        except facade.sqlite3.OperationalError:  # no memory_meta table: no recorded space
+            keep_vectors = False
         for table, cols, where in [
             (
                 "semantic_memory",
@@ -228,11 +236,15 @@ def _merge_memory(src_db: Path, dst_db: Path) -> bool:
                 raise ValueError(f"Table {table!r} not in merge allowlist")
             for col in cols.split(", "):
                 _validate_identifier(col.strip())
+            picked = ", ".join(
+                "NULL" if col == "embedding" and not keep_vectors else col
+                for col in cols.split(", ")
+            )
             try:
                 before = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                 conn.execute(
                     f"INSERT OR IGNORE INTO {table} ({cols}) "
-                    f"SELECT {cols} FROM src.{table} {where}"
+                    f"SELECT {picked} FROM src.{table} {where}"
                 )
                 after = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                 label = table.replace("_", " ").title()
