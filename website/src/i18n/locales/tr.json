@@ -5340,7 +5340,11 @@
       "usage_window_weekly": "Haftalık sınır",
       "usage_window_monthly": "Aylık sınır",
       "usage_window_pack": "Ek paket",
-      "usage_window_used": "{{percent}} kullanıldı"
+      "usage_window_used": "{{percent}} kullanıldı",
+      "user_id": "Kullanıcı kimliği",
+      "copy_user_id": "Kullanıcı kimliğini kopyala",
+      "user_id_copied": "Kopyalandı",
+      "user_id_copy_failed": "Kopyalanamadı"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",

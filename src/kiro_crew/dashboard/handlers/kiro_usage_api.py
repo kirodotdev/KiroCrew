@@ -108,7 +108,7 @@ from kiro_crew import hooks
 # The kiro-cli store is also read in this process through the shim; one SQLite
 # library keeps the other readers' locks when this connection closes.
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, with_windows
+from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, user_id_field, with_windows
 from kiro_crew.identity_stores import (
     AUTH_EXTERNAL_IDP_TOKEN_KEY,
     AUTH_TOKEN_KEYS,
@@ -1306,6 +1306,9 @@ def _get_usage(
         email = _user_email(body)
         if email:
             mapped["email"] = email
+    if token_type != TOKEN_TYPE_API_KEY:
+        # The id the account panel offers to copy. A key has no signed-in user.
+        mapped.update(user_id_field(body))
     # Coupling metadata for the caller's identity check (private -- stripped
     # before the payload is cached or served). None for individual accounts.
     mapped["_profile_arn"] = arn

@@ -6424,7 +6424,11 @@
       "usage_window_weekly": "[Ẁèèķĺý ĺìɱìţ ···········]",
       "usage_window_monthly": "[Ṁøñţĥĺý ĺìɱìţ ············]",
       "usage_window_pack": "[Àðð-øñ þàçķ ··········]",
-      "usage_window_used": "[{{percent}} ùşèð ········]"
+      "usage_window_used": "[{{percent}} ùşèð ········]",
+      "user_id": "[Ùşèŕ ÌÐ ···········]",
+      "copy_user_id": "[Çøþý ùşèŕ ÌÐ ···········]",
+      "user_id_copied": "[Çøþìèð ·········]",
+      "user_id_copy_failed": "[Çøþý ƒàìĺèð ··········]"
     },
     "artifactChatPanel": {
       "agent_chat": "[Àğèñţ çĥàţ ···············]",

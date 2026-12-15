@@ -2772,7 +2772,11 @@
       "usage_window_weekly": "週の上限",
       "usage_window_monthly": "月の上限",
       "usage_window_pack": "追加パック",
-      "usage_window_used": "{{percent}} 使用"
+      "usage_window_used": "{{percent}} 使用",
+      "user_id": "ユーザー ID",
+      "copy_user_id": "ユーザー ID をコピー",
+      "user_id_copied": "コピーしました",
+      "user_id_copy_failed": "コピーできませんでした"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",

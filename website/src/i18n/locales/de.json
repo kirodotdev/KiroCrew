@@ -2290,7 +2290,11 @@
       "usage_window_weekly": "Wochenlimit",
       "usage_window_monthly": "Monatslimit",
       "usage_window_pack": "Zusatzpaket",
-      "usage_window_used": "{{percent}} verbraucht"
+      "usage_window_used": "{{percent}} verbraucht",
+      "user_id": "Benutzer-ID",
+      "copy_user_id": "Benutzer-ID kopieren",
+      "user_id_copied": "Kopiert",
+      "user_id_copy_failed": "Kopieren fehlgeschlagen"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",

@@ -2382,7 +2382,11 @@
       "usage_window_weekly": "Недельный лимит",
       "usage_window_monthly": "Месячный лимит",
       "usage_window_pack": "Дополнительный пакет",
-      "usage_window_used": "Использовано {{percent}}"
+      "usage_window_used": "Использовано {{percent}}",
+      "user_id": "ID пользователя",
+      "copy_user_id": "Копировать ID пользователя",
+      "user_id_copied": "Скопировано",
+      "user_id_copy_failed": "Не удалось скопировать"
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",
