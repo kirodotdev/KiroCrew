@@ -1,6 +1,6 @@
 /** The sidebar shell's interface: the props `ChatSidebar` takes, and the scope it
  *  hands the render owners it composes. */
-import type { useConnected } from '../../hooks/useConnected'
+import type { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import type { useDndSensors } from '../../hooks/useDndSensors'
 import type { useImeGuard } from '../../hooks/useImeGuard'
 import type { CrewGroup } from '../../hooks/useInstanceSessions'
@@ -361,6 +361,8 @@ export interface SidebarScope {
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>
+  // From `useGatewayConnecting`: the first socket is still opening, not an outage
+  gatewayConnecting: ReturnType<typeof useGatewayConnecting>
 
   // From `useHistoryPane`
   historyOpen: ReturnType<typeof useHistoryPane>['historyOpen']
