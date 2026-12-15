@@ -1292,7 +1292,11 @@ write them; the `/api/chat/tag-columns` write endpoints refuse both.
 filters on and removes its other status tags; plain labels stay. `session` takes
 the same references as `chat_session_pin`. A column that does not filter on
 exactly one status tag, or that follows live state, cannot take a card: the tool
-answers "Not moved" and writes nothing. The rules of `chat_tag` `set_state`
+answers "Not moved" and writes nothing. With a column that also needs a label
+the session lacks (match all), or that excludes the status it gives (match
+none), the session still takes that status but the board does not show the card
+there: the tool says so and names the column's filter and the tags that keep the
+card out. The rules of `chat_tag` `set_state`
 hold: the column's status must be one an agent may both add and remove, so a
 status the person reserved or made add-only cannot be entered, and one it
 cannot remove cannot be left. If the session's tags change between the tool's
