@@ -128,6 +128,20 @@ async def test_a_briefing_only_send_that_fails_sends_what_the_history_may_lack(
 
 
 @pytest.mark.asyncio
+async def test_a_failure_with_no_bound_block_does_not_ask_the_harness():
+    """Nothing to void, so the capability is not read: a turn whose message carried
+    no bound block (a sub-agent's own turn) never reaches the provider's backend."""
+    delivery, wire = EssentialDelivery(), _Recorder()
+    wire.events = [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")]
+
+    def _not_asked() -> bool:
+        raise AssertionError("asked for a message that carried no bound block")
+
+    await _drain(delivery, "a bare prompt", wire, unanswered_failure_keeps_history=_not_asked)
+    assert wire.sent == ["a bare prompt"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("volatile", ["", "absent", "HEAD"])
 async def test_a_span_that_does_not_occur_once_is_not_split(volatile):
     """No span, one the envelope lacks, or one it holds twice: the bind ignores it."""

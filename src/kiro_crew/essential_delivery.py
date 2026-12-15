@@ -332,8 +332,8 @@ class EssentialDelivery:
         *unanswered_failure_keeps_history* answers the same for a turn that failed
         before any model output, by an error stop or an exception
         (``SessionCapabilities.keeps_history_on_unanswered_failure``); it is asked
-        only for a turn that ended or raised with no text and no tool call, and not
-        for a cancel or a completed turn. Without a True answer such a failure voids
+        only for a message that carried a bound block and ended or raised with no
+        text and no tool call, and not for a cancel or a completed turn. Without a True answer such a failure voids
         every receipt, as any failed turn does. What the failed message carried is
         not acknowledged either way.
         """
@@ -435,8 +435,12 @@ class EssentialDelivery:
             # answered, and the harness holds or drops only this prompt. A replaced
             # process has another incarnation, which voids them anyway. A cancel is
             # judged by ``kept`` alone.
+            # Asked only when this message carried a bound block: with none there is
+            # nothing to void, and a provider is not read for a turn that needs no
+            # answer.
             unanswered = (
-                not productive
+                bool(attempt)
+                and not productive
                 and not cancelled
                 and not completed
                 and unanswered_failure_keeps_history is not None
