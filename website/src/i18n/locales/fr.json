@@ -18776,7 +18776,7 @@
         "third_party_apps_unavailable": "Impossible de lire ce réglage. S'il était activé, les applications tierces restent autorisées. Recharge la page pour réessayer.",
         "tool_approval": "Approbation des outils",
         "rules_read_the_command_line_not_the_program_body": "Ces règles ne lisent que la ligne de commande, pas les programmes qu'elle lance. C'est le bac à sable du système qui isole l'action.",
-        "yolo_skips_unlocked_deny_rules": "Avec YOLO, tes règles non verrouillées (les règles intégrées que tu as activées et les tiennes) sont autorisées sans carte dans les discussions que tu mènes. Les règles verrouillées, les règles d’identifiants et d’autoprotection, et les appels des sous-agents restent refusés.",
+        "yolo_skips_unlocked_deny_rules": "Avec YOLO, tes règles non verrouillées (les règles intégrées que tu as activées et les tiennes) sont autorisées sans carte dans les discussions que tu mènes, y compris leurs sous-agents et leurs tours en arrière-plan. Les règles verrouillées, les règles d’identifiants et d’autoprotection restent refusées.",
         "turn_off_every_rule": "Désactive d’un coup toutes les règles intégrées de commandes interdites. Les contrôles des chemins sensibles, d’IMDS et de git-publish restent actifs.",
         "turn_off_every_rule_governance_locked": "Désactive d’un coup toutes les règles intégrées de commandes interdites, sauf celles que la politique de ton organisation impose. Les contrôles des chemins sensibles, d’IMDS et de git-publish restent actifs.",
         "yolo_active_expires_at": "L’approbation automatique est activée jusqu’à {{time}}.",

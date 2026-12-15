@@ -18776,7 +18776,7 @@
         "third_party_apps_unavailable": "Impossibile leggere questa impostazione. Se era attiva, le app di terze parti restano consentite. Ricarica la pagina per riprovare.",
         "tool_approval": "Approvazione degli strumenti",
         "rules_read_the_command_line_not_the_program_body": "Queste regole leggono solo la riga di comando, non i programmi che esegue. A isolare l'azione è la sandbox a livello di sistema operativo.",
-        "yolo_skips_unlocked_deny_rules": "Con YOLO, le tue regole sbloccate (le regole integrate che hai attivato e le tue) sono consentite senza scheda nelle chat che guidi. Le regole bloccate, quelle su credenziali e autoprotezione e le chiamate dei sottoagenti restano rifiutate.",
+        "yolo_skips_unlocked_deny_rules": "Con YOLO, le tue regole sbloccate (le regole integrate che hai attivato e le tue) sono consentite senza scheda nelle chat che guidi, compresi i loro sottoagenti e i turni in background. Le regole bloccate e quelle su credenziali e autoprotezione restano rifiutate.",
         "turn_off_every_rule": "Disattiva in una volta tutte le regole integrate dei comandi vietati. I controlli su percorsi sensibili, IMDS e git-publish restano attivi.",
         "turn_off_every_rule_governance_locked": "Disattiva in una volta tutte le regole integrate dei comandi vietati, tranne quelle che la policy della tua organizzazione impone. I controlli su percorsi sensibili, IMDS e git-publish restano attivi.",
         "yolo_active_expires_at": "L’approvazione automatica è attiva fino alle {{time}}.",

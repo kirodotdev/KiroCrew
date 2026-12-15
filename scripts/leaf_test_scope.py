@@ -308,18 +308,12 @@ def _checkout_index() -> _TreeIndex:
 
 
 def _run_git(argv: list[str]) -> str:
-    proc = subprocess.run(
-        argv,
-        cwd=str(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
+    proc = subprocess.run(argv, cwd=str(REPO_ROOT), capture_output=True, check=False)
     if proc.returncode != 0:
-        raise SelectionUntrustworthy(f"{' '.join(argv[:3])} failed: {proc.stderr.strip()}")
-    return proc.stdout
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise SelectionUntrustworthy(f"{' '.join(argv[:3])} failed: {detail}")
+    return proc.stdout.decode("utf-8", "replace")
 
 
 def changed_with_status(base_sha: str) -> dict[str, str]:

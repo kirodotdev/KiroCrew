@@ -11,6 +11,7 @@ reaches it, and the ACP module loads on that first read, not with this one.
 
 from __future__ import annotations
 
+import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -18,14 +19,15 @@ if TYPE_CHECKING:
         chat_sharing_ineligible_reason as chat_sharing_ineligible_reason,
     )
 
+#: The name read on each import, and the dotted name of the module it is read from.
+_OWNED = {"chat_sharing_ineligible_reason": "kiro_crew.acp.chat_runtime_sharing_fabric"}
+
 
 def __getattr__(name: str) -> Any:
     """Read *name* from :mod:`kiro_crew.acp.chat_runtime_sharing_fabric`."""
-    if name != "chat_sharing_ineligible_reason":
+    if name not in _OWNED:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from kiro_crew.acp import chat_runtime_sharing_fabric as fabric  # noqa: PLC0415
-
-    return fabric.chat_sharing_ineligible_reason
+    return getattr(importlib.import_module(_OWNED[name]), name)
 
 
 __all__ = ["chat_sharing_ineligible_reason"]
