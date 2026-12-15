@@ -1848,6 +1848,14 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   it in each chat until the person turns its Share switch on (spec:
   `mcp-shareability.md`, "Folder use gates routing"). Default empty set; no
   `CONTRACT_VERSION` bump.
+- `McpToolingProvider.extra_mcp_body_fields() -> Tuple[Tuple[str, str, str], ...]`
+  — WIRED: `security.mcp_body_fields.reviewed_rows` adds each `(server, tool,
+  field)` row that passes `is_valid_row` (no `kirocrew-*` server, no field a
+  server runs) to `DEFAULT_BODY_FIELDS`, so the tool_input gate reads that field
+  of an MCP server the edition ships as a message body, not a command line, and
+  the dashboard's Message body fields section lists it with the defaults
+  (security.md). Read through `getattr`, so an edition provider that predates it
+  adds none. Default `()`; no `CONTRACT_VERSION` bump.
 - `McpToolingProvider.extra_mcp_scopes() -> List[McpScope]` — provider-specific
   GLOBAL MCP config scopes. `/api/mcp/apply` and the MCP uninstall path write
   each returned scope's `global_json` (and strip its `agent_mcp_file`) IN
