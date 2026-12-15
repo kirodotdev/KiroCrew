@@ -296,6 +296,7 @@ class TestRecheckOverHttp:
         """
         from kiro_crew import env_windows_path
         from kiro_crew.acp import client as acp_client
+        from kiro_crew.agent_sdk.backends import launch_for
 
         started = _bin_dir(tmp_path)
         saved = tmp_path / "npm"
@@ -305,6 +306,13 @@ class TestRecheckOverHttp:
         monkeypatch.setattr(
             env_windows_path, "persisted_path_additions", lambda: (str(started), str(saved))
         )
+        # Only the temp folders may resolve the binary: the host's own install dirs,
+        # mise and the explicit override could find a real ``dsh`` and flip the verdict.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setattr(acp_client, "augmented_path", lambda path: path)
+        monkeypatch.setattr(acp_client, "_mise_which", lambda _tool: None)
+        monkeypatch.delenv(launch_for(ACP_BACKEND_DEEPSEEK).bin_env_var, raising=False)
 
         client = await _client(owner_middleware)
         try:
@@ -330,11 +338,19 @@ class TestRecheckOverHttp:
         """A failed registry read leaves the PATH alone and says a restart is the remedy."""
         from kiro_crew import env_windows_path
         from kiro_crew.acp import client as acp_client
+        from kiro_crew.agent_sdk.backends import launch_for
 
         started = _bin_dir(tmp_path)
         monkeypatch.setenv("PATH", str(started))
         monkeypatch.setattr(acp_client, "_self_served_bin_caches", {})
         monkeypatch.setattr(env_windows_path, "persisted_path_additions", lambda: None)
+        # Only the temp folders may resolve the binary: the host's own install dirs,
+        # mise and the explicit override could find a real ``dsh`` and flip the verdict.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setattr(acp_client, "augmented_path", lambda path: path)
+        monkeypatch.setattr(acp_client, "_mise_which", lambda _tool: None)
+        monkeypatch.delenv(launch_for(ACP_BACKEND_DEEPSEEK).bin_env_var, raising=False)
 
         client = await _client(owner_middleware)
         try:
