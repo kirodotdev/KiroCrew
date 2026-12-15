@@ -19,6 +19,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -920,6 +922,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
         env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
     ).stdout.strip()
 
