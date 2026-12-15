@@ -183,14 +183,14 @@ def test_an_off_list_is_mains_byte_for_byte(tmp_path):
     same way; elsewhere against the pin."""
     from pathlib import Path
 
-    from runtime_fabric_main_parent import main_parent, main_src
+    from runtime_fabric_main_parent import main_parent, main_src, static_pin
 
     import kiro_crew
 
     ours = _list_shas(tmp_path / "ours", Path(kiro_crew.__file__).parent.parent)
     rev = main_parent()
     if rev is None:
-        assert ours == MAINS_LIST_SHAS
+        assert ours == static_pin(ours, MAINS_LIST_SHAS, "the off tool lists")
         return
     src = main_src(rev, tmp_path / "main_tree")
     assert ours == _list_shas(tmp_path / "main", src), rev

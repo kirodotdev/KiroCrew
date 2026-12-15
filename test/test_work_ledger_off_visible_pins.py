@@ -221,7 +221,8 @@ def test_off_the_welcome_digest_of_a_marked_header_is_mains(monkeypatch, tmp_pat
     # main a0c32180523 value: ledger_digest of this header, the mark dropped by from_dict
     pin = "8570b73f223410aa35ab487b08c0b5b99cc684dcfcab7d6776190f10fcec6ccb"
     header = json.dumps(_MARKED_HEADER)
-    assert ledger_digest(record, [], {}) == main_value(
-        tmp_path, _MAINS_LEDGER_DIGEST_SCRIPT, pin, header
+    ours = ledger_digest(record, [], {})
+    assert ours == main_value(
+        tmp_path, _MAINS_LEDGER_DIGEST_SCRIPT, pin, header, ours=ours, what="welcome digest"
     )
     assert "concurrency_cap_set" not in record.to_dict()

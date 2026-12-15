@@ -13,6 +13,13 @@ blobless clone (CI's new-test stability job checks out with ``filter: blob:none`
 blob of main's that git cannot serve skips the test with that reason, as
 ``rf_switch_guards_settings.main_missing`` does for a shallow clone; any other git
 failure stays red with git's stderr.
+
+Written exception S16, widened: at a depth-1 checkout of CI's merge (CI's macOS job) the
+first parent is not in the clone, so main cannot be read and a test falls back to its
+pin while the tree holds main's newest value. There, and only there
+(``rf_switch_guards_merge.merge_parent_missing``), a value that does not match its pin
+is not judged (:func:`static_pin` skips it with the reason); an equal value passes, and
+the depth-2 jobs (Linux, Windows) judge the rest.
 """
 
 from __future__ import annotations
@@ -32,14 +39,38 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 REPO = Path(__file__).resolve().parent.parent
 
 
-def main_parent() -> str | None:
-    """Main's sha when HEAD is CI's merge of this PR into main, else None."""
-    path = REPO / "scripts" / "rf_switch_guards_merge.py"
+def _merge_module():
+    path = Path(__file__).resolve().parent.parent / "scripts" / "rf_switch_guards_merge.py"
     spec = importlib.util.spec_from_file_location("rf_switch_guards_merge", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.merge_main(REPO)
+    return module
+
+
+def main_parent() -> str | None:
+    """Main's sha when HEAD is CI's merge of this PR into main, else None."""
+    return _merge_module().merge_main(REPO)
+
+
+def _shown(ours, pin) -> str:
+    if isinstance(ours, dict) and isinstance(pin, dict):
+        keys = sorted(k for k in ours.keys() | pin.keys() if ours.get(k) != pin.get(k))
+        return f"keys {', '.join(map(str, keys))}"
+    text = repr(ours)
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
+def static_pin(ours, pin, what: str):
+    """*pin*, the value a test compares *ours* with when :func:`main_parent` is None. At a
+    depth-1 checkout of CI's merge (S16) a mismatch is not judged: it skips, naming
+    *what*, the value and the reason. Everywhere else the caller's assert judges it."""
+    if ours != pin and (why := _merge_module().merge_parent_missing(REPO)) is not None:
+        pytest.skip(
+            f"S16: {what} is {_shown(ours, pin)}, not its pin, and {why}: nothing in this "
+            "clone tells main's edit from ours; the depth-2 jobs (Linux, Windows) judge it"
+        )
+    return pin
 
 
 def _git(*args: str) -> subprocess.CompletedProcess[bytes]:
@@ -127,11 +158,12 @@ def run_python(src: Path, tmp_path: Path, script: str, *args: str) -> str:
     ).stdout
 
 
-def main_value(tmp_path: Path, script: str, pin: str, *args: str) -> str:
-    """*pin* outside CI's merge into main; in it, *script*'s stripped stdout run on main's
-    ``src`` at that first parent (``run_python``)."""
+def main_value(tmp_path: Path, script: str, pin: str, *args: str, ours: str, what: str) -> str:
+    """*pin* outside CI's merge into main (through :func:`static_pin`, so a depth-1 merge
+    skips a mismatch of *ours*); in it, *script*'s stripped stdout run on main's ``src``
+    at that first parent (``run_python``)."""
     rev = main_parent()
     if rev is None:
-        return pin
+        return static_pin(ours, pin, what)
     src = main_src(rev, tmp_path / "main_tree")
     return run_python(src, tmp_path / "main", script, *args).strip()

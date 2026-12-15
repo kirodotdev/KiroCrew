@@ -40,12 +40,12 @@ def _service_deferred_without_the_seam(source: str) -> str:
 def test_mains_service_deferred_is_the_one_the_fabric_copied() -> None:
     """``LoopFabric.service_deferred`` is a hand copy of main's ``_service_deferred``
     for the fabric's on path. A change to main's function must reach the copy too."""
-    from runtime_fabric_main_parent import main_file, main_parent
+    from runtime_fabric_main_parent import main_file, main_parent, static_pin
 
     ours = _service_deferred_without_the_seam(inspect.getsource(mcp_shared_dispatch))
     digest = hashlib.sha256(ours.encode()).hexdigest()
     rev = main_parent()
-    mains = _MAINS_SERVICE_DEFERRED
+    mains = static_pin(digest, _MAINS_SERVICE_DEFERRED, "_service_deferred sha256")
     if rev is not None:
         text = main_file(rev, "src/kiro_crew/mcp_shared_dispatch.py").decode("utf-8")
         mains = hashlib.sha256(_service_deferred_without_the_seam(text).encode()).hexdigest()
