@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import KiroCrewConfig, kas_workflows_enabled, logger
@@ -12,6 +12,17 @@ if TYPE_CHECKING:
         _kas_turn_channel_reader,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
+
+
+def _on_kiro_agent(client: Any) -> bool:
+    """Whether the claimed *client* runs on a harness that brings Kiro Agent's workflow engine.
+
+    The router's own reading of a chat's session (``router_base.session_binding``);
+    every other harness's turn runs no Kiro Workflows code at all.
+    """
+    from kiro_crew.kas_workflows.router_base import session_binding
+
+    return session_binding(client) is not None
 
 
 async def _turn_kas_workflows(
@@ -29,8 +40,13 @@ async def _turn_kas_workflows(
     ``agent.kas_workflows`` is on an interrupted run of its chat is re-attached in
     the background. *reconnect* says the message is a reconnect message, and
     *observes_run_parent* that an observe turn reads a run on the session this claim
-    created (both read by ``_turn_admit``).
+    created (both read by ``_turn_admit``). A turn on another harness, and an ordinary
+    turn while the switch is off, go on at once: they build no router and name no chat.
     """
+    if not _on_kiro_agent(turn.client):
+        return None
+    if not (reconnect or turn._kas_observe or kas_workflows_enabled(loaded_cfg)):
+        return None
     # Not at module top, so the server import loads no router module (``_turn_admit``).
     from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
     from kiro_crew.kas_workflows.router import observe_from_turn as observe_kas_workflow_from_turn

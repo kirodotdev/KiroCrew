@@ -800,6 +800,10 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn a Kiro Agent plan update (`update_workflow`)
   asks like any other request, so Trust and YOLO answer it; a step's own plan is held by the router (above).
   A steer sent during an observe turn is queued as the chat's next turn.
+  A turn on another harness runs none of this (`kas_workflow_turn._on_kiro_agent`):
+  it reads no marker, so a message of a marker's shape reaches the model as the
+  person's text, and it builds no router. On Kiro Agent with the switch off an
+  ordinary turn names nothing to the router either; a marker is still answered as above.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
   ("Step transcript", above): the router's kept copy of the step's conversation,
   `?path=` naming one iteration of a loop's step. The route reads no file; a step

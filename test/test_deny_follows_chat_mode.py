@@ -513,6 +513,8 @@ class TestAChannelRunsEndReachingTheChat:
 
     @pytest.mark.asyncio
     async def test_an_observe_turn_ends_the_pass_of_a_child_from_an_earlier_turn(self, monkeypatch):
+        from kas_workflow_helpers import ChatProvider, FakeRuntime
+
         from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
 
         # Given: a sub-agent an earlier owner turn spawned still runs, with the pass
@@ -520,7 +522,8 @@ class TestAChannelRunsEndReachingTheChat:
         run = self._run(state, "a1", True)
         assert await self._pass(run) == {_CHMOD_777}
         turn = SimpleNamespace(
-            client=None,
+            # The observe turn holds the chat's Kiro Agent session.
+            client=ChatProvider(FakeRuntime()),
             is_new=False,
             message="run ended",
             slot=slot,

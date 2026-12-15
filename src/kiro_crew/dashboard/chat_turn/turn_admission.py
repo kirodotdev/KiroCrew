@@ -86,7 +86,7 @@ if TYPE_CHECKING:
         _slot_predecessor_store,
     )
     from kiro_crew.dashboard.chat_turn.eager_spawn import _clear_eager_spawn_failures
-    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _turn_kas_workflows
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _on_kiro_agent, _turn_kas_workflows
     from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session
     from kiro_crew.dashboard.chat_turn.mcp_session import (
         _drain_session_init_oauth_requests,
@@ -1309,25 +1309,32 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if _refused_native_todos:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
-    # Not at module top, so the server import loads no router module (the opt-in
-    # ``agent.kas_workflows`` engine, off by default). A gateway imports it on a worker
-    # thread after the bind (``workflow_startup._install_kas_workflow_hooks``); a turn
-    # that runs first, or a process with no gateway, imports it here.
-    from kiro_crew.kas_workflows.router import KasWorkflowRouter
-    from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
+    # The Kiro Workflows markers below are read only on a Kiro Agent session: on any
+    # other harness a message of their shape is the person's text for the model.
+    # On Kiro Agent they are read with the switch off too, so a marker queued
+    # before it went off spends its token instead of reaching the model.
+    _kas_reconnect = False
+    turn._kas_observe = False
+    if _on_kiro_agent(client):
+        # Not at module top, so the server import loads no router module (the opt-in
+        # ``agent.kas_workflows`` engine, off by default). A gateway imports it on a
+        # worker thread after the bind (``workflow_startup._install_kas_workflow_hooks``);
+        # a turn that runs first, or a process with no gateway, imports it here.
+        from kiro_crew.kas_workflows.router import KasWorkflowRouter
+        from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
 
-    # A KAS workflow reconnect message (kiro_crew.kas_workflows.router) is the
-    # other post-claim turn that dispatches no prompt: it reattaches the chat's
-    # runs on the claimed session itself, so it is answered only here.
-    _kas_reconnect = not is_slash and KasWorkflowRouter.is_turn_action(message)
-    # An observe turn (the same module) dispatches no prompt either, but it
-    # streams: it reads the turn KAS started on this session by itself. On a
-    # session this claim just created there is no such turn to read, and the
-    # turn is answered without a stream like a reconnect. A first claim of a
-    # session whose process drives a run under it is not that: the launch route
-    # starts a run without a claim, so the observe turn reads it, and leaves the
-    # session-start context to the next turn as the dispatchless turns do.
-    turn._kas_observe = not is_slash and is_kas_observe_turn(message)
+        # A KAS workflow reconnect message (kiro_crew.kas_workflows.router) is the
+        # other post-claim turn that dispatches no prompt: it reattaches the chat's
+        # runs on the claimed session itself, so it is answered only here.
+        _kas_reconnect = not is_slash and KasWorkflowRouter.is_turn_action(message)
+        # An observe turn (the same module) dispatches no prompt either, but it
+        # streams: it reads the turn KAS started on this session by itself. On a
+        # session this claim just created there is no such turn to read, and the
+        # turn is answered without a stream like a reconnect. A first claim of a
+        # session whose process drives a run under it is not that: the launch route
+        # starts a run without a claim, so the observe turn reads it, and leaves the
+        # session-start context to the next turn as the dispatchless turns do.
+        turn._kas_observe = not is_slash and is_kas_observe_turn(message)
     _observes_run_parent = turn._kas_observe and is_new and _drives_a_run_under(client)
     _dispatchless = (
         _refused_native_todos
