@@ -875,4 +875,19 @@ def test_the_off_family_answers_mains_value_and_reads_no_fabric_code(
         hits = _trip(trips, TRIPS[family])
         got = SCENARIOS[family](tmp_path, monkeypatch)
     assert hits == []
-    assert got == MAINS[family]
+    assert got == _mains_here(family)
+
+
+def _mains_here(family: str) -> Any:
+    """``MAINS[family]`` as main answers on this platform.
+
+    Main's gate audits a memory guard that did not run on Linux and macOS only, and
+    leaves Windows quiet (``admission/gate.py``), so there the unmeasurable start
+    logs no ``memory_check_unavailable``. Everything else is compared as recorded.
+    """
+    from kiro_crew import platform_compat
+
+    want = MAINS[family]
+    if family == "admission" and not (platform_compat.IS_LINUX or platform_compat.IS_MACOS):
+        want = {**want, "unmeasurable": {**want["unmeasurable"], "outcomes": []}}
+    return want

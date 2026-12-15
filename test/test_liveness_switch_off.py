@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,15 @@ import pytest
 
 from kiro_crew.acp import liveness
 from kiro_crew.acp.liveness import VERDICT_WORKING, LivenessOracle
+
+#: What a Windows child cannot start without when the rest of its environment is the
+#: test's (``ai_review_workflows_helpers._WINDOWS_CHILD_KEEP``): without ``SystemRoot``
+#: it cannot load its socket layer. Empty off Windows.
+_WINDOWS_CHILD_KEEP = {
+    n: os.environ[n]
+    for n in ("SystemRoot", "SYSTEMROOT", "COMSPEC", "SystemDrive", "TEMP", "TMP")
+    if os.name == "nt" and n in os.environ
+}
 
 _FABRIC_MODULES = (
     "kiro_crew.acp.fabric_liveness_consult",
@@ -42,7 +52,11 @@ def _loaded_after_oracle(fabric: str, home: Path) -> list[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        env={**env, "PYTHONPATH": str(Path(liveness.__file__).resolve().parents[2])},
+        env={
+            **_WINDOWS_CHILD_KEEP,
+            **env,
+            "PYTHONPATH": str(Path(liveness.__file__).resolve().parents[2]),
+        },
         check=True,
         timeout=120,  # flake-ok: a bound on a child interpreter, not a wait
     ).stdout.splitlines()

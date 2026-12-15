@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -9,6 +10,15 @@ from kiro_crew import runtime_ownership
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, table
 from kiro_crew.runtime_ownership_leases import RuntimeOwnership
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+#: What a Windows child cannot start without when the rest of its environment is the
+#: test's (``ai_review_workflows_helpers._WINDOWS_CHILD_KEEP``): without ``SystemRoot``
+#: it cannot load its socket layer. Empty off Windows.
+_WINDOWS_CHILD_KEEP = {
+    n: os.environ[n]
+    for n in ("SystemRoot", "SYSTEMROOT", "COMSPEC", "SystemDrive", "TEMP", "TMP")
+    if os.name == "nt" and n in os.environ
+}
 
 
 def test_off_the_table_is_mains_instance_of_mains_class(monkeypatch):
@@ -41,7 +51,7 @@ def test_off_the_kill_gate_and_table_load_no_fabric_module(tmp_path):
     env = {"KIROCREW_HOME": str(tmp_path), "KIROCREW_RUNTIME_FABRIC": "0", "PATH": "/usr/bin:/bin"}
     out = subprocess.run(
         [sys.executable, "-c", probe],
-        env={**env, "PYTHONPATH": ":".join(sys.path)},
+        env={**_WINDOWS_CHILD_KEEP, **env, "PYTHONPATH": os.pathsep.join(sys.path)},
         capture_output=True,
         text=True,
         encoding="utf-8",
