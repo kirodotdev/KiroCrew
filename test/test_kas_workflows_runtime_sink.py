@@ -287,6 +287,23 @@ def test_a_kas_runtime_builds_the_router_only_at_its_first_workflow_frame():
     assert router_mod._ROUTER is not None and rt in set(router_mod._ROUTER._runtimes)
 
 
+def test_a_kas_runtime_started_while_the_router_module_imports_gets_the_stand_in(monkeypatch):
+    import sys
+    import types
+
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+    from kiro_crew.acp.workflow_sink import _SinkUntilRouter
+
+    # Given: the router module registered before its body ran, as while the gateway's
+    # start-up thread still imports it
+    name = "kiro_crew.kas_workflows.router"
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    # When: a Kiro Agent runtime starts
+    rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KAS)
+    # Then: it starts, with the sink that builds the router at its first workflow frame
+    assert isinstance(rt._workflow_sink, _SinkUntilRouter)
+
+
 def test_a_router_built_after_a_kas_runtime_started_knows_that_runtime():
     from kiro_crew.acp.types import ACP_BACKEND_KAS
     from kiro_crew.kas_workflows import router as router_mod

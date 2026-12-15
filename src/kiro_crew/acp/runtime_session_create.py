@@ -93,6 +93,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_NEW,
     JsonRpcMessage,
 )
+from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
@@ -674,8 +675,9 @@ async def create_session(
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
     # KAS's own workflow surface, for a dashboard chat the operator opted in
-    # (kiro_crew.kas_workflows.chat). Only a runtime with a workflow sink can
-    # route the runs it would start, so no sink means the setting stays off.
+    # (kiro_crew.kas_workflows.chat). Only a runtime whose workflow sink routes
+    # runs can route the ones it would start (``workflow_sink.routes_runs``), so
+    # otherwise the setting stays off.
     # The agent's allowlist filters KAS's native tools too, so the wire copy
     # of the active agent names the workflow tools the setting turns on.
     # Asked only on a harness that brings the engine (Kiro Agent): every other
@@ -687,7 +689,7 @@ async def create_session(
         from kiro_crew.kas_workflows import chat as kas_chat
 
         kas_wants = await kas_chat.wants_workflows(session_key)
-        kas_workflows_on = self._workflow_sink is not None and kas_wants
+        kas_workflows_on = routes_runs(self._workflow_sink) and kas_wants
         if kas_workflows_on:
             wire_agents = kas_chat.with_workflow_tools(kas_agents, active_agent)
         if kas_chat.is_chat_session_key(session_key):

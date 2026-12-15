@@ -16,8 +16,7 @@ to the gateway's router (:mod:`kiro_crew.kas_workflows.router`); a runtime on an
 other backend has none and behaves exactly as before. When no router exists yet
 the runtime's sink builds none: it binds to the router at the runtime's first
 workflow notification, or when something else builds the router
-(:func:`bind_waiting_sinks`), so a gateway with Kiro Workflows off builds no router
-for its Kiro Agent sessions.
+(:func:`bind_waiting_sinks`), so a Kiro Agent runtime's start builds no router.
 
 Contract, which the reader loop relies on:
 
@@ -174,6 +173,29 @@ def bind_waiting_sinks(router: Any) -> None:
         waiting.bind(router)
 
 
+def existing_router() -> Any | None:
+    """The gateway's workflow router if something already built it, else None.
+
+    Builds nothing and imports nothing: the router module is read from
+    ``sys.modules``, where any router that exists has loaded it. A module another
+    thread is still importing (the gateway's start-up worker) has no ``built_router``
+    yet, and counts as no router.
+    """
+    built = getattr(sys.modules.get(_ROUTER_MODULE), "built_router", None)
+    return built() if callable(built) else None
+
+
+def routes_runs(sink: WorkflowFrameSink | None) -> bool:
+    """Whether a runtime whose sink is *sink* can route the runs its sessions start.
+
+    False with no sink, and for a stand-in whose router could not be built, so a
+    session start offers such a process no workflow tools.
+    """
+    if isinstance(sink, _SinkUntilRouter):
+        return not sink._unavailable
+    return sink is not None
+
+
 def sink_for(runtime: Any, backend: str) -> WorkflowFrameSink | None:
     """The sink a new runtime for *backend* installs, or None.
 
@@ -183,8 +205,7 @@ def sink_for(runtime: Any, backend: str) -> WorkflowFrameSink | None:
     without the engine never touches the router. The router is gateway state: a
     runtime started while one exists takes its sink; otherwise it gets a sink that
     builds the router only at the first workflow notification
-    (:class:`_SinkUntilRouter`), so nothing is built while Kiro Workflows stays off.
-    The router module is not imported here; one that exists has already loaded it.
+    (:class:`_SinkUntilRouter`), so a runtime's start builds no router.
     A router that cannot give a sink leaves the runtime on its pre-sink behaviour
     rather than failing the spawn.
     """
@@ -192,11 +213,10 @@ def sink_for(runtime: Any, backend: str) -> WorkflowFrameSink | None:
 
     if backend not in ACP_BACKENDS_NATIVE_WORKFLOWS:
         return None
-    router_module = sys.modules.get(_ROUTER_MODULE)
-    router = router_module.built_router() if router_module is not None else None
-    if router is None:
-        return _SinkUntilRouter(runtime)
     try:
+        router = existing_router()
+        if router is None:
+            return _SinkUntilRouter(runtime)
         sink: WorkflowFrameSink = router.sink_for(runtime)
         return sink
     except Exception:  # noqa: BLE001 -- a spawn must not fail on the router
