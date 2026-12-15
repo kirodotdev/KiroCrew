@@ -1,9 +1,9 @@
 """Which permissions a new app version asks for that the installed one did not.
 
 An automatic update must never be the moment an app gains a capability. The
-manual Update path handles widening in two ways of its own: added
-``permissions.api`` / ``permissions.events`` entries are held back until the
-owner approves them, and an added ``permissions.sessionApproval`` turns the app
+manual Update path handles widening in two ways of its own: an added staged
+grant entry that ``update_held_grants`` holds waits until the owner approves it
+(the others are approved with the update), and an added ``permissions.sessionApproval`` turns the app
 off until it is re-enabled. Every other permission takes effect with the new
 manifest. An update nobody pressed has no consent moment at all, so the
 automatic path refuses any widening before files move and posts a note instead.

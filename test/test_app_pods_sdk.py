@@ -303,9 +303,13 @@ def test_every_grant_refusal_refuses_both_calls_before_the_pod(
     assert _refused(_api(checkout)) == refusal
     assert _refused(_mint(checkout, _request("owner"))) == refusal
     assert events == []
+    # A waiting approval names the page that shows it, for the agent that hit it.
+    error = (
+        f"{refusal}: approve it on /apps/detail/{APP}" if refusal == pods.NOT_APPROVED else refusal
+    )
     assert [(r["operation"], r["outcome"], r["error"]) for r in rows] == [
-        ("pod.api", "denied", refusal),
-        ("pod.token", "denied", refusal),
+        ("pod.api", "denied", error),
+        ("pod.token", "denied", error),
     ]
 
 

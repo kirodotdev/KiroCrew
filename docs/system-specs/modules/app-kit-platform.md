@@ -3651,7 +3651,8 @@ taken raises, so no writer runs unserialized. On the event-loop thread the
 acquire is single-shot, as `file_lock` is everywhere.
 
 `permissions.api` and `permissions.events` are read live as well, and an update
-that adds any entry to either is held back rather than disabled. The entries the
+that adds an entry the update does not approve itself (below) is held back rather
+than disabled. The entries the
 owner has approved for each app are stored in
 `member-records/app-grants/<app>.json` (`{"api": [...], "events": [...]}`,
 `apps.protected_app_state`), outside the app's own tree: code in the app's
@@ -3681,13 +3682,18 @@ the one-time import first, so the import's lock is the only lock needed.
 - **Writing the set.** `install_app` and a first `register_external_app` store
   what the manifest declares (installing is the consent moment), before the
   record. `update_app` and a re-registration store the previous set limited to
-  what the new manifest still declares, so an added entry is not approved and a
-  dropped one must be approved again if a later version brings it back; when
+  what the new manifest still declares, plus each entry the new manifest adds
+  that the replaced one did not declare and that `update_held_grants.held_on_update`
+  does not hold (`_approved_grants_after_update`, see "What an update approves
+  itself" below). Any other added entry is not approved, and a dropped one must be
+  approved again if a later version brings it back. An adoption
+  (`manager_adopt`) approves nothing it adds. When
   anything is held back (`agentTools` only for a third-party app, section 30.1)
   `update_app` logs SEL `grants_widened` / `staged`
   (caller `app_update`, or `app_register` for a re-registration) and says so in
-  its message, and the app stays enabled. The set only ever narrows on these
-  paths, so it is written before the manifest it goes with. `update_app` writes
+  its message, and the app stays enabled. An entry the set gains on these paths is
+  one only the new manifest declares, and every grant needs both, so the order of
+  the two writes grants nothing early. `update_app` writes
   it before the record (a source tree's own `approved-grants.json` is in
   `_COPY_IGNORE` and is never read), and a failed update or re-registration puts
   back the stored set exactly as it was (`_approved_grants_snapshot` /
@@ -3702,6 +3708,28 @@ the one-time import first, so the import's lock is the only lock needed.
   `host_grants` row holds for the owner (§ 34): it changes with the
   gateway, not through an update, and the `app.json` copy in its agent-writable folder
   grants nothing.
+- **What an update approves itself.** An installed app's page already runs in the
+  dashboard with the owner's session, so an entry that gives the app nothing past
+  that needs no approval step (`docs/request-for-change/rfc-app-update-held-grants.md`).
+  `update_held_grants.held_on_update(app, family, entry)` is the one reading, and it
+  fails closed: a family not in `ROUTINE_FAMILIES` is held. Held: `pods`, `awsCli`,
+  `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites`,
+  `desktopCapabilities`, `workerAutoApprove`, `unattended`, `bots` and
+  `harnessRequirements` (a run may move onto another harness and its sign-in); a `crewApi`
+  entry other than `responses:write`, `conversations:read`, `instance:read`,
+  `artifacts:read` and `artifacts:write` (so `github:run`, every
+  `turns.unattended:<tool>` entitlement entry and the bot scopes); and an `api`
+  entry that covers, or lies inside, one of `HELD_API_PREFIXES` (credentials and
+  sign-ins, messaging channels, security settings and gateway config, approvals,
+  code outside the sandbox, the owner's bots and memory, the areas of the Crew API
+  entitlements, and `/v1`). `/api/apps` is among them, the app's own namespace
+  included: the app reaches that namespace with no entry, so an entry there is one a
+  built-in's host-grants row can hold for the owner (`builtin_owner_held`). The update approves an added entry only: one the replaced manifest
+  declared and the owner never approved keeps waiting, a replaced manifest that
+  cannot be read approves nothing new, and an agent tool the owner turned off
+  (`revoked_agent_tools_or_none`, or that list unreadable) stays off. An automatic
+  update still refuses every widening (`update_consent`), and an install's consent
+  is the trust card, unchanged.
 - **Import and backfill.** The first read in the gateway carries every app's
   set over once (`_import_app_tree_grants`): an `apps/<name>/approved-grants.json`
   from an older build is copied, but never an `unattended` entry (no build wrote that
@@ -6469,9 +6497,10 @@ holding an older grant sends nothing) and its `messageActions` grant family with
   action (`displaySafe`).
 - **Grant.** One staged family, `messageActions`, with entries
   `<id>:role:assistant`, `<id>:role:user` and `<id>:format:markdown`
-  (`apps/message_action_grants.py`). Installing approves what is declared; an
-  update that adds a role, markdown or an action holds those entries back until
-  the owner approves them on the App Detail page, and the action meanwhile works
+  (`apps/message_action_grants.py`). Installing approves what is declared, and so
+  does an update that adds a role, markdown or an action ("What an update approves
+  itself"). An entry the owner has not approved (one an older build held back, or
+  one the owner left waiting) is approved on the App Detail page, and the action meanwhile works
   at its approved reach (no approved role: not offered; markdown waiting: plain
   text). `maxChars` and `popover` are not grants. The app row's
   `messageActionGrant { actions, staged }` is what the dashboard offers from
@@ -6535,8 +6564,9 @@ the frame, the capability, the fetch or the invocation contract is its own. The 
   the dialog first cancels with `closed`. The URL has no query and no fragment
   unless the owner approved whole URLs.
 - **Grant.** `linkOpenHosts` (normalized hosts) and `linkOpenFullUrl`
-  (`["fullUrl"]` or empty) are staged families (`apps/link_open_grants.py`), held
-  back on a widening update and approved on the App Detail page. The app row
+  (`["fullUrl"]` or empty) are staged families (`apps/link_open_grants.py`). An
+  update approves what it adds ("What an update approves itself"); an entry still
+  waiting is approved on the App Detail page. The app row
   carries `linkOpenGrant { hosts, stagedHosts, fullUrl, stagedFullUrl }`; a row
   without it opens nothing, and `resolve_link_open` returns no entry while no host
   is approved, so the mint, the frame and the fetch stop with the grant. Every mint
@@ -6636,9 +6666,10 @@ click-driven point on the shared frame contract (§18b); the RFC is
     destination (`ImgWithFallback`), and `resolveFileSegment` / `resolveDirSegment`
     read markers with any blank after them.
 - **Grant.** One staged family, `composerActions`, entry `<id>:insert`
-  (`apps/composer_action_grants.py`), registered in `apps/point_grants.py`. A new id
-  on update is held back until the owner approves it on the App Detail page; a
-  title or icon change keeps the approval. The app row carries
+  (`apps/composer_action_grants.py`), registered in `apps/point_grants.py`. An
+  update approves a new id ("What an update approves itself"); one still waiting is
+  approved on the App Detail page, and a title or icon change keeps the approval.
+  The app row carries
   `composerActionGrant { actions, staged }`, and the dashboard renders only
   `actions`.
 - **Hosts.** Only the main chat composer passes `composerActions`
@@ -6667,10 +6698,10 @@ is handed that text and nothing else.
   `entry` gets the same path containment as a panel tab.
 - **Grant** (`apps/selection_action_grants.py`, registered in `point_grants.py`):
   family `selectionActions`, one entry per item,
-  `<id>:<sources>:<min>-<max>:<effects>` (sorted). Any change is a new entry, so an
-  update that adds a source, raises a length or adds an effect is held back and the
-  item is not offered until approved; the App Detail page lists the held entries
-  and approves them with the other families. The app row carries
+  `<id>:<sources>:<min>-<max>:<effects>` (sorted). Any change is a new entry, which
+  the update approves ("What an update approves itself"). An entry still waiting is
+  not offered until approved; the App Detail page lists it and approves it with the
+  other families. The app row carries
   `selectionActionGrant: { approved: [ids], staged: [entries] }`.
 - **Frame point** (`apps/selection_action_frame.py`, registered in `app_frame.py`):
   `resolve_selection_action` serves an item only for an enabled app whose current
@@ -8658,9 +8689,10 @@ fresh `register_external_app(agent_tools_consent=...)` registrations for self-ma
 registry apps approve only the listed entries the cloned manifest still declares.
 Re-registration never adds approval from this argument. An install with no card
 (the row lists no tools, the repository was already trusted, a CLI or folder install)
-approves none, and the detail page's approval notice offers them. An update holds a
-new or changed tool back like any widening (`_approved_grants_after_manifest_change`):
-it stops listing at once, the app's other tools keep working, and the notice offers the
+approves none, and the detail page's approval notice offers them. An update approves a
+new or changed tool with the update (`_approved_grants_after_update`, "What an update
+approves itself"), except a tool the owner turned off, which stays off; a tool still
+waiting stops listing, the app's other tools keep working, and the notice offers the
 held-back tools (`agentToolsGrant.staged`, by name and description) for the owner to
 approve through `enable_app(grants_consent=...)`. A first-party or adopted app's tools need no
 grant, so its held-back `agentTools` entries never count as a widening
@@ -8935,8 +8967,8 @@ manifest's entries less what `staged_app_grants` holds back, matched with
 `_api_pattern_matches`, and honoured only while the sealed owner-enable marker
 `<crew-home>/host-exec-grants/<name>` stands (`apps/host_exec_grants.host_exec_granted`).
 So declaring the entry reaches nothing on its own: an install is granted at the
-owner's enable, an update that adds the entry keeps the app enabled without it until
-the owner approves it on the app's page, and an entry written into the app's own
+owner's enable, an update that adds an entry `update_held_grants` holds keeps the app
+enabled without it until the owner approves it on the app's page, and an entry written into the app's own
 `app.json` copy is outside the approved set.
 
 The marker, not the record, is the owner's enable. `apps/<name>/installed.json` is
@@ -15947,8 +15979,8 @@ a set written before this host knew the family approves none. The family is in
 `manager_records._OWNER_APPROVED_FAMILIES`: an install or a first registration approves
 no verb, and the owner approves each on the app's page through the same
 `POST /api/apps/{name}/enable` consent the other staged families use. An update that adds
-a verb holds that verb back and keeps the approved ones
-(`_approved_grants_after_manifest_change`, unchanged). The app row carries
+a verb approves it with the update and keeps the approved ones, since a verb reaches only
+the app's own slots ("What an update approves itself"). The app row carries
 `browserGrant` (`approved`, `staged`, and `preview`, whether the switch is on), which the
 detail page reads for its box and its approval notice; the trust prompt and the CLI
 install summary list each declared verb and say install approves none.
@@ -16892,8 +16924,9 @@ or a sensitive one, a file over `validate.MAX_SCRIPT_BYTES` and one that is not 
 showed are all that can run.
 
 **The declaration and the grant.** Each id is an entry of the `workflows` grant family,
-registered explicit-only in `point_grants`: an install approves the declared ids, an update
-that adds one holds it until the owner approves it on the app's page (`workflowsGrant` on
+registered explicit-only in `point_grants`: an install approves the declared ids, and so does
+an update that adds one ("What an update approves itself"); an id still waiting is approved
+on the app's page (`workflowsGrant` on
 both app rows, `staged-workflows` on the page), and a set stored before this host knew the
 key approves none. The trust prompt lists every declared id (`trust-workflows`), a store
 entry discloses them before install (`_disclosed_permissions_manifest`), and the CLI's
@@ -17030,8 +17063,9 @@ as the literal `true` (`Permissions.members`). `ctx.members` is `None` without i
 context no gateway Application was wired into (`turn_host`, as for `ctx.turns`). It is also
 the `members` family of the app's approved-grants set (entry `ownBots`,
 `apps/members_grant.py`), registered explicit-only in `apps/point_grants.py`: an install
-approves it with the rest of what its trust prompt showed, while an update or a
-re-registration that adds it holds it back until the owner approves it on the app's page
+approves it with the rest of what its trust prompt showed, and so does an update or a
+re-registration that adds it, since the bots are the app's own ("What an update approves
+itself"); one still waiting is approved on the app's page
 (`membersGrant` on the app row, the page's held-back grants and their Approve), and a set
 stored before the family existed approves none of it. Every call reads the grant again
 (`grant_refusal`): the live manifest must still declare it (`not_declared`), the approved
@@ -17935,8 +17969,9 @@ installed one (`app_update_not_newer`), so an index row ahead of its source cann
 downgrade an app, and makes `install_from_registry` refuse a registry entry that has
 turned self-managed (`resources: "app"`), whose registration would bypass
 `update_app`. The
-manual Update path is unchanged: there an added `api`/`events` entry is held back and
-an added `sessionApproval` disables the app until re-consent.
+manual Update path is unchanged: there an added entry that `update_held_grants` holds
+waits for the owner, the others are approved, and an added `sessionApproval` disables
+the app until re-consent.
 
 `auto-app-updates.json` under the data home records, per app, the version last tried
 and its outcome (an app uninstalled while the check ran records nothing and posts

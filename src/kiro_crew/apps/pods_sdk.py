@@ -213,6 +213,12 @@ def _refuse(row: _Row, code: str, detail: str = "") -> AppPodRefused:
     return AppPodRefused(code, detail)
 
 
+def _grant_refused(app_name: str, row: _Row, code: str) -> AppPodRefused:
+    """The refusal for a :func:`grant_refusal` *code*; a waiting approval names its page."""
+    detail = flag_grant.FlagGrant.waiting_detail(app_name) if code == NOT_APPROVED else ""
+    return _refuse(row, code, detail)
+
+
 def _pod_name(rt: Any, name: Any, row: _Row) -> str:
     if not isinstance(name, str):
         raise _refuse(row, INVALID_ARGUMENT, "the pod name is not a string")
@@ -371,7 +377,7 @@ class AppPodsSDK:
                 raise _refuse(row, INVALID_ARGUMENT, path_error)
             refusal = grant_refusal(self._app_name)
             if refusal:
-                raise _refuse(row, refusal)
+                raise _grant_refused(self._app_name, row, refusal)
             if not isinstance(path, str):
                 raise _refuse(row, INVALID_ARGUMENT, "the path is not a string")
             if body is not None:
@@ -388,7 +394,7 @@ class AppPodsSDK:
                 # hold acts only if the owner has not disabled the app in the meantime.
                 refusal = grant_refusal(self._app_name)
                 if refusal:
-                    raise _refuse(row, refusal)
+                    raise _grant_refused(self._app_name, row, refusal)
                 _pinned(read_json, cfg, pod, expected, row)
                 # The pod sees GET for either read: a handler a GET route serves may branch
                 # on its method and take HEAD as its write (a migration's cancel), and a GET
@@ -463,7 +469,7 @@ class AppPodsSDK:
         row.resources = f"name={pod} ttl={TOKEN_TTL}"
         refusal = grant_refusal(self._app_name)
         if refusal:
-            raise _refuse(row, refusal)
+            raise _grant_refused(self._app_name, row, refusal)
         return pod, _checkout(expected_checkout, row)
 
     async def _require_host_owner(self, request: Any, row: _Row) -> None:
@@ -500,7 +506,7 @@ class AppPodsSDK:
                 # The grant again, now the lock is held, as a read takes it.
                 refusal = grant_refusal(self._app_name)
                 if refusal:
-                    raise _refuse(row, refusal)
+                    raise _grant_refused(self._app_name, row, refusal)
                 _pinned(read_json, cfg, pod, expected, row)
                 token = rt.mint_token(cfg, pod, TOKEN_TTL, deadline=deadline)
                 base_url = read_json.url(pod, rt.derive_port(cfg, pod))["base_url"]

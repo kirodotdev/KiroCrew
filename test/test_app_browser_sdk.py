@@ -118,16 +118,15 @@ def test_install_holds_no_verb_until_the_owner_approves(home: Path, tmp_path: Pa
     assert get_app("pager")["browserGrant"]["staged"] == ["read"]
 
 
-def test_an_update_that_adds_act_holds_act_back(home: Path, tmp_path: Path) -> None:
+def test_an_update_that_adds_act_approves_it(home: Path, tmp_path: Path) -> None:
     _install(tmp_path, ["view", "read"])
     _approve(["view", "read"])
 
+    # ``act`` reaches only the app's own slots, so the update approves it itself
+    # (``update_held_grants``).
     assert update_app(_source(tmp_path, ["view", "read", "act"], "1.1.0")).ok
-    assert browser_sdk.app_browser_verbs("pager") == ("view", "read")
-    assert get_app("pager")["browserGrant"]["staged"] == ["act"]
-
-    _approve(["act"])
     assert browser_sdk.app_browser_verbs("pager") == ("view", "read", "act")
+    assert get_app("pager")["browserGrant"]["staged"] == []
 
 
 def test_preview_off_means_no_ctx_browser_and_no_verb(home: Path, tmp_path: Path) -> None:

@@ -1,8 +1,8 @@
 """One bell note when an update leaves an enabled app with permissions waiting.
 
 Contract under test (``apps/permissions_waiting_note.py``):
-- an update of an installed, enabled app that holds back a new ``permissions.api``
-  entry, or a new entry of another family (``permissions.events``), puts one
+- an update of an installed, enabled app that holds back a new entry
+  (``update_held_grants`` holds it, such as a ``permissions.api`` path), puts one
   ``system.apps`` note in the bell, named by the app's name, linking to its
   detail page, at the channel's default priority, with no action;
 - a disabled app, and an update that adds nothing, ring nothing;
@@ -52,7 +52,9 @@ from kiro_crew.notifications.bus import NotificationBus
 
 APP = "perm-demo"
 OLD_API = "/api/status"
-NEW_API = "/api/sessions"
+# Both are areas an update holds for the owner (``update_held_grants``).
+NEW_API = "/api/memory"
+OTHER_NEW_API = "/api/approvals"
 SITE = "https://www.example.com/watch"
 SKIP_AD = {"name": "skip_ad", "site": SITE, "watch": True, "steps": [{"click": ".skip"}]}
 
@@ -147,16 +149,18 @@ async def test_an_update_holding_back_an_api_entry_rings_one_note(tmp_path, app_
 
 
 @pytest.mark.asyncio
-async def test_an_update_holding_back_an_events_entry_rings_too(tmp_path, app_home):
+async def test_an_update_whose_new_entries_it_approves_itself_rings_nothing(tmp_path, app_home):
     _installed_v1(tmp_path)
     before = await note_mod.snapshot(APP)
-    assert update_app(_source(tmp_path, "v2", "1.1.0", events=["log"])).ok
+    assert update_app(
+        _source(tmp_path, "v2", "1.1.0", api=[OLD_API, "/api/chat"], events=["log"])
+    ).ok
     state = _State()
 
-    assert await note_mod.publish(state, APP, before=before) is True
+    assert await note_mod.publish(state, APP, before=before) is False
 
-    assert len(_notes(state)) == 1
-    assert note_mod.waiting_permissions(APP) == {"events": ["log"]}
+    assert _notes(state) == []
+    assert note_mod.waiting_permissions(APP) == {}
 
 
 @pytest.mark.asyncio
@@ -199,11 +203,11 @@ async def test_the_same_waiting_set_rings_once_and_a_new_one_rings_again(tmp_pat
     assert state.dismissed == []
 
     before = await note_mod.snapshot(APP)
-    assert update_app(_source(tmp_path, "v3", "1.2.0", api=[OLD_API, NEW_API], events=["log"])).ok
+    assert update_app(_source(tmp_path, "v3", "1.2.0", api=[OLD_API, NEW_API, OTHER_NEW_API])).ok
     assert await note_mod.publish(state, APP, before=before) is True
     (note,) = _notes(state)
     assert note is not first
-    assert note_mod.waiting_permissions(APP) == {"api": [NEW_API], "events": ["log"]}
+    assert note_mod.waiting_permissions(APP) == {"api": sorted([NEW_API, OTHER_NEW_API])}
     assert state.dismissed == [f"app-permissions-waiting:{APP}"]
 
 
@@ -244,12 +248,12 @@ async def test_a_call_with_no_snapshot_never_rings(tmp_path, app_home):
 async def test_a_waiting_set_that_only_shrank_keeps_the_stored_note(tmp_path, app_home):
     _installed_v1(tmp_path)
     before = await note_mod.snapshot(APP)
-    assert update_app(_source(tmp_path, "v2", "1.1.0", api=[OLD_API, NEW_API], events=["log"])).ok
+    assert update_app(_source(tmp_path, "v2", "1.1.0", api=[OLD_API, NEW_API, OTHER_NEW_API])).ok
     state = _State()
     assert await note_mod.publish(state, APP, before=before) is True
     (first,) = _notes(state)
 
-    # A partial approval: the events entry still waits, and nothing new does.
+    # A partial approval: the other entry still waits, and nothing new does.
     assert enable_app(APP, grants_consent={"api": [NEW_API]}).ok
     assert await note_mod.publish(state, APP) is False
 
