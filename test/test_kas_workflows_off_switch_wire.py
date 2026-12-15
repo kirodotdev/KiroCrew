@@ -162,7 +162,14 @@ async def test_a_kiro_cli_chat_with_the_switch_off_is_sent_no_kas_setting(monkey
 # load_session: with no dashboard wiring no turn starter is installed, so a switched-on KAS
 # chat is sent workflows.enabled:false and no workflow tools, exactly as switched off.
 
-_TOOLED_AGENTS = [{"id": _AGENT, "name": _AGENT, "prompt": "pinned", "tools": ["fs_read"]}]
+_TOOLED_AGENTS = [
+    {
+        "id": _AGENT,
+        "name": _AGENT,
+        "prompt": "pinned",
+        "tools": ["execute_bash", "fs_read", "fs_write"],
+    }
+]
 
 
 async def _new_and_load(

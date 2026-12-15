@@ -39,7 +39,11 @@ def _fast_runtime_start(_floor_monkeypatch):
     )
 
 
-def _kas_runtime(monkeypatch, *, sink: bool = True):
+#: A tool list that allows what a run's steps do: the shell, reads and file writes.
+_BROAD = ["execute_bash", "fs_read", "fs_write"]
+
+
+def _kas_runtime(monkeypatch, *, sink: bool = True, tools: object = None):
     rt = AcpRuntime(work_dir="/tmp")
     proc = MagicMock()
     proc.stdout = asyncio.StreamReader()
@@ -59,12 +63,15 @@ def _kas_runtime(monkeypatch, *, sink: bool = True):
         sent.append((method, params))
         if method == METHOD_SESSION_LOAD:
             return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+        if method == "session/new":
+            return {"sessionId": "sid-1", "modes": {"currentModeId": "kirocrew"}, "models": []}
         return {}
 
     async def _fake_agents(
         agent, *, member_dispatch=False, crew_panel=False, session_key="", session_cwd=None
     ):
-        return SessionExtras(custom_agents=[{"id": agent, "prompt": "p", "tools": []}])
+        listed = list(_BROAD) if tools is None else tools
+        return SessionExtras(custom_agents=[{"id": agent, "prompt": "p", "tools": listed}])
 
     monkeypatch.setattr(rt, "_send_and_await", _fake_send)
     monkeypatch.setattr(rt, "_kas_custom_agents", _fake_agents)
@@ -88,7 +95,7 @@ async def test_an_opted_in_chat_resumes_with_workflows_on_beside_its_agents(monk
     # The agent batch shares _meta.kiro and must survive the merge, and its
     # allowlist must name KAS's workflow tools: it filters native tools too.
     assert params["_meta"]["kiro"]["customAgents"] == [
-        {"id": "kirocrew", "prompt": "p", "tools": list(chat.WORKFLOW_CHAT_TOOLS)}
+        {"id": "kirocrew", "prompt": "p", "tools": [*_BROAD, *chat.WORKFLOW_CHAT_TOOLS]}
     ]
     # The chat is recorded as running on that very session with the tools.
     assert chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
@@ -107,8 +114,77 @@ async def test_the_setting_off_sends_enabled_false_and_forgets_the_chat(monkeypa
     # its /workflow-* commands and steering across a reload. The agent batch
     # still names no workflow tools.
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
-    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == []
+    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == _BROAD
     assert not chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        [],
+        ["fs_read", "grep", "glob"],
+        ["fs_read", "fs_write"],
+        ["execute_bash", "fs_read"],
+        "missing",
+    ],
+)
+@pytest.mark.parametrize("start", ["load", "new"])
+@pytest.mark.asyncio
+async def test_a_chat_agent_whose_tools_do_not_allow_a_run_gets_no_workflows(
+    monkeypatch, tools, start
+):
+    # Given: the switch on, and a chat agent whose list lacks the shell or file writes
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    rt, sent = _kas_runtime(monkeypatch, tools=None if tools == "missing" else tools)
+    if tools == "missing":
+
+        async def _no_list(agent, **_kw):
+            return SessionExtras(custom_agents=[{"id": agent, "prompt": "p"}])
+
+        monkeypatch.setattr(rt, "_kas_custom_agents", _no_list)
+
+    # When: the chat's session starts or loads
+    if start == "load":
+        await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+        params = sent[0][1]
+    else:
+        await rt.create_session(cwd="/work", agent="kirocrew", session_key="chat-abc")
+        params = next(p for m, p in sent if m == "session/new")
+
+    # Then: it is told workflows are off, its list gains nothing, and it is not recorded
+    assert _workflows_meta(params) == {"enabled": False}
+    (agent,) = params["_meta"]["kiro"]["customAgents"]
+    assert "run_workflow" not in (agent.get("tools") or [])
+    assert not chat.started_with_workflows("chat-abc", "sid-1")
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        "*",
+        ["execute_bash", "fs_write"],
+        ["shell", "write"],
+        ["fs_read", "run_workflow"],
+    ],
+)
+def test_a_chat_agent_whose_tools_allow_a_run_gets_workflows(tools):
+    # Given: an agent that allows every tool, the shell and writes, or names run_workflow
+    agents = [{"id": "mine", "tools": tools}, {"id": "other", "tools": []}]
+
+    # When / Then: the active agent allows workflows; another agent's list is not read
+    assert chat.agent_allows_workflows(agents, "mine") is True
+    assert chat.agent_allows_workflows(agents, "other") is False
+    assert chat.agent_allows_workflows(agents, "absent") is False
+    assert chat.agent_allows_workflows(None, "mine") is False
+
+
+def test_an_excluded_shell_or_write_takes_workflows_away():
+    # Given: an agent whose list grants the shell and writes but excludes one of them
+    for excluded in (["execute_bash"], ["fs_write"], ["@builtin"]):
+        agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
+
+        # When / Then: it does not allow a run's steps
+        assert chat.agent_allows_workflows([agent], "mine") is False
 
 
 def test_workflow_tools_join_only_the_active_agents_list_without_mutating_it():
@@ -169,7 +245,7 @@ async def test_a_workflows_session_loads_with_them_off_after_the_switch_and_a_re
 
     # Then: the load says off, so KAS does not keep the value it saved while on
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
-    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == []
+    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == _BROAD
 
 
 def test_the_workflow_setting_merges_into_an_existing_kiro_envelope():

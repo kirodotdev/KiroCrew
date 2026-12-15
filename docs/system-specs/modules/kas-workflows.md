@@ -154,14 +154,19 @@ nobody watches.
   `@kirocrew-core/send_message` notifies the person. KAS names an MCP tool
   `mcp_<server>_<tool>` in front of the model, so the model sees the two as
   `mcp_kirocrew_core_send_message` and `send_message`.
-- That holds for every dashboard chat agent with a listed tool set, also one whose
-  list a person made narrow: read tools only, or none (an agent with no list is sent
-  `[]`, `acp/kas_agents._project_tools`). With the switch on, such a chat's model
-  can start a run, and the run's steps run as the agents its plan names, Kiro
-  Agent's own step agents unless it names another, each with that agent's own
-  tools rather than the chat agent's list. A step's call is still judged by the
-  chat's approval mode, the deny rules, the chat agent file's limits, governance and
-  the hooks ("A step's request", below).
+- Only a chat agent whose own tools allow what a run's steps do gets the surface
+  (`chat.agent_allows_workflows`): a `"*"` list, a list naming `run_workflow`, or
+  one granting both the shell and file writes (`execute_bash` and `fs_write`, or
+  `shell` and `write`), with neither taken away by `excludedTools`. A run's steps
+  run as Kiro Agent's own step agents unless its plan names another, each with
+  that agent's own tools, which carry the shell and writes. Any other chat's start
+  and load say `enabled: false` and add no tool: an agent with no tools (`[]`, the
+  guest, lite and knowledge agents, an agent with no list), read tools only (a blank
+  agent's `fs_read`, `grep` and `glob`, the Bot Dashboard manager), or a custom list
+  missing the shell or writes. The default agent, the team lead and a Bot's chat
+  keep it. A step's call is still judged by the chat's approval mode, the deny
+  rules, the chat agent file's limits, governance and the hooks ("A step's
+  request", below).
 - Every `session/new` and `session/load` of a dashboard chat on Kiro Agent states
   the value, `enabled: true` or `enabled: false`. KAS saves it on the session record
   and keeps it on a load that states none, so a load that said nothing would bring a

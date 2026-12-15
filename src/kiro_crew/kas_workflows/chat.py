@@ -205,6 +205,49 @@ WORKFLOW_CHAT_TOOLS = (
 )
 
 
+#: The tools a run's steps use whatever the chat agent's list says: Kiro Agent's
+#: step agents carry the shell and file writes. A chat agent whose list grants
+#: neither cannot start work it could not do itself.
+_STEP_POWER_TOOLS = frozenset({"execute_bash", "fs_write"})
+#: The tag that names every built-in tool on Kiro Agent, in an exclusion list too.
+_EVERY_BUILTIN = "@builtin"
+
+
+def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: str) -> bool:
+    """Whether *active_agent*'s definition in *agents* allows what a run's steps do.
+
+    True for a ``"*"`` list, a list naming ``run_workflow``, or one granting both the
+    shell and file writes (:data:`_STEP_POWER_TOOLS`, under kiro-cli's and Kiro
+    Agent's short names alike), when ``excludedTools`` takes neither away. False for
+    any other list, for a definition with no list, and when *agents* holds no
+    definition of *active_agent*: such a chat starts with workflows off.
+    """
+    from kiro_crew.platform.tool_names import KIRO_TOOL_ALIASES, canonical_kiro_cli_tool_name
+
+    def names(entries: Any) -> set[str]:
+        if not isinstance(entries, list):
+            return set()
+        out = set()
+        for entry in entries:
+            if isinstance(entry, str) and entry:
+                name = canonical_kiro_cli_tool_name(entry)
+                out.add(KIRO_TOOL_ALIASES.get(name, name))
+        return out
+
+    for definition in agents or ():
+        if not isinstance(definition, dict) or definition.get("id") != active_agent:
+            continue
+        tools = definition.get("tools")
+        excluded = names(definition.get("excludedTools"))
+        if _EVERY_BUILTIN in excluded or excluded & _STEP_POWER_TOOLS:
+            return False
+        if tools == "*":
+            return True
+        granted = names(tools)
+        return "*" in granted or "run_workflow" in granted or _STEP_POWER_TOOLS <= granted
+    return False
+
+
 def with_workflow_tools(
     agents: list[dict[str, Any]] | None, active_agent: str
 ) -> list[dict[str, Any]] | None:
@@ -364,6 +407,7 @@ __all__ = [
     "REWIND_UNREADABLE_MESSAGE",
     "RunsUnreadable",
     "WORKFLOW_CHAT_TOOLS",
+    "agent_allows_workflows",
     "workflow_settings",
     "chat_workflows_enabled",
     "dashboard_wired",
