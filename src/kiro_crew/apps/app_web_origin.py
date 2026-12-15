@@ -54,6 +54,7 @@ import yarl
 from aiohttp import web
 from multidict import CIMultiDict
 
+from kiro_crew.relay_client.connection import env_proxy_for
 from kiro_crew.sel import sel, sel_is_warm
 
 if TYPE_CHECKING:
@@ -476,6 +477,7 @@ async def _relay_http(
             data=request.content if request.body_exists else None,
             timeout=timeout,
             allow_redirects=False,
+            proxy=env_proxy_for(str(target)),
         ) as upstream:
             out = (
                 rewrite(upstream.headers.items())
@@ -612,6 +614,7 @@ async def _relay_websocket(
                 protocols=offered,
                 **_ws_connect_timeouts(),
                 max_msg_size=_MAX_WS_MESSAGE_BYTES,
+                proxy=env_proxy_for(str(target)),
                 autoclose=False,
             )
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

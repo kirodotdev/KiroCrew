@@ -15,8 +15,10 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
+import yarl
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from multidict import CIMultiDict
 
 from kiro_crew.apps import app_web_origin as awo
 from kiro_crew.apps.manifest import AppManifest
@@ -158,6 +160,136 @@ def test_manifest_opt_in_is_the_json_boolean_only(raw: object) -> None:
     )
     assert manifest.backend.webOrigin is False
     assert "webOrigin" not in manifest.to_dict().get("backend", {})
+
+
+# ── the outbound dial's proxy argument ───────────────────────────────────────
+
+_PROXY = "http://proxy.example:3128"
+_PROXY_ENV_VARS = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
+
+
+def _clear_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _PROXY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    # The stdlib ignores HTTP_PROXY when this is set (a CGI guard); keep it unset.
+    monkeypatch.delenv("REQUEST_METHOD", raising=False)
+
+
+class _UpstreamContent:
+    async def iter_any(self) -> AsyncIterator[bytes]:
+        yield b"page"
+
+
+class _UpstreamResponse:
+    status = 200
+    reason = "OK"
+    content_type = "text/html"
+    headers = CIMultiDict({"Content-Type": "text/html"})
+    content = _UpstreamContent()
+
+
+class _UpstreamContext:
+    async def __aenter__(self) -> _UpstreamResponse:
+        return _UpstreamResponse()
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        return None
+
+
+class _RecordingSession:
+    def __init__(self) -> None:
+        self.request_kwargs: dict[str, Any] = {}
+        self.websocket_kwargs: dict[str, Any] = {}
+
+    def request(self, *_args: Any, **kwargs: Any) -> _UpstreamContext:
+        self.request_kwargs = kwargs
+        return _UpstreamContext()
+
+    async def ws_connect(self, *_args: Any, **kwargs: Any) -> Any:
+        self.websocket_kwargs = kwargs
+        raise aiohttp.ClientError("recorded dial")
+
+
+@pytest.fixture
+def recording_session(monkeypatch: pytest.MonkeyPatch) -> _RecordingSession:
+    session = _RecordingSession()
+    monkeypatch.setattr(awo, "_client_session", lambda _request: (session, False))
+    return session
+
+
+async def _call_relay_http(target: str) -> web.StreamResponse:
+    request = make_mocked_request("GET", "/", app=web.Application())
+    return await awo._relay_http(
+        request,
+        yarl.URL(target),
+        CIMultiDict(),
+        "'self'",
+        html=lambda page: page,
+    )
+
+
+async def _call_relay_websocket(target: str) -> web.StreamResponse:
+    request = make_mocked_request("GET", "/live", app=web.Application())
+    return await awo._relay_websocket(request, yarl.URL(target), CIMultiDict())
+
+
+@pytest.mark.asyncio
+async def test_relay_http_passes_the_environment_proxy_to_a_remote_target(
+    recording_session: _RecordingSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _PROXY)
+    response = await _call_relay_http("https://relay.example/")
+    assert response.status == 200
+    assert recording_session.request_kwargs["proxy"] == _PROXY
+
+
+@pytest.mark.asyncio
+async def test_relay_websocket_passes_the_environment_proxy_to_a_remote_target(
+    recording_session: _RecordingSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _PROXY)
+    response = await _call_relay_websocket("https://relay.example/live")
+    assert response.status == 502
+    assert recording_session.websocket_kwargs["proxy"] == _PROXY
+
+
+@pytest.mark.asyncio
+async def test_loopback_targets_never_use_the_environment_proxy(
+    recording_session: _RecordingSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _PROXY)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.example:1080")
+    target = "http://127.0.0.1:9107/"
+    await _call_relay_http(target)
+    await _call_relay_websocket(target)
+    assert recording_session.request_kwargs["proxy"] is None
+    assert recording_session.websocket_kwargs["proxy"] is None
+
+
+@pytest.mark.asyncio
+async def test_no_proxy_excludes_the_relay_target_from_the_environment_proxy(
+    recording_session: _RecordingSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _PROXY)
+    monkeypatch.setenv("NO_PROXY", "relay.example")
+    await _call_relay_http("https://relay.example/")
+    await _call_relay_websocket("https://relay.example/live")
+    assert recording_session.request_kwargs["proxy"] is None
+    assert recording_session.websocket_kwargs["proxy"] is None
 
 
 # ── the router in front of a real backend ────────────────────────────────────
