@@ -276,8 +276,8 @@
     "relay_crew_dropped": "The connection dropped for a moment.",
     "relay_crew_reconnects_on_its_own": "{{productName}} is reconnecting on its own. You don't need to do anything.",
     "relay_crew_connecting": "connecting…",
-    "host_offline_title": "The gateway isn't running on this machine.",
-    "host_offline_reconnects": "Start it from a terminal with {{command}}. This page reconnects when it's back.",
+    "host_offline_title": "Can't reach the gateway.",
+    "host_offline_reconnects": "If the gateway is on this machine, start it from a terminal with {{command}}. If you reach it through a port forward, check that the forward is still up. This page reconnects when it's back.",
     "host_offline_sessions_kept": "Your sessions are kept.",
     "gateway_offline_session_expired_see_banner_above": "Gateway offline — session expired, see banner above",
     "signed_in_with": "Signed in with {{provider}}",
@@ -1422,6 +1422,7 @@
       "waiting_on_person_hold": "Waiting on you · every open task needs your answer in this chat. Nudges resume when a worker reports back.",
       "paused_last_cycle_failed": "Paused · the last cycle could not run",
       "paused_interrupted_cycle": "Paused · a restart interrupted the last cycle. Play resumes the loop.",
+      "paused_unverified_row": "Paused · its saved record was changed outside the gateway. Check the goal, then press Play.",
       "paused_claim_unsaved": "Paused · its progress could not be saved. Play resumes the loop.",
       "paused_consecutive_failures": "Paused · several cycles in a row failed. Check this chat for the error, then press Play.",
       "paused_model_refused": "Paused · the model declined the last cycle. Change the goal or the model, then press Play.",
@@ -7034,6 +7035,7 @@
       "resume_all_reason_approval": "It is waiting for an approval.",
       "resume_all_reason_error": "An error stopped it. Open the session and press Resume.",
       "resume_all_reason_other": "It could not be resumed now. Open the session and press Resume.",
+      "resume_all_reason_slot_empty": "It has no message to continue from. Open the session and send a message.",
       "resume_all_skip_finished": "Not resumed. Its last turn had already ended.",
       "resume_all_skip_running": "Not resumed. It was already running.",
       "resume_all_skip_queued": "Not resumed. It has queued messages waiting.",
@@ -8504,7 +8506,8 @@
         "conflict_while_editing": "This file belongs to a project that is no longer active, so it cannot be saved here. Copy your changes somewhere safe before closing the editor.",
         "conflict_list_refreshed": "The active project changed, so this list has been refreshed.",
         "linked_read_only": "Linked from {{target}} — read-only. Edit the target file instead.",
-        "linked_not_shown": "Linked, not shown. This link points outside the folders the dashboard may read, so its contents are not opened here. Sessions can still load it."
+        "linked_not_shown": "Linked, not shown. This link points outside the folders the dashboard may read, so its contents are not opened here. Sessions can still load it.",
+        "declaration_changes_other_field": "Make this change in the front matter text instead — saving it here would also change another field."
       },
       "displayTab": {
         "change_the_dashboard_font_family_persists_across": "Change the dashboard font family. Persists across sessions.",

@@ -113,8 +113,17 @@ Onto that base:
    step 4. Every other key on the entry is the user's and survives by omission,
    `autoApprove` included.
    Reconciling retires the name, so a lower-priority scope cannot reconcile it
-   again. `url` and `headers` are NOT reconciled — see the fallback's as-a-unit
-   rule below. A stdio entry's `command`, `args` and `env` ARE, as one unit: the
+   again. `url` and `headers` are reconciled only with the rest of the launch, on
+   an entry stamped `x-kirocrew-copied` (below): when the source or the copy is
+   remote (`mcp_cleanup.mcp_entry_is_remote`), that copy takes the source's
+   `command`, `args`, `env`, `url`, `headers`, `type` and OAuth client (`oauth`,
+   `oauthScopes`) as a fresh copy would, and loses the ones the source no longer
+   declares, with the rebuild's own withheld mute (`x-kirocrew-withheld`), which the
+   pass then decides afresh (`mcp_cleanup.adopt_copied_launch`). An unstamped entry
+   (one the user wrote into the spec) keeps its own launch: a `url` never displaces
+   its `command`. Neither does a name whose launch the `~/.kiro/crew/mcp.json` store
+   declares: step 4 decides it.
+   A stdio entry's `command`, `args` and `env` are reconciled as one unit: the
    three are written for one program. A source naming the program the entry
    already runs (the discovery module's `_commands_diverged`, which reads the
    entry's resolved `/…/bin/npx` as the source's bare `npx`) keeps the resolved
@@ -225,7 +234,8 @@ an absent file and a readable `{}` (the store Kiro Crew seeds) declare none
 store name is removed the same way once that store entry no longer launches what
 the entry launches (*A raw store key adopts its own rendering* below). The stamp
 only ever lets the
-rebuild remove an entry: one the user wrote (a hand edit, `kiro-cli mcp add
+rebuild remove an entry or give it the launch a global now declares (step 2):
+one the user wrote (a hand edit, `kiro-cli mcp add
 --agent kirocrew`) carries none and stays, and so does a copy an older build made,
 a slashed name's mount included (a raw key folding onto equal entries leaves the
 one it keeps without the stamp when any of them lacks it). A copy from a seam-contributed provider global is not

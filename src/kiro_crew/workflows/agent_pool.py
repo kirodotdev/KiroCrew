@@ -56,6 +56,7 @@ from kiro_crew.taskq.adapters.runner import (
 from kiro_crew.taskq.dependency import DEFAULT_MAX_ATTEMPTS as DEPENDENCY_MAX_ATTEMPTS
 from kiro_crew.taskq.dependency import classify_exception
 from kiro_crew.taskq.model import KIND_WORKFLOW_AGENT, SIDE_EFFECT_UNKNOWN
+from kiro_crew.unattended_fail_closed import unattended_kwargs
 
 # Per-step tool-call ceiling is imported from agent_exec so the pooled and cold
 # paths cannot diverge; ``test_workflows_agent_pool.py`` pins them equal.
@@ -160,6 +161,7 @@ async def _run_step(
         on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
         spec_hooks=SessionSpecGate(provider, key),
         **step_gate_app_kwargs(app),
+        **(await unattended_kwargs()),
     )
     text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:

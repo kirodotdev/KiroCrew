@@ -269,6 +269,7 @@
       "wsl-detection.js",
       "mochi-session-token.js",
       "link-token-age.js",
+      "idle-ticks.js",
       "app-local-files.js",
       "app-window-gateways.js",
       "app-window-host.js",

@@ -456,6 +456,21 @@ class KiroCrewConfig:
                         ),
                     },
                 },
+                "fail_closed_unattended": {
+                    "type": "boolean",
+                    "default": False,
+                    "x-meta": {
+                        "label": "Fail closed on unattended workflow and report turns",
+                        "help": (
+                            "Off by default. When true, a workflow step and a sub-agent "
+                            "report delivered to a parent no open dashboard tab shows are "
+                            "judged as unattended turns, as cron and heartbeat turns are: when the "
+                            "governance check itself fails, their tool call is refused "
+                            "instead of allowed. A call governance can judge is unchanged. "
+                            "Read on each turn; no restart."
+                        ),
+                    },
+                },
             },
         ),
     )

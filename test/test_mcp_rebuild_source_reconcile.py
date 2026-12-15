@@ -141,6 +141,79 @@ class TestAChangedSourceReachesTheGeneratedSpec:
         assert "timeout" not in _kiro(tmp_path, cfg_dir, {"command": cmd})[SERVER]
 
 
+class TestACopyFollowsAChangedLaunch:
+    """A copy of a Kiro-global server takes the launch that file now declares.
+
+    The reported symptom: an entry switched from a stdio ``command`` to a ``url``
+    kept the old ``command`` in the generated spec, so sessions still started it.
+    """
+
+    URL_A, URL_B = "https://a.example.test/mcp", "https://b.example.test/mcp"
+
+    @pytest.mark.parametrize(
+        "first, second",
+        [
+            ({"command": "srv", "args": ["run", URL_A]}, {"url": URL_A}),
+            ({"url": URL_A, "headers": {"X-Tenant": "a"}}, {"command": "srv", "args": ["x"]}),
+            ({"url": URL_A, "headers": {"X-Tenant": "a"}}, {"url": URL_B, "type": "http"}),
+            # The OAuth client belongs to its url: A's must never be sent to B.
+            (
+                {"url": URL_A, "oauth": {"clientId": "a-client"}, "oauthScopes": ["a"]},
+                {"url": URL_B},
+            ),
+            # A remote entry may carry the schema's placeholder command.
+            ({"command": "srv", "args": ["x"]}, {"command": "http", "type": "http", "url": URL_A}),
+        ],
+        ids=[
+            "command-to-url",
+            "url-to-command",
+            "url-edit",
+            "url-auth-edit",
+            "placeholder-command",
+        ],
+    )
+    def test_the_new_launch_lands(self, tmp_path: Path, first: dict, second: dict) -> None:
+        cfg_dir = _bundled_defaults(tmp_path)
+        # "srv" stands for a real executable, so resolution is not the thing failing.
+        cmd = _exe(tmp_path, "srv")
+        first, second = (
+            {**s, "command": cmd} if s.get("command") == "srv" else s for s in (first, second)
+        )
+
+        _kiro(tmp_path, cfg_dir, first)
+        merged = _kiro(tmp_path, cfg_dir, second)[SERVER]
+        keys = ("command", "args", "env", "url", "headers", "type", "oauth", "oauthScopes")
+        launch = {k: merged[k] for k in keys if k in merged}
+        assert launch == second, "the previous rebuild's launch outlived the new one"
+
+    def test_a_withheld_mute_goes_with_the_launch_it_judged(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from kiro_crew.agent_materialization import mcp_sources
+
+        # Not routed through the MCP gateway, so a secret:// env is withheld.
+        monkeypatch.setattr(mcp_sources, "_gateway_routed_names", lambda: frozenset())
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        first = _kiro(tmp_path, cfg_dir, {"command": cmd, "env": {"API_TOKEN": "secret://ACME"}})
+        assert first[SERVER].get(mcp_sources.WITHHELD_KEY) is True, "precondition: withheld"
+
+        merged = _kiro(tmp_path, cfg_dir, {"url": self.URL_A})[SERVER]
+        assert mcp_sources.WITHHELD_KEY not in merged and "disabled" not in merged
+
+    def test_a_store_launch_keeps_winning(self, tmp_path: Path) -> None:
+        """``~/.kiro/crew/mcp.json`` outranks the Kiro global's switch to a url."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+
+        _store(tmp_path, cfg_dir, {"command": cmd}, kiro_servers={SERVER: {"command": cmd}})
+        remote = {SERVER: {"url": self.URL_A, "type": "http"}}
+        merged = _store(tmp_path, cfg_dir, {"command": cmd}, kiro_servers=remote)[SERVER]
+        keys = ("command", "args", "env", "url", "headers", "type", "oauth", "oauthScopes")
+        launch = {k: merged[k] for k in keys if k in merged}
+        assert launch == {"command": cmd}, "the global's url displaced the store's command"
+
+
 class TestADeclaringSourceOwnsDisabledTools:
     """The Kiro global's ``disabledTools`` follows its edits for a server it declares.
 

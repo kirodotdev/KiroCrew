@@ -393,7 +393,9 @@ def note_keepalive(self: AcpSessionHandle) -> None:
     """
     now = time.monotonic()
     since = self._parked_since
-    self._keepalive_ts = now
+    # On the idle clocks' own clock, which a host sleep does not advance; the
+    # park baseline beside it is a duration on the park's ``time.monotonic()``.
+    self._keepalive_ts = platform_compat.awake_now()
     # The park baseline at the touch, including a park still in progress:
     # a touch can land while the consumer holds an event, and
     # `_parked_total` banks a park only when it ends.

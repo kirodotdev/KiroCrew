@@ -1186,7 +1186,9 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
             _stamp_parent_grants(self, event)
         # KAS's own verdict on this one request, which a scoped shell ask's grant
         # waits on (``kas_spec_denies.with_kas_verdict``).
-        event.spec_denied_grant = with_kas_verdict(event.spec_denied_grant, _perm_params)
+        event.spec_denied_grant = with_kas_verdict(
+            event.spec_denied_grant, _perm_params, own_request=not event.native_child_call
+        )
     if self._runtime.acp_backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
         # A harness that never reads ``toolsSettings`` (claude): the shell and write
         # allowlists its own setup stamped on this handle

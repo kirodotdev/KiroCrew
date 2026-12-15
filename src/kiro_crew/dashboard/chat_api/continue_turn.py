@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         _subagents_attached_response,
         deny_app_slot_access,
         effective_session_key,
+        holds_conversation,
         is_stop_event_row,
         is_system_notice,
         is_turn_interrupted,
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
         read_bounded_json,
         relay_archive_refusal,
         sel,
+        slot_history_key,
     )
 
 
@@ -335,6 +337,33 @@ async def continue_slot_turn(
                 raise SlotContinueRefusal("queued messages pending", "slot_queue_pending")
         if any(not f.done() for f in slot._approval_futures.values()):
             raise SlotContinueRefusal("approval pending", "slot_approval_pending")
+        # A long turn can push the request it continues out of the window. The guard
+        # below counts its tool rows over the older saved rows, as the slot row's
+        # has_conversation does, and the older rows are read here only for that
+        # request's card mark. Read before the probes, so prepare_dispatch stays the
+        # last await.
+        older_card: bool | None = None
+        older_unread = False
+        counts = (slot._disk_older_count, slot._disk_older_durable_count)
+        older_read = any(counts) and not any(row.get("role") == "user" for row in slot.messages)
+        if older_read and counts[0] and state.conversation_log is not None:
+            # Imported here: this module's functions run on chat_handlers' globals.
+            import asyncio
+
+            from kiro_crew.dashboard import card_send
+
+            try:
+                older_card = await asyncio.to_thread(
+                    card_send.older_request_is_card,
+                    state.conversation_log,
+                    slot_history_key(slot),
+                    counts[0],
+                )
+            except Exception:
+                logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
+                older_unread = True
+            if replaced is not None and replaced():
+                raise SlotContinueRefusal("not found", "slot_not_found", status=404)
         # Background sub-agents are still running (or waiting to start) for this
         # slot. `slot.running` is False here — the parent turn ENDS while its
         # children keep going — so nothing above catches this, and the widened
@@ -375,7 +404,18 @@ async def continue_slot_turn(
             await prepare_dispatch()
             if replaced is not None and replaced():
                 raise SlotContinueRefusal("not found", "slot_not_found", status=404)
-        if not _has_conversation(slot):
+        # A failed read or a moved count leaves the window to decide. A request the
+        # read does not find, on a chat only the older rows make continuable, is
+        # taken as a card's: its limits, never a person's authority.
+        window_decides = older_unread or (
+            (slot._disk_older_count, slot._disk_older_durable_count) != counts
+        )
+        floor = holds_conversation(slot.messages, older_rows=False)
+        if window_decides:
+            older_card = None
+        elif older_read and older_card is None and not floor:
+            older_card = True
+        if not (floor if window_decides else _has_conversation(slot)):
             raise SlotContinueRefusal("nothing to continue", "slot_empty")
         # The same session start has already failed twice in a row with nothing
         # but Resume presses between the attempts. Continue would re-issue the
@@ -451,7 +491,7 @@ async def continue_slot_turn(
             # the same limits (the drain reads the mark off the entry).
             _card_meta = (
                 {card_send.CARD_ORIGIN_META_KEY: True}
-                if card_send.latest_user_row_is_card(slot.messages)
+                if older_card or card_send.latest_user_row_is_card(slot.messages)
                 else {}
             )
             _resume_meta = {

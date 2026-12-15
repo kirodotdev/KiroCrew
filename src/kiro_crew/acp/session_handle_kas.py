@@ -25,9 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_profile, kas_wire
 from kiro_crew.acp._dispatch import kas_crew_agent_id, redact_text
 from kiro_crew.acp.client import (
@@ -550,7 +550,7 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             # rides the SAME dispatch loop, so it gets the same bounded
             # post-failure wait — a KAS turn abandoned after failed
             # summarization must not drain to the ceiling either.
-            self._compaction_failed_at = time.monotonic()
+            self._compaction_failed_at = platform_compat.awake_now()
             self.last_compaction_transient = compaction_failure_is_transient(kiro)
         else:
             status_type = "started"

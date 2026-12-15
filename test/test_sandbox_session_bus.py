@@ -89,7 +89,8 @@ def test_a_service_dir_not_made_yet_is_made_so_it_is_masked(monkeypatch, short_d
     """The accessibility bus starts on demand; its directory, made now, is masked whole."""
     monkeypatch.setattr(sandbox_plan, "user_runtime_root", lambda uid: str(short_dir))
     dirs, _sockets = _REAL_ENDPOINTS(os.getuid(), {})
-    for leaf in ("systemd", "at-spi"):
+    # ``dbus-1`` holds ``services/``, which the session bus loads activatable services from.
+    for leaf in ("systemd", "at-spi", "dbus-1"):
         made = short_dir / leaf
         assert made.is_dir() and (made.stat().st_mode & 0o777) == 0o700
         assert str(made) in dirs

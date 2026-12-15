@@ -2325,7 +2325,9 @@ directory with every character that is not an ASCII letter or digit replaced by
 - the subagent tombstone prune (`subagent_persistence._cleanup_session_files_sync`
   for `PROVIDER_LABEL_CLAUDE`, using the gateway-recorded cleanup cwd);
 - `spawn_release` (`ContinuationCoordinator._release_disk_sync`, reading the cwd
-  from the trusted cleanup identity record).
+  from the trusted cleanup identity record), unless another run folder of the
+  conversation records the session in the same project directory: it is then left
+  to the prune of the last such folder ([subagent](subagent.md)).
 
 The root is `CLAUDE_CONFIG_DIR`, else `~/.claude` (`claude_settings_sources.claude_config_dir`),
 read in the gateway because the child inherits its environment. A session id that

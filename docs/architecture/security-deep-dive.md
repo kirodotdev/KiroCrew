@@ -306,6 +306,13 @@ write them could set `disable_all: true` and neuter the deny gate after a
 restart. Every legitimate reader and writer opens these paths directly rather
 than through the shared gate, so real functionality is unaffected.
 
+**On Windows, an unconfined harness meets this block at the tool gate alone.**
+Windows has no Kiro Crew OS sandbox, and a shell command is not path-matched
+(Layer 2), so the shell of a harness that runs unconfined there (KAS, the
+default, among them) can open these files as the owner can. The Windows harness
+mask covers Codex, OpenCode and Copilot CLI. The opt-ins that narrow this are in
+[windows-install](../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in).
+
 Each leaf is registered under every known data-home prefix, so a not-yet-migrated
 legacy home is fenced identically to the current `~/.kiro/crew`.
 
@@ -838,12 +845,25 @@ know reaches the output; see
 [the redaction tier decision](../decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
 
 **Write protection covers Kiro Crew's own trust root, not the user's shell
-startup files.** Credential directories and the keystone are read+write blocked,
-and `config.json` plus the migration marker are write-blocked, but ordinary
+startup files.** The agent's file tools refuse both reads and writes of the
+credential directories and the keystone. For a command the agent spawns, the OS
+sandbox hides the credential directories its tier masks from reads (the default
+`standard` tier leaves `~/.aws`, `~/.ssh` and `~/.kube` readable; `strict` hides
+those too), and the keystone's governance trust root (`security_policy.json`,
+`profiles/`, `admission_policy.json`) is `READONLY`; each tier's masks and how
+each backend enforces them are in
+[`security.md` § OS-Level Sandbox](../system-specs/modules/security.md).
+`config.json` plus the migration marker are write-blocked, but ordinary
 persistence targets such as `~/.bashrc` or `~/.zshrc` are not: they are not
 credential stores, and blocking the whole home directory would make the agent
 useless for its normal work. An agent write there is therefore a real persistence
 vector, mitigated only by the approval gate and the destructive-command rules.
+On Linux the namespace sandbox narrows this: the folders whose files a program
+outside the sandbox runs later (user units, session-bus services, autostart, user
+tmpfiles rules) and the existing files their links reach are read-only at every tier, and existing shell start files and global git files are
+read-only at `cc` and `strict`. A start file that does not exist yet can still be
+created there, and at `standard` they stay writable
+(`docs/system-specs/modules/security.md`, `sandbox_run_later`).
 
 **Resource ceilings depend on the platform.** Linux uses cgroup v2 for
 subtree process and memory ceilings when delegation is available. Windows ACP

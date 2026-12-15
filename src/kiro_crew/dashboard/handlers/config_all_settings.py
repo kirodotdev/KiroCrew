@@ -79,6 +79,9 @@ READONLY_REASONS: dict[str, str] = {
     # off loosens what the monitors run, so it is set outside the dashboard.
     "monitoring.require_system_cli": WHY_SAFETY,
     "hooks.batch_write_guard": WHY_SAFETY,
+    # Off, a workflow or report turn whose governance check fails runs the call
+    # (unattended_fail_closed.py), so turning it off is set outside the dashboard.
+    "hooks.fail_closed_unattended": WHY_SAFETY,
     "skills.project_skills_enabled": WHY_SAFETY,
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,

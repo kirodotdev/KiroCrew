@@ -442,8 +442,15 @@ function parseGrepLike(words: string[]): ToolAction {
   return { type: 'search', query, ...(path ? { path: shortDisplayPath(path) } : {}) }
 }
 
+/** fd options that take the next word as their value. A value is not the pattern
+ *  or a folder. `--hyperlink` and `--strip-cwd-prefix` are not here: they take a
+ *  value only when attached with `=`, so the word after them is the pattern or a
+ *  path. */
+const FD_VALUE_FLAGS = ['-t', '--type', '-e', '--extension', '-E', '--exclude', '--search-path', '-d', '--max-depth', '--maxdepth', '--min-depth', '--mindepth', '--exact-depth', '-S', '--size', '--changed-within', '--change-newer-than', '--newer', '--changed-after', '--changed-before', '--change-older-than', '--older', '-o', '--owner', '--format', '--batch-size', '--ignore-file', '-c', '--color', '--ignore-contain', '-j', '--threads', '--max-results', '-C', '--base-directory', '--path-separator', '--and', '--max-buffer-time']
+
 function parseFdQueryAndPath(tail: string[]): { query?: string; path?: string } {
-  const nonFlags = skipFlagValues(tail, ['-t', '--type', '-e', '--extension', '-E', '--exclude', '--search-path']).filter(a => !a.startsWith('-'))
+  const words = splitValueBundles(tail, FD_VALUE_FLAGS)
+  const nonFlags = skipFlagValues(words, FD_VALUE_FLAGS).filter(a => !a.startsWith('-'))
   if (nonFlags.length === 1) {
     return isPathish(nonFlags[0]) ? { path: shortDisplayPath(nonFlags[0]) } : { query: nonFlags[0] }
   }
@@ -509,11 +516,41 @@ function findExcludedTests(tail: string[]): Set<number> {
   return excluded
 }
 
-function parseFindQueryAndPath(tail: string[]): { query?: string; path?: string } {
-  let path: string | undefined
-  for (const a of tail) {
-    if (!a.startsWith('-') && a !== '!' && a !== '(' && a !== ')') { path = shortDisplayPath(a); break }
+// The first start path of a `find` command, or undefined when it gives none. Start paths stand
+// before the expression: the walk skips `-D` and the debug option after it, `-O` with its level
+// (`-O3`) and any word made only of the letters `H L P E X d s x` (the symbolic-link options, and
+// the BSD and macOS options `-E`, `-X`, `-d`, `-s` and `-x`, alone or bundled as `-Ex`). `-f`,
+// alone or last in such a bundle (`-Ef`), names a start path with the word after it. A `--` that
+// follows the options is stepped over. The word reached is the start path when it does not begin
+// with `-` and is not `!`, `(` or `)`; otherwise the command has no start path and searches the
+// current folder, so the word after a test such as `-type` is never a folder.
+function findStartPath(tail: string[]): string | undefined {
+  const optionLetters = (s: string): boolean => [...s].every(c => 'HLPEXdsx'.includes(c))
+  let i = 0
+  while (i < tail.length) {
+    const a = tail[i]
+    if (a === '-D') {
+      i += 2
+    } else if (a.startsWith('-O') && isDigits(a.slice(2))) {
+      i += 1
+    } else if (a.length > 1 && a.startsWith('-') && optionLetters(a.slice(1))) {
+      i += 1
+    } else if (a.startsWith('-') && a.endsWith('f') && optionLetters(a.slice(1, -1))) {
+      return tail[i + 1]
+    } else {
+      break
+    }
   }
+  if (i < tail.length && tail[i] === '--') i += 1
+  if (i < tail.length && !tail[i].startsWith('-') && tail[i] !== '!' && tail[i] !== '(' && tail[i] !== ')') {
+    return tail[i]
+  }
+  return undefined
+}
+
+function parseFindQueryAndPath(tail: string[]): { query?: string; path?: string } {
+  const start = findStartPath(tail)
+  const path = start !== undefined ? shortDisplayPath(start) : undefined
   let query: string | undefined
   const excluded = findExcludedTests(tail)
   for (let i = 0; i < tail.length; i++) {
@@ -653,6 +690,16 @@ const LS_VALUE_FLAGS = ['-I', '--ignore', '--hide', '-w', '--width', '--tabsize'
 const EZA_VALUE_FLAGS = ['-I', '--ignore-glob', '-L', '--level', '-s', '--sort', '-t', '--time', '--time-style', '-w', '--width', '--color', '--color-scale-mode', '--colour-scale-mode']
 const TREE_VALUE_FLAGS = ['-L', '-P', '-I', '-H', '-T', '--charset', '--filelimit', '--sort', '--timefmt', '--gitfile', '--infofile', '--hintro', '--houtro', '--scheme', '--authority', '--compress']
 const DU_VALUE_FLAGS = ['-d', '--max-depth', '-B', '--block-size', '-t', '--threshold', '--exclude', '-X', '--exclude-from', '--files0-from', '--time-style', '-I']
+/** Options of `ag`, `ack` and `pt` that take the next word as their value. `ag` and `ack` take
+ *  the next word of `-A`, `-B` and `-C` (and `ack -p`) only when it is a number, so a table of
+ *  options that always take the next word cannot hold them: `ag -C TODO src` searches `TODO`.
+ *  `ack --match` takes the pattern itself as its value, and `ag --filename-pattern` the
+ *  file-name pattern searched for. The value of `--pager` on `ag` and `ack` is a command, not
+ *  a search word. */
+const AG_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--ackmate-dir-filter', '--color-line-number', '--color-match', '--color-path', '--depth', '--ignore', '-m', '--max-count', '-p', '-W', '--width', '--workers']
+const ACK_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--type-add', '--type-set', '--type-del', '--and', '--or', '--not', '--color-match', '--color-filename', '--color-colno', '--color-lineno', '--files-from', '--ignore-directory', '--noignore-directory', '--noignore-dir', '-m', '--max-count', '--output', '--range-start', '--range-end', '-t', '--type', '-T', '--ackrc']
+const PT_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--color-line-number', '--color-path', '--color-match', '-A', '--after', '-B', '--before', '-C', '--context', '-o', '--output-encode', '--ignore', '--vcs-ignore', '--file-search-regexp', '--depth']
+const SEARCH_TOOL_VALUE_FLAGS: Record<string, string[]> = { ag: AG_VALUE_FLAGS, ack: ACK_VALUE_FLAGS, pt: PT_VALUE_FLAGS }
 const NODE_PMS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 const LINTERS = new Set(['eslint', 'flake8', 'ruff', 'mypy', 'black', 'prettier', 'isort', 'pylint', 'stylelint'])
 const TEST_RUNNERS = new Set(['pytest', 'vitest', 'jest', 'mocha'])
@@ -966,7 +1013,11 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
     case 'ag':
     case 'ack':
     case 'pt': {
-      const nonFlags = skipFlagValues(tail, ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore']).filter(a => !a.startsWith('-'))
+      const flags = SEARCH_TOOL_VALUE_FLAGS[head]
+      // `-g` searches file names for its value, so a bundle that ends in `g` stays whole and the
+      // word after it is read as what is searched for (`ag -ig readme src`).
+      const bundled = flags.filter(f => f !== '-g')
+      const nonFlags = skipFlagValues(splitValueBundles(tail, bundled), flags).filter(a => !a.startsWith('-'))
       return searchAction(nonFlags[0], nonFlags[1] ? shortDisplayPath(nonFlags[1]) : undefined, tokens)
     }
     case 'cat': {

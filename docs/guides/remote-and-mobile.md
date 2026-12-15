@@ -291,6 +291,10 @@ Host your-host.example.com
 Works on macOS, Linux, and Windows (OpenSSH ships with Windows 10+; the config
 file is at `%USERPROFILE%\.ssh\config`).
 
+When the tunnel drops, the dashboard says it can't reach the gateway. Run the
+`ssh -L` line again and the page reconnects by itself; if it then asks you to
+sign in, open a new link from `kirocrew token` on the remote host.
+
 A hand-rolled tunnel dies whenever the laptop sleeps. The desktop app can hold
 it for you instead: **Keep an SSH tunnel to this crew open** starts ticked when
 you add a crew in the **Add/Edit Remote Crew** form the "no gateway is answering"

@@ -394,6 +394,29 @@ sandbox, which Kiro Crew does not check on Windows. Each one's audit record name
 the floor, and so does the gateway log's delegation warning when the floor is
 already set at the first delegation.
 
+**An unconfined agent can also obtain an owner dashboard credential.** On
+Windows the gateway's local sign-in route admits any process of your account
+that holds the gateway's local secret, because this platform has no check that
+tells your own programs from an agent's
+([dashboard token auth](../system-specs/modules/dashboard-token-auth.md)). An
+unconfined agent, a KAS chat's shell included, can read that secret. The same
+process can read the data folder's other secrets directly, so the sign-in route
+is not the only way to an owner credential. These opt-ins narrow it; none is on
+by default:
+
+- Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
+  Security**. It is a command check on what the agent's shell runs, not a fence
+  around the files.
+- Use Codex, OpenCode or Copilot CLI, behind the
+  [harness mask](#codex-opencode-and-copilot-cli-the-harness-mask), which keeps
+  the data folder's secrets unreadable. One gap remains open while a script cron
+  runs.
+- Declare the opt-out above. It refuses KAS chat and the spawns listed above;
+  it does not confine them.
+- Run Kiro Crew in a Linux VM, or in WSL 2 with
+  [Windows interop turned off](#windows-interop-in-the-wsl-install) for the
+  distro.
+
 **`kirocrew setup` surfaces this decision.** Because Windows has no OS-level
 sandbox backend, the wizard detects that and states the exposure once, then offers
 to refuse those spawns. It defaults to **no** — leaving the platform default in
@@ -541,7 +564,7 @@ on native Windows.
 | Feature | Status on Windows |
 |---------|-------------------|
 | OpenAI Codex, OpenCode and GitHub Copilot CLI harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-and-copilot-cli-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
-| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
+| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
 | LLM cron jobs (the `message` kind) | works |

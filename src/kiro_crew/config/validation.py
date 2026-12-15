@@ -132,7 +132,8 @@ MALFORMED_BACKEND_FLOOR = "\x00malformed-acp-backend"
 
 # Deprecated fields survive load and save, so repeated config reads cannot clear
 # their warning. A digest remembers each observed field value for this process
-# without retaining configured credentials in the warning registry.
+# without retaining configured credentials in the warning registry. Step 2b's
+# approve patterns are remembered here the same way.
 _REPORTED_DEPRECATED_FIELDS: set[tuple[str, bytes]] = set()
 _DEPRECATED_WARNING_LOCK = threading.Lock()
 
@@ -784,6 +785,29 @@ def validate_config_data(data: dict) -> dict:
                 entry.path,
                 entry.help,
             )
+
+    # 2b. An approve pattern in the MCP wire spelling, bare or after the ``Running: ``
+    # title prefix, grants nothing to an MCP call whose identity is verified: the gate
+    # matches those only as ``@server/tool`` or ``Running: @server/tool``
+    # (``gate_tiers._tier_operator_grants``). Warned once per pattern, like step 2.
+    hooks = data.get("hooks")
+    approve = hooks.get("auto_approve_tools") if isinstance(hooks, dict) else None
+    for pattern in approve if isinstance(approve, list) else ():
+        spelled = pattern.lower() if isinstance(pattern, str) else ""
+        if spelled.startswith("running:"):
+            spelled = spelled[len("running:") :].lstrip()
+        if not spelled.startswith("mcp__"):
+            continue
+        warning_key = ("hooks.auto_approve_tools", hashlib.sha256(repr(pattern).encode()).digest())
+        with _DEPRECATED_WARNING_LOCK:
+            if warning_key in _REPORTED_DEPRECATED_FIELDS:
+                continue
+            _REPORTED_DEPRECATED_FIELDS.add(warning_key)
+        logger.warning(
+            "Config: hooks.auto_approve_tools pattern %r never approves an MCP call whose "
+            "identity is verified; write it as '@<server>/<tool>'",
+            pattern,
+        )
 
     # 3. Normalize case-insensitive enum fields before validation
     agent = data.get("agent")

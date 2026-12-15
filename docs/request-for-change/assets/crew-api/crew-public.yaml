@@ -1354,6 +1354,14 @@ paths:
         schema:
           type: string
           pattern: ^conv_
+      - name: chat
+        in: query
+        required: false
+        description: 'With it, the stream of one dashboard chat, a `chat_` id GET /v1/crew/chats lists to the
+          machine owner. Machine owner only; not with `conversation`.'
+        schema:
+          type: string
+          pattern: ^chat_
       - name: bot
         in: query
         required: false
@@ -1679,7 +1687,26 @@ paths:
         says. (6) A client applies these events to its copy of the list: chat.created creates or replaces the
         chat by chat id, chat.updated sets its status, and chat.closed removes it. After a 410 it reads
         GET /v1/crew/chats and continues from `latest_seq`. (7) Served on both forms of the instance stream, to the machine owner and to a local
-        app credential whose grant holds chats:list.'
+        app credential whose grant holds chats:list.
+        Chat event stream amendment, 2026-12-15, proposed: (1) With `?chat={chat_id}`, GET /v1/crew/events answers
+        the stream of one dashboard chat: turn.started, message.created, tool.called, tool.completed, plan.updated,
+        approval.requested, approval.decided and turn.completed, under the cursor rules of a conversation stream.
+        It serves the machine owner alone until a scope for reading chats exists: an app credential gets 403
+        owner_only whatever its scopes, and a request that names a chat and a conversation is 400. A chat''s stream
+        starts the first time a caller opens it and is kept while the chat is open, at most 8 MiB; a cursor from
+        before its start is 410. A chat the list does not show to the caller is answered as an unknown id, 404.
+        (2) Each event carries `turn`, the crew-log turn number chat.turn.started and chat.turn.completed carry,
+        and ids and state words only: `tool_call_id` for a tool, `completed` and `total` for a plan, `approval_id`
+        and a state for an approval, `role` for a message, `result` for a turn''s end; `conversation` and `response`
+        are null. approval.decided carries no `turn`, and neither does a plan.updated sent while no turn runs. A
+        tool''s name, arguments and output, a plan''s items and a message''s text are read from the chat''s items.
+        (3) tool.called is sent once per tool call, and tool.completed once, when the call ends. message.created
+        is sent when a turn''s reply is in the chat''s items, before turn.completed. (4) A turn that joins a running
+        turn (a steer) sends no event of its own; a turn refused before it reaches the agent sends neither
+        turn.started nor turn.completed. (5) An approval''s end is sent when the gateway''s approval record stores
+        it; an approval that was waiting when the gateway stopped sends no approval.decided, and the stream reads
+        as broken (410) on the next start. (6) At most 64 events wait to be written; past that, events are dropped
+        and every open chat stream answers 410, at the overflow''s start and again at its end.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals

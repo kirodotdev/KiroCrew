@@ -768,6 +768,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     _slots_serialization_note,
     chat_message_frame,
     durable_row_count,
+    holds_conversation,
     is_stop_event_row,
     is_turn_interrupted,
     load_window_off_loop,
@@ -1264,28 +1265,16 @@ def _has_conversation(slot: _ChatSlot) -> bool:
     slot (or one holding only scaffolding rows such as a compaction notice),
     where a continuation would reach the model with no conversation under it.
 
-    Rows are walked with the same skip rules as ``_is_interrupted`` so the two
-    cannot disagree about what counts as the conversation's floor.
-
-    A heartbeat prompt's ``inject`` row is a floor too: delivered to an unused
-    chat it is the only request there, and a first turn that fails to start
-    must still be resumable from it. Mirrored by ``selectContinuable`` in
-    ``website/src/store/chat/selectors.ts``.
+    The window's rows decide (:func:`holds_conversation`), with the rows older
+    than the window counted as ``_slot_holds_turns`` counts them. The window is
+    read first: for a lazy slot that read is what loads the counters. Mirrored by
+    ``selectContinuable`` in ``website/src/store/chat/selectors.ts``, which takes
+    this answer from the slot row's ``has_conversation`` when the rows it loaded
+    hold no floor.
     """
-    for m in slot.messages:
-        meta = m.get("meta")
-        if is_system_notice(m.get("role"), meta):
-            continue
-        if m.get("role") in ("user", "assistant") and m.get("content"):
-            return True
-        if (
-            m.get("role") == "inject"
-            and m.get("content")
-            and isinstance(meta, dict)
-            and meta.get("injectKind") == "heartbeat"
-        ):
-            return True
-    return False
+    window = slot.messages
+    older = getattr(slot, "_disk_older_count", 0) or getattr(slot, "_disk_older_durable_count", 0)
+    return holds_conversation(window, older_rows=bool(older))
 
 
 class SlotCloseError(Exception):

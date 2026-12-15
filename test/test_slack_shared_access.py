@@ -1390,7 +1390,7 @@ def _linked_thread_turn(text: str, user_id: str) -> SimpleNamespace:
     names = (
         "sessions thread_ts msg_ts context_builder cron_service conversation_log "
         "subagent_manager task_runner channel_agent target_slot_name route_pinned "
-        "asker_key spool_text user_meta action_context"
+        "asker_key spool_text user_meta action_context team_id"
     ).split()
     return SimpleNamespace(
         slack=SimpleNamespace(post_message=AsyncMock()),

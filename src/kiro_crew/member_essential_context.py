@@ -1166,6 +1166,7 @@ def documents_for_member(
     trigger_text: str = "",
     inherits_default_resources: bool = True,
     harness_reads_agents_md: bool = False,
+    harness_loads_global_steering: bool = False,
     core_sources_out: set[str] | None = None,
     generated_sources_out: set[str] | None = None,
     template_dir: str | None = None,
@@ -1187,6 +1188,8 @@ def documents_for_member(
     ``<project>/AGENTS.md`` itself
     (:func:`kiro_crew.context_assembly.agent_spec.harness_reads_agents_md`); the
     file is then left out, as the steering load leaves it out.
+    *harness_loads_global_steering* says the harness loads the global
+    ``~/.kiro/steering`` tree itself, so it is left out too.
 
     *core_sources_out*, when given, receives the source label of every returned
     document that belongs to the member's CORE -- the persona prompt, ``SOUL.md``,
@@ -1430,7 +1433,7 @@ def documents_for_member(
     # member whose workspace opts out loads just what its template declares, so
     # the snapshot must not re-add the operator's global steering behind it.
     inherits = include_project and not native_only and inherits_default_resources
-    if inherits:
+    if inherits and not harness_loads_global_steering:
         for path in _matches(
             Path.home(), ".kiro/steering/**/*.md", skipped, linked, over_cap=over_cap
         ):

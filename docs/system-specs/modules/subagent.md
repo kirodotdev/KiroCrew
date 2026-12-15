@@ -5981,17 +5981,27 @@ its session reports that failure instead of the notice. Pinned by
   treating the record as non-retained. Provider cleanup runs before lock release;
   folder and protected-record removal follow only when every trusted generation
   reports success or is left to another run folder. Every run of a continued conversation records
-  one session, which a continue of any run whose folder is left resumes, so a KAS session another
-  folder's protected record names as KAS is left to that folder, and the last folder recording it
-  cleans it; folders are listed afresh per decision and count only if still there once read. An
-  ended run also counts by a session only its `state.json` names, which its own cleanup cannot
-  delete. Inside its retry window a folder whose record names all its sessions stays whole while
+  one session, which a continue of any run whose folder is left resumes, so a session another
+  folder's protected record (or this process's publication) names in the same store is left to
+  that folder, and the last folder recording it cleans it; folders are listed afresh per decision
+  and count only if still there once read. The store is where the provider keeps the session:
+  kiro-cli and KAS each have one, so the provider names it; Claude Code files a session per
+  project directory, spelled from the run's cwd (`claude_project_dir_name`); Codex under the
+  run's recorded `codex_home`, matched by the directory it resolves to, so a link to the same home
+  is the same store. One id in another store is another session and holds nothing. An
+  ended run also counts, in any store, by a session only its `state.json` names, which its own
+  cleanup cannot delete. Inside its retry window a folder whose record names all its sessions stays whole while
   one is held only by such runs, or by a holder whose record cannot be read or lacks a session
-  its run published. kiro-cli, Claude Code and Codex are the supported providers; a Claude
+  its run published. `spawn_release`, and the idle conversation sweep, which releases through it,
+  ask the same question of every folder but the released run's own: while any holds the session
+  by any of those holders, which is so for a conversation continued at least once, the release
+  deletes nothing and answers `not_disposed`, a continue of a run whose folder records it still
+  resumes it, and the delete moves to the prune of the last folder recording it. kiro-cli, Claude Code and Codex
+  are the supported providers; a Claude
   run's cleanup deletes Claude Code's own store at the generation's recorded cwd
   (`agent_sdk/claude_transcripts.py`), and a missing cwd counts as not done. The same
   route answers `spawn_release`, whose disk half reads that cwd from the trusted
-  cleanup record, so a Claude release answers `released` rather than
+  cleanup record, so a Claude release no other folder holds answers `released` rather than
   `not_disposed`. A Codex run's cleanup deletes every rollout file for the thread
   under the `CODEX_HOME` its child ran with (`agent_sdk/codex_transcripts.py`). A
   run on the shared runtime takes its parent's `extra_env`, which can set that

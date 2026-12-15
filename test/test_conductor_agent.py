@@ -642,6 +642,22 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "a worker cannot dispatch" not in text
             assert "Fewer than two qualifying" not in text
 
+    def test_read_only_parts_are_separate_lines_and_the_reviewer_goes_first(
+        self, tmp_path, monkeypatch
+    ):
+        """Independent read-only parts are lines of their own, so the "Which agent"
+        table keeps one worker only for parts that land in one pull request. A report
+        the conductor picks to collect them does not join them, and a round's opening
+        block of dispatches still waits for the plan reviewer."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        assert "a line whose independent parts are read-only" not in prompt
+        assert "| a line whose independent parts all land in one pull request |" in prompt
+        assert "independent parts are read-only" not in body
+        assert "| a line whose independent parts all land in one PR |" in body
+        assert "A report you choose to collect them in is not a shared file" in prompt
+        assert "at a round's start, that block follows the plan reviewer's report" in prompt
+
     def test_a_landed_line_is_backfilled_after_a_board_read_without_locking_the_plan(
         self, tmp_path, monkeypatch
     ):

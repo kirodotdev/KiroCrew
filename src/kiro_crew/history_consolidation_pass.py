@@ -1226,8 +1226,10 @@ async def _consolidate(
         # The lesson origin gate, once on the shared result before it branches to
         # the V1 and V2 write paths, over the rows the model read.
         from kiro_crew.memory_origin_gate import configured_mode as _origin_mode
-        from kiro_crew.memory_origin_gate import gate_consolidation_lessons
+        from kiro_crew.memory_origin_gate import gate_consolidation_lessons, gate_shared_span
 
+        # First: a span a Slack shared person wrote in gives no lesson or person fact.
+        result = gate_shared_span(result, lesson_rows)
         origin = gate_consolidation_lessons(result, lesson_rows, _origin_mode(), session_key=key)
         result = origin.result
         # The fact origin gate: pref.* / user.* facts and the preferences file, over
