@@ -5732,8 +5732,10 @@ composition instead of saying no entry matches. The note decides nothing.
 or write `deniedPaths` beside a grant does not keep that grant at the prompt
 when Crew can read every entry of the deny list itself
 (`allowed_commands.parse_deny`, `allowed_paths.parse`). `parse_deny` refuses an
-entry holding `\<`, `\>` or `\b{`, or alternation (`Pattern.alternates`; a `|` in a
-class or escaped is a literal and reads alike), which the grant-side reader takes narrower
+entry holding `\<`, `\>` or `\b{`, or a top-level alternation
+(`Pattern.top_level_alternates`: Rust reads `\Aa|b\z` as "starts with a or ends
+with b"; a `|` inside a group, `(a|b) .*`, reads alike in both and is read, and
+one in a class or escaped is a literal), which the grant-side reader takes narrower
 than kiro-cli's Rust engine, so such a deny keeps its grant at the prompt, and
 `denied_match` answers unknown for an ASCII-read entry against a command holding
 a non-ASCII character, which grants nothing. It still tries every other entry, so
@@ -5748,11 +5750,17 @@ The `spec-denies` deny row refuses a call a deny names: a shell command one
 (`make clean` refuses `make clean now`, not `make cleanup`), while the grant check
 reads every leading piece, so a mid-word match only asks, or a write whose target, in any spelling, a deny
 covers. A chain is judged one command at a time with the grant side's splitter
-(`allowed_commands.chain_commands`: `&&`, `||`, `;`, `|`), so `docker push x && true`
-or `true; docker push x` is refused when a deny names one of its commands; a
-command that does not split there (a quote, backslash, `#`, non-ASCII character or
-PowerShell `--%` in a chain, a redirect, `$(...)`, a backtick) is not refused by the
-row, as before, and the recorded grant does not cover it. The row adds two cases
+(`allowed_commands.chain_commands`: `&&`, `||`, `;`, `|`), its plain redirects taken
+off first as the grant check takes them (`allowed_commands.split_redirects`; what a
+redirect opens is `redirect_floor`'s to judge, never a deny's), so `docker push x && true`,
+`true; docker push x` or `docker push x > out.log 2>&1` is refused when a deny names
+one of its commands; a command that does not split there (a quote, backslash, `#`,
+non-ASCII character or PowerShell `--%` in a chain, any other redirect, `$(...)`, a
+backtick) is not refused by the row, as before, and the recorded grant does not
+cover it. A command a redirect came off is never a definite no-match: kiro-cli reads
+a deny against the whole line, redirect included, so `.*touch [a-z]+.*` names
+`mkdir folder > touch file` and a Bot worker's `spec-unjudged-denies` hold stays for
+it. The row adds two cases
 itself: a `#` may start a comment that holds a separator, so a piece after it
 might never run; and inside a `[[ ... ]]` test a separator is part of the test,
 not a new command (`(( ... ))` already holds a parenthesis, so it never splits). `spec-builtin-grant` honours the recorded grant only after the same
@@ -5804,8 +5812,9 @@ every command that is not read-only stays, stricter than kiro-cli. A split entry
 `autoAllowReadonly` (`shell_denies_carried(..., splits=False)`): kiro-cli keeps the
 allowlist as its own engine rule (`deny shell ["*"] exclude [<allowedCommands>]`)
 beside the split deny, so a command outside `allowedCommands` stays refused at the
-gate. Crew's gate still cannot read alternation (`allowed_commands.parse_deny`), so
-no grant beside it is lifted.
+gate. Crew's gate still cannot read a top-level alternation
+(`allowed_commands.parse_deny`), so no grant beside it is lifted; a grouped one
+(`(touch|mkdir) .*`) it reads, judges and lifts like any other entry.
 
 With the `kas_subagents` feature preview on, three entries travel as kiro-cli
 3.5.0 wrote them into the agent files it upgraded, which is not what their regex
@@ -5832,10 +5841,14 @@ A `deniedCommands` entry KAS receives no rule for (no glob spelling, a redirect
 character, a merge dropped it: `kas_permissions.shell_denies_carried` is false)
 is refused by the same row with no grant beside it
 (`kas_spec_denies.uncarried_denied_commands`) when the row can judge it
-(`kas_spec_denies._refusable_deny`: `parse_deny` reads it and it holds none of
-`allowed_commands.UNGRANTABLE_COMMAND_CHARS`, as itself or as a `\x` escape such as `\x3b`
-(`Pattern.spelled`), once an optional `^`/`\A` and
-`$`/`\z` anchor is taken off, so not a redirect, separator or substitution): the record then holds those entries and no grant, so on KAS an
+(`kas_spec_denies._refusable_deny`: `parse_deny` reads it, and it writes none of
+`allowed_commands.UNGRANTABLE_COMMAND_CHARS` in any branch, as itself, escaped,
+as a `\x` escape such as `\x3b`, or as a character or range end a class lists;
+the parsed entry answers that through `Pattern.writes_ungrantable`, so a grouped
+alternation's own `|` and an assertion such as `$` write none, while
+`rm .*;.*`, `x[;a]y` and `(yes|rm .*;.*)` write one: the row judges a plain
+command and each command of a chain on its own, and such a branch or class
+member names a chain only as a whole, which no command of it matches): the record then holds those entries and no grant, so on KAS an
 auto-approved call (a cron job with `approval_mode: auto`, a workflow, a spawned
 run) cannot run a plain command, or a plain chain, that such an entry names. Any other entry,
 a redirect deny such as `echo .* > /etc/hosts` included, refuses nothing, as
@@ -5843,7 +5856,7 @@ before, and the session-start notice names it as not refused
 (`kas_spec_denies.unread_denied_commands`). A refused uncarried entry is named too,
 marked `GATE_JUDGED_MARK` ("refused by Kiro Crew's gate"), and the notice says what
 the row does not judge: any command `allowed_commands.chain_commands` cannot split
-into plain commands (`$(...)`, a backtick, a redirect, a newline, a lone `&`, a tab,
+into plain commands once its plain redirects are off (`$(...)`, a backtick, any other redirect, a newline, a lone `&`, a tab,
 a `( )` group, a quote, a backslash, a non-ASCII character, PowerShell's `--%`, `#` or `[[`
 in a chain, past the length or part bounds),
 which runs without a refusal (`spec_denied_gate.spec_denies_refusal`). An

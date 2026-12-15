@@ -618,6 +618,14 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      401, byte for byte: only the audit row says why. Local authorization issues the
      credential to a program on this machine, and its four routes answer only such a
      request.
+   - An entry grant's token (`LocalCredential.kind` `entry`, see "Entry grants" below)
+     is the one exception to the line above: it is honoured only on a request that
+     arrived on the entry port, and is answered that same 401 anywhere else, the
+     gateway's own port included (`crew_api_auth._wrong_path`, audit `not-entry-port`).
+     Pinned by `test_crew_api_entry_grants.py`
+     (`test_an_entry_token_is_401_off_the_entry_port`,
+     `test_a_local_grant_token_stays_401_through_the_entry_port`,
+     `test_an_installed_apps_token_stays_401_through_the_entry_port`).
    - A verified one from this machine is a known caller, and the answer comes from
      the row of the route it matched in `crew_api_scopes.ROUTES`. The table has one
      row per operation of the Crew API spec, keyed by method and path pattern: the
@@ -678,6 +686,9 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `POST /v1/crew/knowledge/search` (`crew_api_knowledge`), which searches the
      user's knowledge library for a credential that holds the entitlement
      `knowledge.read` and the scope `knowledge:read`, and
+     `POST /v1/crew/notifications` (`crew_api_notifications`), which puts a note in
+     the user's bell, labelled with the app's consented name, for a credential that
+     holds the entitlement `notifications.send` and the scope `notifications:send`, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds
@@ -916,6 +927,12 @@ an invalid credential still gets `401 invalid_token` with the Bearer challenge.
 `crew_api.bots.list`; its handler asks for the machine owner only when the request
 carries no verified app credential. The two routes under `/v1/crew/bots/{bot_id}`
 do the same, under `crew_api.bots.goals.read` and `crew_api.bots.reports.resolve`.
+`GET /v1/crew/chats/{chat_id}/items` (`crew_api_chat_items`) is in `OWNER_ONLY_PUBLIC_ROUTES`
+under `crew_api.chats.items.list` and in no key of `APP_SERVED_ROUTES`, and passes no
+`app_route`: every app credential, whatever it holds (`chats:list` included), gets
+`403 owner_only` before the handler, and the handler then asks for the machine owner
+(`_host_owner_refusal`), so a person the owner let into a Shared Crew is refused too.
+Its scope-table row names no scope.
 `GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
 calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
 verified credential, and answers a first-party session `404 not_found`.
@@ -1098,7 +1115,9 @@ For a request on the entry port it:
    (`test_a_wrong_method_on_an_owner_route_is_403_on_the_entry_port`);
 6. answers `401 invalid_token` when the request sends no `Authorization: Bearer`,
    so a cookie is never a credential there, and a `?token=` without a bearer is
-   refused by this check of the gate, before the token flow. Pinned by
+   refused by this check of the gate, before the token flow. The one route it lets
+   through without a bearer is `POST /v1/crew/token` (`crew_api_auth.SECRET_EXCHANGE_ROUTES`),
+   where an app trades an entry grant's secret for its first token. Pinned by
    `test_a_cookie_is_no_credential_on_the_entry_port` and
    `test_a_query_token_is_no_credential_on_the_entry_port`.
 
@@ -1143,6 +1162,72 @@ proxy apart. Every session bearer used through the entry port is pinned to `ip:1
 and a session bearer first used on the gateway's own port from `127.0.0.1` is served through
 the entry port too. So a bearer that leaks works for any caller the proxy forwards, for as
 long as the bearer is valid; `kirocrew logout` ends every session bearer.
+
+**Entry grants.** An app on another machine gets its Crew API credential from the
+owner, not from local authorization. The host owner makes the grant on this machine
+with `POST /v1/crew/owner/grants` (`crew_api_entry_grants.create_entry_grant`; the
+writer is `local_authorization_entry.create`; a field outside
+`crew_api_entry_grants.CREATE_FIELDS` is `400 invalid_request`, "unknown field: <name>",
+and makes nothing): scopes that need no entitlement except
+`bots:chat` and `bots:wake`, Bots, and `expires_in_days` (90 when left out, at most
+365; a proposal). An entry grant cannot hold the scopes in
+`local_authorization_entry.NOT_OFFERED`, and a body that asks for one is 400 and makes
+nothing. It cannot hold `bots:chat` because it can be handed to another company's app,
+and the rule that a credential issued to a third party's product holds a Bot only while
+every tool that Bot runs without asking is read-only is not built. It cannot hold
+`bots:wake` because the wake route wakes Bots only for a local grant
+(`crew_api_bot_wake.bots_a_wake_may_run`). The answer carries the grant, a
+`client_id` (`ent_`) and a `client_secret` (`ecs_` and 32 random bytes); the record
+keeps the secret's SHA-256 digest only. A fast hash is sound for a secret of 32 random
+bytes. The app trades the pair at `POST /v1/crew/token`
+(`crew_api_entry_grants.api_token`) for a 5-minute access token of the grant, with no
+refresh token:
+
+1. Token auth lets the route through without a credential only when the request
+   arrived on the entry port and sends no `Authorization` header
+   (`token_auth_paths._exact_method_bypass`). On the gateway's own port it is a Crew
+   API route like any other, and past token auth the handler answers anything but the
+   entry port, or a request the relay delivered, `404 not_found`.
+2. The body is an urlencoded form of at most 1 KiB, each field once, with
+   `grant_type=client_credentials`; anything else is `400 invalid_request`. Other
+   fields are ignored, as RFC 6749 section 3.2 asks of a token endpoint, so an OAuth
+   client library that adds one (`scope`, say) is served.
+3. An unknown `client_id`, a wrong secret and a paused, revoked or expired grant all
+   get the same `401 invalid_client`; only the `crew_api.token` audit row says which
+   (`unknown_or_revoked`, `bad_secret`, `malformed`, `paused`, `expired`). The secret
+   is compared in constant time, and an unknown client id is compared against a fixed
+   digest, so each failure does the same work. Nothing about the grant is read out
+   before the secret matches.
+4. Failures are counted by the shared creation limiter (`create_rate_limit`), in the
+   budgets `ENTRY_TOKEN_CLIENT_FAILURE` (10 per client id) and
+   `ENTRY_TOKEN_PEER_FAILURE` (100 per connection peer, the socket's address, never a
+   header), each over its `WINDOW_SECS` (300 s); both numbers are proposals. Once
+   either budget is spent, a failure is answered `429 rate_limited` with `Retry-After`
+   set to the whole window. The route reads the budgets only after the secret failed,
+   and spends them only when both have room. A correct
+   secret is still served: it is 32 random bytes the gateway made (256 bits, never
+   chosen by a person), so guessing is not a threat a lockout must slow, and a client
+   id is not secret, so a lockout would let anyone who knows one keep that app out.
+   The limit answers a failing caller 429 and stops counting a key at its limit;
+   it does not make a failure cheaper. A wrong
+   or rate-limited attempt still costs one digest, one read of the grant record and
+   one audit row. An unknown client id
+   is counted like a known one. A client id without the shape this gateway makes
+   (`local_authorization_entry.CLIENT_ID_RE`) is counted and audited as the one
+   placeholder `client:malformed`, never as its text, which may be the secret sent in
+   the wrong field; a real app always sends a well-formed id, so that shared budget
+   cannot keep one out.
+   The counts live in the process; the limiter's sweep drops a key once its every
+   failure has left the window. Every connection on the entry port comes from the
+   proxy on this machine, so the peers are its few loopback addresses, and each one
+   records at most 100 failures, so at most 100 client ids, per window.
+5. The token answer has no `crew_endpoint`: the entry port's loopback origin is no
+   address for an app on another machine, which already knows the entry's.
+
+The secret is in the creation answer alone: never in a log line, an audit row, an event
+or a later answer. The grant is listed, paused, resumed and revoked through the Owner
+grant routes like any other, and the next request of its token is refused. Pinned by
+`test_crew_api_entry_grants.py`.
 
 Each refusal writes a `denied` row with operation `entry_gate` and answers in the
 Crew API error shape. Pinned by `test_entry_gate.py`, which reads the Owner routes

@@ -235,6 +235,12 @@ Or turn it on for a job from the Schedule page: open the job and set its Approva
 
 A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows the Bot's Profile Permissions. When the Bot's Profile was on Trust at the time the job was made and is still on Trust when the job runs, the job's tools run without asking, the same as the Bot's own chats. This holds across a gateway restart. Lower the Bot's Profile and the job asks again from its next tool call. A job made while the Bot was not on Trust keeps asking, even if the Bot's Profile is raised later. Read only (`trust_reads`) does not carry to a job yet. A tool call under a limit the Bot holds for you still asks, and so does a sub-agent the job starts with `spawn_run`. A job a Bot made with an older version gets the Bot's mode once, at the first start of this version, when its record shows that Bot made it from its own chat or worker; any other job keeps asking.
 
+### A denied-command rule refuses a run
+
+A cron run gets no override card, so a denied-command rule you turned on still refuses the call, whatever the job's approval mode. Kiro Crew tells you once per job and rule, in the bell and on the job's own channel when it has one. The notice names the job, the rule and the command.
+
+For a rule you may override, the notice links to the job on the Schedule page (**Review in job**). There you can choose **Always allow <rule> for this job**, **Allow once and rerun now** or **Dismiss**. Always allow applies from the job's next run and stays on until you remove it: the job lists it under **Allowed for this job**, each with **Remove**. If anyone changes what the job runs (its prompt, agent, script or command), its allowed rules waive nothing until you allow them again. Only the owner can answer. A rule with no override card (an always-on floor, a rule a governance policy pins, a self-protection or credential rule, deleting the root or home folder itself) stays refused, and its notice says "This rule cannot be allowed for a job."
+
 ## Next Run Display
 
 The dashboard and Slack `cron list` command show the next scheduled run time for each job, making it easy to see when jobs will fire next.

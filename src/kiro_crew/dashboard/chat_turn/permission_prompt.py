@@ -1271,13 +1271,14 @@ async def _on_permission_prompt(
             tool_kind=event.tool_kind,
             outcome="rejected_once" if outcome == "rejected_once" else "rejected",
             request_id=event.request_id,
-            # An expired prompt is nobody's answer: the row says so, as the
-            # headless funnel's does, instead of reading as the person's no.
+            # A host decline is nobody's answer: the row names the host's cause
+            # (an expired prompt as the headless funnel's does), not the person's
+            # no or the read-only allowlist, which only says why a card was shown.
             metadata={
                 "reason": (
                     "approval_expired"
                     if _host_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
-                    else _safety_reason or "interactive"
+                    else _host_deny_cause or _safety_reason or "interactive"
                 )
             },
         )

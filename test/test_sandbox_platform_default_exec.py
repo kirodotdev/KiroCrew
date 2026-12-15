@@ -138,6 +138,27 @@ class TestUnsandboxedExecDeclaredReadsPresenceNotValue:
         main.write_text("{not json", encoding="utf-8")
         assert loader_mod.unsandboxed_exec_declared() is False
 
+    def test_a_short_windows_hold_still_reads_the_declaration(self, cfg, monkeypatch) -> None:
+        """A read that loses one Windows sharing-violation window is retried, as the load's is.
+
+        Otherwise the two disagree for the length of the hold, and a refusal tells an
+        operator who set ``false`` that they never set it.
+        """
+        from windows_sim import read_text_sharing_violation
+
+        from kiro_crew import atomic_write as aw
+        from kiro_crew import platform_compat
+
+        main, _ = cfg
+        main.write_text(
+            json.dumps({"agent": {"sandbox_allow_unsandboxed_exec": False}}), encoding="utf-8"
+        )
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+        with read_text_sharing_violation(match=main.name) as reads:
+            assert loader_mod.unsandboxed_exec_declared() is True
+        assert reads["n"] >= 2, "the injected sharing violation never fired"
+
     def test_non_object_agent_section_is_not_a_declaration(self, cfg) -> None:
         main, _ = cfg
         main.write_text(json.dumps({"agent": ["not", "a", "dict"]}), encoding="utf-8")

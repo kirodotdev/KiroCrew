@@ -1408,6 +1408,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _slot_home_folder_id,
         _validate_folder_tags,
         agent_creator_key,
+        archived_folder_counts,
         archived_session_names_in_folders,
         caller_home_slot,
         channel_reachable_refusal,

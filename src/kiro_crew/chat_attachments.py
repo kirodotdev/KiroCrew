@@ -102,6 +102,7 @@ from kiro_crew.messaging.outbound_files import (
     angle_wrap_close,
     iter_local_refs,
     local_destination,
+    strip_url_syntax,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_compat import remove_with_retry
@@ -178,8 +179,9 @@ _MAX_NAME_CHARS = 64
 
 #: A markdown destination cannot carry these bare, so a rewritten path holding
 #: one is wrapped in angle brackets (a home directory with a space in it is the
-#: realistic case).
-_DEST_NEEDS_ANGLES = frozenset(" \t()<>")
+#: realistic case). A bare ``#`` or ``?`` reads as URL syntax, and a reader
+#: decodes a ``%`` inside the wrap, which is where the writer encodes it.
+_DEST_NEEDS_ANGLES = frozenset(" \t()<>#?%")
 
 #: A Windows path whose backslashes are SEPARATORS: drive-letter absolute, or a
 #: UNC share. Mirrors ``WIN_PRODUCER_PATH_RE`` in ``website/src/utils/fileTokens.ts``,
@@ -292,11 +294,14 @@ def _persist_images(
     # repeating one reference must not pay that read once per repeat.
     seen = budget.seen
     for ref in refs:
+        # Keyed by the path the destination names, not its text: `<a#b.png>` and a
+        # bare `a#b.png` are equal strings that name different files.
+        key = strip_url_syntax(ref.dest)
         # A repeat costs no read, so it is answered even once the cap is reached:
         # the cap bounds distinct destinations, and a repeat left unrewritten
         # would keep naming the scratch file while its earlier twin names storage.
-        if ref.dest in seen:
-            result = seen[ref.dest]
+        if key in seen:
+            result = seen[key]
             if result is not None:
                 planned.append((ref, result[0]))
             continue
@@ -311,13 +316,13 @@ def _persist_images(
             result = _store_one(ref.dest, target_dir, budget)
         except Exception:
             logger.debug("chat-attachments: could not preserve an image reference", exc_info=True)
-            seen[ref.dest] = None
+            seen[key] = None
             continue
         if result is None:
-            seen[ref.dest] = None
+            seen[key] = None
             continue
         stored, consumed = result
-        seen[ref.dest] = (stored, 0)
+        seen[key] = (stored, 0)
         budget.bytes_left -= consumed
         planned.append((ref, stored))
 
@@ -742,13 +747,15 @@ def _encode_destination(new_dest: str, *, angle_wrapped: bool) -> str:
 
     Angle brackets are escaped either way; the wrapping is added only when the
     original had none and the path holds something a bare destination cannot
-    carry. A Windows path's separators are rewritten first, for the reason
+    carry. Inside the wrap ``%`` is written as ``%25``, which every reader
+    decodes, as ``mdImageDest`` in ``website/src/utils/fileTokens.ts`` writes it.
+    A Windows path's separators are rewritten first, for the reason
     :func:`_posix_separators` carries.
     """
     dest = _posix_separators(new_dest)
     escaped = dest.replace("<", "\\<").replace(">", "\\>")
     if angle_wrapped:
-        return escaped
+        return escaped.replace("%", "%25")
     if any(char in _DEST_NEEDS_ANGLES for char in dest):
-        return f"<{escaped}>"
+        return f"<{escaped.replace('%', '%25')}>"
     return escaped

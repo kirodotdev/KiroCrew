@@ -897,6 +897,10 @@ async def test_replay_resends_every_live_binding(monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(claim_mod, "_send_agent_binding_inner", _inner)
+    # The runtime pids here name no process; each binding's start token was read.
+    monkeypatch.setattr(
+        claim_mod.platform_compat, "get_process_start_id", lambda pid: f"start-{pid}"
+    )
     claim_mod._BOUND_AGENTS.clear()
     assert await claim_mod.send_agent_binding("/s", RUNTIME_PID, TOKEN, frozenset({OWN_AGENT}))
     assert await claim_mod.send_agent_binding(
@@ -909,6 +913,69 @@ async def test_replay_resends_every_live_binding(monkeypatch) -> None:
     assert (RUNTIME_PID, TOKEN, frozenset({OWN_AGENT})) in sent
     assert (OTHER_RUNTIME_PID, "u" * 64, frozenset({OTHER_AGENT})) in sent
     assert await claim_mod.replay_agent_bindings(None) == 0
+
+
+def _replay_into_the_daemon(monkeypatch) -> None:
+    """Deliver each agent-binding frame the gateway sends to this process's daemon side."""
+    monkeypatch.setattr(gw, "SecurityEventLog", lambda: MagicMock())
+    monkeypatch.setattr(gw.socketsec, "get_peer_pid", lambda _w: os.getpid())
+
+    async def _inner(socket_path, pid, token, agents, pid_start_id, confined=False):
+        frame = claim_mod.build_agent_binding_frame(pid, token, agents, pid_start_id, confined)
+        reply = await gw._apply_agent_binding(frame, MagicMock())
+        return reply["type"] == "agent-bound"
+
+    monkeypatch.setattr(claim_mod, "_send_agent_binding_inner", _inner)
+
+
+@pytest.mark.asyncio
+async def test_a_replay_names_no_agents_for_a_binding_with_no_start_token(monkeypatch) -> None:
+    """Nothing ties its pid to the bound runtime, so a recycled pid would get the agents.
+
+    gatewayd takes a missing start token as a match. Replayed, the binding would
+    serve the agents' declared env to whatever process holds the pid number after
+    a daemon restart. A binding with a start token is still replayed, and the one
+    without stays cached for its session's next turn.
+    """
+    _replay_into_the_daemon(monkeypatch)
+    monkeypatch.setattr(claim_mod.platform_compat, "get_process_start_id", lambda _pid: None)
+    assert await claim_mod.send_agent_binding("/s", RUNTIME_PID, TOKEN, frozenset({OWN_AGENT}))
+    monkeypatch.setattr(claim_mod.platform_compat, "get_process_start_id", lambda _pid: "gen-1")
+    assert await claim_mod.send_agent_binding(
+        "/s", OTHER_RUNTIME_PID, "u" * 64, frozenset({OTHER_AGENT})
+    )
+    gw._AGENT_BINDINGS.clear()
+
+    assert await claim_mod.replay_agent_bindings("/s") == 1
+
+    recycled = gw._token_agents(TOKEN, [RUNTIME_PID], {RUNTIME_PID: "a-later-process"})
+    assert recycled == frozenset()
+    assert TOKEN not in gw._AGENT_BINDINGS
+    matching = gw._token_agents("u" * 64, [OTHER_RUNTIME_PID], {OTHER_RUNTIME_PID: "gen-1"})
+    assert matching == frozenset({OTHER_AGENT})
+    assert claim_mod._BOUND_AGENTS[TOKEN] == (RUNTIME_PID, None, frozenset({OWN_AGENT}))
+
+
+@pytest.mark.asyncio
+async def test_a_confined_binding_with_no_start_token_replays_only_its_fence(monkeypatch) -> None:
+    """The replay keeps a confined runtime fenced, and names none of its agents."""
+    from kiro_crew.mcp_gateway import runtime_confinement
+
+    _replay_into_the_daemon(monkeypatch)
+    monkeypatch.setattr(runtime_confinement, "runtime_confined", lambda _b, _m: True)
+    monkeypatch.setattr(claim_mod.platform_compat, "get_process_start_id", lambda _pid: None)
+    assert await claim_mod.send_agent_binding(
+        "/s", RUNTIME_PID, TOKEN, frozenset({OWN_AGENT}), acp_backend="kas", sandbox_mode="strict"
+    )
+    gw._AGENT_BINDINGS.clear()
+    gw._CONFINED_RUNTIMES.clear()
+    gw._CONFINED_TOKENS.clear()
+
+    assert await claim_mod.replay_agent_bindings("/s") == 1
+
+    assert gw._caller_confined(TOKEN)
+    assert gw._token_agents(TOKEN, [RUNTIME_PID], {RUNTIME_PID: "a-later-process"}) == frozenset()
+    assert claim_mod._BOUND_AGENTS[TOKEN] == (RUNTIME_PID, None, frozenset({OWN_AGENT}))
 
 
 @pytest.mark.asyncio

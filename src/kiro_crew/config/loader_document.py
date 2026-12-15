@@ -221,10 +221,10 @@ def _raw_agent_section(path: Path, section: str = "agent") -> dict | None:
 
     ``None`` when absent. An unreadable or non-object document contributes
     nothing: a corrupt config is not a declaration. Read as the load reads it
-    (:func:`read_endorsed_config_text`).
+    (:func:`read_endorsed_config_text`, through the load's sharing-window retry).
     """
     try:
-        doc = json.loads(read_endorsed_config_text(path))
+        doc = json.loads(retry_read_sharing_window(lambda: read_endorsed_config_text(path), path))
     except (OSError, ValueError):
         return None
     node = doc.get(section) if isinstance(doc, dict) else None
@@ -458,7 +458,13 @@ def _refuse_vault_env_plaintext(
     """
     agent = data.get("agent") if isinstance(data, dict) else None
     mapping = agent.get(key) if isinstance(agent, dict) else None
-    plaintext = _sections.deepseek_env_plaintext_keys(mapping)
+    # A base URL under agent.strands_env is an address, not a key: plain text is
+    # allowed there, and the spawn checks it.
+    plaintext = (
+        _sections.strands_env_plaintext_keys(mapping)
+        if key == "strands_env"
+        else _sections.deepseek_env_plaintext_keys(mapping)
+    )
     if not plaintext:
         return
     names = ", ".join(repr(name) for name in plaintext)

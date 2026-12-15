@@ -167,8 +167,15 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
 
 function isMarkdownContent(item: KnowledgeItem): boolean {
   if (!item.tags) return false
-  const tags = typeof item.tags === 'string' ? item.tags.split(',') : Array.isArray(item.tags) ? item.tags : []
-  return tags.some(t => t.trim() === 'content_type:markdown')
+  let tags: unknown[] = typeof item.tags === 'string' ? item.tags.split(',') : Array.isArray(item.tags) ? item.tags : []
+  // The store writes tags as a JSON array string (item_rows.py, json.dumps).
+  if (typeof item.tags === 'string' && item.tags.trim().startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(item.tags)
+      if (Array.isArray(parsed)) tags = parsed
+    } catch { /* not JSON: keep the comma list */ }
+  }
+  return tags.some(t => String(t).trim() === 'content_type:markdown')
 }
 
 export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: string; onBack: () => void; onEntityClick?: (name: string) => void }) {

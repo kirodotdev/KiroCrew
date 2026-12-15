@@ -703,6 +703,8 @@ describe('every api method issues one well-formed /api request', () => {
     sessionArchiveRead: ['sw-1', CALLER_SIGNAL],
     // `removeMcpBodyField(row)`: the query string is the row's three fields.
     removeMcpBodyField: [{ server: 'sw-1', tool: 'sw-2', field: 'sw-3' }],
+    // `setSlackSharedPerson(userId, change)`: the body is the change, a role or a name.
+    setSlackSharedPerson: ['sw-1', { name: 'sw-2' }],
   }
 
   it('covers the whole surface (guards against the table silently shrinking)', () => {

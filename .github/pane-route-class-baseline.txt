@@ -279,6 +279,7 @@ GET /v1/crew/bots/{bot_id}/goals
 GET /v1/crew/bots/{bot_id}/reports
 GET /v1/crew/capabilities
 GET /v1/crew/chats
+GET /v1/crew/chats/{chat_id}/items
 GET /v1/crew/events
 GET /v1/crew/grant
 GET /v1/crew/info
@@ -606,6 +607,7 @@ POST /v1/crew/artifacts/{artifact_id}/comments
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
+POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume

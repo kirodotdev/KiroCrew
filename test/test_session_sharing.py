@@ -731,6 +731,52 @@ class TestSessionSharingSpawn:
         await _wait_until_awaited(handle.destroy, "handle.destroy")
 
     @pytest.mark.asyncio
+    async def test_a_shared_shutdown_that_never_returns_still_frees_the_slot(self):
+        """The slot is released once the bounded shutdown wait runs out."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        shutdown_started = asyncio.Event()
+        shutdown_cancelled = asyncio.Event()
+
+        async def _shutdown_that_never_returns(_provider):
+            shutdown_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                shutdown_cancelled.set()
+                raise
+
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.2),
+            patch.object(AcpSessionProvider, "shutdown", _shutdown_that_never_returns),
+        ):
+            info = manager.spawn("test task", parent_session_key="dashboard:slot1")
+            await _wait_until_done(info)
+            await async_wait_until(
+                shutdown_started.is_set, describe=lambda: "the shared shutdown never started"
+            )
+            await async_wait_until(
+                lambda: manager._running_count == 0 and info.id not in manager._tasks,
+                describe=lambda: f"slot still held: running={manager._running_count}",
+            )
+            await async_wait_until(
+                shutdown_cancelled.is_set, describe=lambda: "the hung shutdown was not cancelled"
+            )
+
+        # Cancelling the teardown's shutdown spends no recovery budget.
+        assert not info._cancel_retry_used
+        # A completed run keeps its clean record; the unfinished close is logged.
+        assert info.outcome == "completed"
+        assert not info.error
+
+    @pytest.mark.asyncio
     async def test_legacy_path_when_sharing_off(self):
         """When session_sharing=False, legacy get_or_create path is used."""
         sessions = _mock_sessions(sharing_eligible=True)
@@ -918,6 +964,64 @@ class TestSessionSharingReaper:
         sessions.reset.assert_not_awaited()
         assert info._reap_started is True
         assert "reap1" not in manager._reaps_in_flight
+
+    @pytest.mark.asyncio
+    async def test_force_reap_finishes_when_the_shared_shutdown_never_returns(self):
+        """A hung shared shutdown is cut at the bound, and the reap finishes and frees the run."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        shutdown_cancelled = asyncio.Event()
+
+        async def _shutdown_that_never_returns():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                shutdown_cancelled.set()
+                raise
+
+        mock_provider = MagicMock()
+        mock_provider.shutdown = _shutdown_that_never_returns
+        info = SubagentInfo(
+            id="reap-hung",
+            task="long task",
+            parent_session_key="dashboard:slot1",
+            _session_sharing=True,
+            _shared_provider=mock_provider,
+        )
+        run_task = MagicMock(done=MagicMock(return_value=False))
+        manager._agents["reap-hung"] = info
+        manager._tasks["reap-hung"] = run_task
+
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.2),
+        ):
+            reap = asyncio.ensure_future(manager._force_reap("reap-hung", info, 1800.0))
+            try:
+                await async_wait_until(
+                    reap.done, describe=lambda: "the reap is still awaiting the shared shutdown"
+                )
+            finally:
+                reap.cancel()
+            reap.result()
+            await async_wait_until(
+                shutdown_cancelled.is_set, describe=lambda: "the hung shutdown was not cancelled"
+            )
+
+        # The run task is cancelled and its slot freed once the bound runs out.
+        run_task.cancel.assert_called_once()
+        assert "reap-hung" not in manager._tasks
+        assert "reap-hung" not in manager._reaps_in_flight
+        assert info.done is True
+        # No process of this run's is left and the runtime is the parent's, so the
+        # cut shutdown is not a kill failure that would hold the conversation.
+        assert not info._kill_unconfirmed
+        assert "kill failed" not in (info.error or "")
 
     @pytest.mark.asyncio
     async def test_force_reap_legacy_calls_reset(self):
