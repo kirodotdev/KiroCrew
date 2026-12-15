@@ -1,5 +1,62 @@
-import { describe, it, expect } from 'vitest'
-import { shouldReplaceSessionUrl, popMaySwitchSession } from '../utils/sessionUrlHistory'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { callerPushedOpen, liveSessionBelow, sessionEntryState, shouldReplaceSessionUrl, popMaySwitchSession } from '../utils/sessionUrlHistory'
+
+describe('callerPushedOpen', () => {
+  const at = (url: string, key: string) => window.history.replaceState({ key, idx: 1 }, '', url)
+  const ask = (renderedKey = 'rendered') => callerPushedOpen({ renderedKey, basePath: '/chat', activeSlot: 'chat-c' })
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  it('reads an uncommitted bare chat entry as the open\'s own entry', () => {
+    at('/chat', 'live')
+    expect(ask()).toBe(true)
+  })
+
+  it('reads an uncommitted entry already naming the active session the same way', () => {
+    at('/chat/charlie?sid=chat-c', 'live')
+    expect(ask()).toBe(true)
+  })
+
+  it('leaves alone an entry the router has committed', () => {
+    at('/chat', 'rendered')
+    expect(ask()).toBe(false)
+  })
+
+  it('leaves alone an uncommitted entry naming another session, as a Back does', () => {
+    at('/chat?sid=chat-b', 'live')
+    expect(ask()).toBe(false)
+  })
+
+  it('leaves alone an uncommitted entry off the chat route', () => {
+    at('/settings', 'live')
+    expect(ask()).toBe(false)
+    at('/chatter', 'live')
+    expect(ask()).toBe(false)
+  })
+
+  it('reads the chat route under the document\'s base path', async () => {
+    // BASE_PATH is read from the document's path when the module loads.
+    window.history.replaceState(null, '', '/instance-pane/cap1/chat')
+    vi.resetModules()
+    const fresh = await import('../utils/sessionUrlHistory')
+    at('/instance-pane/cap1/chat', 'live')
+    expect(fresh.callerPushedOpen({ renderedKey: 'rendered', basePath: '/chat', activeSlot: 'chat-c' })).toBe(true)
+  })
+})
+
+describe('sessionEntryState and liveSessionBelow', () => {
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  it('reads back the session an entry recorded under it', () => {
+    window.history.replaceState({ usr: sessionEntryState('chat-a'), key: 'k', idx: 1 }, '', '/chat')
+    expect(liveSessionBelow()).toBe('chat-a')
+  })
+
+  it('reads null from an entry that recorded nothing', () => {
+    expect(sessionEntryState(null)).toBeUndefined()
+    window.history.replaceState({ usr: null, key: 'k', idx: 1 }, '', '/chat')
+    expect(liveSessionBelow()).toBeNull()
+  })
+})
 
 describe('shouldReplaceSessionUrl', () => {
   it('pushes a real session switch on desktop, so Back retraces sessions', () => {

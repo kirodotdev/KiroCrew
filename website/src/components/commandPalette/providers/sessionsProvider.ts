@@ -408,7 +408,7 @@ export function useSessionsProvider(opts?: {
           // already active, and declines while this surface's input still holds
           // focus. Unwrapped, so a failed resume focuses nothing; the slice records
           // the failure either way (see resumeFromHistory.rejected).
-          focusComposerForResumedSession(dispatch(resumeFromHistory(ref)).unwrap(), store)
+          focusComposerForResumedSession(dispatch(resumeFromHistory({ ...ref, opensTab: true })).unwrap(), store)
           // The palette can be opened from ANY page (artifacts, settings, …);
           // resumeFromHistory only activates the slot in the store, so land
           // the user on the chat surface where that slot renders.

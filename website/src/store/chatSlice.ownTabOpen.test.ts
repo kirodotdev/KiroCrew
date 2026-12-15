@@ -1,0 +1,55 @@
+import { describe, it, expect, vi } from 'vitest'
+import { configureStore } from '@reduxjs/toolkit'
+
+/* An open from outside the chat page (the Command Bar) asks for its own session
+ * tab with `opensTab`. The store records which open asked, when it takes the
+ * view, as `lastOwnTabOpen`; `useSessionTabs` honours it under the "Open
+ * Sessions in Their Own Tab" setting. */
+
+vi.mock('../lib/scrollQuiet', () => ({ whenScrollQuiet: () => Promise.resolve() }))
+vi.mock('../api/client', () => ({
+  api: {
+    chatSlotDetail: vi.fn(() => Promise.resolve({ messages: [], has_more: false, total: 0, next_before: 0, running: false })),
+    resumeChatSlot: vi.fn((key: string) => Promise.resolve({ ok: true, key, messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' })),
+  },
+}))
+
+import dashboardReducer, { addSlotOptimistic } from './dashboardSlice'
+import chatReducer, { resumeFromHistory, switchSlot } from './chatSlice'
+
+const makeStore = () => {
+  const store = configureStore({
+    reducer: { chat: chatReducer, dashboard: dashboardReducer },
+    middleware: g => g({ serializableCheck: false, immutableCheck: false }),
+  })
+  for (const key of ['X', 'Y']) store.dispatch(addSlotOptimistic({ key, title: key, messages: 0, running: false }))
+  return store
+}
+
+describe('lastOwnTabOpen', () => {
+  it('records a switch that asks for its own tab, and no other switch', async () => {
+    const store = makeStore()
+    await store.dispatch(switchSlot({ key: 'X', gesture: true }))
+    expect(store.getState().chat.lastOwnTabOpen ?? null).toBeNull()
+    const opening = store.dispatch(switchSlot({ key: 'Y', gesture: true, opensTab: true }))
+    expect(store.getState().chat.lastOwnTabOpen).toEqual({ slot: 'Y', requestId: opening.requestId })
+    await opening
+  })
+
+  it('records a resume that asks for its own tab once it takes the view', async () => {
+    const store = makeStore()
+    const resuming = store.dispatch(resumeFromHistory({ key: 'Z', title: 'Z', opensTab: true }))
+    expect(store.getState().chat.lastOwnTabOpen ?? null).toBeNull()
+    await resuming
+    expect(store.getState().chat.activeSlot).toBe('Z')
+    expect(store.getState().chat.lastOwnTabOpen).toEqual({ slot: 'Z', requestId: resuming.requestId })
+  })
+
+  it('records nothing for an open of the session already on screen', async () => {
+    const store = makeStore()
+    await store.dispatch(switchSlot({ key: 'X', gesture: true }))
+    await store.dispatch(switchSlot({ key: 'X', gesture: true, opensTab: true }))
+    await store.dispatch(resumeFromHistory({ key: 'X', title: 'X', opensTab: true }))
+    expect(store.getState().chat.lastOwnTabOpen ?? null).toBeNull()
+  })
+})
