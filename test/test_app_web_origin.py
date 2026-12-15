@@ -250,7 +250,7 @@ async def test_relay_http_passes_the_environment_proxy_to_a_remote_target(
     monkeypatch.setenv("HTTPS_PROXY", _PROXY)
     response = await _call_relay_http("https://relay.example/")
     assert response.status == 200
-    assert recording_session.request_kwargs["proxy"] == _PROXY
+    assert recording_session.request_kwargs.get("proxy") == _PROXY
 
 
 @pytest.mark.asyncio
@@ -261,7 +261,7 @@ async def test_relay_websocket_passes_the_environment_proxy_to_a_remote_target(
     monkeypatch.setenv("HTTPS_PROXY", _PROXY)
     response = await _call_relay_websocket("https://relay.example/live")
     assert response.status == 502
-    assert recording_session.websocket_kwargs["proxy"] == _PROXY
+    assert recording_session.websocket_kwargs.get("proxy") == _PROXY
 
 
 @pytest.mark.asyncio
@@ -275,8 +275,8 @@ async def test_loopback_targets_never_use_the_environment_proxy(
     target = "http://127.0.0.1:9107/"
     await _call_relay_http(target)
     await _call_relay_websocket(target)
-    assert recording_session.request_kwargs["proxy"] is None
-    assert recording_session.websocket_kwargs["proxy"] is None
+    assert recording_session.request_kwargs.get("proxy", "<not passed>") is None
+    assert recording_session.websocket_kwargs.get("proxy", "<not passed>") is None
 
 
 @pytest.mark.asyncio
@@ -288,8 +288,8 @@ async def test_no_proxy_excludes_the_relay_target_from_the_environment_proxy(
     monkeypatch.setenv("NO_PROXY", "relay.example")
     await _call_relay_http("https://relay.example/")
     await _call_relay_websocket("https://relay.example/live")
-    assert recording_session.request_kwargs["proxy"] is None
-    assert recording_session.websocket_kwargs["proxy"] is None
+    assert recording_session.request_kwargs.get("proxy", "<not passed>") is None
+    assert recording_session.websocket_kwargs.get("proxy", "<not passed>") is None
 
 
 # ── the router in front of a real backend ────────────────────────────────────
