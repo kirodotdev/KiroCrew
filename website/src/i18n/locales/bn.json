@@ -14110,6 +14110,15 @@
         "extraction_effort_label": "এক্সট্রাকশন এফোর্ট",
         "effort_hint": "একটি স্তর বেছে নেওয়া পর্যন্ত ডিফল্ট High effort ব্যবহার করে।",
         "effort_model_unknown_hint": "মডেল রান টাইমে বেছে নেওয়া হয়, তাই effort প্রযোজ্য হয় শুধুমাত্র যখন নির্ধারিত মডেল এটি সমর্থন করে। ডিফল্ট High effort ব্যবহার করে।"
+      },
+      "audience": {
+        "all_sources": "সব উৎস",
+        "global": "গ্লোবাল",
+        "show_documents_for": "যার নথি দেখাবে",
+        "for_bot": "{{name}}-এর জন্য",
+        "removed_bot": "সরানো একটি Bot",
+        "adds_for_bot": "এখানে নতুন উৎস শুধু {{name}}-এর জন্য।",
+        "adds_for_global": "এখানে নতুন উৎস গ্লোবাল: সব Bot এগুলো পড়তে পারে।"
       }
     },
     "localStorageDebug": {
@@ -22004,7 +22013,8 @@
     "copy_reason_provider_active": "থেমেছে: একটি মেমোরি প্রদানকারী {{target}}-এর মেমোরির জায়গা নিয়েছে।",
     "copy_reason_bot_deleted": "{{target}} মুছে ফেলা হয়েছে। এটি ফেরাতে, এর মেমোরি নিয়ে একটি বট তৈরি করো।",
     "copy_reason_restored": "থেমেছে: {{store}}-এর মেমোরি ব্যাকআপ থেকে ফিরিয়ে আনা হয়েছে। চালিয়ে যেতে আবার কপি করো।",
-    "copy_reason_repeated_error": "থেমেছে: পরপর 3 বার ব্যর্থ হয়েছে। চালিয়ে যেতে আবার কপি করো।"
+    "copy_reason_repeated_error": "থেমেছে: পরপর 3 বার ব্যর্থ হয়েছে। চালিয়ে যেতে আবার কপি করো।",
+    "knowledge_docs": "এই Bot-এর উৎস: {{formatted}}"
   },
   "uiLocations": {
     "description": {

@@ -9240,7 +9240,8 @@
     "topic_memories_other": "{{formatted}} bellek kaydı",
     "topics": "Konular",
     "updated_on": "{{date}} tarihinde güncellendi",
-    "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}"
+    "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}",
+    "knowledge_docs": "Bu botun kaynakları: {{formatted}}"
   },
   "memoryRecall": {
     "at_start": "Oturum başlangıcında",
@@ -14881,6 +14882,15 @@
         "word_count_approx_other": "~{{n}} sözcük",
         "word_count_one": "{{n}} sözcük",
         "word_count_other": "{{n}} sözcük"
+      },
+      "audience": {
+        "all_sources": "Tüm kaynaklar",
+        "global": "Genel",
+        "show_documents_for": "Belgeleri gösterilecek",
+        "for_bot": "{{name}} için",
+        "removed_bot": "kaldırılmış bir bot",
+        "adds_for_bot": "Buraya eklenen kaynaklar yalnızca {{name}} için.",
+        "adds_for_global": "Buraya eklenen kaynaklar genel: her bot okuyabilir."
       }
     },
     "layoutEditorHarness": {

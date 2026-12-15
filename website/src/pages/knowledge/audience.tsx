@@ -1,0 +1,79 @@
+/**
+ * Who a knowledge source is for: Global (every bot), or one bot alone.
+ *
+ * The gateway stores the audience on each source and hides a bot's own sources
+ * from every other bot and app. This page is the owner's, so it reads every
+ * source; the picker only narrows what it shows, and the page adds new sources
+ * for the audience it shows.
+ */
+import { useQuery } from '@tanstack/react-query'
+import SimpleSelect from '../../components/SimpleSelect'
+import { i18nT } from '../../i18n/t'
+import { knowledgeApi } from './api'
+import type { Source } from './types'
+
+/** A bot a source can be for: its config name, and the name the page shows. */
+export interface AudienceBot {
+  name: string
+  label: string
+}
+
+/** The picker's values: '' every source, GLOBAL_VIEW the Global ones, else a bot's name. */
+export const GLOBAL_VIEW = 'global'
+
+/** The URL parameter the Memory page links with, so it opens with that bot picked. */
+export const AUDIENCE_PARAM = 'audience'
+
+export function useAudienceBots(): AudienceBot[] {
+  const { data } = useQuery({
+    queryKey: ['knowledge-config'],
+    queryFn: () => knowledgeApi<{ audience_bots?: AudienceBot[] }>('/config'),
+    staleTime: 60_000,
+  })
+  return Array.isArray(data?.audience_bots) ? data.audience_bots : []
+}
+
+/** Whether *source* is in the audience the picker shows. */
+export function sourceInAudience(source: Pick<Source, 'audience' | 'audience_bot'>, audience: string): boolean {
+  if (!audience) return true
+  if (audience === GLOBAL_VIEW) return !source.audience
+  return source.audience_bot === audience
+}
+
+/** The bot name a new source is added for, or undefined for Global. */
+export function addAudienceBot(audience: string): string | undefined {
+  return audience && audience !== GLOBAL_VIEW ? audience : undefined
+}
+
+export function AudiencePicker({ value, onChange, bots }: {
+  value: string
+  onChange: (value: string) => void
+  bots: AudienceBot[]
+}) {
+  return (
+    <SimpleSelect
+      style={{ minWidth: 180 }}
+      options={['', GLOBAL_VIEW, ...bots.map(b => b.name)]}
+      optionLabels={[
+        i18nT('pages.knowledge.audience.all_sources'),
+        i18nT('pages.knowledge.audience.global'),
+        ...bots.map(b => b.label),
+      ]}
+      value={value}
+      onChange={onChange}
+      aria-label={i18nT('pages.knowledge.audience.show_documents_for')}
+    />
+  )
+}
+
+/** Who one source is for, as its card says it: "Global", or the bot's name. */
+export function AudienceLabel({ source, bots }: { source: Pick<Source, 'audience' | 'audience_bot'>; bots: AudienceBot[] }) {
+  const bot = source.audience
+    ? bots.find(b => b.name === source.audience_bot)?.label ?? source.audience_bot ?? i18nT('pages.knowledge.audience.removed_bot')
+    : null
+  return (
+    <span className="inline-flex items-center shrink-0 text-muted" data-testid="knowledge-source-audience">
+      {bot ? i18nT('pages.knowledge.audience.for_bot', { name: bot }) : i18nT('pages.knowledge.audience.global')}
+    </span>
+  )
+}

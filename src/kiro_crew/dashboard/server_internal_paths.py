@@ -238,6 +238,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # dashboard ingests via its own cookie-authed knowledge routes. Same
         # wiring class as "/api/notifications/agent" above.
         "/api/knowledge/agent-document",
+        # The knowledge tools' reader scope and a bot's removal of its own
+        # source. MCP-only; each handler re-asserts ``internal_auth`` and reads
+        # the caller's bot from its session, never from the request.
+        "/api/knowledge/agent-scope",
+        "/api/knowledge/agent-remove-source",
         "/api/mcp/servers",
         # Session control -- the three routes behind the session_create /
         # session_stop / session_read_message MCP tools.

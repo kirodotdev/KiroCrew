@@ -5,6 +5,7 @@ import { Upload, Circle, FolderSync, FolderOpen, X, RefreshCw, AlertCircle, Chec
 import { api, type AwsConsentStatus } from '../../api/client'
 import AwsConsentGate from '../../components/AwsConsentGate'
 import BedrockKbLiveChip from './BedrockKbLiveChip'
+import { AudienceLabel, addAudienceBot, sourceInAudience, type AudienceBot } from './audience'
 import IgnorePatternsEditor from './IgnorePatternsEditor'
 import { Badge, Btn, EmptyState, ContentSkeleton, Input } from '../../components/ui'
 import Clickable from '../../components/Clickable'
@@ -381,7 +382,9 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
   )
 }
 
-export default function SourcesList({ onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
+export default function SourcesList({ audience = '', audienceBots = [], onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
+  /** The page's audience picker: which sources show, and whom an added one is for. */
+  audience?: string; audienceBots?: AudienceBot[]
   onIngest: (files: File[]) => void; uploadNamespace: string; setUploadNamespace: (v: string) => void
   namespaces: NamespaceInfo[]; ingestionJobs: IngestionJob[]
   // Derived once in index.tsx next to `uploadAccept` (same source list, so the
@@ -513,7 +516,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
     })
   }
 
-  const { data: sources = [], isLoading: loading } = useQuery({
+  const { data: allSources = [], isLoading: loading } = useQuery({
     queryKey: ['knowledge-sources'],
     queryFn: () => knowledgeApi<Source[]>('/sources'),
     // Auto-refresh when any source has a pending sync status
@@ -523,18 +526,20 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       return false
     },
   })
+  // The rows the audience picker shows; every source still drives the polling.
+  const sources = allSources.filter(s => sourceInAudience(s, audience))
 
   // Invalidate items/graph when sync completes
   const wasSyncingRef = useRef(false)
   useEffect(() => {
-    const isSyncing = sources.some(s => displaySyncStatus(s) === 'syncing')
+    const isSyncing = allSources.some(s => displaySyncStatus(s) === 'syncing')
     if (wasSyncingRef.current && !isSyncing) {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
     }
     wasSyncingRef.current = isSyncing
-  }, [sources, queryClient])
+  }, [allSources, queryClient])
 
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set())
   // A failed Sync by source id, so the row that failed shows its own notice.
@@ -635,7 +640,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
   const resetAdd = addMutation.reset
   useEffect(() => { if (!showAdd) resetAdd() }, [showAdd, resetAdd])
   useEffect(() => { if (addKbConsentGranted) resetAdd() }, [addKbConsentGranted, resetAdd])
-  const existingFolder = addMutation.data?.status === 'exists' ? sources.find(s => s.id === addMutation.data?.id) : undefined
+  const existingFolder = addMutation.data?.status === 'exists' ? allSources.find(s => s.id === addMutation.data?.id) : undefined
 
   const confirmMutation = useMutation({
     mutationFn: (id: string) => knowledgeApi(`/sources/${id}/confirm`, { method: 'POST' }),
@@ -764,6 +769,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       // sources list is readable by every authenticated caller, so a default
       // that copied the pasted spelling would put that id on a shared page.
       const firstKbId = kbIds[0].slice(kbIds[0].lastIndexOf('/') + 1)
+      // A remote knowledge base is always Global, so it carries no audience.
       addMutation.mutate({
         // No uri: the server derives the row's bedrock-kb:// handle (its
         // dedup key) from the validated config; the connector reads
@@ -779,6 +785,8 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
     const uri = addType === 'url' ? addUri.trim() : addUri
     const sourceType = addType === 'url' ? 'url' : 'local_folder'
     const body: Record<string, unknown> = { name: addName || uri, source_type: sourceType, uri }
+    const bot = addAudienceBot(audience)
+    if (bot) body.audience_bot = bot
     if (sourceType === 'local_folder') {
       const props: Record<string, unknown> = { recursive: addRecursive }
       if (addIgnorePatterns.trim()) props.ignore_patterns = addIgnorePatterns.split('\n').map(s => s.trim()).filter(Boolean)
@@ -900,6 +908,12 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       {showAdd && (
         <div className="border border-border rounded-lg p-4 bg-bg-elevated space-y-3">
           <div className="text-sm font-medium" id="knowledge-add-source-label">{i18nT('pages.knowledge.sourcesList.add_source_2')}</div>
+          {/* Whom it is for follows the page's picker; a remote KB is always Global. */}
+          <div className="text-[12px] text-muted" data-testid="knowledge-add-audience">
+            {addAudienceBot(audience) && addType !== 'bedrock_kb'
+              ? i18nT('pages.knowledge.audience.adds_for_bot', { name: audienceBots.find(b => b.name === audience)?.label ?? audience })
+              : i18nT('pages.knowledge.audience.adds_for_global')}
+          </div>
           <RadioChipGroup className="flex gap-2 flex-wrap" ariaLabelledBy="knowledge-add-source-label">
             {(['local', 'url', 'bedrock_kb'] as const).map(t => (
               <button key={t} type="button" onClick={() => setAddType(t)} {...radioChip(addType === t)}
@@ -1179,6 +1193,8 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
                   </div>
                 )}
                 <div className="text-[11px] text-muted flex items-center gap-1.5 min-w-0">
+                  <AudienceLabel source={s} bots={audienceBots} />
+                  <span aria-hidden="true">·</span>
                   <span className="truncate" title={s.uri || s.source_type}>
                     {s.source_type}{s.uri ? ` · ${s.uri}` : ''}
                   </span>

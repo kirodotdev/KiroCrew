@@ -14110,6 +14110,15 @@
         "extraction_effort_label": "एक्सट्रैक्शन एफ़र्ट",
         "effort_hint": "कोई स्तर चुनने तक, डिफ़ॉल्ट रूप से High effort चलता है।",
         "effort_model_unknown_hint": "मॉडल रनटाइम पर चुना जाता है, इसलिए effort तभी लागू होता है जब चुना गया मॉडल उसे सपोर्ट करता हो। डिफ़ॉल्ट High effort चलता है।"
+      },
+      "audience": {
+        "all_sources": "सभी स्रोत",
+        "global": "वैश्विक",
+        "show_documents_for": "किसके दस्तावेज़ दिखाएँ",
+        "for_bot": "{{name}} के लिए",
+        "removed_bot": "हटाया गया एक Bot",
+        "adds_for_bot": "यहाँ नए स्रोत सिर्फ़ {{name}} के लिए हैं।",
+        "adds_for_global": "यहाँ नए स्रोत वैश्विक हैं: हर Bot उन्हें पढ़ सकता है।"
       }
     },
     "localStorageDebug": {
@@ -22004,7 +22013,8 @@
     "copy_reason_provider_active": "रुकी: एक मेमोरी प्रदाता {{target}} की मेमोरी की जगह काम कर रहा है।",
     "copy_reason_bot_deleted": "{{target}} हटा दिया गया। इसे पूर्ववत करने के लिए, उसकी मेमोरी के साथ एक बॉट बनाओ।",
     "copy_reason_restored": "रुकी: {{store}} की मेमोरी बैकअप से वापस लाई गई। जारी रखने के लिए फिर से कॉपी करो।",
-    "copy_reason_repeated_error": "रुकी: लगातार 3 बार विफल हुई। जारी रखने के लिए फिर से कॉपी करो।"
+    "copy_reason_repeated_error": "रुकी: लगातार 3 बार विफल हुई। जारी रखने के लिए फिर से कॉपी करो।",
+    "knowledge_docs": "इस Bot के स्रोत: {{formatted}}"
   },
   "uiLocations": {
     "description": {

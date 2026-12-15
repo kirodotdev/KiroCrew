@@ -13,16 +13,23 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime
 from functools import partial
+from typing import Any
 
 from aiohttp import web
 
 from kiro_crew._sqlite_compat import fts5_segment_for_index
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
-    require_owner_for_dashboard_caller,
 )
-from kiro_crew.dashboard.handlers.knowledge_access import _audited_write, _sel_log, _store
+from kiro_crew.dashboard.handlers.knowledge_access import (
+    _audited_write,
+    _sel_log,
+    _store,
+    page_view_hidden,
+    require_library_reader,
+)
 from kiro_crew.executors import run_in_embed_pool
+from kiro_crew.knowledge.audience import hidden_item_sql
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
 from kiro_crew.validation import clamp_query_offset
 
@@ -43,7 +50,7 @@ def _namespace_rows(store) -> list:
 
 async def list_namespaces(request: web.Request) -> web.Response:
     """GET /api/knowledge/namespaces -- all namespaces with item counts."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.namespaces.read")
+    owner_denied = await require_library_reader(request, "knowledge.namespaces.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -129,7 +136,9 @@ _SCOPED_SEARCH_START = 200
 _SCOPED_SEARCH_MAX = 20000
 
 
-async def _search_until_exhausted(retriever, q: str, limit: int, status: str | None) -> list[dict]:
+async def _search_until_exhausted(
+    retriever, q: str, limit: int, status: str | None, hidden: tuple[str, ...] = ()
+) -> list[dict]:
     """Retrieve hybrid-search candidates until the retriever runs out.
 
     A source scope is applied *after* ranking, so a fixed window can hide every
@@ -141,7 +150,8 @@ async def _search_until_exhausted(retriever, q: str, limit: int, status: str | N
     want = max(limit * 3, _SCOPED_SEARCH_START)
     results: list[dict] = []
     while True:
-        results = await run_in_embed_pool(retriever.search, q, limit=want, status=status)
+        scope: dict[str, Any] = {"hidden_sources": hidden} if hidden else {}
+        results = await run_in_embed_pool(retriever.search, q, limit=want, status=status, **scope)
         # Short read means the ranking is exhausted; nothing further to fetch.
         if len(results) < want or want >= _SCOPED_SEARCH_MAX:
             return results
@@ -284,7 +294,7 @@ def _items_page(
 
 async def list_items(request: web.Request) -> web.Response:
     """GET /api/knowledge/items -- list/search with pagination."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.items.read")
+    owner_denied = await require_library_reader(request, "knowledge.items.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -311,6 +321,10 @@ async def list_items(request: web.Request) -> web.Response:
             {"error": "invalid sort/added_from/added_to", "code": "invalid_query_params"},
             status=400,
         )
+    # The audience picker: Global, one bot's own, or (absent) every source.
+    view_hidden, view_refusal = await page_view_hidden(request)
+    if view_refusal is not None:
+        return view_refusal
 
     if q:
         # Use hybrid search: FTS5 keyword + graph traversal + optional vector + RRF fusion.
@@ -367,7 +381,7 @@ async def list_items(request: web.Request) -> web.Response:
         search_status = status or None
         if source_id:
             filtered = await _ranked_matches(
-                await _search_until_exhausted(retriever, q, limit, search_status)
+                await _search_until_exhausted(retriever, q, limit, search_status, view_hidden)
             )
         else:
             # type/status/namespace are post-ranking filters too, but the
@@ -383,8 +397,9 @@ async def list_items(request: web.Request) -> web.Response:
             need = want if sort else max(want, offset + limit)
             narrowed = bool(item_type or status or namespace or added_from or added_to)
             while True:
+                view_scope: dict[str, Any] = {"hidden_sources": view_hidden} if view_hidden else {}
                 results = await run_in_embed_pool(
-                    retriever.search, q, limit=want, status=search_status
+                    retriever.search, q, limit=want, status=search_status, **view_scope
                 )
                 filtered = await _ranked_matches(results)
                 if (
@@ -426,6 +441,10 @@ async def list_items(request: web.Request) -> web.Response:
         if added_to:
             where.append("substr(i.created_at, 1, 10) <= ?")
             params.append(added_to)
+        if view_hidden:
+            hidden_sql, hidden_params = hidden_item_sql("i", view_hidden)
+            where.append(f"NOT {hidden_sql}")
+            params.extend(hidden_params)
         where_clause = " AND ".join(where)
         # The derived offset is bound as a SQLite parameter below, so it takes
         # the same ceiling every offset-binding route applies; the search branch
@@ -503,7 +522,7 @@ def _item_detail(store, item_id: str) -> dict | None:
 
 async def get_item(request: web.Request) -> web.Response:
     """GET /api/knowledge/items/{id} -- single item with entities, relations, source_locations."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.item.read")
+    owner_denied = await require_library_reader(request, "knowledge.item.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -515,7 +534,7 @@ async def get_item(request: web.Request) -> web.Response:
 
 async def update_item(request: web.Request) -> web.Response:
     """PATCH /api/knowledge/items/{id} -- update fields."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.item.update")
+    owner_denied = await require_library_reader(request, "knowledge.item.update")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -560,7 +579,7 @@ async def update_item(request: web.Request) -> web.Response:
 
 async def delete_item(request: web.Request) -> web.Response:
     """DELETE /api/knowledge/items/{id}."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.item.delete")
+    owner_denied = await require_library_reader(request, "knowledge.item.delete")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -592,7 +611,7 @@ async def delete_item(request: web.Request) -> web.Response:
 
 async def get_item_content(request: web.Request) -> web.Response:
     """GET /api/knowledge/items/{id}/content -- plain text for clipboard."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.item.content.read")
+    owner_denied = await require_library_reader(request, "knowledge.item.content.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -620,7 +639,7 @@ def _entity_list_rows(store, where_clause: str, params: list) -> list:
 
 async def list_entities(request: web.Request) -> web.Response:
     """GET /api/knowledge/entities."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.entities.read")
+    owner_denied = await require_library_reader(request, "knowledge.entities.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -645,7 +664,7 @@ async def list_entities(request: web.Request) -> web.Response:
 
 async def get_entity_graph(request: web.Request) -> web.Response:
     """GET /api/knowledge/entities/{id}/graph -- D3-compatible subgraph."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.entity.graph.read")
+    owner_denied = await require_library_reader(request, "knowledge.entity.graph.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -672,7 +691,7 @@ async def get_entity_graph(request: web.Request) -> web.Response:
 
 async def get_entity_items(request: web.Request) -> web.Response:
     """GET /api/knowledge/entities/by-name/{name}/items -- items containing entity."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.entity.items.read")
+    owner_denied = await require_library_reader(request, "knowledge.entity.items.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -742,7 +761,7 @@ def _related_items(store, item_id: str, limit: int) -> list[dict]:
 
 async def get_related_items(request: web.Request) -> web.Response:
     """GET /api/knowledge/items/{id}/related -- items sharing entities with given item."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.item.related.read")
+    owner_denied = await require_library_reader(request, "knowledge.item.related.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -764,7 +783,7 @@ async def get_full_graph(request: web.Request) -> web.Response:
       source_id: comma-separated source IDs to filter entities by. When set,
         only entities mentioned in items belonging to those sources are included.
     """
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.graph.read")
+    owner_denied = await require_library_reader(request, "knowledge.graph.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -852,7 +871,7 @@ async def source_counts(request: web.Request) -> web.Response:
     source's unfiltered, all-namespace total and would over-report whenever a
     filter is on. Sourceless items are reported under the `__none__` key.
     """
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source_counts.read")
+    owner_denied = await require_library_reader(request, "knowledge.source_counts.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -897,8 +916,16 @@ async def source_counts(request: web.Request) -> web.Response:
     # than run inline: blocking the event loop here would stall chat and
     # heartbeat processing on a large knowledge base.
     # The UNION repeats the filter clause, so the placeholders are bound twice.
+    view_hidden, view_refusal = await page_view_hidden(request)
+    if view_refusal is not None:
+        return view_refusal
     rows = await asyncio.to_thread(lambda: store.db.execute(sql, params + params).fetchall())
-    counts = {r["sid"]: r["cnt"] for r in rows}
+    # The audience picker drops the sources it leaves out, and their items from the total.
+    counts = {r["sid"]: r["cnt"] for r in rows if r["sid"] not in view_hidden}
+    if view_hidden:
+        hidden_sql, hidden_params = hidden_item_sql("items", view_hidden)
+        where = [*where, f"NOT {hidden_sql}"]
+        params = [*params, *hidden_params]
     # NOT sum(counts.values()): a document held by two sources appears in both
     # per-source counts, so summing them would exceed the number of documents and
     # contradict the Library's own item total.
@@ -933,7 +960,7 @@ def _stats_counts(store, with_embedded: bool) -> tuple[dict, int]:
 
 async def get_stats(request: web.Request) -> web.Response:
     """GET /api/knowledge/stats."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.stats.read")
+    owner_denied = await require_library_reader(request, "knowledge.stats.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)

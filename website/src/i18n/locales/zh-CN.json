@@ -13759,6 +13759,15 @@
         "extraction_effort_label": "提取投入",
         "effort_hint": "选择级别之前，默认使用 High effort。",
         "effort_model_unknown_hint": "模型在运行时才确定，因此只有当解析出的模型支持 effort 时才会应用。默认使用 High effort。"
+      },
+      "audience": {
+        "all_sources": "全部来源",
+        "global": "全局",
+        "show_documents_for": "显示谁的文档",
+        "for_bot": "给 {{name}}",
+        "removed_bot": "已删除的 Bot",
+        "adds_for_bot": "在这里新加的来源只给 {{name}}。",
+        "adds_for_global": "在这里新加的来源是全局的，每个 Bot 都能读。"
       }
     },
     "localStorageDebug": {
@@ -21484,7 +21493,8 @@
     "copy_reason_provider_active": "已停止：记忆提供方接管了 {{target}} 的记忆。",
     "copy_reason_bot_deleted": "{{target}} 已被删除。要撤销，请用它的记忆新建一个 bot。",
     "copy_reason_restored": "已停止：{{store}} 的记忆已从备份恢复。再复制一次即可继续。",
-    "copy_reason_repeated_error": "已停止：连续失败 3 次。再复制一次即可继续。"
+    "copy_reason_repeated_error": "已停止：连续失败 3 次。再复制一次即可继续。",
+    "knowledge_docs": "这个 Bot 的来源：{{formatted}}"
   },
   "uiLocations": {
     "description": {

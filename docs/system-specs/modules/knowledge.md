@@ -1219,6 +1219,17 @@ The LLM reaches retrieval through the `kirocrew-core` MCP tool `local_knowledge_
 
 The dashboard Knowledge tab uses the same store via a lazily-initialized `KnowledgeStore` on `DashboardState` (`dashboard/state_parts/dashboard_state.py`).
 
+### Audience: Global or one bot (`audience.py`)
+
+Each source has an audience in `sources.audience`: NULL is **Global** (every bot; every row made before the column), a bot's member id is that bot alone. `knowledge/audience.py` holds the one rule: a reader is the owner (every source), one bot (Global plus its own) or Global only, and an item is hidden from a reader when every source that holds it (owner `items.source_id` or a `source_locations` row) is one the reader may not read; an item with no holder is Global. `hidden_source_ids` is empty for the owner and on any library with no source for one bot, so those searches add no filter.
+
+- `HybridRetriever.search(hidden_sources=...)` applies it to every leg: a `NOT` condition in the keyword query and in the graph leg's per-item `HAVING`, a filter on the vector leg's scored ids (the candidate query and so the cached matrix stay shared by every reader), and a last check of the returned rows.
+- The reader comes from the caller's identity, never an argument: `knowledge_access.knowledge_reader` maps an internal caller through `member_request_scope` (a verified bot session reads Global plus its own; anything else Global), an app token to Global, the owner's dashboard to every source. The MCP tools ask `GET /api/knowledge/agent-scope` for the calling bot only when some source is for one bot, then read the hidden sources in the connection they search; an unreachable gateway reads Global.
+- `local_knowledge_search`, `knowledge_list_sources` (marks `[this bot only]`, totals from the listed sources) and `knowledge_dedup` (pairs only readable documents) apply it. `knowledge_add_document` from a bot writes to that bot's own Auto-added row `agent://bot/<member id>`; `reclaim_agent_source_residue` sweeps every Auto-added row. `knowledge_remove_source` (`POST /api/knowledge/agent-remove-source`) removes only a source whose audience is the calling bot.
+- Every page route calls `require_library_reader`: the owner gate, then 403 `knowledge_owner_only` for any caller but the owner's dashboard once some source is for one bot. `POST /v1/crew/knowledge/search` reads Global only for an app credential.
+- The page adds a source for the bot its picker shows (`audience_bot` on `POST /api/knowledge/sources`, `?audience_bot=` on `POST /api/knowledge/ingest`, whose bot upload row is `upload://bot/<member id>/<name>`); a `bedrock_kb` source is always Global. `?audience=global|<bot name>` narrows `/items` and `/source-counts`. A bundle carries the column and `import_bundle` writes it back.
+- Not a boundary against a bot's own shell: `knowledge.db` stays readable in the sandbox, like `memory_stores` (`rfc-knowledge-per-bot.md`).
+
 ## 5. Source-scoped list API (`dashboard/handlers/knowledge_library.py`)
 
 The dashboard Knowledge list view is **source-first**: it renders one collapsed

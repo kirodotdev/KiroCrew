@@ -1332,7 +1332,13 @@ class TestKnowledgeDedup:
         monkeypatch.setattr(
             mcp_core,
             "KnowledgeStore",
-            lambda _p: SimpleNamespace(db=SimpleNamespace(close=lambda: None)),
+            # ``execute`` answers the audience read: no source is for one bot.
+            lambda _p: SimpleNamespace(
+                db=SimpleNamespace(
+                    close=lambda: None,
+                    execute=lambda *_a: SimpleNamespace(fetchall=lambda: []),
+                )
+            ),
         )
 
         def _sweep(_store: object, apply: bool) -> list[dict]:

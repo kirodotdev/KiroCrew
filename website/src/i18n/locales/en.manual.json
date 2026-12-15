@@ -7758,6 +7758,15 @@
         "extraction_effort_label": "Extraction effort",
         "effort_hint": "Default runs High effort until you pick a level.",
         "effort_model_unknown_hint": "The model is picked at run time, so effort applies only when the resolved model supports it. Default runs High effort."
+      },
+      "audience": {
+        "all_sources": "All sources",
+        "global": "Global",
+        "show_documents_for": "Show documents for",
+        "for_bot": "For {{name}}",
+        "removed_bot": "a removed bot",
+        "adds_for_bot": "New sources here are for {{name}} only.",
+        "adds_for_global": "New sources here are Global: every bot can read them."
       }
     },
     "libraryPage": {
@@ -12487,7 +12496,8 @@
     "copy_reason_provider_active": "Stopped: a memory provider replaces {{target}}'s memory.",
     "copy_reason_bot_deleted": "{{target}} was deleted. To undo this, create a bot with its memory.",
     "copy_reason_restored": "Stopped: {{store}}'s memory was restored from a backup. Copy again to continue.",
-    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue."
+    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue.",
+    "knowledge_docs": "Sources for this bot: {{formatted}}"
   },
   "sessionEnvironments": {
     "title": "Session Environments",

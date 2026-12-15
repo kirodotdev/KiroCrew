@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from kiro_crew.knowledge.audience import normalize_audience
 from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_KEY_COL
 from kiro_crew.knowledge.store_parts.source_rows import (
@@ -561,8 +562,16 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             # Resolve by uri first, because the uri is the source's identity
             # across stores while the id is local to whichever store minted it.
             local = self.db.execute(
-                "SELECT id FROM sources WHERE uri = ?", (src["uri"],)
+                "SELECT id, audience FROM sources WHERE uri = ?", (src["uri"],)
             ).fetchone()
+            if local is not None and normalize_audience(local["audience"]) != normalize_audience(
+                src.get("audience")
+            ):
+                # The same uri here is for other readers. Filing the bundle's
+                # documents under it would show one audience's text to another.
+                raise KnowledgeBundleError(
+                    f"source {src['uri']!r} is here for other readers than in the bundle"
+                )
             if local is None:
                 target_id = src["id"]
                 if self.db.execute("SELECT 1 FROM sources WHERE id = ?", (target_id,)).fetchone():
@@ -584,9 +593,13 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 # store's SQLite driver raises a class the endpoint's arms do not
                 # name), so it surfaces as a server error; that is a worse ANSWER
                 # than a 400 and a far better OUTCOME than silent misfiling.
+                # The audience travels with the row: a source for one bot must not
+                # arrive Global. An id this store has no bot for is read by the
+                # owner alone, the safe side.
                 self.db.execute(
                     "INSERT INTO sources (id, name, source_type, uri, properties, "
-                    "sync_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "sync_status, audience, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         target_id,
                         src["name"],
@@ -594,6 +607,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                         src["uri"],
                         _without_sync_status(props_text),
                         self._initial_status_or_default(restored),
+                        normalize_audience(src.get("audience")),
                         src.get("created_at", now),
                         now,
                     ),

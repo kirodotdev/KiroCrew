@@ -558,6 +558,10 @@ def _migrate(self: KnowledgeStore):
         self.db.execute("ALTER TABLE sources ADD COLUMN summary_topic TEXT")
     if "summary_themes" not in src_cols:
         self.db.execute("ALTER TABLE sources ADD COLUMN summary_themes TEXT")
+    # Who reads the source: NULL is Global (every bot, and every row made before
+    # this column), a member id is that one bot (``knowledge/audience.py``).
+    if "audience" not in src_cols:
+        self.db.execute("ALTER TABLE sources ADD COLUMN audience TEXT")
     # Backfill columns on the document-state tables. Each table itself is
     # created by ``_init_schema``, which runs first on every construction, so
     # only the per-column ALTERs belong here.

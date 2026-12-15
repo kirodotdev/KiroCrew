@@ -312,6 +312,13 @@ KNOWLEDGE_DEDUP_SCHEMA = ToolSchema(
     ],
 )
 
+KNOWLEDGE_REMOVE_SOURCE_SCHEMA = ToolSchema(
+    tool_name="knowledge_remove_source",
+    fields=[
+        FieldSpec("source_id", str, required=True, max_len=200),
+    ],
+)
+
 KNOWLEDGE_ADD_DOCUMENT_SCHEMA = ToolSchema(
     tool_name="knowledge_add_document",
     fields=[

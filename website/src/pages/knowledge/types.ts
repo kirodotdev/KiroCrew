@@ -101,6 +101,10 @@ export interface Source {
   /** True while a folder scan of this source runs. sync_status reads 'synced'
    *  once the scan's first file lands, so this is what says the counts still move. */
   scanning?: boolean
+  /** Who reads it: null or absent is Global (every bot); else the one bot's member id. */
+  audience?: string | null
+  /** The name of the bot in `audience`, or null when it is Global or that bot is gone. */
+  audience_bot?: string | null
 }
 
 export interface SourceFileInfo {

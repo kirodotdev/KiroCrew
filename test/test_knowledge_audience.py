@@ -1,0 +1,477 @@
+"""A source for one bot is found by that bot and by no other reader, on every read path.
+
+The leak matrix of ``docs/request-for-change/rfc-knowledge-per-bot.md``: each read path a
+bot or an app reaches, with the reader the gateway names, against a library holding one
+Global document, one document for bot A and one for bot B.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from kiro_crew.knowledge import audience
+from kiro_crew.knowledge.agent_source import agent_source_uri, ensure_agent_source
+from kiro_crew.knowledge.retrieval import ANY_EMBEDDING_SPACE, HybridRetriever
+from kiro_crew.knowledge.store import KnowledgeStore
+
+_VEC = [1.0, 0.0, 0.0]
+WORD = "zephyrquartz"
+
+
+def _library(path) -> tuple[KnowledgeStore, dict[str, str]]:
+    """A store with a Global, an A-only and a B-only source, one matching document each."""
+    store = KnowledgeStore(str(path))
+    ids = {
+        "global": store.add_source("Global docs", "local_folder", "/g"),
+        "a": store.add_source("A docs", "local_folder", "/a", audience="member-a"),
+        "b": store.add_source("B docs", "local_folder", "/b", audience="member-b"),
+    }
+    for key, sid in ids.items():
+        item = store.add_item(f"{key} note", f"{WORD} lives in the {key} note", "chunk", sid)
+        store.db.execute(
+            "UPDATE items SET embedding = ?, embedding_sig = 'x' WHERE id = ?",
+            (json.dumps(_VEC), item),
+        )
+        entity = store.find_entity("Quartzling") or {"id": store.add_entity("Quartzling", "thing")}
+        store.add_mention(item, entity["id"])
+    store.db.commit()
+    return store, ids
+
+
+@pytest.fixture
+def library(tmp_path):
+    db = tmp_path / "workspace" / "knowledge" / "knowledge.db"
+    db.parent.mkdir(parents=True)
+    store, ids = _library(db)
+    yield store, ids, tmp_path
+    store._close_all_for_tests()
+
+
+READERS = {
+    "owner": (audience.OWNER, {"global", "a", "b"}),
+    "bot A": (audience.for_member("member-a"), {"global", "a"}),
+    "bot B": (audience.for_member("member-b"), {"global", "b"}),
+    "not a bot": (audience.GLOBAL_ONLY, {"global"}),
+}
+
+
+def _seen(results) -> set[str]:
+    return {r["title"].split()[0] for r in results}
+
+
+@pytest.mark.parametrize("who", list(READERS))
+@pytest.mark.parametrize("leg", ["keyword", "vector", "graph"])
+def test_each_search_leg_returns_only_what_the_reader_may_read(library, who, leg):
+    store, _ids, _ = library
+    reader, allowed = READERS[who]
+    hidden = audience.hidden_source_ids(store.db, reader)
+    retriever = HybridRetriever(store, embedder=lambda q: list(_VEC), embed_sig=ANY_EMBEDDING_SPACE)
+    if leg == "keyword":
+        found = retriever._keyword_search(WORD, hidden_sources=hidden)
+    elif leg == "vector":
+        found = retriever._vector_search("anything", hidden_sources=hidden)
+    else:
+        found = retriever._graph_search("Quartzling", hidden_sources=hidden)
+    titles = {
+        store.db.execute("SELECT title FROM items WHERE id = ?", (i,)).fetchone()[0].split()[0]
+        for i, _ in found
+    }
+    assert titles == allowed
+    assert _seen(retriever.search(WORD, limit=5, hidden_sources=hidden)) == allowed
+
+
+def test_a_document_also_in_a_global_source_stays_visible(library):
+    store, ids, _ = library
+    a_item = store.db.execute("SELECT id FROM items WHERE source_id = ?", (ids["a"],)).fetchone()[0]
+    store.add_source_location(a_item, ids["global"])
+    hidden = audience.hidden_source_ids(store.db, audience.for_member("member-b"))
+    assert a_item not in audience.hidden_item_ids(store.db, hidden)
+
+
+def test_a_document_two_bots_hold_is_visible_to_both_and_hidden_from_the_rest(library):
+    store, ids, _ = library
+    a_item = store.db.execute("SELECT id FROM items WHERE source_id = ?", (ids["a"],)).fetchone()[0]
+    store.add_source_location(a_item, ids["b"])
+    for reader, hidden_expected in (
+        (audience.for_member("member-b"), False),
+        (audience.for_member("member-c"), True),
+    ):
+        hidden = audience.hidden_source_ids(store.db, reader)
+        assert (a_item in audience.hidden_item_ids(store.db, hidden)) is hidden_expected
+
+
+def test_an_item_with_no_source_is_global(library):
+    store, _ids, _ = library
+    loose = store.add_item("loose", "no holder", "chunk", None)
+    hidden = audience.hidden_source_ids(store.db, audience.GLOBAL_ONLY)
+    assert loose not in audience.hidden_item_ids(store.db, hidden)
+
+
+def test_a_library_with_no_bot_sources_hides_nothing(tmp_path):
+    store = KnowledgeStore(str(tmp_path / "k.db"))
+    store.add_source("Global docs", "local_folder", "/g")
+    try:
+        assert audience.hidden_source_ids(store.db, audience.GLOBAL_ONLY) == ()
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_library_before_the_audience_column_hides_nothing():
+    from kiro_crew._sqlite_compat import sqlite3
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE sources (id TEXT)")
+    assert audience.hidden_source_ids(db, audience.GLOBAL_ONLY) == ()
+    assert audience.source_audiences(db) == {}
+
+
+def test_every_existing_source_migrates_to_global(tmp_path):
+    from kiro_crew._sqlite_compat import sqlite3
+
+    path = tmp_path / "old.db"
+    store = KnowledgeStore(str(path))
+    store.add_source("old", "local_folder", "/old")
+    store._close_all_for_tests()
+    raw = sqlite3.connect(path)
+    raw.execute("ALTER TABLE sources DROP COLUMN audience")
+    raw.commit()
+    raw.close()
+    store = KnowledgeStore(str(path))
+    try:
+        assert store.db.execute("SELECT audience FROM sources").fetchone()[0] is None
+    finally:
+        store._close_all_for_tests()
+
+
+# ---- the MCP tools: the gateway names the bot, the tool hides the rest ----------------
+
+
+def _tool(library, name, args, member, *, gateway_up=True):
+    from kiro_crew import mcp_core
+
+    store, _ids, home = library
+    calls = []
+
+    def fake_get(path, session_key=None, *, timeout=10):
+        calls.append(path)
+        if not gateway_up:
+            raise OSError("gateway down")
+        return {"member": member}
+
+    with (
+        patch.object(mcp_core, "config_dir", return_value=home),
+        patch.object(mcp_core, "_get_knowledge_search", return_value=(store, None)),
+        patch.object(mcp_core, "_get", side_effect=fake_get),
+    ):
+        return mcp_core._call_tool_inner(name, args), calls
+
+
+@pytest.mark.parametrize(
+    ("member", "gateway_up", "allowed"),
+    [
+        ("member-a", True, {"global", "a"}),
+        ("member-b", True, {"global", "b"}),
+        (None, True, {"global"}),
+        ("member-a", False, {"global"}),
+    ],
+    ids=["bot A", "bot B", "not a bot", "gateway down"],
+)
+def test_local_knowledge_search_returns_only_what_the_gateway_reader_may_read(
+    library, member, gateway_up, allowed
+):
+    text, calls = _tool(
+        library,
+        "local_knowledge_search",
+        {"query": WORD, "limit": 5},
+        member,
+        gateway_up=gateway_up,
+    )
+    assert calls == ["/api/knowledge/agent-scope"]
+    for key in ("global", "a", "b"):
+        assert (f"{key} note" in text) is (key in allowed)
+
+
+def test_another_bots_source_id_reads_as_absent(library):
+    _store, ids, _ = library
+    text, _ = _tool(
+        library, "local_knowledge_search", {"query": WORD, "source_id": ids["a"]}, "member-b"
+    )
+    assert "No knowledge source with id" in text
+    assert "a note" not in text
+
+
+def test_knowledge_list_sources_lists_only_the_readers_sources(library):
+    text, _ = _tool(library, "knowledge_list_sources", {}, "member-a")
+    assert "A docs" in text and "[this bot only]" in text
+    assert "B docs" not in text
+    assert "2 source(s)" in text
+
+
+def test_knowledge_dedup_never_names_another_bots_document(library):
+    store, ids, _ = library
+    store.add_item("b copy", f"{WORD} lives in the b note", "chunk", ids["global"])
+    text, _ = _tool(library, "knowledge_dedup", {}, "member-a")
+    assert "B docs" not in text and "b note" not in text
+
+
+def test_the_gateway_is_not_asked_when_no_source_is_for_one_bot(library):
+    store, ids, _ = library
+    store.db.execute("UPDATE sources SET audience = NULL")
+    store.db.commit()
+    text, calls = _tool(library, "local_knowledge_search", {"query": WORD, "limit": 5}, None)
+    assert calls == []
+    assert "b note" in text
+
+
+# ---- the gateway: who the reader is, and the page routes --------------------------------
+
+
+def _request(*, internal=False, app="", member=None, store=None):
+    req = {"internal_auth": True} if internal else {}
+    if not internal:
+        req["app"] = app
+    request = SimpleNamespace(
+        get=req.get,
+        app={"state": SimpleNamespace(knowledge_store=store)},
+    )
+    execution = SimpleNamespace(member_id=member) if member else None
+    scope = SimpleNamespace(verified=True, execution=execution)
+    return request, scope
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ({"internal": True, "member": "member-a"}, audience.for_member("member-a")),
+        ({"internal": True}, audience.GLOBAL_ONLY),
+        ({"app": "notes"}, audience.GLOBAL_ONLY),
+        ({}, audience.OWNER),
+    ],
+    ids=["bot session", "other session", "app token", "owner"],
+)
+def test_the_reader_comes_from_the_callers_identity(kind, expected):
+    from kiro_crew.dashboard.handlers import knowledge_access
+
+    request, scope = _request(**kind)
+
+    async def fake_scope(_request):
+        return scope
+
+    with patch("kiro_crew.dashboard.handlers._shared.member_request_scope", fake_scope):
+        assert asyncio.run(knowledge_access.knowledge_reader(request)) == expected
+
+
+def test_an_unverified_session_reads_global_only():
+    from kiro_crew.dashboard.handlers import knowledge_access
+
+    request, _ = _request(internal=True)
+
+    async def fake_scope(_request):
+        return SimpleNamespace(verified=False, execution=SimpleNamespace(member_id="member-a"))
+
+    with patch("kiro_crew.dashboard.handlers._shared.member_request_scope", fake_scope):
+        assert asyncio.run(knowledge_access.knowledge_reader(request)) == audience.GLOBAL_ONLY
+
+
+@pytest.mark.parametrize("split", [True, False], ids=["split library", "Global only"])
+@pytest.mark.parametrize("who", ["app", "bot", "owner"])
+def test_page_routes_refuse_everyone_but_the_owner_once_a_source_is_for_one_bot(
+    library, split, who
+):
+    from kiro_crew.dashboard.handlers import knowledge_access
+
+    store, _ids, _ = library
+    if not split:
+        store.db.execute("UPDATE sources SET audience = NULL")
+        store.db.commit()
+    kind = {"app": {"app": "notes"}, "bot": {"internal": True, "member": "member-a"}}.get(who, {})
+    request, _scope = _request(store=store, **kind)
+
+    async def owner_gate(_request, _operation):
+        return None
+
+    from kiro_crew.dashboard.handlers import knowledge
+
+    with patch.object(knowledge, "require_owner_for_dashboard_caller", owner_gate):
+        answer = asyncio.run(knowledge_access.require_library_reader(request, "test.read"))
+    refused = split and who != "owner"
+    assert (answer is not None) is refused
+    if refused:
+        assert answer.status == 403
+
+
+def test_every_page_route_takes_the_library_gate_and_only_the_agent_add_skips_it():
+    import importlib
+    import inspect
+
+    from kiro_crew.dashboard.handlers import knowledge
+
+    skipping = []
+    for owner in knowledge._OWNERS:
+        if owner.endswith("knowledge_access"):
+            continue
+        source = inspect.getsource(importlib.import_module(owner))
+        skipping += [owner] * source.count("await require_owner_for_dashboard_caller(")
+    assert skipping == ["kiro_crew.dashboard.handlers.knowledge_agent_context"]
+    agent_context = inspect.getsource(
+        importlib.import_module("kiro_crew.dashboard.handlers.knowledge_agent_context")
+    )
+    add_route = agent_context[agent_context.index("async def add_agent_document_route") :]
+    assert "await require_owner_for_dashboard_caller(" in add_route.split("\nasync def ")[0]
+
+
+def _remove(store, source_id, member):
+    from kiro_crew.dashboard.handlers import knowledge
+
+    request, _ = _request(internal=True, store=store)
+
+    async def body(_request, max_bytes=None):
+        return {"source_id": source_id}, None
+
+    async def reader(_request):
+        return audience.for_member(member)
+
+    with (
+        patch.object(knowledge, "read_bounded_json", body),
+        patch.object(knowledge, "knowledge_reader", reader),
+    ):
+        return asyncio.run(knowledge.agent_remove_source(request))
+
+
+@pytest.mark.parametrize(
+    ("target", "member", "status"),
+    [
+        ("a", "member-a", 200),
+        ("b", "member-a", 404),
+        ("global", "member-a", 403),
+        ("a", None, 403),
+    ],
+    ids=["own source", "other bot's", "Global", "not a bot"],
+)
+def test_a_bot_removes_only_its_own_source(library, target, member, status):
+    store, ids, _ = library
+    answer = _remove(store, ids[target], member)
+    assert answer.status == status
+    still_there = store.db.execute("SELECT 1 FROM sources WHERE id = ?", (ids[target],)).fetchone()
+    assert (still_there is None) is (status == 200)
+
+
+def test_a_bots_added_documents_go_to_its_own_source(tmp_path):
+    store = KnowledgeStore(str(tmp_path / "k.db"))
+    try:
+        global_id, _ = ensure_agent_source(store)
+        own_id, _ = ensure_agent_source(store, "member-a")
+        rows = {
+            r["id"]: (r["uri"], r["audience"])
+            for r in store.db.execute("SELECT id, uri, audience FROM sources").fetchall()
+        }
+        assert rows[global_id] == ("agent://", None)
+        assert rows[own_id] == (agent_source_uri("member-a"), "member-a")
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_bundle_keeps_each_sources_audience(library, tmp_path):
+    store, _ids, _ = library
+    bundle = store.export_all()
+    target = KnowledgeStore(str(tmp_path / "target.db"))
+    try:
+        target.import_bundle(bundle)
+        assert {
+            r["name"]: r["audience"]
+            for r in target.db.execute("SELECT name, audience FROM sources").fetchall()
+        } == {"Global docs": None, "A docs": "member-a", "B docs": "member-b"}
+    finally:
+        target._close_all_for_tests()
+
+
+def test_dedup_never_pairs_documents_of_different_audiences(library):
+    from kiro_crew.knowledge.dedup import dedup_sweep
+
+    store, ids, _ = library
+    b_text = store.db.execute("SELECT content FROM items WHERE source_id = ?", (ids["b"],))
+    text = b_text.fetchone()[0]
+    copy = store.add_item("b note", text, "chunk", ids["global"], content_hash="same")
+    store.db.execute("UPDATE items SET content_hash = 'same' WHERE source_id = ?", (ids["b"],))
+    store.db.commit()
+    assert dedup_sweep(store, apply=True) == []
+    assert store.db.execute("SELECT 1 FROM items WHERE id = ?", (copy,)).fetchone()
+    hidden = audience.hidden_source_ids(store.db, audience.for_member("member-a"))
+    b_items = {
+        r[0] for r in store.db.execute("SELECT id FROM items WHERE source_id = ?", (ids["b"],))
+    }
+    assert b_items <= audience.hidden_item_ids(store.db, hidden)
+
+
+def test_a_visible_row_cites_a_holder_the_reader_may_read(library):
+    store, ids, _ = library
+    b_item = store.db.execute("SELECT id FROM items WHERE source_id = ?", (ids["b"],)).fetchone()[0]
+    store.add_source_location(b_item, ids["global"], section_title="Global part")
+    store.add_source_location(b_item, ids["b"], section_title="B part")
+    hidden = audience.hidden_source_ids(store.db, audience.for_member("member-a"))
+    retriever = HybridRetriever(store)
+    rows = [r for r in retriever.search(WORD, limit=5, hidden_sources=hidden) if r["id"] == b_item]
+    assert rows and rows[0]["source"] == ids["global"]
+    assert rows[0]["source_name"] == "Global docs"
+    assert rows[0].get("section_title") != "B part"
+
+
+def test_a_write_from_a_session_the_gateway_cannot_vouch_for_is_refused():
+    from kiro_crew.dashboard.handlers import knowledge
+
+    request, _ = _request(internal=True)
+
+    async def unproven(_request):
+        return SimpleNamespace(session="chat-1", verified=False, execution=None)
+
+    with patch("kiro_crew.dashboard.handlers._shared.member_request_scope", unproven):
+        member, refusal = asyncio.run(knowledge.knowledge_writer(request))
+    assert member is None and refusal is not None and refusal.status == 409
+
+
+@pytest.mark.parametrize("kind", [{"internal": True}, {"app": "notes"}], ids=["tool", "app"])
+def test_only_the_owner_picks_whom_a_source_is_for(kind):
+    from kiro_crew.dashboard.handlers import knowledge
+
+    request, _ = _request(**kind)
+    member, refusal = asyncio.run(knowledge.requested_audience(request, {"audience_bot": "ada"}))
+    assert member is None and refusal is not None and refusal.status == 403
+
+
+def test_a_bot_cannot_remove_a_source_with_a_remote_registration(library):
+    store, ids, _ = library
+    with patch("kiro_crew.aws_consent.has_source_attestation", return_value=True):
+        answer = _remove(store, ids["a"], "member-a")
+    assert answer.status == 403
+    assert store.db.execute("SELECT 1 FROM sources WHERE id = ?", (ids["a"],)).fetchone()
+
+
+def test_a_bundle_cannot_file_one_audiences_documents_under_another(library, tmp_path):
+    from kiro_crew.knowledge.store import KnowledgeBundleError
+
+    store, _ids, _ = library
+    bundle = store.export_all()
+    target = KnowledgeStore(str(tmp_path / "target.db"))
+    try:
+        target.add_source("Same folder", "local_folder", "/a")  # Global here, A's there
+        with pytest.raises(KnowledgeBundleError):
+            target.import_bundle(bundle)
+        assert target.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+    finally:
+        target._close_all_for_tests()
+
+
+def test_the_crew_api_searches_global_only_for_an_app_credential(library):
+    from kiro_crew.dashboard.handlers import knowledge_agent_context
+
+    store, _ids, _ = library
+    request = SimpleNamespace(app={"state": SimpleNamespace(knowledge_store=store)})
+    results = asyncio.run(
+        knowledge_agent_context.ranked_results(request, WORD, 5, reader=audience.GLOBAL_ONLY)
+    )
+    assert _seen(results) == {"global"}

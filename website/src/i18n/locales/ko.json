@@ -13759,6 +13759,15 @@
         "extraction_effort_label": "추론 노력(추출)",
         "effort_hint": "기본값은 수준을 선택할 때까지 High effort로 동작합니다.",
         "effort_model_unknown_hint": "모델은 실행 시점에 선택되므로, effort는 확인된 모델이 지원할 때만 적용됩니다. 기본값은 High effort로 동작합니다."
+      },
+      "audience": {
+        "all_sources": "모든 소스",
+        "global": "전체",
+        "show_documents_for": "표시할 문서",
+        "for_bot": "{{name}} 전용",
+        "removed_bot": "삭제된 Bot",
+        "adds_for_bot": "여기서 추가하는 소스는 {{name}} 전용이에요.",
+        "adds_for_global": "여기서 추가하는 소스는 전체용이에요. 모든 Bot이 읽을 수 있어요."
       }
     },
     "localStorageDebug": {
@@ -21484,7 +21493,8 @@
     "copy_reason_provider_active": "멈춤: 메모리 제공자가 {{target}}의 기억을 대신합니다.",
     "copy_reason_bot_deleted": "{{target}} 봇이 삭제되었습니다. 실행 취소하려면 그 기억으로 봇을 만드세요.",
     "copy_reason_restored": "멈춤: {{store}}의 기억이 백업에서 복원되었습니다. 다시 복사하면 이어서 진행됩니다.",
-    "copy_reason_repeated_error": "멈춤: 3번 연속 실패했습니다. 다시 복사하면 이어서 진행됩니다."
+    "copy_reason_repeated_error": "멈춤: 3번 연속 실패했습니다. 다시 복사하면 이어서 진행됩니다.",
+    "knowledge_docs": "이 Bot의 소스: {{formatted}}"
   },
   "uiLocations": {
     "description": {

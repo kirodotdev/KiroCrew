@@ -49,13 +49,26 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_access import _store  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _task_registry  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _track_scan_task  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_access import (  # noqa: F401
+        GLOBAL_VIEW,
+        audience_bot_choices,
+        audience_bot_names,
+        knowledge_reader,
+        knowledge_writer,
+        page_view_hidden,
+        requested_audience,
+        require_library_reader,
+    )
     from kiro_crew.dashboard.handlers.knowledge_agent_context import _estimate_tokens  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_agent_context import (  # noqa: F401
         KNOWLEDGE_FETCH_MAX_TOKENS,
         KNOWLEDGE_FETCH_TOP_N,
         _build_context_card,
+        _internal_only,
         _read_knowledge_config,
         add_agent_document_route,
+        agent_remove_source,
+        agent_scope,
         ranked_results,
         remote_search,
         search_for_context,
@@ -249,10 +262,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure  # noqa: F401
     from kiro_crew.dashboard.upload_limits import knowledge_upload_max_bytes  # noqa: F401
     from kiro_crew.executors import run_in_embed_pool  # noqa: F401
+    from kiro_crew.knowledge import audience  # noqa: F401
     from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI  # noqa: F401
     from kiro_crew.knowledge.agent_source import add_agent_document  # noqa: F401
     from kiro_crew.knowledge.artifact_ingest import ARTIFACT_SOURCE_URI  # noqa: F401
     from kiro_crew.knowledge.artifact_ingest import ArtifactKnowledgeSync  # noqa: F401
+    from kiro_crew.knowledge.audience import KnowledgeReader  # noqa: F401
+    from kiro_crew.knowledge.audience import hidden_item_sql  # noqa: F401
+    from kiro_crew.knowledge.audience import normalize_audience  # noqa: F401
     from kiro_crew.knowledge.chunker import HeadingAwareChunker  # noqa: F401
     from kiro_crew.knowledge.connectors.base import BaseConnector  # noqa: F401
     from kiro_crew.knowledge.connectors.local_folder import LocalFolderConnector  # noqa: F401

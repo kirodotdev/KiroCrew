@@ -26,7 +26,6 @@ from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
-    require_owner_for_dashboard_caller,
     string_field_error,
 )
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _probe_busy_response, _run_path_probe
@@ -36,6 +35,10 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _store,
     _task_registry,
     _track_scan_task,
+    audience_bot_choices,
+    audience_bot_names,
+    requested_audience,
+    require_library_reader,
 )
 from kiro_crew.dashboard.handlers.knowledge_sync import (
     DocIngestHostsUnavailable,
@@ -307,7 +310,7 @@ async def list_sources(request: web.Request) -> web.Response:
     sweep after sweep at idle, so without them here the only place the ongoing
     cost surfaces is a credit balance after the fact.
     """
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.sources.read")
+    owner_denied = await require_library_reader(request, "knowledge.sources.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -324,7 +327,10 @@ async def list_sources(request: web.Request) -> web.Response:
     spend = await asyncio.to_thread(source_spend, store, sources)
     # Reads the consent store from disk, so off the loop like the spend scan.
     await asyncio.to_thread(_mark_bedrock_searchable, sources)
+    bots = await asyncio.to_thread(audience_bot_names)
     for source in sources:
+        # Who reads it: null is Global, else the bot's name (its id is ``audience``).
+        source["audience_bot"] = bots.get(source.get("audience") or "")
         source["scanning"] = source["id"] in scanning
         source["spend"] = spend.get(source["id"], {})
         # Whether POST /sources/{id}/sync can do anything for this row. The
@@ -405,7 +411,7 @@ async def pick_folder(request: web.Request) -> web.Response:
     Offered only on a local macOS dashboard (see _folder_picker_available). The
     returned path is not trusted -- it is fed back into the folder path field and
     re-validated by add_source like any typed path."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.pick_folder")
+    owner_denied = await require_library_reader(request, "knowledge.source.pick_folder")
     if owner_denied is not None:
         return owner_denied
     if not _folder_picker_available(request):
@@ -720,7 +726,7 @@ async def _insert_bedrock_source(  # type: ignore[no-untyped-def]
 
 async def add_source(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources -- add a remote source."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.add")
+    owner_denied = await require_library_reader(request, "knowledge.source.add")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -741,6 +747,16 @@ async def add_source(request: web.Request) -> web.Response:
 
     if not source_type:
         return web.json_response({"error": "source_type required"}, status=400)
+    # Global (None) or one bot. A remote KB is searched live for every reader,
+    # so it is always Global.
+    audience, audience_err = await requested_audience(request, body)
+    if audience_err is not None:
+        return audience_err
+    if audience is not None and source_type == "bedrock_kb":
+        return web.json_response(
+            {"error": "A remote knowledge base is always Global.", "code": "invalid_audience"},
+            status=400,
+        )
 
     if source_type == "bedrock_kb":
         # Owner action, like the consent grant it rides: validation below
@@ -988,6 +1004,7 @@ async def add_source(request: web.Request) -> web.Response:
             name=stored_name,
             uri=uri,
             properties=properties,
+            **({"audience": audience} if audience else {}),
         )
         if not created:
             return _source_exists_response(source_type, sid)
@@ -1024,6 +1041,7 @@ async def add_source(request: web.Request) -> web.Response:
             name=stored_name,
             uri=uri,
             properties=properties,
+            **({"audience": audience} if audience else {}),
         )
     if not created:
         return _source_exists_response(source_type, sid)
@@ -1044,7 +1062,7 @@ async def add_source(request: web.Request) -> web.Response:
 
 async def delete_source(request: web.Request) -> web.Response:
     """DELETE /api/knowledge/sources/{id} -- remove a source and its items."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.delete")
+    owner_denied = await require_library_reader(request, "knowledge.source.delete")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -1124,7 +1142,7 @@ async def rename_source(request: web.Request) -> web.Response:
     identity) stays immutable. Every field sent is checked before anything is
     written.
     """
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.rename")
+    owner_denied = await require_library_reader(request, "knowledge.source.rename")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -1282,7 +1300,7 @@ def _pause_source_row(store, source_id: str) -> bool:
 
 async def confirm_source(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/confirm -- confirm and start scanning."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.confirm")
+    owner_denied = await require_library_reader(request, "knowledge.source.confirm")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -1316,7 +1334,7 @@ async def confirm_source(request: web.Request) -> web.Response:
 
 async def pause_source(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/pause -- pause active scan."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.pause")
+    owner_denied = await require_library_reader(request, "knowledge.source.pause")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -1328,7 +1346,7 @@ async def pause_source(request: web.Request) -> web.Response:
 
 async def resume_source(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/resume -- resume paused scan."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.resume")
+    owner_denied = await require_library_reader(request, "knowledge.source.resume")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -1373,7 +1391,7 @@ def _folder_file_rows(store, source_id: str) -> list:
 
 async def list_source_files(request: web.Request) -> web.Response:
     """GET /api/knowledge/sources/{id}/files -- list files with scan status."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.files.read")
+    owner_denied = await require_library_reader(request, "knowledge.source.files.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -1402,7 +1420,7 @@ async def list_source_files(request: web.Request) -> web.Response:
 
 async def retry_file(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/files/retry -- reset file to pending."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.file_retry")
+    owner_denied = await require_library_reader(request, "knowledge.source.file_retry")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -1437,7 +1455,7 @@ async def retry_file(request: web.Request) -> web.Response:
 
 async def skip_file(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/files/skip -- mark file as skipped."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.file_skip")
+    owner_denied = await require_library_reader(request, "knowledge.source.file_skip")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -1479,7 +1497,7 @@ async def _url_allowed_hosts_or_none() -> list[str] | None:
 
 async def get_config(request: web.Request) -> web.Response:
     """GET /api/knowledge/config -- returns supported formats and status."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.config.read")
+    owner_denied = await require_library_reader(request, "knowledge.config.read")
     if owner_denied is not None:
         return owner_denied
     pipeline = request.app.get("knowledge_pipeline")
@@ -1499,5 +1517,7 @@ async def get_config(request: web.Request) -> web.Response:
             # where the add form says that nothing can be fetched yet. None when
             # the list cannot be read, which the form shows as an error.
             "url_allowed_hosts": await _url_allowed_hosts_or_none(),
+            # The bots a source can be for, for the page's audience picker.
+            "audience_bots": await asyncio.to_thread(audience_bot_choices),
         }
     )

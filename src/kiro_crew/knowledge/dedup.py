@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import MINYEAR, date, datetime
 from difflib import SequenceMatcher
 
+from kiro_crew.knowledge.audience import source_audiences
 from kiro_crew.sel import sel
 
 from .embedder import bytes_to_floats
@@ -175,6 +176,9 @@ class DocRef:
     inlines: bool = False  # a folder file with an AsciiDoc include record
     edited: bool = False  # an item was edited or archived; never a loser (_has_edited_item)
     embedding: list[float] | None = field(default=None, repr=False)
+    #: The source's ``sources.audience``: None is Global, else one bot. Two documents
+    #: of different audiences are never paired (``_match_reason``).
+    audience: str | None = None
     _norm_stem: str | None = field(default=None, repr=False, compare=False)
 
     def norm_stem(self) -> str:
@@ -603,6 +607,9 @@ def enumerate_docs(store) -> list[DocRef]:
             recency=_iso_to_epoch(r["updated_at"]), meta=meta)
         if doc:
             docs.append(doc)
+    audiences = source_audiences(store.db)
+    for doc in docs:
+        doc.audience = audiences.get(doc.source_id)
     return docs
 
 
@@ -685,6 +692,11 @@ def _match_reason(store, a: DocRef, b: DocRef, threshold: float) -> str | None:
     # earlier and more cheaply by the pre-ingest gate's find_document_by_hash, which
     # writes no state row at all -- so nothing legitimate is given up here.
     if a.source_id == b.source_id:
+        return None
+    # A collapse hands the winner's text to every holder of the loser, so a pair
+    # across audiences would publish one bot's text to Global or to another bot
+    # (``knowledge/audience.py``). Each audience keeps its own copy.
+    if a.audience != b.audience:
         return None
     # Two references to ONE physical item set are not two documents. Their keys can
     # differ (the first element is the source), so the key test above does not catch
@@ -1141,7 +1153,8 @@ def _audit_collapse(action: DedupAction) -> None:
 
 def dedup_sweep(store, *, threshold: float = DEFAULT_FUZZY_THRESHOLD,
                 apply: bool = False, certain_only: bool = False,
-                max_fuzzy_bucket: int | None = None) -> list[dict]:
+                max_fuzzy_bucket: int | None = None,
+                hidden_sources: frozenset[str] = frozenset()) -> list[dict]:
     """Find (and optionally collapse) all cross-source duplicate documents.
 
     O(n^2) full-corpus pass intended for the one-time backfill (CLI/MCP) and the
@@ -1165,8 +1178,11 @@ def dedup_sweep(store, *, threshold: float = DEFAULT_FUZZY_THRESHOLD,
     exact-content and identical-name duplicates there still collapse. ``None`` (the
     default, used by the CLI/MCP backfill) never caps -- a human-invoked full sweep
     always does the complete near-match pass.
+
+    ``hidden_sources`` leaves out every document of those sources, so a bot's
+    sweep (``agent-dedup``) neither names nor deletes another bot's documents.
     """
-    docs = enumerate_docs(store)
+    docs = [d for d in enumerate_docs(store) if d.source_id not in hidden_sources]
     actions = find_duplicates(store, docs, threshold, max_fuzzy_bucket=max_fuzzy_bucket)
     results: list[dict] = []
     for action in actions:
@@ -1247,6 +1263,7 @@ def dedup_document(store, source_id: str, *, file_path: str | None = None,
     new_doc = _build_doc_for(store, source_id, file_path, content_hash)
     if new_doc is None:
         return []
+    new_doc.audience = source_audiences(store.db).get(source_id)
     results: list[dict] = []
     new_doc_won = False  # once the new doc absorbs a duplicate it must not be deleted
     for other in enumerate_docs(store):

@@ -27,13 +27,13 @@ from aiohttp import web
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.chat_utils import drained_to_thread
-from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _pipeline,
     _sel_log,
     _store,
     _task_registry,
+    require_library_reader,
 )
 from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI
 from kiro_crew.knowledge.artifact_ingest import ARTIFACT_SOURCE_URI, ArtifactKnowledgeSync
@@ -319,7 +319,8 @@ def _is_syncable(source) -> bool:  # type: ignore[no-untyped-def]
     """False for a row with nothing to re-read: the Auto-added source (a control
     uri) and an uploaded document (``upload://`` names it; the staged copy is gone)."""
     uri = source["uri"] or ""
-    return uri != AGENT_SOURCE_URI and not uri.startswith("upload://")
+    # startswith: a bot's own Auto-added row is ``agent://bot/<id>``.
+    return not uri.startswith(AGENT_SOURCE_URI) and not uri.startswith("upload://")
 
 
 async def _claim_sync_for_task(  # type: ignore[no-untyped-def]
@@ -474,7 +475,7 @@ async def _hand_off_under_gate(  # type: ignore[no-untyped-def]
 
 async def sync_source(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/sync -- trigger sync for a source."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.sync")
+    owner_denied = await require_library_reader(request, "knowledge.source.sync")
     if owner_denied is not None:
         return owner_denied
     pipeline = _pipeline(request)

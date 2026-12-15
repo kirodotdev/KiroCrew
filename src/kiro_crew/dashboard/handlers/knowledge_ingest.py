@@ -23,7 +23,6 @@ from kiro_crew.dashboard import part_stream
 from kiro_crew.dashboard.handlers._shared import (
     open_multipart,
     read_bounded_json,
-    require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.handlers.files import _ZIP_CONTAINER_EXTS, _content_matches_ext
 from kiro_crew.dashboard.handlers.knowledge_access import (
@@ -31,6 +30,8 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _pipeline,
     _sel_log,
     _store,
+    requested_audience,
+    require_library_reader,
 )
 from kiro_crew.dashboard.handlers.knowledge_sync import (
     _add_source_unique,
@@ -42,6 +43,7 @@ from kiro_crew.dashboard.handlers.knowledge_sync import (
 )
 from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
 from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure, knowledge_upload_max_bytes
+from kiro_crew.knowledge.audience import normalize_audience
 from kiro_crew.knowledge.ingestion import FileTooLargeError, ImportChunkBudgetError, _redact
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.store import _ACCOUNT_BOUND_SOURCE_TYPE
@@ -60,7 +62,7 @@ _UPLOAD_ROW_LOCKS = _KeyedLocks()
 
 async def ingest_text(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/ingest-text -- agent submits fetched text."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.ingest_text")
+    owner_denied = await require_library_reader(request, "knowledge.source.ingest_text")
     if owner_denied is not None:
         return owner_denied
     source_id = request.match_info["id"]
@@ -232,7 +234,7 @@ def _inspect_zip_archive(path: str) -> str | None:
 
 async def ingest_file(request: web.Request) -> web.Response:
     """POST /api/knowledge/ingest -- multipart file upload."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.ingest")
+    owner_denied = await require_library_reader(request, "knowledge.ingest")
     if owner_denied is not None:
         return owner_denied
     pipeline = _pipeline(request)
@@ -240,6 +242,12 @@ async def ingest_file(request: web.Request) -> web.Response:
         return web.json_response({"error": "ingestion pipeline not configured"}, status=503)
 
     namespace = request.query.get("namespace", "default")
+    # Global, or the one bot the page's picker names (``?audience_bot=``).
+    audience, audience_err = await requested_audience(
+        request, {"audience_bot": request.query.get("audience_bot")}
+    )
+    if audience_err is not None:
+        return audience_err
     reader, not_multipart = await open_multipart(request)
     if reader is None:
         return not_multipart  # type: ignore[return-value]
@@ -330,7 +338,9 @@ async def ingest_file(request: web.Request) -> web.Response:
 
         # Create source record immediately so it appears in the UI
         store = _store(request)
-        uri = f"upload://{filename}"
+        # A bot's upload has a row of its own, so the same file name given to
+        # Global and to a bot stays two documents with two audiences.
+        uri = f"upload://bot/{audience}/{filename}" if audience else f"upload://{filename}"
 
         # Run extraction in background so response returns immediately. For a
         # created row the stamp lives here rather than in the handler so a
@@ -462,8 +472,27 @@ async def ingest_file(request: web.Request) -> web.Response:
                 source_type="local_file",
                 uri=uri,
                 properties={},
+                **({"audience": audience} if audience else {}),
             )
             if not created:
+                # A file name may carry '/', so a Global name can spell a bot's
+                # row. A re-used row must be for the same audience, or the file
+                # would land in front of the wrong readers.
+                existing = await asyncio.to_thread(
+                    lambda: store.db.execute(
+                        "SELECT audience FROM sources WHERE id = ?", (source_id,)
+                    ).fetchone()
+                )
+                if existing is not None and normalize_audience(existing[0]) != audience:
+                    _remove_staged_file(staged)
+                    return web.json_response(
+                        {
+                            "error": "A file with this name is already here for someone else. "
+                            "Rename the file and upload it again.",
+                            "code": "upload_audience_conflict",
+                        },
+                        status=409,
+                    )
                 # Marking a re-used row owed an ingest keeps the id the client
                 # receives the row the ingest fills; a disconnect in between
                 # leaves a pre-existing row reading 'syncing', a hint the next
@@ -502,7 +531,7 @@ async def ingest_file(request: web.Request) -> web.Response:
 
 async def get_job(request: web.Request) -> web.Response:
     """GET /api/knowledge/jobs/{id}."""
-    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.job.read")
+    owner_denied = await require_library_reader(request, "knowledge.job.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
