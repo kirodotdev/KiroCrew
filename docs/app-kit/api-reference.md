@@ -17,7 +17,7 @@ How you talk to the Gateway depends on where your code runs:
   `packages/kirocrew-client-py/`. Its App Kit client is async (`aiohttp`), it also
   carries a preview Crew API client, and it has no dependency on
   the Kiro Crew main package. It is released to PyPI as a pre-release
-  (`pip install --pre kirocrew-client`). See the [Python Client](#python-client) section.
+  (`pip install kirocrew-client==1.0.0a1`). See the [Python Client](#python-client) section.
 - **Node.js / Electron apps** — call the Gateway REST/WS endpoints directly via
   `fetch()` / a WebSocket. Selected endpoint paths are in
   [Gateway REST API Endpoints](#gateway-rest-api-endpoints).
@@ -28,8 +28,8 @@ Gateway endpoints**, not callable methods. Read them as endpoint identifiers.
 The `@kirocrew/app-sdk` hooks are real and callable — see the next section; they
 resolve from the host import map. The `kirocrew-client` Python package lives in
 this repository under `packages/kirocrew-client-py/`, is outside the installed
-distribution, and is released to PyPI as a pre-release: `pip install --pre
-kirocrew-client`. You can also call the endpoints directly with `fetch` or
+distribution, and is released to PyPI as a pre-release: `pip install
+kirocrew-client==1.0.0a1`. You can also call the endpoints directly with `fetch` or
 `aiohttp`. Its method list is in [Python Client](#python-client).
 
 ## App SDK Hooks (dashboard UI)
@@ -5278,11 +5278,10 @@ part of the Gateway API surface documented above. It is released to PyPI as
 `kirocrew-client`, as a pre-release:
 
 ```bash
-python -m pip install --pre kirocrew-client
+python -m pip install kirocrew-client==1.0.0a1
 ```
 
-Until its first release is on PyPI, or to use changes that are not released,
-install it from a source checkout:
+To use changes that are not released, install it from a source checkout:
 
 ```bash
 python -m pip install -e /path/to/KiroCrew/packages/kirocrew-client-py
