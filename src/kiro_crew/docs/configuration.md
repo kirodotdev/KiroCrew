@@ -104,6 +104,8 @@ much of your home directory that sandbox hides from the agent's subprocesses.
 | `strict` | Add the Kiro Crew OS-level sandbox at the **strict** tier: everything `standard` hides, plus `~/.aws` (including `~/.aws/sso/cache`, kiro-cli's grant store for OAuth-connected remote MCP servers), `~/.ssh` (only `known_hosts` stays readable), `~/.kube`, `~/.config/gh`, and the credential files `~/.npmrc`, `~/.pypirc`, `~/.netrc`, `~/.git-credentials` |
 | `off` | Skip the Kiro Crew OS-level sandbox |
 
+A tier that hides one of these stores also hides it where the tool's own variable in the gateway's environment moves it (`GH_CONFIG_DIR` or `$XDG_CONFIG_HOME/gh`, `DOCKER_CONFIG`, `CLOUDSDK_CONFIG`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, each `KUBECONFIG` entry), except that a session which keeps `~/.aws/config` readable (the `cc` sandbox mode, Codex) keeps both AWS files readable too.
+
 **What the default leaves visible, and why.** The standard tier hides
 `~/.gnupg`, `~/.docker`, `~/.azure`, `~/.config/gcloud`, the crew secret vault
 and the governance cache. It deliberately does **not** hide `~/.aws`, `~/.ssh`
