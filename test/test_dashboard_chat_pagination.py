@@ -90,24 +90,23 @@ class TestSlotDetailPagination:
         return state
 
     @pytest.mark.asyncio
-    async def test_non_integer_limit_is_a_bad_request(self, tmp_path, monkeypatch):
-        """A junk limit is the client's mistake, so it must not surface as a 500."""
-        state = await self._slot_with_history(tmp_path, monkeypatch, "badlimit")
+    @pytest.mark.parametrize(
+        "slot, field, value",
+        [
+            pytest.param("badlimit", "limit", "abc", id="limit"),
+            pytest.param("badbefore", "before", "xyz", id="before"),
+        ],
+    )
+    async def test_non_integer_param_is_a_bad_request(
+        self, tmp_path, monkeypatch, slot, field, value
+    ):
+        """A junk limit or cursor is the client's mistake, so it must not surface as a 500."""
+        state = await self._slot_with_history(tmp_path, monkeypatch, slot)
         async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.get("/api/chat/slots/badlimit?limit=abc")
+            resp = await client.get(f"/api/chat/slots/{slot}?{field}={value}")
             assert resp.status == 400
             body = await resp.json()
-            assert "limit" in body["error"]
-            assert body["code"] == "invalid_query_params"
-
-    @pytest.mark.asyncio
-    async def test_non_integer_before_is_a_bad_request(self, tmp_path, monkeypatch):
-        state = await self._slot_with_history(tmp_path, monkeypatch, "badbefore")
-        async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.get("/api/chat/slots/badbefore?before=xyz")
-            assert resp.status == 400
-            body = await resp.json()
-            assert "before" in body["error"]
+            assert field in body["error"]
             assert body["code"] == "invalid_query_params"
 
     @pytest.mark.asyncio

@@ -113,6 +113,13 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'hooks.auto_approve_tool_identities',
     hint: c => kept(c) ? i18nT('pages.settings.securityPanel.configPending.hint_auto_approve') : null,
   },
+  // The server launches each of those grants is bound to. Any change can widen:
+  // removing a binding or adding a launch lets the grant approve another server.
+  {
+    file: 'config',
+    key: 'hooks.auto_approve_tool_identity_launches',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_auto_approve'),
+  },
   // The standing approve-every-tool grant, in each spelling the gateway reads. Any
   // change to it (removing a `false` included) can change which tools ask first.
   {
@@ -145,10 +152,45 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'disabled_ids',
     hint: c => kept(c) ? i18nT('pages.settings.securityPanel.configPending.hint_deny_rules') : null,
   },
+  // A built-in rule is on only while this list names it, so any change to it
+  // (dropping an id included) changes which rules apply.
+  {
+    file: 'denied',
+    key: 'enabled_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
   {
     file: 'denied',
     key: 'user_added',
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
+  // The loopback tunnel ports the ssh-to-self rule lets through: any change moves
+  // what that rule refuses.
+  {
+    file: 'denied',
+    key: 'ssh_self_forwarded_ports',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
+  // The cloud commands that cannot be undone and no longer ask first.
+  {
+    file: 'denied',
+    key: 'soft_confirm_off_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_off_all',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_on_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_allows',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
   },
   {
     file: 'computerUse',

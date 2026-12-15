@@ -518,6 +518,9 @@ def _count_secret_fields(value: Any) -> int:
         count = 0
         for key, child in value.items():
             if _SECRET_KEY_RE.search(str(key)):
+                # An empty map or list under a secret-named key (`"env": {}`) holds no value.
+                if isinstance(child, (dict, list)) and not child:
+                    continue
                 count += max(1, _leaf_count(child))
             else:
                 count += _count_secret_fields(child)
@@ -603,7 +606,7 @@ def _read_toml(path: Path, anchor: Path, scan: _Scan) -> dict[str, Any]:
         scan.diagnostic("settings", "toml_parser_unavailable", unsupported=True)
         return {}
     try:
-        result = _toml.loads(content.decode("utf-8", errors="strict"))
+        result = _toml.loads(strip_utf8_bom(content.decode("utf-8", errors="strict")))
     except ValueError:
         scan.diagnostic("settings", "invalid_config", failed=True)
         return {}
@@ -659,7 +662,8 @@ def _skill_package(
             scan.diagnostic("skills", "credential_bearing_skill")
             return None
         if path.name == "SKILL.md":
-            metadata, _ = _frontmatter(text)
+            screened_manifest = strip_utf8_bom(text)
+            metadata, _ = _frontmatter(screened_manifest)
             # ``_frontmatter`` maps ANY ``key:`` line (indented prose included,
             # last write wins) and stops at an indented ``---``, while the
             # loader honors only column-0 keys and closes only at a column-0
@@ -668,7 +672,7 @@ def _skill_package(
             # key rules; the ``triggers`` presence check on the map is kept as
             # an extra conservative layer (an indented mention only ever makes
             # the gate stricter).
-            if _column0_activation_declared(text) or "triggers" in metadata:
+            if _column0_activation_declared(screened_manifest) or "triggers" in metadata:
                 scan.diagnostic(
                     "skills",
                     "automatic_activation_excluded",
@@ -771,6 +775,7 @@ def _column0_activation_declared(text: str) -> bool:
     the loader's last-wins on duplicate keys, which only ever diverges in the
     conservative direction.
     """
+    text = strip_utf8_bom(text)
     if not text.startswith("---"):
         return False
     for line in text.splitlines()[1:]:

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
@@ -131,8 +131,10 @@ def canonical_key(project_dir: str | Path | None) -> str | None:
     """
     if not project_skill_traversal_supported() or project_dir is None:
         return None
-    raw = str(project_dir).strip()
-    if not raw:
+    # Kept as given: a folder name can end in a space, and a trimmed key would name
+    # a sibling folder and hand it this folder's grant.
+    raw = str(project_dir)
+    if not raw.strip():
         return None
     try:
         expanded = os.path.expanduser(raw)
@@ -532,7 +534,9 @@ def _write_entries_unlocked(entries: list[dict[str, Any]]) -> None:
             # on Windows, where this helper applies a real owner-only ACL instead.
             # It implies 0o600 on POSIX, so passing both would be refused.
             restrict_to_owner=True,
+            fsync=True,
         )
+        fsync_dir(store_path().parent)
     except OSError as exc:
         raise TrustStoreUnreadable(f"{_STORE_FILENAME} is not writable: {exc}") from exc
     # The next read re-stats and re-parses rather than trusting a value this
@@ -628,7 +632,7 @@ def revoke_project_trust(project_dir: str | Path, *, session_key: str = "") -> b
     deleted or moved, so this matches on the stored string as well as on the
     canonical project_key.
     """
-    raw = str(project_dir).strip()
+    raw = str(project_dir)
     expanded = os.path.expanduser(raw)
     project_key: str | None = None
     removed = False

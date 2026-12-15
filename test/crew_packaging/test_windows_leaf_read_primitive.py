@@ -55,9 +55,7 @@ def _spy_on_the_shared_opener(monkeypatch) -> list[str]:
     return seen
 
 
-# ---------------------------------------------------------------------------
 # adoption: each leaf reader's descriptor comes from the shared opener
-# ---------------------------------------------------------------------------
 def test_the_leaf_text_read_opens_through_the_shared_opener(tmp_path, monkeypatch) -> None:
     """``_read_text_nofollow`` asks the shared opener for its descriptor."""
     mod = load_build()
@@ -103,9 +101,7 @@ def test_the_marker_fallback_opens_through_the_shared_opener(tmp_path, monkeypat
     )
 
 
-# ---------------------------------------------------------------------------
 # the refusal is the open's, so no by-name verdict precedes it
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_the_marker_fallback_refuses_a_redirect_without_a_path_check(tmp_path, monkeypatch) -> None:
     """A redirect at the marker path answers False, and no path predicate is consulted.
@@ -131,9 +127,7 @@ def test_the_marker_fallback_refuses_a_redirect_without_a_path_check(tmp_path, m
     assert mod._marker_is_ours(marker) is False
 
 
-# ---------------------------------------------------------------------------
 # the shapes that are not a readable file
-# ---------------------------------------------------------------------------
 def test_a_directory_at_the_read_path_is_refused(tmp_path) -> None:
     """A directory is not text: the opener reports it and the reader answers None."""
     mod = load_build()
@@ -146,9 +140,7 @@ def test_a_missing_path_is_refused(tmp_path) -> None:
     assert mod._read_text_nofollow(tmp_path / "absent.json") is None
 
 
-# ---------------------------------------------------------------------------
 # what the leaf opener does NOT cover, pinned so it is not mistaken for closed
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_an_intermediate_component_swapped_after_the_chain_check_is_still_followed(
     tmp_path, monkeypatch

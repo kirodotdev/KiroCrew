@@ -77,7 +77,9 @@ class TestAgentSettingsPut:
         async with TestClient(TestServer(_agent_cfg_app())) as client:
             resp = await _put_agent(client, {"subagent_max_turns": 5})
             assert resp.status == 500
-            assert (await resp.json())["error"] == "config.json is corrupt"
+            answer = await resp.json()
+            assert answer["error"] == "failed to read config file"
+            assert answer["code"] == "config_unreadable"
         assert seeded_config.read_text(encoding="utf-8") == "<<not json>>"
 
     @pytest.mark.asyncio
@@ -354,21 +356,19 @@ class TestFallbackModelPatch:
         )
 
     @pytest.mark.asyncio
-    async def test_accepts_auto(self, seeded_config, fake_sel) -> None:
-        # "auto" always allows — _validate_role_model's defer-to-default case.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            # "auto" always allows: _validate_role_model's defer-to-default case
+            pytest.param("auto", id="auto"),
+            pytest.param("", id="empty_feature_off"),
+        ],
+    )
+    async def test_accepts(self, seeded_config, fake_sel, value) -> None:
         async with TestClient(TestServer(self._app())) as client:
             resp = await client.patch(
                 "/api/config/kirocrew",
-                json={"path": "agent.fallback_model", "value": "auto"},
-            )
-            assert resp.status == 200
-
-    @pytest.mark.asyncio
-    async def test_accepts_empty_feature_off(self, seeded_config, fake_sel) -> None:
-        async with TestClient(TestServer(self._app())) as client:
-            resp = await client.patch(
-                "/api/config/kirocrew",
-                json={"path": "agent.fallback_model", "value": ""},
+                json={"path": "agent.fallback_model", "value": value},
             )
             assert resp.status == 200
 

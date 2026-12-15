@@ -24,9 +24,7 @@ from kiro_crew.config.sections import DECISION_PROVIDER_MODEL_DEFAULT as DEFAULT
 from kiro_crew.decisions import consent, local_models
 from kiro_crew.testing.wait import await_until
 
-# ---------------------------------------------------------------------------
 # The loopback test
-# ---------------------------------------------------------------------------
 
 
 class TestIsLoopbackEndpoint:
@@ -285,9 +283,7 @@ class TestActiveId:
         assert local_models.active_id(local_models.endpoint_for(9000), "other") == "custom"
 
 
-# ---------------------------------------------------------------------------
 # The provider route
-# ---------------------------------------------------------------------------
 
 
 def _request(*, app: str = "", user: str = "owner-1", owner: str = "owner-1", body=None):

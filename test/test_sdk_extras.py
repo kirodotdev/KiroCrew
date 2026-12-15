@@ -425,9 +425,7 @@ def test_an_unknown_extra_is_refused(tmp_path: Path) -> None:
         sdk_extras.install_extra("whatsapp", tmp_path)
 
 
-# --------------------------------------------------------------------------
 # POST /api/feishu/sdk/install
-# --------------------------------------------------------------------------
 
 
 def _post():

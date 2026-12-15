@@ -338,14 +338,12 @@ def skill_parts(
     cannot drift in budget, scoping or the discovery-only choice: a mapped agent
     receives only its mapped set, and a pinned body is never sliced.
     """
-    from kiro_crew import context as ctx  # circular import: the facade imports this owner
-
     required_skills: list[str] = []
     skills_ctx = builder.skills.get_context(
         budget=caps.skills,
         only=globs or None,
         project_dir=project,
-        project_body_budget=ctx._PINNED_PROJECT_BODY_CAP,
+        project_body_budget=caps.project_skill_bodies,
         discovery_only=not lazy_skills and not globs,
         required_parts_out=required_skills,
     )
@@ -361,6 +359,7 @@ def steering_resources_part(
     project: str | None = None,
     steering_off: Collection[str] = frozenset(),
     loads_project_memory: bool = False,
+    local_memory_held: bool | None = None,
 ) -> str:
     """The agent config's ``file://`` steering text for this session, or ``""``.
 
@@ -387,12 +386,33 @@ def steering_resources_part(
     it. *steering_off* holds the resolved paths this chat switched off; only a harness
     whose capability record says it honours the switch
     (``SessionCapabilities.honors_chat_steering_off``, Claude Code today) leaves
-    them out, and a chat with none takes exactly the old call.
+    them out, and a chat with none takes exactly the old call. *local_memory_held* is
+    the live session's record that its envelope left the ``local`` source out
+    (:func:`~kiro_crew.context_assembly.agent_spec.crew_loads_claude_local_memory`).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
 
+    # A Claude session that leaves the project (or local) setting source out does not
+    # load the project's CLAUDE.md (or CLAUDE.local.md) itself, so this load carries it.
+    memory: dict[str, Any] = {
+        "claude_memory": _agent_spec.crew_loads_claude_memory(
+            provider_type, project, loads_project_memory=loads_project_memory
+        ),
+        "claude_local_memory": _agent_spec.crew_loads_claude_local_memory(
+            provider_type, project, local_memory_held=local_memory_held
+        ),
+    }
+    if (
+        (essentials or (agent and not is_kirocrew_default_agent(agent)))
+        and ctx.acp_driver.crew_loads_spec_steering(provider_type)
+        and _group_included(context_groups, CONTEXT_GROUP_PROJECT)
+        and any(memory.values())
+    ):
+        # A member or named-agent session carries its own steering, but still needs
+        # those memory files, which Claude Code would otherwise load.
+        return ctx._load_steering_resources(project, claude_memory_only=True, **memory)
     if essentials or not ctx.acp_driver.crew_loads_spec_steering(provider_type):
         return ""
     if agent and not is_kirocrew_default_agent(agent):
@@ -402,8 +422,9 @@ def steering_resources_part(
     reads_agents_md = _agent_spec.harness_reads_agents_md(
         provider_type, project, loads_project_memory=loads_project_memory
     )
+    extra: dict[str, Any] = {k: v for k, v in memory.items() if v}
     if steering_off and steering_off_honoured(provider_type):
         return ctx._load_steering_resources(
-            project, steering_off, harness_reads_agents_md=reads_agents_md
+            project, steering_off, harness_reads_agents_md=reads_agents_md, **extra
         )
-    return ctx._load_steering_resources(project, harness_reads_agents_md=reads_agents_md)
+    return ctx._load_steering_resources(project, harness_reads_agents_md=reads_agents_md, **extra)

@@ -28,7 +28,7 @@ Rank weighs harnesses fixed and user impact against size; ties go to the fix tha
 | 6 | R-LAU-7 | opencode, pi | S | reuse the deepseek and codex tree kill | no | #35757 (open) | probe process leak |
 | 7 | R-MOD-1, R-MOD-2 | copilot | M | config options | yes | #36118 (open) | no model or effort picker on copilot |
 | 8 | R-STR-3 | copilot | M | | yes | #34088 (open) | copilot turns hang on a background shell |
-| 9 | R-USE-1 | codex, pi, copilot, deepseek | M each | new: capture each usage frame | yes | no open PR | the Usage page is empty for them |
+| 9 | R-USE-1 | codex, pi, copilot, deepseek | M each | new: capture each usage frame | yes | no open PR | the Usage page is empty for them (Antigravity joined `ACP_BACKENDS_REPORT_USAGE` in #46692, on its live `turn-live-tools.jsonl` capture) |
 | 10 | R-SIDE-1 | codex, opencode, pi, copilot | M each | new captures | yes | pi: #21744 (open) | no Side Chat tools |
 | 11 | R-MCP-8 | claude, codex, opencode, goose, copilot, deepseek | S | reuse the notice at `dashboard/chat_turn/turn_spec_hooks.py` for every harness outside `REMOTE_MCP_OAUTH` | no | no open PR | low value: a dropped `oauth` block is silent |
 | 12 | R-MCP-2 | copilot | M | member dispatch mount | yes | no open PR | copilot cannot host member chats |
@@ -62,7 +62,7 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 |---|---|---|---|---|---|---|---|---|---|---|
 | R-LAU-1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | shared degrade path; `test_harness_parity.py::test_unselectable_backend_degrades_to_default` |
 | R-LAU-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `test_acp_launch_goldens.py` |
-| R-LAU-3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | range table `acp/client_turn_control.py` (goose 1.61.x, codex-acp 2.x, claude-agent-acp 0.107.x, pi-acp 0.0.35, dsh 0.2.x read from its npm manifest because dsh-acp reports 0.0.1, kiro-cli 2.27.0 to 3.x, held to the kiro and KAS captures by `test_real_adapter_fixture_pins.py`; a KAS relay is read by the kiro-cli it runs under, the bundle is pinned); opencode major `acp/harness/opencode.py`; copilot exact pin `acp/client_copilot.py`, `agent_sdk/backends_launch.py` |
+| R-LAU-3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | range table `acp/client_turn_control.py` (goose 1.61.x, codex-acp 2.x, claude-agent-acp 0.113.x, pi-acp 0.0.35, dsh 0.2.x read from its npm manifest because dsh-acp reports 0.0.1, kiro-cli 2.27.0 to 3.x, held to the kiro and KAS captures by `test_real_adapter_fixture_pins.py`; a KAS relay is read by the kiro-cli it runs under, the bundle is pinned); opencode major `acp/harness/opencode.py`; copilot exact pin `acp/client_copilot.py`, `agent_sdk/backends_launch.py` |
 | R-LAU-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `agent_sdk/backend_install.py` probe per harness |
 | R-LAU-5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `test/test_real_adapter_fixture_pins.py` pins codex, opencode, claude, pi, copilot, goose, deepseek; kiro/KAS floor tests in the same file |
 | R-LAU-6 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | direct client `acp/client_start.py` (initialize OSError/AcpError with stderr); runtime `acp/runtime_liveness.py` (#30533); doctor (#27562) |
@@ -84,7 +84,7 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 | R-APP-1 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-APP-2 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-APP-3 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
-| R-APP-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | marked: `DIRECT_CLIENT_CHILD_CALLS_MARKED` `agent_sdk/backends_routing.py`, `SHARED_RUNTIME_CHILD_CALLS_MARKED`; others fail closed (no override card) |
+| R-APP-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | marked: `DIRECT_CLIENT_CHILD_CALLS_MARKED` `agent_sdk/backends_routing.py`, `SHARED_RUNTIME_CHILD_CALLS_MARKED`; others fail closed (Trust leaves the override card to a person) |
 | R-APP-5 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-1 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Crew fires: `CREW_FIRES_SPEC_HOOKS` `agent_sdk/backends_routing.py`; others named in card `ineffective` (hooks / hooks_pre_tool_use) |
@@ -280,6 +280,15 @@ Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-SPEC-6, R-SPEC-13, R-MCP-5, R-
 | R-ERR-3 | S | `undelivered_call_watch.py` matches only `KAS_TOOL_UNAVAILABLE_RE` (`agent_sdk/kas_tool_names.py`) | reuse the watcher with a per-harness pattern row | yes (capture each harness's 'tool not available' text) | a non-KAS worker's lost `work_report` is never flagged to its conductor | no open PR |
 
 Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-SPEC-6, R-SPEC-13, R-MCP-5, R-MCP-7, R-MCP-10, R-MCP-14, R-STR-3, R-SUB-2, R-LIFE-1, R-LIFE-2, R-LIFE-3, R-USE-4, R-PRM-1, R-ROW-1, R-CMD-1, R-ERR-2, R-ERR-5.
+
+> **Addendum (2026-12-12, #46692):** Antigravity is not a column in this
+> snapshot (read 2026-11-13, before it joined the matrix). Since then it
+> joined `ACP_BACKENDS_REPORT_USAGE` (`agent_sdk/backends_turns.py`) on the
+> live capture `acp_frames/antigravity/turn-live-tools.jsonl`, so its
+> R-USE-1 cell would read \u2705 (token counts on the `session/prompt`
+> result), and the ranked-list row above no longer names it. The matrix
+> and counts above are left as the dated snapshot they declare themselves
+> to be; a re-read with Antigravity as a tenth column is separate work.
 
 ## Not checked
 

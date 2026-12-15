@@ -57,6 +57,22 @@ class TestNothingToDoTool:
         assert "nothing_to_do" in control.HANDLERS
         assert any(t["name"] == "nothing_to_do" for t in control.schemas())
 
+    def test_the_tool_text_names_who_reads_the_note_and_its_language(self):
+        """The dashboard shows the note in the chat's steps pane and a linked thread
+        may post it, so the text the agent receives names those readers and asks
+        for the reply language."""
+        from kiro_crew import mcp_core
+
+        tool = next(t for t in mcp_core._list_tools() if t["name"] == "nothing_to_do")
+        text = tool["description"]
+        assert "The user can see the optional note in the chat's steps pane" in text
+        assert "not as a chat reply" in text
+        assert "a linked thread may post it" in text
+        assert "Write it in your reply language" in text
+        assert "not a message to them" not in text
+        note = tool["inputSchema"]["properties"]["note"]["description"]
+        assert "transcript step only" not in note
+
     def test_returns_a_decodable_marker_with_the_note(self):
         out = control.nothing_to_do("nothing_to_do", {"note": "patrol: no new activity"})
         assert session_directive.decode(out, "nothing_to_do") == {"note": "patrol: no new activity"}
@@ -814,6 +830,35 @@ class TestDashboardRunnerHonoursTheSignal:
         assert is_turn_interrupted(slot.messages) is True
 
     @pytest.mark.asyncio
+    async def test_a_refused_quiet_end_s_recovery_asks_for_a_text_reply(
+        self, tmp_path, monkeypatch
+    ):
+        """The continuation after a refused quiet end says why the turn looks
+        unanswered. The generic body only says "answer now", and a model read it
+        as licence to call the refused ``nothing_to_do`` again, so the recovery
+        turn ended silent too and the slot settled as interrupted."""
+        from kiro_crew.dashboard.chat_utils import (
+            _ACTIVITY_NO_REPLY_CONTINUE_MSG,
+            _QUIET_END_REFUSED_CONTINUE_MSG,
+        )
+
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("person-turn-recovery")
+        slot._titled = True
+        events = [
+            _core_call("nothing_to_do", "tc-quiet"),
+            _result(
+                session_directive.encode("nothing_to_do", {}, "Quiet end requested."), "tc-quiet"
+            ),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ]
+        queue_calls = await _drive_turn(state, slot, events, monkeypatch, self_wake=False)
+        bodies = [args[1] for args, _kwargs in queue_calls if len(args) > 1]
+        assert bodies == [_QUIET_END_REFUSED_CONTINUE_MSG], bodies
+        assert _ACTIVITY_NO_REPLY_CONTINUE_MSG not in bodies
+        assert "Do NOT call nothing_to_do again" in _QUIET_END_REFUSED_CONTINUE_MSG
+
+    @pytest.mark.asyncio
     async def test_a_bare_tool_stop_still_gets_recovery(self, tmp_path, monkeypatch):
         """Counterfactual for the test above: the same turn WITHOUT the directive
         is a turn-end contract violation and keeps today's recovery — which is
@@ -839,6 +884,10 @@ class TestDashboardRunnerHonoursTheSignal:
         queue_calls = await _drive_turn(state, slot, events, monkeypatch)
         assert queue_calls, "the bare tool stop was not recovered"
         assert slot._empty_response_retries > 0
+        from kiro_crew.dashboard.chat_utils import _ACTIVITY_NO_REPLY_CONTINUE_MSG
+
+        # No quiet end was refused, so the continuation keeps the generic body.
+        assert [args[1] for args, _kwargs in queue_calls] == [_ACTIVITY_NO_REPLY_CONTINUE_MSG]
         # Every recovery card the ladder writes is tagged, so the Crewmate chat
         # can drop it by the tag rather than by matching its words.
         notices = [m for m in slot.messages if m.get("role") == "notice"]

@@ -10,7 +10,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_compact_result``, ``_sign_in_ask``.
 
-Instance fields read: ``_client``, ``_cloud_governance_scope``, ``essential_delivery``.
+Instance fields read: ``_client``, ``essential_delivery``.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew.acp import relaunch_reload, stale_compaction
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.launch_tuning import switch_barrier
+from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKENDS_KIRO_SLASH_COMMANDS,
     EVENT_COMPACTION_STATUS,
@@ -32,6 +33,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_AGENT_STARTED_TURNS
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
 from kiro_crew.process_identity import record_live_children_after_turn
 from kiro_crew.providers.base import CancelOutcome, LLMEvent
@@ -237,9 +239,7 @@ async def _ready_confirmed_session(self: AcpProvider) -> None:
     A no-op for every session that projects nothing, and for one already
     confirmed. The readiness steps run on this arm only: the Kiro and KAS runtimes
     are not an ``AcpClient``, so their paths gain no call or await (harness-parity
-    H13). The one exception is a Kiro Cloud session, whose governance is checked
-    again before each send (:func:`_readmit_cloud_session`); every other session
-    skips it on an attribute read.
+    H13).
     """
     if isinstance(self._client, AcpClient):
         # A model or effort switch on a launch-time harness holds this lock across
@@ -252,54 +252,6 @@ async def _ready_confirmed_session(self: AcpProvider) -> None:
             # session is the one confirmed and prompted. A no-op with no mark set.
             await relaunch_reload.apply_pending_mcp_relaunch(self._client)
         await self._client.confirm_member_projection()
-    # Set only by a Kiro Cloud start, so every other session skips this await.
-    scope = getattr(self, "_cloud_governance_scope", None)
-    if scope is not None:
-        await _readmit_cloud_session(self, scope)
-
-
-#: Said when a turn of a running Kiro Cloud chat is refused by governance. The
-#: governance reason follows, so the person knows what changed.
-CLOUD_GOVERNANCE_WITHDRAWN = (
-    "Kiro Cloud Sessions are no longer allowed for this chat, so its cloud sandbox "
-    "was disconnected (it was not deleted and is still listed in Kiro Web): "
-)
-
-
-async def _readmit_cloud_session(provider: AcpProvider, scope: tuple[str, str, str]) -> None:
-    """Re-run the Kiro Cloud governance check before a turn on ``provider``'s cloud runtime.
-
-    A cloud session's tools run in Kiro's cloud, outside every gate Kiro Crew
-    enforces, so the start's check (``prepare_for_session``) is not enough: a
-    policy refresh or a profile edit can withdraw the capability, or govern a new
-    scope, while the chat runs. ``scope`` is the start's own ``(session_key,
-    agent, app)``, so the turn is judged exactly as its start was. On a refusal
-    the runtime is stopped through the provider's ordinary shutdown, which never
-    deletes a cloud sandbox, and the turn is refused with words a retry cannot
-    change; the next start then meets the same refusal in ``prepare_for_session``.
-    """
-    from kiro_crew.acp.session_provider import AcpSessionProvider
-    from kiro_crew.coder.session_launch import kiro_cloud_governance_refusal
-
-    client = provider._client
-    if not isinstance(client, AcpSessionProvider) or client._runtime.is_cloud_sandbox is not True:
-        return
-    session_key, agent, app = scope
-    # Off the loop: profile resolution and the SEL audit read and write disk.
-    refusal = await asyncio.to_thread(
-        kiro_cloud_governance_refusal, session_key, agent=agent, app=app
-    )
-    if refusal is None:
-        return
-    logger.warning(
-        "session %s: Kiro Cloud Sessions is no longer allowed; stopping its cloud runtime",
-        session_key,
-    )
-    try:
-        await client.shutdown()
-    except Exception:
-        logger.warning("session %s: stopping the cloud runtime failed", session_key, exc_info=True)
-    raise AcpError(CLOUD_GOVERNANCE_WITHDRAWN + refusal, transient=False, user_worded=True)
 
 
 async def stream(
@@ -455,6 +407,20 @@ async def stream_unsolicited(
         await record_live_children_after_turn(client)
 
 
+async def stream_observe(self: AcpProvider) -> AsyncIterator[LLMEvent]:
+    """Yield a turn the engine started on this session itself (KAS's wake).
+
+    Sends nothing (:meth:`AcpSessionProvider.stream_observe`). Only a session
+    on a shared runtime can be observed, which is the only kind a KAS
+    workflow run is parented by; any other client is refused.
+    """
+    if not isinstance(self._client, AcpSessionProvider):
+        raise AcpError("This session cannot observe an engine-started turn.")
+    async with aclosing(self._client.stream_observe()) as events:
+        async for e in events:
+            yield self._to_llm_event(e)
+
+
 async def compact(self: AcpProvider, context: str = "") -> None:
     """Trigger native /compact with optional context-preserving prompt.
 
@@ -503,6 +469,12 @@ async def compact(self: AcpProvider, context: str = "") -> None:
 async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
     """Cancel in-flight operation via ACP session/cancel."""
     if not self._client.has_active_turn():
+        from kiro_crew.acp.session_provider import AcpSessionProvider
+
+        if isinstance(self._client, AcpSessionProvider):
+            # The session can still owe a prompt an answer its handle stopped
+            # tracking; the session provider cancels and waits for that one.
+            return await self._client.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
         logger.debug("provider.cancel: no active turn, skip")
         return "no_turn"
     if not self.capabilities.keeps_history_on_cancel:
@@ -534,7 +506,7 @@ async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelO
         return "timeout"
 
 
-async def steer(self: AcpProvider, message: str) -> bool:
+async def steer(self: AcpProvider, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
     """Delegate a mid-turn steer to the inner client (kiro-cli
     ``_session/steer``). Fire-and-forget; returns False if not steerable.
 
@@ -545,7 +517,7 @@ async def steer(self: AcpProvider, message: str) -> bool:
     :attr:`steer_needs_loss_recovery`."""
     if self.steer_needs_loss_recovery:
         return False
-    return await self._client.steer(message)
+    return await self._client.steer(message, origin=origin)
 
 
 def _inline_turn_finished_cleanly(self: AcpProvider) -> bool:
@@ -575,6 +547,20 @@ def _inline_turn_finished_cleanly(self: AcpProvider) -> bool:
     return bool(probe()) if callable(probe) else False
 
 
+def take_compaction_verdict(self: AcpProvider) -> dict | None:
+    """The result :func:`compact` left, consumed once, without waiting.
+
+    A refused :func:`compact`'s ``failed`` first, then the terminal status it
+    captured mid-turn; ``None`` when it left neither.
+    """
+    refusal = stale_compaction.take_provider_compaction_refusal(self)
+    if refusal is not None:
+        return refusal
+    cached = getattr(self, "_compact_result", None)
+    self._compact_result = None
+    return cached
+
+
 async def wait_for_compaction(
     self: AcpProvider, timeout: float = COMPACT_WAIT_TIMEOUT_SECS
 ) -> dict:
@@ -585,16 +571,16 @@ async def wait_for_compaction(
     delegates to the client's queue wait (async-after-end_turn case).
     On a cached ``completed``, still grace-drains the inner client for
     kiro's post-compaction metadata so the mid-turn path reports real
-    numbers too — mirrors ``AcpSessionHandle.wait_for_compaction``.
+    numbers too — mirrors ``AcpSessionHandle.wait_for_compaction`` — except
+    on a ``compacts_inline`` backend, which sends no such metadata.
     A refused :func:`compact` is answered first, with its ``failed`` result.
     """
-    refusal = stale_compaction.take_provider_compaction_refusal(self)
-    if refusal is not None:
-        return refusal
-    cached = getattr(self, "_compact_result", None)
+    cached = take_compaction_verdict(self)
     if cached is not None:
-        self._compact_result = None
-        if cached.get("type") == "completed":
+        # An inline harness's compaction ended inside the turn that reported it,
+        # and that turn already carried the post-compaction reading; it sends no
+        # kiro-cli metadata after it, so a drain would only spend its whole grace.
+        if cached.get("type") == "completed" and not self.capabilities.compacts_inline:
             drain = getattr(self._client, "_drain_post_compaction_metadata", None)
             if drain is not None:
                 await drain()

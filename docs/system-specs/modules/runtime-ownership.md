@@ -48,7 +48,7 @@ reads the name. New work goes to the owner of its responsibility:
 | `src/kiro_crew/session_pid_orphan_kill.py` | the unreachable-gatewayd, browser-daemon and MCP-subtree orphan kills, and their security event log records |
 | `src/kiro_crew/session_pid_mappings.py` | pruning stale `session_pid_<pid>` and `session_token_*` identity mappings |
 | `src/kiro_crew/session_pid_rss.py` | a session tree's resident memory, and the leftovers of a runtime's session: processes in it that its live tree does not reach (`find_session_leftovers`), ended only through `platform_compat.terminate_pids_pinned` (`end_session_leftovers`). They are not runtimes, so no lease or tenancy covers them and the runtime gate is not asked; `session_cleanup_leftovers` decides when (after a recycle once the root is gone, or mid-turn behind `session.watchdog_end_leftovers_mid_turn`), and so do `AcpRuntime.kill`, `AcpClient.shutdown` and every other stop of a live `AcpClient` (`runtime_tree_kill.kill_ending_session_leftovers`: read before the kill, ended once the root is gone), and the synchronous teardown of an abandoned provider (`session_pid_provider_kill._sync_kill_provider`: read once its teardown is committed and its root verified, ended after the escalation) |
-| `src/kiro_crew/session_memory_guard.py` | the host memory guard's pass at critical memory (`rfc-host-memory-guard.md` §4): which tool tree under a session runtime it may stop (`scan`, `pick`: the largest topmost test-runner tree, else the largest shell-rooted tree, never a runtime, pool spare, companion, in-flight launch, managed harness, MCP root or the gateway), and the stop itself (`stop`), only through `platform_compat.terminate_pids_pinned`, so Linux with `pidfd_open` only (`can_stop_trees`). It never ends a runtime, so no lease or tenancy is asked |
+| `src/kiro_crew/session_memory_guard.py` | the host memory guard's pass at critical memory (`rfc-host-memory-guard.md` §4): which tool tree under a session runtime it may stop (`scan`, `pick`: the largest topmost test-runner tree, else the largest shell-rooted tree, else the largest tree rooted at a marked tool command or an `rg` the engine runs (`TIER_ENGINE_CHILD`); on the `fall` trigger `pick_growing`: the tree that grew the most in 1 s, never a runtime, the engine below it, pool spare, companion, in-flight launch, managed harness, MCP root or the gateway), and the stop itself (`stop`), only through `platform_compat.terminate_pids_pinned`, so Linux with `pidfd_open` only (`can_stop_trees`). It never ends a runtime, so no lease or tenancy is asked |
 
 ### What the model is made of
 
@@ -193,9 +193,13 @@ A **chat-shared** runtime is the other way round: each of its chat sessions hold
 its own lease, so `outstanding_leases` reads the number of chats resident on it,
 and a sub-agent mid-turn on that process adds a tenancy on top. Both are holders
 the gate refuses a kill for, which is why the reset path's "is this process still
-in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`, asked only
-for a shared chat session) reads both tables, and why the RSS watchdog scales its
-ceiling by the leases on a pid (`session_cleanup_spare.rss_limit_for`).
+in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`) reads both
+tables for a shared chat session, and why the RSS watchdog scales its ceiling by the
+leases on a pid (`session_cleanup_spare.rss_limit_for`). A reset of any other chat
+asks the same question of the tenancy table alone: a session-sharing sub-agent
+bound to or mid-turn on that chat's process keeps it, and its children, alive past the reset's
+survivor force-kill, and the debt the reset records hands the process back when
+that sub-agent's last tenancy is released.
 
 ### Shared chats never wait for each other
 
@@ -221,7 +225,9 @@ chats there would answer one at a time. `kas_chat_sharing_ready` therefore admit
 KAS start only when the engine its route will run is at or above
 `KAS_CHAT_SHARING_MIN_ENGINE` (0.66.104): on the bundle route the installed pinned
 bundle's install record, on the relay the `@kiro/agent` manifest in kiro-cli's
-own `kas/<version>-<sha256>` extract for the kiro-cli version Crew spawns. The
+own extract for the kiro-cli version Crew spawns (`kas/<version>-<sha256>/` through
+kiro-cli 3.9, `runtime/<version>-<sha256>/kas/` from 3.10; the oldest of several
+wins). The
 kiro-cli version alone does not count, and an engine version that cannot be read
 (no extract yet, no installed bundle) keeps one process per chat
 (`kas_engine_not_shareable`).
@@ -512,14 +518,26 @@ nothing to recover and re-acquires on its next turn, which drops a dead runtime 
 the way past. A sub-agent run parked on a wait cannot: nothing restarts an `AcpRuntime`
 under it, so the sub-agent reaper asks that run's own handle each sweep and ends the run
 ([subagent.md](subagent.md), *Transient Retry (mid-stream 5xx) and dependency waits*).
-There is deliberately no observer registry: a notification channel
-with no subscriber is a mechanism whose first real consumer would have to redesign
-it.
+
+One layer is pushed the death: `runtime_death.subscribe(listener)` calls the
+listener with `(runtime, death)` after each `announce`, once the record is stored.
+Its one consumer is the dashboard's Kiro Workflows reconnect
+(`dashboard/kas_workflow_triggers`), which acts on a crash (`expected` False)
+only, because a workflow run lives in its chat's process and can lose it while
+no turn is in flight on it, so no tenant's poisoned queue would report it. A
+listener runs inside the death path: it schedules its
+work and returns, and never awaits there. One that raises is logged and skipped,
+and the record stays readable. `subscribe` returns the unsubscribe.
 
 A shared death still has to bound recovery, so it is counted per session
 (`note_shared_death` / `clear_shared_deaths`) as the substitute ceiling for the
 per-session streak it is exempt from. A substitute ceiling must share the key and
-the clearing point of the counter it replaces, or it never trips. Its contract:
+the clearing point of the counter it replaces, or it never trips. A cron agent
+run splits that clearing point: the job's streak clears at the gate verdict of a
+clean run the engine did not stop early, before the result is delivered, and the
+job's own counter (`consecutive_failures`) clears only after the delivery returns
+([learn-cron-dashboard](learn-cron-dashboard.md#auto-pause-applies-to-agent-message-crons-too)).
+Its contract:
 
 - **Charge sites.** The typed recovery handlers (dashboard chat, task executor,
   cron, the Slack sub-agent path) and, for channel dispatchers that catch a failed
@@ -547,7 +565,10 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_a_shared_runtimes_death_is_nobodys_single_failure`,
 `test_co_tenancy_is_read_before_the_dead_flag_flips`,
 `test_the_death_is_announced_exactly_once`,
-`test_a_tenant_asks_by_handle_never_by_pid`.
+`test_a_tenant_asks_by_handle_never_by_pid`; the subscriber by
+`test_runtime_death_subscribe.py` (`test_a_subscriber_hears_each_death_once`,
+`test_a_failing_subscriber_breaks_nothing`,
+`test_an_unsubscribed_listener_hears_nothing`).
 
 ## Reconciliation: the kernel against the registry
 
@@ -838,9 +859,11 @@ degrades to UNKNOWN, never to a kill.
 
 ### Two ratchets
 
-Both are counts of a pattern the refactor is removing. Each may fall in any change
-and may never rise, and a change that lowers one records the new number in the same
-commit.
+Both are counts of a pattern the refactor is removing. Each may fall in any change,
+and a change that lowers one records the new number in the same commit. Neither
+rises for a site a change adds, except for an exception a maintainer has accepted
+and recorded beside the entry: `BYPASS_SITES` records one, the stdlib-only guest
+script `remote_session/workspace_tools.py`, which cannot import the gate.
 
 - `test/test_kill_chokepoint_ratchet.py` — `BYPASS_SITES` counts, per module, src sites that
   call a kill primitive without going through the gate. It also pins what a falling

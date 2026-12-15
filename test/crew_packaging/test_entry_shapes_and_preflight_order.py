@@ -48,9 +48,7 @@ def _build(mod, home: pathlib.Path, work: pathlib.Path, select):
     return mod.build_bundle(crew, spec, cands, plan, work / "bundle")
 
 
-# ---------------------------------------------------------------------------
 # T1
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_foreign_report_is_refused_before_the_bundle_is_touched(tmp_path: pathlib.Path) -> None:
     """The bundle directory must be UNCHANGED when the refusal fires.
@@ -100,9 +98,7 @@ def test_a_foreign_report_is_refused_before_the_bundle_is_touched(tmp_path: path
     assert not (work / "bundle.staging").exists(), "staging was left behind"
 
 
-# ---------------------------------------------------------------------------
 # T2
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_redirect_at_the_aside_path_is_refused(tmp_path: pathlib.Path) -> None:
     """The rmtree that follows would run inside the link's target."""
@@ -136,9 +132,7 @@ def test_an_ordinary_rebuild_still_uses_the_aside_path(tmp_path: pathlib.Path) -
     assert not (work / "bundle.previous").exists(), "the aside copy was left behind"
 
 
-# ---------------------------------------------------------------------------
 # T3
-# ---------------------------------------------------------------------------
 def test_the_report_preflight_judges_the_entry_before_reading_it(tmp_path: pathlib.Path) -> None:
     """A link at the report path must be decided WITHOUT reading through it.
 
@@ -166,9 +160,7 @@ def test_the_report_preflight_judges_the_entry_before_reading_it(tmp_path: pathl
     assert target.read_text(encoding="utf-8") == '{"not": "a report at all"}'
 
 
-# ---------------------------------------------------------------------------
 # T4
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_symlinked_agent_spec_is_refused(tmp_path: pathlib.Path) -> None:
     """The spec's bytes ship, so the read must not follow a redirect."""
@@ -214,9 +206,7 @@ def test_an_ordinary_agent_spec_still_reads(tmp_path: pathlib.Path) -> None:
     assert isinstance(mod.read_agent_spec(crew), dict)
 
 
-# ---------------------------------------------------------------------------
 # The rejected finding
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_the_carried_plan_is_deliberately_outside_the_digest(tmp_path: pathlib.Path) -> None:
     """The review asked for the plan to be hashed. That is rejected, and here is why.
@@ -243,12 +233,10 @@ def test_the_carried_plan_is_deliberately_outside_the_digest(tmp_path: pathlib.P
     assert json.loads(plan_in_bundle.read_text(encoding="utf-8")) == {"edited": True}
 
 
-# ---------------------------------------------------------------------------
 # GPT 5.6: a staged bundle leaf is written through the no-follow primitive, so a
 # symlink planted at the leaf in the mkdir->write window is refused, not followed
 # and its target truncated. The staging tree lives beside --out in a directory the
 # build does not own, which is the module's stated adversarial-writer threat model.
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(
     os.name != "posix",
     reason="needs O_NOFOLLOW symlink semantics; the builder is POSIX-only per the primitive guard",

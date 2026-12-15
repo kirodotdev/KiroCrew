@@ -24,11 +24,10 @@ from kiro_crew.crew_log.entry_types_fields import (
     Field,
 )
 
-#: The crew webview's entry type, named here for the reason ``RADAR_ENTRY_TYPE`` and
-#: ``WORK_ENTRY_TYPE`` are: the fold in ``projection`` matches on this type, and a
-#: type the fold does not match drops a real publish with nothing raised -- so the
-#: matched value and the declared one are one constant. The panel store imports it
-#: rather than restating it.
+#: The crew webview's entry type, named here for the reason ``WORK_ENTRY_TYPE`` is:
+#: the fold in ``projection`` matches on this type, and a type the fold does not match
+#: drops a real publish with nothing raised -- so the matched value and the declared
+#: one are one constant. The panel store imports it rather than restating it.
 PANEL_ENTRY_TYPE = "panel/published"
 
 #: Ceilings the panel fold RE-APPLIES to the bytes it reads. The writer clamps too,
@@ -228,6 +227,15 @@ CUSTOM_FAILURE_LIMIT = 16
 #: branching on the presence of ``corrects``: the one key that is always there is
 #: the one worth deciding on.
 MISTAKE_CORRECTED_CODE = "corrected"
+
+#: Refusal codes about the field NAME. A group under one is answered by an accepted
+#: write to a DIFFERENT field; a value refusal only by a write to the SAME field.
+#: The write check and the fold share it.
+MISTAKE_NAME_CODES = frozenset({"unknown_field", "field_not_agentic"})
+
+#: Refusal codes about the PAGE (none, or a Model that does not load). Any accepted
+#: write answers one, since it proves the page is in force; a new one reopens it.
+MISTAKE_PAGE_CODES = frozenset({"no_instance", "package_model_invalid", "package_unreadable"})
 
 #: What a change card can END as -- the card store's finished statuses. CLOSED: the
 #: store is the only writer and the emitter refuses anything else, so an entry

@@ -2,351 +2,8 @@
 // Regenerate with `npm run gen:ui`; the same plans as `guide_plan` in src/kiro_crew/docs/ui-index.generated.json.
 import type { UiGuidePlan } from './types'
 
-/** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:f465169d9cdcb86dc0718efc2fe6511c5817c1a6d37ed94f6f78045244542716"
-
-/** Curated location ids: the only ids a live observation may name. */
-export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
-  "agents.add",
-  "agents.create-first",
-  "agents.crew-list",
-  "agents.delete",
-  "agents.edit-avatar",
-  "agents.model",
-  "agents.section-danger",
-  "agents.section-model",
-  "apps.detail.disable",
-  "apps.detail.enable",
-  "apps.detail.enable-builtin",
-  "apps.detail.enable-self-managed",
-  "apps.detail.install",
-  "apps.detail.sync",
-  "apps.detail.uninstall",
-  "apps.detail.update",
-  "apps.library.app-list",
-  "apps.library.tile-details",
-  "apps.library.tile-disable",
-  "apps.library.tile-uninstall",
-  "apps.refresh-store",
-  "apps.sources",
-  "apps.sources.add-registry",
-  "artifacts.add-menu",
-  "artifacts.deploy",
-  "artifacts.detail.comments",
-  "artifacts.detail.more",
-  "artifacts.detail.move-to-folder",
-  "artifacts.detail.versions",
-  "artifacts.import",
-  "artifacts.list",
-  "artifacts.new",
-  "artifacts.new-folder",
-  "artifacts.new-mobile",
-  "artifacts.starred",
-  "backup.export",
-  "backup.import-file",
-  "chat.memory-mode",
-  "chat.mobile-sessions-toggle",
-  "chat.model-picker",
-  "chat.new-session",
-  "chat.older-sessions",
-  "chat.session-title",
-  "chat.sessions-sidebar-toggle",
-  "chat.side-panel-open",
-  "chat.side-panel.add",
-  "chat.side-panel.browser",
-  "chat.start-new-chat",
-  "composer.add-menu",
-  "composer.add-menu.reference-file",
-  "composer.add-menu.screenshot",
-  "composer.add-menu.sketch",
-  "composer.add-menu.skill",
-  "composer.add-menu.slash",
-  "composer.add-menu.upload",
-  "composer.approval-mode",
-  "composer.attach-files",
-  "composer.automation",
-  "composer.automation.pause",
-  "composer.automation.stop-monitor",
-  "composer.context-usage",
-  "composer.expand",
-  "composer.project-aws-profile",
-  "composer.send",
-  "composer.stop",
-  "composer.voice",
-  "knowledge.add-source",
-  "knowledge.sources-tab",
-  "mcp.add-custom",
-  "mcp.add-server",
-  "mcp.probe",
-  "mcp.review-approve",
-  "mcp.servers-view",
-  "mcp.share-switch",
-  "mcp.sharing-view",
-  "members.add-menu",
-  "members.add-menu.import",
-  "members.add-menu.new",
-  "members.back",
-  "members.bot-sessions-switch",
-  "members.dashboard-tab",
-  "members.details",
-  "members.edit",
-  "members.empty.import",
-  "members.goals-tab",
-  "members.new",
-  "members.new-advanced",
-  "members.permissions",
-  "members.profile-tab",
-  "members.roster-list",
-  "members.schedule-tab",
-  "members.sessions-tab",
-  "members.settings",
-  "members.switcher",
-  "members.switcher.import",
-  "members.switcher.new",
-  "members.switcher.show-roster",
-  "members.switcher.unread",
-  "members.switcher.unread-more",
-  "memory.audit-tab",
-  "memory.more-actions",
-  "memory.test-recall",
-  "notifications.clear-all",
-  "notifications.detail.mark-unread",
-  "notifications.mark-all-read",
-  "notifications.mute-channel",
-  "notifications.page-clear-all",
-  "notifications.page-mark-all-read",
-  "schedule.add-job",
-  "schedule.batch-actions",
-  "schedule.cancel-run",
-  "schedule.create-first",
-  "schedule.delete",
-  "schedule.edit-when",
-  "schedule.job-list",
-  "schedule.move-to-folder",
-  "schedule.new-folder",
-  "schedule.pause",
-  "schedule.row-run",
-  "schedule.run-now",
-  "schedule.secret-approve",
-  "schedule.select-all",
-  "schedule.templates",
-  "schedule.view-executions",
-  "sessions.create-menu",
-  "sessions.create-menu.incognito",
-  "sessions.create-menu.new-folder",
-  "sessions.create-menu.temporary",
-  "sessions.list",
-  "sessions.list-menu",
-  "sessions.list-menu.add-lanes",
-  "sessions.list-menu.clean-up",
-  "sessions.list-menu.dashboards",
-  "sessions.list-menu.manage-tags",
-  "sessions.list-menu.switch-model",
-  "sessions.list-menu.view",
-  "sessions.row-close",
-  "sessions.row-duplicate",
-  "sessions.row-menu",
-  "sessions.row-menu.pin",
-  "sessions.row-menu.rename",
-  "sessions.show-all-older",
-  "shell.connect-phone",
-  "shell.focus-mode",
-  "shell.menu-search",
-  "shell.mobile-menu",
-  "shell.nav-toggle",
-  "shell.notifications",
-  "shell.notifications.open-inbox",
-  "shell.report-problem",
-  "shell.search",
-  "shell.terminal",
-  "shell.terminal-more",
-  "shell.terminal-more.position",
-  "skills.add",
-  "skills.create",
-  "skills.refresh"
-]
-
-/** Every compiled reveal scope: id -> what kind of container it is and the control that opens it. */
-export const GUIDE_REVEAL_SCOPES = {
-  "chat.sessions-drawer": {
-    "kind": "state",
-    "revealer": "chat.mobile-sessions-toggle",
-    "state": "sessions_drawer_closed"
-  },
-  "chat.sessions-sidebar": {
-    "kind": "state",
-    "revealer": "chat.sessions-sidebar-toggle",
-    "state": "sessions_sidebar_collapsed"
-  },
-  "chat.side-panel": {
-    "kind": "state",
-    "revealer": "chat.side-panel-open",
-    "state": "side_panel_closed"
-  },
-  "composer.box": {
-    "kind": "state",
-    "revealer": "composer.expand",
-    "state": "composer_collapsed"
-  },
-  "members.panel": {
-    "kind": "state",
-    "revealer": "members.details",
-    "state": "crewmate_panel_closed"
-  },
-  "members.profile": {
-    "kind": "state",
-    "revealer": "members.edit",
-    "state": "crewmate_profile_closed"
-  },
-  "members.profile-tab": {
-    "kind": "state",
-    "revealer": "members.profile-tab",
-    "state": "crewmate_profile_tab_closed"
-  },
-  "members.roster": {
-    "kind": "state",
-    "revealer": "members.switcher.show-roster",
-    "state": "crewmate_roster_folded"
-  },
-  "members.roster-phone": {
-    "kind": "state",
-    "revealer": "members.back",
-    "state": "crewmate_chat_open_phone"
-  },
-  "members.sessions-tab": {
-    "kind": "state",
-    "revealer": "members.sessions-tab",
-    "state": "crewmate_profile_sessions_tab_closed"
-  },
-  "members.settings": {
-    "kind": "state",
-    "revealer": "members.settings",
-    "state": "crewmate_settings_closed"
-  },
-  "menu:apps.sources": {
-    "kind": "menu",
-    "revealer": "apps.sources"
-  },
-  "menu:artifacts.add-menu": {
-    "kind": "menu",
-    "revealer": "artifacts.add-menu"
-  },
-  "menu:artifacts.detail.more": {
-    "kind": "menu",
-    "revealer": "artifacts.detail.more"
-  },
-  "menu:chat.side-panel.add": {
-    "kind": "menu",
-    "revealer": "chat.side-panel.add"
-  },
-  "menu:composer.add-menu": {
-    "kind": "menu",
-    "revealer": "composer.add-menu"
-  },
-  "menu:members.add-menu": {
-    "kind": "menu",
-    "revealer": "members.add-menu"
-  },
-  "menu:members.switcher": {
-    "kind": "menu",
-    "revealer": "members.switcher"
-  },
-  "menu:memory.more-actions": {
-    "kind": "menu",
-    "revealer": "memory.more-actions"
-  },
-  "menu:schedule.batch-actions": {
-    "kind": "menu",
-    "revealer": "schedule.batch-actions"
-  },
-  "menu:sessions.create-menu": {
-    "kind": "menu",
-    "revealer": "sessions.create-menu"
-  },
-  "menu:sessions.list-menu": {
-    "kind": "menu",
-    "revealer": "sessions.list-menu"
-  },
-  "menu:sessions.row-menu": {
-    "kind": "menu",
-    "revealer": "sessions.row-menu"
-  },
-  "menu:shell.mobile-menu": {
-    "kind": "menu",
-    "revealer": "shell.mobile-menu"
-  },
-  "menu:shell.notifications": {
-    "kind": "menu",
-    "revealer": "shell.notifications"
-  },
-  "menu:shell.terminal-more": {
-    "kind": "menu",
-    "revealer": "shell.terminal-more"
-  },
-  "open:apps.library.tile-details": {
-    "kind": "open",
-    "revealer": "apps.library.tile-details"
-  },
-  "open:chat.older-sessions": {
-    "kind": "open",
-    "revealer": "chat.older-sessions"
-  },
-  "open:composer.automation": {
-    "kind": "open",
-    "revealer": "composer.automation"
-  },
-  "open:knowledge.sources-tab": {
-    "kind": "open",
-    "revealer": "knowledge.sources-tab"
-  },
-  "open:mcp.servers-view": {
-    "kind": "open",
-    "revealer": "mcp.servers-view"
-  },
-  "shell.nav-rail": {
-    "kind": "state",
-    "revealer": "shell.nav-toggle",
-    "state": "nav_rail_collapsed"
-  },
-  "shell.terminal-panel": {
-    "kind": "state",
-    "revealer": "shell.terminal",
-    "state": "terminal_panel_closed"
-  },
-  "tab:agents.section-danger": {
-    "kind": "tab",
-    "revealer": "agents.section-danger"
-  },
-  "tab:agents.section-model": {
-    "kind": "tab",
-    "revealer": "agents.section-model"
-  }
-} as const
-
-/** A reveal scope id of this build: the only ids a `<GuideRevealScope>` owner may report. */
-export type GuideRevealScopeId = keyof typeof GUIDE_REVEAL_SCOPES
-
-/** Locations whose guide policy is `caution` (a destructive control), and the sites their plans point at. */
-export const GUIDE_CAUTION_LOCATIONS: readonly string[] = [
-  "agents.delete",
-  "apps.detail.uninstall",
-  "apps.library.tile-uninstall",
-  "backup.import-file",
-  "composer.automation.stop-monitor",
-  "notifications.clear-all",
-  "notifications.page-clear-all",
-  "schedule.cancel-run",
-  "schedule.delete",
-  "sessions.list-menu.clean-up"
-]
-
-/** Locations drawn only while there is something for them to act on (`ONLY_WITH_ITEMS_CONDITIONS`): missing means nothing to act on yet. */
-export const GUIDE_ONLY_WITH_ITEMS: readonly string[] = [
-  "notifications.clear-all",
-  "notifications.mark-all-read",
-  "notifications.page-clear-all",
-  "notifications.page-mark-all-read"
-]
+// The index facts the first load reads live in guideIndex.gen.ts; this module loads with the guide engine.
+export { GUIDE_BUILD_DIGEST, GUIDE_CAUTION_LOCATIONS, GUIDE_OBSERVABLE_IDS, GUIDE_ONLY_WITH_ITEMS, GUIDE_REVEAL_SCOPES, type GuideRevealScopeId } from './guideIndex.gen'
 
 export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
   "agents.add": {
@@ -825,7 +482,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
     "placements": [
       {
         "id": "any",
-        "route": "/settings/imports",
+        "route": "/settings/general",
         "steps": [
           {
             "id": "any:backup.export",
@@ -842,7 +499,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
     "placements": [
       {
         "id": "any",
-        "route": "/settings/imports",
+        "route": "/settings/general",
         "steps": [
           {
             "id": "any:backup.import-file",
@@ -1097,6 +754,58 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
       }
     ]
   },
+  "chat.side-panel.context": {
+    "version": 2,
+    "label_key": "pages.chat.sidePanel.menu_context",
+    "placements": [
+      {
+        "id": "desktop",
+        "route": "/chat",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "id": "desktop:chat.side-panel-open",
+            "location": "chat.side-panel-open",
+            "label_key": "pages.chatPage.open_activity_panel",
+            "when": "side_panel_closed",
+            "scope": "chat.side-panel",
+            "requires": [
+              "full_dashboard"
+            ]
+          },
+          {
+            "id": "desktop:chat.side-panel.add",
+            "location": "chat.side-panel.add",
+            "label_key": "pages.chat.sidePanel.open_side_panel_tab",
+            "scope": "menu:chat.side-panel.add"
+          },
+          {
+            "id": "desktop:chat.side-panel.context",
+            "location": "chat.side-panel.context",
+            "label_key": "pages.chat.sidePanel.menu_context"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.side-panel.add",
+            "location": "chat.side-panel.add",
+            "label_key": "pages.chat.sidePanel.open_side_panel_tab",
+            "scope": "menu:chat.side-panel.add"
+          },
+          {
+            "id": "mobile:chat.side-panel.context",
+            "location": "chat.side-panel.context",
+            "label_key": "pages.chat.sidePanel.menu_context"
+          }
+        ]
+      }
+    ]
+  },
   "composer.add-menu": {
     "version": 2,
     "label_key": "components.chatInput.add_files_options",
@@ -1135,10 +844,41 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
           {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
-            "label_key": "components.chatInput.add_files_options",
-            "requires": [
-              "mouse_input"
-            ]
+            "label_key": "components.chatInput.add_files_options"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options"
           }
         ]
       }
@@ -1183,13 +923,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.reference-file",
+            "location": "composer.add-menu.reference-file",
+            "label_key": "components.chatInput.reference_a_file"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.reference-file",
             "location": "composer.add-menu.reference-file",
             "label_key": "components.chatInput.reference_a_file"
           }
@@ -1236,13 +1013,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.sketch",
+            "location": "composer.add-menu.sketch",
+            "label_key": "components.chatInput.sketch"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.sketch",
             "location": "composer.add-menu.sketch",
             "label_key": "components.chatInput.sketch"
           }
@@ -1289,13 +1103,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.skill",
+            "location": "composer.add-menu.skill",
+            "label_key": "components.chatInput.use_a_skill"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.skill",
             "location": "composer.add-menu.skill",
             "label_key": "components.chatInput.use_a_skill"
           }
@@ -1342,13 +1193,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.slash",
+            "location": "composer.add-menu.slash",
+            "label_key": "components.chatInput.command"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.slash",
             "location": "composer.add-menu.slash",
             "label_key": "components.chatInput.command"
           }
@@ -1395,13 +1283,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.upload",
+            "location": "composer.add-menu.upload",
+            "label_key": "components.chatInput.upload_file"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.upload",
             "location": "composer.add-menu.upload",
             "label_key": "components.chatInput.upload_file"
           }
@@ -2564,6 +2489,46 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
       }
     ]
   },
+  "memory.settings-tab": {
+    "version": 2,
+    "label_key": "memoryPage.tab_settings",
+    "placements": [
+      {
+        "id": "any",
+        "route": "/settings/memory?store=default",
+        "steps": [
+          {
+            "id": "any:memory.settings-tab",
+            "location": "memory.settings-tab",
+            "label_key": "memoryPage.tab_settings"
+          }
+        ]
+      }
+    ]
+  },
+  "memory.summarize-now": {
+    "version": 2,
+    "label_key": "pages.overview.memoryTab.summarize_now",
+    "placements": [
+      {
+        "id": "any",
+        "route": "/settings/memory?store=default",
+        "steps": [
+          {
+            "id": "any:memory.settings-tab",
+            "location": "memory.settings-tab",
+            "label_key": "memoryPage.tab_settings",
+            "scope": "tab:memory.settings-tab"
+          },
+          {
+            "id": "any:memory.summarize-now",
+            "location": "memory.summarize-now",
+            "label_key": "pages.overview.memoryTab.summarize_now"
+          }
+        ]
+      }
+    ]
+  },
   "memory.test-recall": {
     "version": 2,
     "label_key": "memoryPage.test_recall",
@@ -3390,7 +3355,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
   },
   "sessions.row-menu.rename": {
     "version": 2,
-    "label_key": "components.sessionActionsMenu.rename",
+    "label_key": "components.sessionActionsMenu.title_menu",
     "placements": [
       {
         "id": "desktop",
@@ -3428,7 +3393,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
           {
             "id": "desktop:sessions.row-menu.rename",
             "location": "sessions.row-menu.rename",
-            "label_key": "components.sessionActionsMenu.rename"
+            "label_key": "components.sessionActionsMenu.title_menu"
           }
         ]
       }

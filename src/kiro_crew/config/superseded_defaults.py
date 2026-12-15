@@ -381,11 +381,20 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     # unless agent.member_dispatch is also False. False is a supported operator
     # withdrawal, so this stays report-only: Doctor can name the stale-default
     # possibility without overriding an operator's explicit security choice.
+    # ``meaning_moved`` puts the ``note`` on the load-path line, so an operator
+    # who chose False to withdraw it from every agent reads what still dispatches
+    # before choosing ``--keep``.
     SupersededDefault(
         dotted_key="agent.session_control",
         old_default=False,
         new_default=True,
         changed_in="#8375",
+        meaning_moved=True,
+        note=(
+            "false still lets a Bot's DM session and the Conductor in your own "
+            "dashboard tab drive the workers they created; set "
+            "agent.member_dispatch to false to withdraw that too"
+        ),
     ),
     # MCP sharing is on by default so every stdio server shares one backend. A
     # stored False in a file a pre-0.15 build wrote may be the old default a full

@@ -113,8 +113,8 @@ describe('SchedulePage last run', () => {
 
     renderWithProviders(<SchedulePage />)
 
-    await waitFor(() => expect(screen.getByText('1y ago')).toBeInTheDocument())
-    expect(screen.queryByText('400d ago')).toBeNull()
+    await waitFor(() => expect(screen.getByText('Last run 1y ago')).toBeInTheDocument())
+    expect(screen.queryByText(/400d ago/)).toBeNull()
   })
 
   it('words the last run in German', async () => {
@@ -125,6 +125,6 @@ describe('SchedulePage last run', () => {
     renderWithProviders(<SchedulePage />)
 
     const want = new Intl.RelativeTimeFormat('de', { numeric: 'always', style: 'narrow' }).format(-3, 'hour')
-    await waitFor(() => expect(screen.getByText(want)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(`Zuletzt gelaufen ${want}`)).toBeInTheDocument())
   })
 })

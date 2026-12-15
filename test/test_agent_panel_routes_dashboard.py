@@ -870,7 +870,7 @@ def _shaped_dashboard(monkeypatch, read: Any = None) -> None:
     page = dashboard_package.PackageRead(inst, dashboard_package.STATE_LIVE, "stubbed")
     monkeypatch.setattr(dashboard_package, "read_package_model", lambda *_a: page)
     if read is not None:
-        monkeypatch.setattr(member_dashboard, "read_fields", lambda *_a: read)
+        monkeypatch.setattr(member_dashboard, "read_fields", lambda *_a, **_k: read)
 
 
 async def test_a_needs_you_card_without_text_is_refused_naming_text(vetted, monkeypatch):

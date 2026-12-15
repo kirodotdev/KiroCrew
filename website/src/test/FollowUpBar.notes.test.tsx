@@ -1,7 +1,7 @@
 /**
  * Note chips (`<!-- option-action:note=… -->`) in the follow-up bar.
  *
- * A note chip, like the close chip, has exactly ONE click entry point: `onNote`. It must
+ * A note chip has exactly ONE click entry point: `onNote`. It must
  * reach none of a content chip's text routes (`onSelect`, the double-click `onSend`, the
  * `▲` segment), and one offer posts at most one note at a time.
  */
@@ -32,23 +32,20 @@ describe('FollowUpBar note chips', () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  it.each(['multiline', 'scroll'] as const)('renders after every content chip and before the close — %s', layout => {
+  it.each(['multiline', 'scroll'] as const)('renders after every content chip — %s', layout => {
     render(
       <FollowUpBar layout={layout} options={['Alpha', 'Beta']} picked={new Set()} onSelect={() => {}}
-        notes={['Wait for CI', 'Ping me later']} onNote={() => Promise.resolve()}
-        action={{ label: 'Done' }} onAction={() => {}} />,
+        notes={['Wait for CI', 'Ping me later']} onNote={() => Promise.resolve()} />,
     )
     const order = Array.from(document.querySelectorAll('button'))
       .map(b => b.getAttribute('data-option-action') ?? b.textContent ?? '')
       .filter(t => /Alpha|Beta|note|close/.test(t))
-    // One note and the close: the action group never holds more than two buttons.
-    expect(order).toEqual(['Alpha', 'Beta', 'note', 'close'])
+    expect(order).toEqual(['Alpha', 'Beta', 'note'])
     expect(noteChips().map(c => c.textContent)).toEqual(['Add to chat as a note: Wait for CI'])
   })
 
   it('renders one note chip however many labels it is handed', () => {
-    render(<FollowUpBar options={[]} picked={new Set()} onSelect={() => {}} notes={['Wait a', 'Wait b', 'Wait c']} onNote={() => Promise.resolve()}
-      action={{ label: 'Done' }} onAction={() => {}} />)
+    render(<FollowUpBar options={[]} picked={new Set()} onSelect={() => {}} notes={['Wait a', 'Wait b', 'Wait c']} onNote={() => Promise.resolve()} />)
     expect(noteChips().map(c => c.textContent)).toEqual(['Add to chat as a note: Wait a'])
   })
 

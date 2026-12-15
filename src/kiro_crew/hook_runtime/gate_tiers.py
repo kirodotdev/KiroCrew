@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         mcp_identity_ref,
         policy_alias_split,
         policy_aliases,
+        raw_shell_commands,
         security,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
@@ -208,18 +209,9 @@ class GateFacts:
         ``command`` argument is checked too.
         """
 
-        def compute() -> list[str]:
-            call = self.call
-            raw_params = call.raw_params
-            commands: list[str] = []
-            if not call.command and not call.mcp_server and isinstance(raw_params, dict):
-                for key in ("command", "cmd"):
-                    raw_command = raw_params.get(key)
-                    if isinstance(raw_command, str) and raw_command and raw_command not in commands:
-                        commands.append(raw_command)
-            return commands
-
-        return self._once("raw_shell_commands", compute)  # type: ignore[no-any-return]
+        return self._once(  # type: ignore[no-any-return]
+            "raw_shell_commands", lambda: raw_shell_commands(self.call)
+        )
 
     def snapshot(self) -> None:
         """Take the gate's ONE context snapshot and the enabled rule ids it yields.
@@ -243,9 +235,10 @@ class GateFacts:
     @property
     def enabled_ids(self) -> Any:
         """The always-on gates are keyed by rule id, so the effective regex set is
-        resolved to ids ONCE and threaded in. ``None`` means all enabled, which is
-        what the callers outside this gate (cron command vetting, computer-use
-        input vetting) keep passing."""
+        resolved to ids ONCE and threaded in. ``None`` would mean all enabled, but
+        no enforcing gate passes it: this gate and the callers outside it (cron
+        command vetting, computer-use input vetting) each pass the set resolved
+        from the owner's effective deny list."""
         return self._once(
             "enabled_ids",
             lambda: security.enabled_rule_ids(self.denied_regexes),
@@ -903,8 +896,8 @@ def _tier_search_target(facts: GateFacts, tier: GateTier) -> ToolHookResult | No
     (ratcheted in the tests), so a built-in's only possible hit is the incidental
     one this tier exists to drop.
     """
-    search_target = _search_deny_target(facts.call.raw_params)
-    if search_target:
+    targets = (_search_deny_target(facts.call.raw_params, trim=t) for t in (True, False))
+    for search_target in filter(None, dict.fromkeys(targets)):
         reason = facts.authority.is_denied_synthesized_target(
             search_target,
             facts.manager.operator_denied_regexes(),
@@ -1148,6 +1141,7 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
     may hold the list, the call asks.
     """
     from kiro_crew.platform.governance import confirm_tools_unknown_now
+    from kiro_crew.shell_grant_match import confirm_targets
 
     if getattr(facts.config, "confirm_tools_unknown", False):
         return True
@@ -1157,6 +1151,7 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
         # The stated ``mcp__`` name is what the title was before claude wrote it
         # ``<server>: <tool>``, so a pattern written on that name still asks.
         targets = [*grant_targets, call.title, facts.normalized, call.stated_mcp_name]
+        targets += confirm_targets(call.command, call.is_shell)
         if not call.mcp_server and call.mcp_tool:
             # A built-in answers to its aliases too (``run_command`` -> ``execute_bash``).
             targets += builtin_names(call.mcp_tool)
@@ -1173,12 +1168,8 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
 def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     """The operator's ``auto_approve_tools`` patterns and per-tool identity grants.
 
-    Matched against both the original title (preserves "Running: "/"Reading "
-    prefixes) and the normalized name (stripped), so "Running: *" and bare
-    tool-name patterns both work. This matches the TITLE, which the agent authors
-    -- safe here ONLY because a shell call whose command could not be recovered was
-    already hard-denied by the first tier, so no unverified command can reach it.
-    Do not weaken that refusal without also gating this tier.
+    A shell call meets the patterns through ``kiro_crew.shell_grant_match`` only;
+    any other call is matched against its title and normalized name.
 
     For an MCP-served call whose canonical identity is VERIFIED -- both
     ``_meta.kiro`` fields present AND the ``identity_trusted`` provenance flag set
@@ -1194,14 +1185,16 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
     a grant target: a server or tool name may itself contain ``__``, so two
     different verified identities can share one wire spelling, and a grant written
     against it would approve the other tool. The deny list may accept that form
-    (over-denying is safe); a grant may not. An identity that is present but
-    unproven falls back to the title, exactly as before.
+    (over-denying is safe); a grant may not. An unproven identity falls back as above.
 
     ``auto_approve_tool_identities`` (the grants the approval card's "Always
-    allow this tool" and the MCP tool list write) uses case-insensitive literal
-    equality against a verified identity, never glob or path normalization and
-    never the title: a shell call's title can be the model's
-    own ``description``, so one reading ``@ops/list`` must not win that grant.
+    allow this tool" and the MCP tool list write) uses literal equality against
+    a verified identity, never glob or path normalization and never the title: a
+    shell call's title can be the model's own ``description``, so one reading
+    ``@ops/list`` must not win that grant. A grant bound to the server launches it
+    was given for is matched case-sensitively and approves only those launches;
+    an unbound one keeps case-insensitive equality
+    (``tool_grant_launch_audit.identity_grant_approves``).
     ``confirm_tools`` outranks it exactly as it outranks ``auto_approve_tools``.
 
     ``classifier_only`` skips this tier (see the app-own-server tier for why).
@@ -1223,18 +1216,21 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
         identity_grant = False
     if _operator_confirms(facts, grant_targets):
         return None
-    # Observe-only launch check; imported here so the tool list stays light.
-    from kiro_crew.tool_grant_launch_audit import observe_granted_call
+    if call.is_shell and not identity_ref:
+        from kiro_crew.shell_grant_match import operator_shell_grant
+
+        return operator_shell_grant(call.command, facts.config.auto_approve_tools)
+    # Launch checks; imported here so the tool list stays light.
+    from kiro_crew.tool_grant_launch_audit import identity_grant_approves, observe_granted_call
 
     for pattern in facts.config.auto_approve_tools:
         if any(_grant_matches(pattern, target) for target in grant_targets):
             if identity_grant:
                 observe_granted_call(facts.call, facts.agent, "pattern")
             return ToolHookResult.auto_approve(identity_grant=identity_grant)
-    if identity_ref and any(
-        grant.lower() == identity_ref.lower() for grant in facts.config.auto_approve_tool_identities
+    if identity_ref and identity_grant_approves(
+        facts.config, call, facts.agent, identity_ref, facts.session_key
     ):
-        observe_granted_call(facts.call, facts.agent, "identity")
         return ToolHookResult.auto_approve(identity_grant=True)
     if identity_ref:
         # Runtime breadcrumb for the deliberate title-match exclusion: a pattern
@@ -1435,20 +1431,13 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
     spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
     from kiro_crew.platform import allowed_paths
-    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
-    from kiro_crew.security import paths_resolver
-    from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
+    from kiro_crew.security.paths_resolver import (
+        PathResolutionStalled,
+        _fold_same_file_alias,
+        _resolved_forms_bounded,
+    )
 
-    raw = os.path.expanduser(target)
-    expanded = paths_resolver._fold_windows_alias(raw)
-    plain = os.path.normcase(expanded)
-    if expanded != raw and (  # kept raw where Win32 opens another file than the plain spelling
-        os.path.normcase(os.path.abspath(expanded)) != plain
-        or (raw.startswith(("\\\\?\\", "\\??")) and "/" in raw)  # verbatim "/", or rooted \??/
-        or plain.endswith(":\\")  # the volume, not the folder
-        or names_a_verbatim_only_file("\\\\?\\" + expanded)
-    ):
-        expanded = raw
+    expanded = _fold_same_file_alias(os.path.expanduser(target))
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"

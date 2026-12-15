@@ -821,9 +821,7 @@ class TestEnableReportsWindowsExecBackendRefusal:
         assert "backend_refused" not in body
 
 
-# ---------------------------------------------------------------------------
 # bot_chat_stop_failed in disable response
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

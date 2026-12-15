@@ -74,9 +74,7 @@ def _task(value: dict[str, Any], item_id: str) -> dict[str, Any]:
     return rows[0]
 
 
-# --------------------------------------------------------------------------- #
 # the open end
-# --------------------------------------------------------------------------- #
 
 
 def test_a_tasks_span_opens_at_its_create_and_closes_at_its_close() -> None:
@@ -166,9 +164,7 @@ def test_the_opener_is_never_moved_by_a_later_entry() -> None:
     assert _task(value, "it_1")["created_at"] == projection._work_iso(NOON)
 
 
-# --------------------------------------------------------------------------- #
 # the close end
-# --------------------------------------------------------------------------- #
 
 
 def test_the_closer_reads_the_resulting_state_and_not_the_actions_name() -> None:
@@ -275,9 +271,7 @@ def test_a_worker_report_never_stamps_a_close() -> None:
     assert task["closed_at"] == ""
 
 
-# --------------------------------------------------------------------------- #
 # rebuilds and absence
-# --------------------------------------------------------------------------- #
 
 
 def test_a_committed_stamp_beats_the_append_time_on_both_ends() -> None:

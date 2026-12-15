@@ -22,7 +22,7 @@ import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { fmtDate, fmtDateNumeric, fmtNumber, fmtTime, fmtWeekday } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { pinnedImageUrl } from '../../utils/pinnedPrompt'
-import { matchRanges } from '../globalChatSearch/highlight'
+import { usableRanges } from '../globalChatSearch/highlight'
 import CrewAvatar from '../CrewAvatar'
 import ErrorNotice from '../ErrorNotice'
 import { Btn } from '../ui'
@@ -61,11 +61,12 @@ export function hitTimeLabel(ts: string | undefined, now: Date = new Date()): st
   return fmtDateNumeric(d)
 }
 
-/** *text* with *query*'s words drawn in the accent colour. */
-function marked(text: string, query: string): ReactNode[] {
+/** *text* with the parts the search matched drawn in the accent colour: the gateway's
+ *  *marks* when it sent them, else *query*'s words (an older gateway). */
+function marked(text: string, query: string, marks?: ChatHistoryHit['marks']): ReactNode[] {
   const out: ReactNode[] = []
   let pos = 0
-  for (const [start, end] of matchRanges(text, query)) {
+  for (const [start, end] of usableRanges(text, query, marks)) {
     if (start > pos) out.push(text.slice(pos, start))
     out.push(<span key={start} className="text-accent font-medium">{text.slice(start, end)}</span>)
     pos = end
@@ -127,7 +128,9 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
     el.select()
   }, [focusNonce])
 
-  const query = useDebouncedValue(q.trim(), DEBOUNCE_MS)
+  const inputQuery = q.trim()
+  const query = useDebouncedValue(inputQuery, DEBOUNCE_MS)
+  const queryPending = inputQuery !== query
   const textOn = query.length >= SEARCH_MIN_CHARS
   const params: ChatHistorySearchParams = {
     q: textOn ? query : undefined,
@@ -236,7 +239,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') { if (!ime.claimKey(e)) return; e.preventDefault(); onClose(); return }
-    if (e.key === 'Enter') { if (ime.claimEnter(e) && hits[active]) setSelected(hits[active]); return }
+    if (e.key === 'Enter') { if (ime.claimEnter(e) && !queryPending && hits[active]) setSelected(hits[active]); return }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
     if (hits.length === 0) return
     if (!ime.claimKey(e)) return
@@ -402,6 +405,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
                   type="button"
                   key={`${hit.index}:${hit.mid ?? ''}`}
                   role="option"
+                  disabled={queryPending}
                   aria-selected={i === active}
                   data-active={i === active}
                   onMouseEnter={() => setActive(i)}
@@ -420,7 +424,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
                       </span>
                       {hit.ts && <time dateTime={hit.ts} className="shrink-0 text-[12px] text-muted tabular-nums">{hitTimeLabel(hit.ts)}</time>}
                     </span>
-                    {hit.snippet && hit.role !== 'file' && <span className="min-w-0 break-words line-clamp-2 text-[13px] text-text">{textOn ? marked(hit.snippet, query) : hit.snippet}</span>}
+                    {hit.snippet && hit.role !== 'file' && <span className="min-w-0 break-words line-clamp-2 text-[13px] text-text">{textOn ? marked(hit.snippet, query, hit.marks) : hit.snippet}</span>}
                     <HitBadges hit={hit} />
                   </span>
                 </button>

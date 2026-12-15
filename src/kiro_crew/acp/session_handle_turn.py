@@ -1,6 +1,6 @@
 """One turn end to end.
 
-``prompt`` and ``stream_command``, the per-turn reset and pre-turn drain in ``_run_turn``,
+``prompt``, ``stream_command`` and ``observe_turn``, the per-turn reset and pre-turn drain in ``_run_turn``,
 the abandoned-turn close and the turn-done wait.
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` method: the
@@ -9,10 +9,10 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
 ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
-``_cancelled``, ``_compaction_terminal_seen``, ``_goose_active_run_id``,
+``_cancelled``, ``_compaction_terminal_seen``, ``_first_event_due_since``, ``_goose_active_run_id``,
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
-``_kas_compact_turn``, ``_kas_subagent_roster``, ``_last_stop_reason``, ``_legacy_subagent_tool_ids``,
-``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
+``_kas_compact_turn``, ``_kas_prompt_row``, ``_kas_subagent_roster``, ``_last_stop_reason``,
+``_legacy_subagent_tool_ids``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
 ``_native_child_finished``, ``_native_child_overflow``, ``_native_child_sids``,
 ``_native_child_subjects``, ``_native_child_titles``, ``_native_child_tool_call_ids``, ``_parked_since``, ``_parked_total``, ``_pending_reject_notices``,
 ``_permission_gate_events``, ``_permission_options``, ``_prompt_starts``,
@@ -24,12 +24,13 @@ Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster`
 ``_tool_call_kind``, ``_tool_call_mcp_server``, ``_tool_call_raw_params``,
 ``_tool_call_tool_name``, ``_tool_dispatched``, ``_tool_output_seen``,
 ``_tool_tracker``, ``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``,
-``last_compaction_transient``, ``last_infra_error``, ``last_prompt_stats``,
-``prompts_written``, ``undelivered_host_refusals``.
+``holds_engine_state``, ``last_compaction_transient``, ``last_infra_error``,
+``last_prompt_stats``, ``prompts_written``, ``undelivered_host_refusals``.
 
 Instance fields read: ``_abandoned_steering``, ``_awaited_responses``, ``_batch_window``,
 ``_cloud_replayed_permissions``, ``_drained_child_events``, ``_engine_fallback``, ``_mode_model_unjudged``,
-``_mcp_sign_in_needed``, ``_mcp_sign_in_wanted``, ``_queue``, ``_runtime``, ``_sent_images``, ``_session_id``, ``_session_key``,
+``_mcp_sign_in_needed``, ``_mcp_sign_in_wanted``, ``_model``, ``_queue``, ``_resolved_model_id``,
+``_runtime``, ``_sent_images``, ``_session_id``, ``_session_key``,
 ``_steering_cancel_tasks``.
 """
 
@@ -85,7 +86,11 @@ from kiro_crew.acp.session_handle_native_children import (
     _is_claude_subagent_update,
     _keep_working_claude_redactors,
 )
-from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError, host_checks_sessions
+from kiro_crew.acp.session_handle_runtime_contract import (
+    AcpRuntimeDead,
+    AcpRuntimeError,
+    host_checks_sessions,
+)
 from kiro_crew.acp.session_handle_watchdog import _WORKING_NEVER_LOGGED
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.types import (
@@ -97,6 +102,9 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_STEER_CONSUMED,
     EVENT_SUBAGENT_ACTIVITY,
+    EVENT_SUBAGENT_LIST,
+    EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
     METHOD_CANCEL,
     METHOD_COMMANDS_EXECUTE,
     METHOD_KAS_SESSION_COMPACT,
@@ -115,6 +123,7 @@ from kiro_crew.acp.types import (
     UPDATE_SESSION_INFO,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
 from kiro_crew.metrics.chat_runtime_share import (
@@ -160,6 +169,19 @@ _DRAIN_STATE_UPDATES = frozenset((UPDATE_AVAILABLE_COMMANDS, UPDATE_CONFIG_OPTIO
 # ``display_error`` has no constant: nothing in Crew reads it.
 _DRAIN_STATE_KAS_KINDS = frozenset((kas_wire.KIND_CONTEXT_USAGE, "display_error"))
 
+# The events that answer a prompt: text, a tool call, a sub-agent's dispatch or
+# activity, or the turn's end. A prompt that got one is answered, so its KAS row
+# is not a failed prompt to rewind.
+_PROMPT_ANSWER_EVENTS = frozenset(
+    (
+        EVENT_TEXT_CHUNK,
+        EVENT_TOOL_CALL,
+        EVENT_SUBAGENT_LIST,
+        EVENT_SUBAGENT_ACTIVITY,
+        EVENT_COMPLETE,
+    )
+)
+
 
 def _is_between_turn_state(msg: JsonRpcMessage | None) -> bool:
     """Whether a frame the pre-turn drain discards only reports session state.
@@ -169,7 +191,9 @@ def _is_between_turn_state(msg: JsonRpcMessage | None) -> bool:
     standard ``session/update`` whose kind is in ``_DRAIN_STATE_UPDATES``; and for
     a KAS ``session_info_update`` whose ``_meta.kiro.kind`` is in
     ``_DRAIN_STATE_KAS_KINDS``. False for everything else, so a response, a
-    request and any frame not named here keep the WARNING.
+    request and any frame not named here keep the WARNING. The drain also keeps
+    the sent-picture record across a frame this answers True for, so a carrier
+    that can report a compaction or a clear must never be added here.
     """
     if msg is None or msg.method is None or msg.id is not None:
         return False
@@ -207,6 +231,15 @@ _PROMPT_TRANSPORT_COMMANDS = frozenset({"compact", "help"})
 # dispatched), so an unanswered request would otherwise drain silently for the
 # full chat-turn ceiling (hours) while holding the session's turn slot.
 _COMMAND_TURN_TIMEOUT_SECS = 60.0
+# An OBSERVED turn (``observe_turn``) sends nothing: it reads a turn the engine
+# started on its own. If the engine's ``turn_start`` has not arrived within this
+# window the engine did not start one (it queued its nudge for a later turn, or
+# its turn was already read), and the observer ends cleanly instead of holding
+# the session for the chat-turn ceiling.
+OBSERVE_IDLE_WINDOW_SECS = 20.0
+# The request id an observed turn waits on: none. Every id this process issues is
+# positive, so no response can ever match it.
+_OBSERVE_NO_REQUEST = -1
 
 
 async def wait_turn_done(self: AcpSessionHandle, timeout: float = 30.0) -> bool:
@@ -294,6 +327,7 @@ async def prompt(
             message,
             allow_image=allow_image,
             agent_accepts_image=self._runtime.supports_image_prompt,
+            model=self._resolved_model_id or self._model,
             sent_images=staged,
         )
         # Content-free outbound STRUCTURE diagnostics: one
@@ -367,6 +401,10 @@ async def prompt(
     turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
     try:
         async for event in turn:
+            if event.kind in _PROMPT_ANSWER_EVENTS:
+                # Forgotten once answered: a retry whose own prompt never went
+                # out (a control-plane timeout) must not rewind this turn.
+                self._kas_prompt_row = None
             if staged is not None and event.kind == EVENT_COMPLETE and self._last_stop_reason:
                 # Only the backend's own answer to this prompt sets the stop
                 # reason; a synthesized terminal (timeout, unacked cancel,
@@ -467,6 +505,45 @@ def _tell_sign_in_started(method: str, params: dict[str, Any], started: tuple[st
         blocks.insert(0, {"type": "text", "text": text})
 
 
+async def observe_turn(
+    self: AcpSessionHandle,
+    timeout: float | None = None,
+    *,
+    idle_window: float = OBSERVE_IDLE_WINDOW_SECS,
+) -> AsyncGenerator[AcpEvent, None]:
+    """Yield a turn the ENGINE started on this session, with no prompt sent.
+
+    KAS starts a model turn on a workflow run's parent session by itself when
+    the run ends (its auto-wake). No ``session/prompt`` was sent for it, so no
+    response will ever close it: its frames reach this session's queue with
+    nobody reading them, and its permission requests wait for an answer that,
+    without a reader, never comes.
+
+    This is that reader. It runs the turn lifecycle :meth:`prompt` runs --
+    the concurrent-turn guard, the per-turn resets, ``mark_turn_active`` so a
+    child's permission request routes here, and the same dispatch loop, so
+    approvals, text and tools reach the consumer exactly as a prompted turn's
+    would -- with two differences. Nothing is sent, and the pre-turn drain is
+    skipped, because the frames already queued ARE this turn. And the turn
+    ends on the engine's own ``session_info_update`` ``turn_end`` (its
+    ``stopReason`` is the turn's), read only after its ``turn_start``: a
+    ``turn_end`` that trails an earlier prompted turn's response is that
+    turn's, not this one's. When neither a ``turn_start`` nor a permission
+    request arrives within *idle_window* seconds, the turn ends with a
+    synthetic ``end_turn``.
+    """
+
+    async def _build() -> tuple[str, dict[str, Any]]:
+        return "", {}
+
+    turn = self._run_turn(_build, timeout, observe_idle=max(0.0, float(idle_window)))
+    try:
+        async for event in turn:
+            yield event
+    finally:
+        await turn.aclose()
+
+
 async def _run_turn(
     self: AcpSessionHandle,
     build_request: Callable[[], Awaitable[tuple[str, dict[str, Any]]]],
@@ -476,6 +553,7 @@ async def _run_turn(
     sign_in_ask: str = "",
     prompt_gate: Callable[[], None] | None = None,
     agent_started: bool = False,
+    observe_idle: float | None = None,
 ) -> AsyncGenerator[AcpEvent, None]:
     """Shared turn lifecycle for :meth:`prompt` and :meth:`stream_command`.
 
@@ -488,6 +566,9 @@ async def _run_turn(
     ``agent_started`` (``session_handle_agent_turns.stream_unsolicited``): the
     turn the agent began on its own, read from its first frame on; nothing is
     built or sent, and the turn ends on the frame that closes the agent's cycle.
+    ``observe_idle`` set makes this an OBSERVED turn (:meth:`observe_turn`):
+    no drain, no send, and the dispatch loop ends on the engine's own turn
+    boundary or after that many idle seconds.
 
     ``timeout=None`` (every dashboard turn) resolves from
     ``agent.chat_turn_timeout_secs`` so the transport wait follows a raised
@@ -588,6 +669,7 @@ async def _run_turn(
     self._turn_steering_denied = False
     self._steers_proven = []
     self._steers_accepted = []
+    claude_steer_runs(self).reset()
     self._held_steers_unanswered = set()
     # A goose steer still unechoed was discarded with its run; its caller already
     # queued the text on the turn's teardown (``steer_needs_loss_recovery``).
@@ -689,7 +771,9 @@ async def _run_turn(
     # turn reads them as its own (``_take_agent_turn_frames``).
     _agent_frames: list[JsonRpcMessage | None] = []
     _sign_in_holds = getattr(self._runtime, "mcp_sign_in_holds", None)
-    while True:
+    # An observed turn drains nothing: the frames already queued are the
+    # engine's turn this call exists to read (see observe_turn).
+    while observe_idle is None:
         try:
             stale = self._queue.get_nowait()
         except asyncio.QueueEmpty:
@@ -882,11 +966,6 @@ async def _run_turn(
                 _read = self._claude_child_events(stale)
                 if _read is not None:
                     self._drained_child_events.extend(_read[0])
-            if stale is not None and not stale.fanout_no_owner:
-                # Any frame of this session's that no turn read may have been
-                # the one that dropped its pictures (a late compaction or clear),
-                # so the record cannot vouch for the conversation across it.
-                _stale_owned_dropped = True
             # Everything that is not a permission request is DISCARDED, which
             # is correct (it belongs to a turn nobody is reading any more) but
             # was silent. Count it — and CLASSIFY it: a response (``method``
@@ -906,8 +985,17 @@ async def _run_turn(
             # below, and this arm runs OUTSIDE the _turn_done restoration
             # guard — an escape would wedge the handle permanently.
             if _is_between_turn_state(stale):
+                # KAS re-advertises its commands after each prompt's answer, read here.
+                self._note_kas_advertised_commands(stale)
                 _stale_state += 1
                 continue
+            if stale is not None and not stale.fanout_no_owner:
+                # Any other frame of this session's that no turn read may have
+                # been the one that dropped its pictures (a late compaction or
+                # clear), so the record cannot vouch for the conversation across
+                # it. A frame that only reports state, as KAS sends after every
+                # answer, cannot have dropped them.
+                _stale_owned_dropped = True
             _stale_dropped += 1
             if stale is not None and stale.method is None and stale.id is not None:
                 _stale_result = stale.result or {}
@@ -1036,6 +1124,9 @@ async def _run_turn(
         # consumes the queue. The BaseException guard unmarks on any
         # failure so a dead write cannot leave the session permanently
         # routed-to.
+        # Before the frame goes out: a write that raises may still have reached
+        # the engine, and an agent-started turn is the engine's own.
+        self.holds_engine_state = True
         if agent_started:
             # Nothing to send: the agent's own frames are already queued.
             _params: dict[str, Any] = {}
@@ -1049,16 +1140,21 @@ async def _run_turn(
             _mark = getattr(self._runtime, "mark_turn_active", None)
             if _mark is not None:
                 _mark(self._session_id, True)
-            if prompt_gate is None:
-                req_id = await self._runtime.send_request(_method, _params)
+            if observe_idle is None:
+                if prompt_gate is None:
+                    req_id = await self._runtime.send_request(_method, _params)
+                else:
+                    # Asked under the write lock, right before the frame goes out.
+                    req_id = await self._runtime.send_request(
+                        _method, _params, before_write=prompt_gate
+                    )
+                self._prompt_written = True
+                self._first_event_due_since = time.monotonic()
+                # getattr: a handle built with ``__new__`` has no count of its own yet.
+                self.prompts_written = getattr(self, "prompts_written", 0) + 1
             else:
-                # Asked under the write lock, right before the frame goes out.
-                req_id = await self._runtime.send_request(
-                    _method, _params, before_write=prompt_gate
-                )
-            self._prompt_written = True
-            # getattr: a handle built with ``__new__`` has no count of its own yet.
-            self.prompts_written = getattr(self, "prompts_written", 0) + 1
+                # Nothing to send: the engine started this turn itself.
+                req_id = _OBSERVE_NO_REQUEST
         _sent_at = time.monotonic()
     except BaseException:
         self._mcp_sign_in_ask = ""
@@ -1102,8 +1198,29 @@ async def _run_turn(
     _held: list[AcpEvent] = []
     _dispatch = drop_end_token(
         self._dispatch_events(req_id, timeout, extract_command_result=extract_command_result)
+        if observe_idle is None
+        else self._dispatch_events(req_id, timeout, observe_idle=observe_idle)
     )
     try:
+        if self._cancelled and self._prompt_written:
+            # A Stop that landed while this prompt was being built wrote its
+            # session/cancel before the engine held the prompt, so that cancel
+            # ended nothing. Say it again now that the prompt is out. Here, not
+            # before the write's guard: a consumer cancelled during this write
+            # leaves the prompt recorded as abandoned. A Stop that lands inside
+            # the write itself can send a second cancel, which the engine
+            # ignores once the prompt is cancelled.
+            # shortcut: the grace still runs from the first cancel, so a build
+            # that outlasts it after the Stop ends unacked; restart the clock
+            # here if slow builds show up as Stop hard resets.
+            try:
+                await self._runtime.send_notification(
+                    METHOD_CANCEL, {"sessionId": self._session_id}
+                )
+            except AcpRuntimeDead:
+                # A process that died after the prompt went out is the dispatch
+                # loop's to report, with the prompt's delivery as it stands.
+                logger.debug("re-sent session/cancel for %s failed", self._session_id)
         # Surface any drain-time rejections (see the pre-turn drain above)
         # as crew-card activity before the turn's own events — the user
         # sees WHY a child's tool failed instead of an unexplained error.
@@ -1135,6 +1252,7 @@ async def _run_turn(
                 # co-tenant's fanned frame is not this turn starting, and a
                 # terminal the watchdog made up is not the backend answering.
                 _share_started = True
+                self._first_event_due_since = None
                 record_turn_started(
                     tenants=_share_tenants,
                     delay_secs=time.monotonic() - _sent_at,
@@ -1266,11 +1384,15 @@ async def _run_turn(
         # close, a cancel, or an exception.
         _exhausted_clean = True
     except (asyncio.CancelledError, GeneratorExit):
-        if not _yielded_terminal and not agent_started:
+        if not _yielded_terminal and not agent_started and observe_idle is None:
             # The consumer left before the turn ended (a caller's timeout, a
             # cancelled task, a closed stream). The backend has not been told,
             # so its late frames would reach the next turn on this session.
+            # An observed turn sent no request, so there is no response to
+            # wait out: its late frames meet the next turn's drain.
             self._abandoned_prompt_id = req_id
+            # The engine may still answer it unseen, so its row is not one to rewind.
+            self._kas_prompt_row = None
             # What the cut turn was waiting on, named by id, tool name and age
             # only: a later "prompt already in progress" on this session is
             # otherwise unattributable, and the next prompt clears the map.
@@ -1303,6 +1425,7 @@ async def _run_turn(
         if _mark is not None:
             _mark(self._session_id, False)
         self._agent_turn_reading = False
+        self._first_event_due_since = None
         if not self._turn_done.is_set():
             self._turn_done.set()
         # A cycle the agent began while this turn read is handed off now, on a host

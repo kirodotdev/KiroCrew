@@ -20,6 +20,8 @@ import { Btn } from '../components/ui'
 import BuiltinAppRoute from '../apps/BuiltinAppRoute'
 import AppPage from './AppPage'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The session an app in this window activated and no exit has carried yet.
@@ -37,6 +39,7 @@ let uncarriedSlotSwitch: string | null = null
 
 /** Test-only: forget a recorded switch between cases. */
 export function __resetForTests(): void { uncarriedSlotSwitch = null }
+registerModuleStateReset(__resetForTests)
 
 /**
  * Forwards one exit — an app-space `pathname` plus `search` — to the main
@@ -257,6 +260,10 @@ export default function AppPopoutFrame({ route }: {
 
   // Reflect the app in the window/taskbar title so multiple pop-outs are
   // distinguishable at the OS level. A core page has no app record to name it.
+  // The language switch is subscribed to: a store-driven re-render that lands
+  // before the repaint would otherwise bail out, keeping the new label but
+  // dropping the effect that titles the window.
+  useLanguageGeneration()
   const corePage = corePopoutPage(route)
   const shownLabel = (corePage ? i18nT(corePage.labelKey) : label) || i18nT('pages.appPopoutFrame.app')
   useEffect(() => {

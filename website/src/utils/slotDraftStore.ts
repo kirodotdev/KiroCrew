@@ -24,6 +24,8 @@
  * TTL pruning and writing; `peek` uses the same merge without changing state.
  */
 import { safeSetItem, safeSetSessionItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { registerDraftKey } from '../lib/paneDraftMirror'
 
 export interface SlotDraftStoreOpts<T> {
   /** Storage key holding the `Record<slot, T>` blob. */
@@ -74,6 +76,8 @@ export interface SlotDraftStore<T> {
 export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftStore<T> {
   const { key, storage, ttlMs, maxEntries, maxStoreBytes, sanitize, evictAfterWrite, encode } = opts
   const tsKey = `${key}-ts`
+  // A relayed pane mirrors every draft store to its host (paneDraftMirror).
+  registerDraftKey(storage, key)
   const hasTtl = ttlMs !== undefined
 
   // evictAfterWrite keeps the caller's evicted slots on a failed write, but
@@ -85,6 +89,9 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
   }
 
   const timestamps: Record<string, number> = {}
+  // Slots `set` emptied of a value: an unstamped entry for one is a save of a map
+  // read before then, which a load would stamp as new.
+  const emptied = new Set<string>()
   let saveFailed = false
 
   const wireOf = (k: string, v: T): unknown => (encode ? encode(k, v) : v)
@@ -176,6 +183,11 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
   /** Cap `drafts` in place, persist, and report whether the drafts write stuck.
    *  The boolean drives the evict-after-write sync-back in `save`. */
   function persistNow(drafts: Record<string, T>): boolean {
+    if (hasTtl) {
+      for (const k of Object.keys(drafts)) {
+        if (!(k in timestamps) && emptied.has(k)) delete drafts[k]
+      }
+    }
     capEntries(drafts)
     capBytes(drafts)
     if (hasTtl) {
@@ -283,12 +295,14 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
    *  accepted (refreshes LRU position), delete if `sanitize` rejects it (empty /
    *  corrupt). Stamps touch time for TTL eviction when the store has a TTL. */
   function set(drafts: Record<string, T>, slot: string, value: T): void {
+    const previous = drafts[slot]
     delete drafts[slot]
     const clean = sanitize(value, slot)
     if (clean !== null) {
       drafts[slot] = clean
-      if (hasTtl) timestamps[slot] = Date.now()
+      if (hasTtl) { timestamps[slot] = Date.now(); emptied.delete(slot) }
     } else if (hasTtl) {
+      if (previous !== undefined) emptied.add(slot)
       delete timestamps[slot]
     }
   }
@@ -297,8 +311,10 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
     ? (undefined as unknown as () => void)
     : () => {
         for (const k of Object.keys(timestamps)) delete timestamps[k]
+        emptied.clear()
         saveFailed = false
       }
+  registerModuleStateReset(__resetForTests)
 
   return { load, peek, save, stamp, lastSaveFailed: () => saveFailed, set, __resetForTests }
 }

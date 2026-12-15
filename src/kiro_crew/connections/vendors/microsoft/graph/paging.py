@@ -258,7 +258,7 @@ def _resync_kind(body: Mapping[str, Any]) -> Optional[str]:
     top level or under ``error`` so a caller need not pre-unwrap the envelope.
     """
 
-    for scope in (body, body.get("error") if isinstance(body.get("error"), Mapping) else None):
+    for scope in (body, body.get("error")):
         if not isinstance(scope, Mapping):
             continue
         for key in (RESYNC_APPLY, RESYNC_UPLOAD):

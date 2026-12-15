@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.browser_harness import decide as _decide
+from kiro_crew.browser_harness import judge as _judge
 from kiro_crew.browser_harness import ops as _ops
 from kiro_crew.browser_harness import reflex_space as _space
 from kiro_crew.browser_harness.keys import NAMED_KEYS, unknown_key_error
@@ -458,6 +459,14 @@ class Loop:
         self.step_no = 0
         self.notes: list[str] = []
         self.extra: dict[str, Any] = {}
+        #: ``browser.task_judge``: the run's last moves for the judge, and the notes
+        #: earlier runs kept for this site (``browser_harness.judge``).
+        self.trace: list[_judge.Step] = []
+        self.site_notes: list[str] = []
+        #: The site *site_notes* were kept for, and the site the page is on now:
+        #: notes ride the state only while the two are the same site.
+        self.site_host = ""
+        self.page_host = ""
         self.started = time.monotonic()
         latency = getattr(caps, "latency_ms", 0) or 0
         #: A provider that says it is slow gets a longer per-call ceiling.
@@ -484,6 +493,9 @@ class Loop:
         state: dict[str, Any] = {"goal": plan.goal}
         if plan.facts:
             state["facts"] = plan.facts
+        self.page_host = _judge.host_of(seen.get("url"))
+        if self.site_notes and self.page_host == self.site_host:
+            state[_decide.NOTES_KEY] = {f"n{i}": note for i, note in enumerate(self.site_notes)}
         state["page_title"] = str(seen.get("title", ""))
         rows = seen.get("elements") if isinstance(seen.get("elements"), list) else None
         if rows is not None:
@@ -655,6 +667,8 @@ class Loop:
             result = await self._targeted(inner, move, value, guard)
         # Each action is its own step on the turn replay's timeline.
         ctx.record(op, args, result, mark)
+        outcome = "ok" if result.get("ok") else str(result.get("code") or "failed")
+        self._trace(move.note or move.label, outcome)
         if result.get("ok"):
             self.moves.append(move.label)
             self.counts[move.label] = self.counts.get(move.label, 0) + 1
@@ -662,6 +676,10 @@ class Loop:
             self.step_no -= 1
         self.report(None)
         return result
+
+    def _trace(self, label: str, outcome: str) -> None:
+        self.trace.append(_judge.Step(label, outcome, self.page_host))
+        del self.trace[: -_judge.MAX_TRACE]
 
     def report(self, stop: str | None) -> None:
         """The live card's loop line: counters so far, and ``stop`` once it ended."""
@@ -817,6 +835,8 @@ class Loop:
             if last_fp is not None:
                 if seen.fp == last_fp and last_pick is not None:
                     self.dropped.add(last_pick)
+                    if self.trace and self.trace[-1].outcome == "ok":
+                        self.trace[-1] = dataclasses.replace(self.trace[-1], outcome="no_change")
                 elif seen.fp != last_fp:
                     self.dropped.clear()
             last_fp, last_pick = seen.fp, None
@@ -940,6 +960,12 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             )
     caps = _decide.capabilities()
     loop = Loop(ctx, plan, session_key, plan.see and armed.image, caps)
+    # ``browser.task_judge`` (off by default): notes earlier runs kept for this site
+    # ride the state, and the end of the loop is judged (``browser_harness.judge``).
+    judging = await asyncio.to_thread(_judge.enabled)
+    if judging and await asyncio.to_thread(_decide.notes_may_leave):
+        loop.site_host = await _judge.current_host(ctx)
+        loop.site_notes = await _judge.site_notes(ctx)
     if plan.see and not loop.image:
         loop.notes.append("screenshots are off (not granted or not supported); state only")
     mode, why = _pace(plan, caps)
@@ -955,4 +981,16 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     if "stop" not in result:
         # Ended before any verdict (``not_available``): the loop line still ends.
         loop.report(STOP_DECISION)
+    elif judging:
+        hint = await _judge.judge_loop(
+            ctx,
+            session_key,
+            plan.goal,
+            str(result["stop"]),
+            list(loop.trace),
+            image=loop.image,
+            wait_s=loop.wait_s,
+        )
+        if hint is not None:
+            result = {**result, "judge": hint}
     return result  # type: ignore[no-any-return]

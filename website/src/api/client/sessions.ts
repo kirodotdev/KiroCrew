@@ -6,7 +6,7 @@
 
 import type { ClientTransport } from './transport'
 import { CONFIRM_IRREVERSIBLE_HEADER } from '../sharedCrewInvites'
-import type { CrewBoardAction, CrewBoardActionResult, WorkBoardResponse } from '../crewBoard'
+import type { CrewBoardAction, CrewBoardActionResult, WorkBoardResponse, WorkerGuidanceState } from '../crewBoard'
 
 export const SEARCH_MIN_CHARS = 2  // backend session search threshold (must match kiro_crew.history.SEARCH_MIN_CHARS)
 
@@ -35,6 +35,8 @@ export interface MessageSearchHit {
   ts?: string
   mid?: string
   snippet: string
+  /** `[start, end]` spans of `snippet` the query matched, in UTF-16 units. Absent from an older gateway. */
+  marks?: Array<[number, number]>
 }
 
 export interface MessageSearchResult {
@@ -65,6 +67,13 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
         /** false when the MCP reconcile FAILED before the restart: sessions did
          *  restart, but against a config that may not match the sources. */
         mcp_sync_ok: boolean
+        /** null when no shared MCP server is served (or no broker can run
+         *  here), or for a caller other than the owner's dashboard; false when
+         *  the broker did not come back or failed to start, so the shared
+         *  servers' restart cannot be confirmed. */
+        mcp_broker_restarted?: boolean | null
+        /** The shared servers whose restart cannot be confirmed. */
+        mcp_not_restarted?: string[]
       }>,
     sessionsMemory: () => fetch('/api/sessions/memory').then(j) as Promise<{
       sessions: {
@@ -78,6 +87,14 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
          */
         sharers?: number
         rss_mb: number | null; procs: number | null; mcp: number | null
+        /**
+         * MCP servers the runtime's harness starts from its own config beside the
+         * ones Kiro Crew mounts (Codex's `config.toml`), by name. Optional because
+         * an older gateway does not send it.
+         */
+        config_mcp?: string[]
+        /** How many more such servers the runtime starts than `config_mcp` names. */
+        config_mcp_more?: number
         cpu_cores: number | null; uptime_s: number | null
         credits: number | null; turns: number | null
         /**
@@ -153,7 +170,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
     // `folderId` keeps the sessions filed in exactly that folder, newest close
     // first, for a folder menu's Recently closed submenu.
     sessions: (limit = 30, offset = 0, preview = false, excludeOpen = false, userOnly = false, folderId?: string) => fetch('/api/sessions?limit=' + limit + '&offset=' + offset + (preview ? '&preview=1' : '') + (excludeOpen ? '&exclude_open=1' : '') + (userOnly ? '&user_only=1' : '') + (folderId ? '&folder_id=' + encodeURIComponent(folderId) : '')).then(j),
-    sessionsSearch: (q: string, limit = 50) => fetch('/api/sessions/search?q=' + encodeURIComponent(q) + '&limit=' + limit).then(j),
+    // `folderId` scopes the search to that folder and every folder nested under it.
+    sessionsSearch: (q: string, limit = 50, folderId?: string) => fetch('/api/sessions/search?q=' + encodeURIComponent(q) + '&limit=' + limit + (folderId != null ? '&folder_id=' + encodeURIComponent(folderId) : '')).then(j),
     // Search all chats: every matching message, grouped by chat, with optional
     // bot, speaker and date filters (`GET /api/sessions/search/messages`).
     sessionsSearchMessages: (params: MessageSearchParams, signal?: AbortSignal) => {
@@ -223,6 +241,10 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
     crewBoardAction: (conductor: string, itemId: string, action: CrewBoardAction, reportId?: string) =>
       post('/api/crew-board/action', { conductor, item_id: itemId, action, ...(reportId ? { report_id: reportId } : {}) })
         .then(j) as Promise<CrewBoardActionResult>,
+    /** The worker guidance files one conductor chat is offered, read-only (the
+     *  `conductor_worker_guidance` preview; 404 while it is off). */
+    workerGuidance: (conductor: string) =>
+      get(`/api/crew-board/guidance?conductor=${encodeURIComponent(conductor)}`).then(j) as Promise<WorkerGuidanceState>,
   }
 
   return { runtimes, history, historyDetail, crewBoard }

@@ -218,11 +218,18 @@ def _status(args: argparse.Namespace) -> None:
 
 
 def _owner_status(port: int) -> dict | None:
-    """The ``/api/status`` payload read as the owner, or None when that fails.
+    """The ``/api/status`` payload read as the owner, or None when that fails."""
+    return _owner_get(port, "status", operation="gateway_status")
 
-    The route takes only a dashboard token, so this mints a one-minute one the way
-    ``kirocrew token`` does and presents it. Both requests carry an owner credential,
-    so both go through the peer-proven transport.
+
+def _owner_get(port: int, route: str, *, operation: str) -> dict | None:
+    """The JSON payload of GET ``/api/<route>`` read as the owner, or None when that fails.
+
+    The dashboard routes take only a dashboard token, so this mints a one-minute one
+    the way ``kirocrew token`` does and presents it. Both requests carry an owner
+    credential, so both go through the peer-proven transport; *operation* names the
+    read in its audit events. The ``/api/`` prefix stays in the URL literal so the
+    source scans that check gateway URLs read this one as a token read.
     """
     from kiro_crew import cli_server_peer as peer  # in-function: see ``deadline_expired`` above
 
@@ -236,10 +243,11 @@ def _owner_status(port: int) -> dict | None:
         )
         with peer._owner_verified_secret_urlopen(mint, port, 3, operation="gateway_token") as resp:
             token = urllib.parse.quote(json.loads(resp.read())["token"], safe="")
-        read = urllib.request.Request(f"{base}/api/status?token={token}")
-        with peer._owner_verified_secret_urlopen(read, port, 3, operation="gateway_status") as resp:
-            return json.loads(resp.read())
-    except Exception:  # noqa: BLE001 -- any failure keeps the token-auth line
+        read = urllib.request.Request(f"{base}/api/{route}?token={token}")
+        with peer._owner_verified_secret_urlopen(read, port, 3, operation=operation) as resp:
+            data = json.loads(resp.read())
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 -- any failure keeps the caller's fallback
         return None
 
 
@@ -303,7 +311,8 @@ def _format_memory_line(data: dict) -> str:
 def _should_reconcile_launchd_launcher() -> bool:
     """Whether this gateway may repair the shared launchd launcher.
 
-    Only a production instance running outside the desktop bundle may.
+    Only a production instance may. On the desktop bundle's interpreter the
+    repair is narrower (:func:`_launchd_launcher_restore_allowed`).
 
     ``LIVE_PROGRAM`` is a per-user path under Application Support that
     ``KIROCREW_HOME`` does not scope, so a dev, pod, or worktree gateway
@@ -313,22 +322,28 @@ def _should_reconcile_launchd_launcher() -> bool:
     ``is_default_home`` is reused rather than re-derived so the two cannot drift
     on what counts as the real home.
 
-    A bundled interpreter is excluded for a different reason: the launchd agent is
-    a ``service install`` artifact belonging to a source or pip install, while a
-    packaged app manages its own backend lifecycle and supplies environment its
-    interpreter needs — notably ``PYTHONPYCACHEPREFIX``, which keeps bytecode out
-    of the signed bundle. A launcher naming the bundled executable would be run by
-    launchd WITHOUT that environment, so the interpreter would write
-    ``__pycache__`` inside the app and invalidate its signature. The packaged app
-    has no business owning this artifact at all. The bundle is identified by its
-    interpreter's location (:func:`platform_compat.is_bundled_interpreter`), which
-    is the one runtime reading of the packaging layout.
     """
-    return (
-        sys.platform == "darwin"
-        and not platform_compat.is_bundled_interpreter()
-        and is_default_home()
-    )
+    return sys.platform == "darwin" and is_default_home()
+
+
+def _launchd_launcher_restore_allowed() -> bool:
+    """Whether the repair may write a launcher that names this install.
+
+    Not on the desktop bundle's interpreter. The packaged app supplies
+    environment its interpreter needs, notably ``PYTHONPYCACHEPREFIX``, which
+    keeps bytecode out of the signed bundle. A launcher naming the bundled
+    executable would be run by launchd WITHOUT that environment, so the
+    interpreter would write ``__pycache__`` inside the app and invalidate its
+    signature. The bundle is identified by its interpreter's location
+    (:func:`platform_compat.is_bundled_interpreter`), which is the one runtime
+    reading of the packaging layout.
+
+    The bundle may still move a launcher off a Toolbox version folder onto the
+    Toolbox launcher: that writes no bundled path, and a Toolbox install on
+    macOS runs this bundle, so it is the only gateway that can heal its own
+    service after an update removed the folder.
+    """
+    return not platform_compat.is_bundled_interpreter()
 
 
 async def _gateway(
@@ -382,7 +397,7 @@ async def _gateway(
     # rather than in the service installer keeps a hand-customized plist intact.
     if _should_reconcile_launchd_launcher():
         try:
-            svc_macos.ensure_live_program()
+            svc_macos.ensure_live_program(restore_missing=_launchd_launcher_restore_allowed())
         except OSError as exc:
             logging.getLogger(__name__).warning(
                 "Could not restore the launchd live-gateway launcher: %s", exc
@@ -918,6 +933,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EMBED_FORWARD_PORT_ENV,
         _embed_query,
         _emit_session_urls,
+        _grants,
         _logout,
         _print_gateway_id_line,
         _probe_dashboard_health,
@@ -954,6 +970,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _gateway_log_mark,
         _GatewayLogMark,
         _incumbent_from_lock_holder,
+        _launcher_in_current_tree,
         _now,
         _own_console_script,
         _parent_pid,

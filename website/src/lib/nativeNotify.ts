@@ -25,8 +25,9 @@
  */
 import { isEmbeddedPane } from './embedded'
 import { parseLoopbackOriginPort } from './tunnelOrigin'
-import { appPathname } from './basePath'
+import { appPathname, isRelayedPane } from './basePath'
 import { isElectron } from './electron'
+import { relayedHostOrigin } from './relayHubOrigin'
 
 export const NATIVE_NOTIFY_TYPE = 'mc-native-notify'
 export const NATIVE_NOTIFY_VERSION = 1
@@ -78,6 +79,9 @@ export interface NativeNotifyEnvelope {
  */
 export function relayTargetOrigin(): string | null {
   if (!isEmbeddedPane()) return null
+  // A relayed pane has no referrer (the relay sends no-referrer) and a hub that
+  // is not on loopback: it posts back to the origin the hub's own model came from.
+  if (isRelayedPane()) return relayedHostOrigin()
   try {
     if (appPathname().startsWith('/embed/')) return null
     if (!document.referrer) return null

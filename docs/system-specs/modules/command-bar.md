@@ -653,7 +653,7 @@ to the server and matched by that name later, so a translated copy would fork a 
 folder the moment the reader switches language and strand every session already filed.
 That makes it a durable server-matched value rather than UI copy, so it is written as a
 literal and the module carries a scoped `i18next/no-literal-string: off` block in
-`eslint.i18n.config.js`, beside `wireValues.ts`'s for the same category — suppression
+`eslint.i18n.config.js`, beside the other protocol-value modules' blocks — suppression
 stays where this repository counts it. Assembling the name at runtime to keep the
 scanner from seeing it was tried first and is worse: it opens a third suppression
 channel nothing counts.
@@ -686,7 +686,7 @@ Both directions are one toggle: Settings, Display, View, "Use Command Bar", whic
 `dashboard.command_bar_enabled` through `PATCH /api/config/kirocrew`. The shell and the toggle
 read the same `['kirocrewConfig']` cache, so the gesture follows the switch at once with no
 reload. The recovery row at the bar's dead end opens that toggle, highlighted, through the
-settings registry entry (`display.use-command-bar`), so turning the bar off never needs the reader to
+settings registry entry (`general.use-command-bar`), so turning the bar off never needs the reader to
 know where the switch is. While the bar was an app this lived on its Library card, which
 `keepInLibrary` in `website/src/pages/apps/useAppsData.ts` kept listed while it was disabled.
 

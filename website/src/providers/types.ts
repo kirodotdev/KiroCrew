@@ -1,3 +1,6 @@
+import type { PlanLimits } from '../api/planLimits'
+import type { ChatSlot } from '../types'
+
 // KiroCrew is KiroACP-only — kiro-cli over ACP is the sole provider. This is a
 // single-member union so the adapter interface below still type-checks for its
 // many consumers.
@@ -97,6 +100,8 @@ export interface NormalizedUsage {
   tokenProviderModels?: Record<string, string[]>
   /** The gateway's local calendar day (`YYYY-MM-DD`), the key `tokenDailyHistory` files days under. */
   localDay?: string
+  /** The plan windows Codex reports for its account; absent when the route sends none. */
+  planLimits?: PlanLimits
 }
 
 export interface NormalizedProviderHook {
@@ -181,6 +186,14 @@ export interface ModelInfo {
    * states no list, or on another harness.
    */
   hiddenByAccount?: boolean
+  /**
+   * `false` when the wake judge's model pin (`decisions.nudge_wake.llm_model`)
+   * refuses this id at save, as `judge_pinnable: false` on the `GET /api/models`
+   * row states it: the gateway asks the pin's own Settings rule, so the grammar
+   * lives there and nowhere here. The Decisions card's judge picker leaves such a
+   * model out; every other picker lists it. Absent on every other row.
+   */
+  judgePinnable?: boolean
 }
 
 export interface PermissionMode {
@@ -200,8 +213,10 @@ export interface ProviderAdapter {
    *  backend picks). Takes a KiroCrew agent name, not a kiro agent template:
    *  the per-agent default is stored per agent, and several agents can share
    *  one template. `app` is the app that owns the session, when one does: its
-   *  own model setting is then part of the answer. */
-  resolveModel(agentName: string, app?: string): Promise<string>
+   *  own model setting is then part of the answer. `kind` is the namespace the
+   *  session was stamped in (its slot's `agent_kind`), so a template chat named
+   *  like a Bot resolves the template its turns run. */
+  resolveModel(agentName: string, app?: string, kind?: ChatSlot['agent_kind']): Promise<string>
   /** The provider-level default model for NEW sessions ('' when none is set).
    *  Distinct from resolveModel, which resolves a specific agent template. */
   resolveDefaultModel(): Promise<string>

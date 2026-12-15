@@ -126,9 +126,7 @@ def _identity(path: Path) -> tuple[int, int]:
     return asset_downloader.file_identity(os.lstat(path))
 
 
-# --------------------------------------------------------------------------- #
 # The names and the two spellings
-# --------------------------------------------------------------------------- #
 
 
 def test_the_names_ship_at_seam_level_nineteen() -> None:
@@ -220,9 +218,7 @@ def test_it_refuses_to_block_an_event_loop(tmp_path: Path, monkeypatch: pytest.M
     assert state.urls == [] and os.listdir(data) == []
 
 
-# --------------------------------------------------------------------------- #
 # One writer per destination folder
-# --------------------------------------------------------------------------- #
 
 
 def test_a_fetch_into_a_folder_another_fetch_holds_is_refused_before_any_transfer(
@@ -293,9 +289,7 @@ def test_the_lock_is_released_and_kept_after_a_fetch(
     assert lock.stat().st_size == 0
 
 
-# --------------------------------------------------------------------------- #
 # Exclusive staging, and cleanup of only the fetch's own files
-# --------------------------------------------------------------------------- #
 
 
 def test_a_file_already_at_the_staging_name_is_refused_and_left_alone(
@@ -390,9 +384,7 @@ def test_a_file_given_a_removed_files_inode_number_is_not_ours(
         assert (folder / "foreign").read_bytes() == b"foreign"
 
 
-# --------------------------------------------------------------------------- #
 # Verified before it is visible
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -436,9 +428,7 @@ def test_a_transport_failure_names_the_host_only_and_leaves_nothing(
     assert os.listdir(data) == [download_sdk.LOCK_NAME]
 
 
-# --------------------------------------------------------------------------- #
 # Arguments, refused before anything is opened
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -486,9 +476,7 @@ def test_a_refused_argument_opens_nothing(
     assert state.urls == [] and os.listdir(data) == []
 
 
-# --------------------------------------------------------------------------- #
 # Containment in the data directory
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("dest", ["escape/engine", "vendor/inner/engine"])
@@ -737,9 +725,7 @@ def test_an_unreadable_handle_path_refuses_before_any_transfer(
     assert state.urls == [] and os.listdir(data) == [download_sdk.LOCK_NAME]
 
 
-# --------------------------------------------------------------------------- #
 # The network is the engine's own
-# --------------------------------------------------------------------------- #
 
 
 def test_the_transfer_uses_the_engines_same_host_redirect_policy(

@@ -158,15 +158,13 @@ def take_record(build: str, *, now: float | None = None) -> frozenset[str]:
         return frozenset()
     from kiro_crew.dashboard.restart_resume import record_resumes
 
-    kind, stop_build = record.get("kind"), record.get("build")
+    kind, recorded_build = record.get("kind"), record.get("build")
     if kind not in ("restart", "stop"):
         return frozenset()
-    if not record_resumes(
-        mtime,
-        stop_build=(stop_build if isinstance(stop_build, str) else "") if kind == "stop" else None,
-        build=build,
-        now=now,
-    ):
+    stop_build = None
+    if kind == "stop":
+        stop_build = recorded_build if isinstance(recorded_build, str) else ""
+    if not record_resumes(mtime, stop_build=stop_build, build=build, now=now):
         return frozenset()
     ids = record.get("ids")
     if not isinstance(ids, list):
@@ -231,7 +229,11 @@ def note_resumes(conversations: Iterable[str], *, now: float | None = None) -> b
 
 
 def _refusal(state: dict[str, Any]) -> str:
-    """Why *state*'s run is not resumed, or ``""`` when it may be. Never blocks."""
+    """Why *state*'s run is not resumed, or ``""`` when it may be.
+
+    It checks a file in the run folder, so a caller on the event loop runs it in
+    a thread.
+    """
     from kiro_crew.session_surface import dashboard_surfaced_keys
     from kiro_crew.shared_crew.admission_entry import admission_enforced
     from kiro_crew.subagent_persistence import _CLEARED_TOMBSTONE, _agent_dir, result_is_whole
@@ -344,15 +346,17 @@ async def resume_and_settle(
     return True
 
 
+def resumed_lines(agent_id: str, new_id: str) -> list[str]:
+    """The lines that say *agent_id* continues as *new_id*. Model-facing only."""
+    return [
+        f"Agent `{agent_id}` was cut off by a gateway restart and continues as `{new_id}`.",
+        f"Its conversation was resumed automatically. Track `{new_id}`: its completion "
+        "event carries this work's result. Do not start this work again.",
+    ]
+
+
 def resumed_notice(agent_id: str, new_id: str) -> str:
     """What the parent agent is told when its run was resumed. Model-facing only."""
     from kiro_crew.constants import SUBAGENT_COMPLETION_PREFIX
 
-    return "\n".join(
-        [
-            SUBAGENT_COMPLETION_PREFIX,
-            f"Agent `{agent_id}` was cut off by a gateway restart and continues as `{new_id}`.",
-            f"Its conversation was resumed automatically. Track `{new_id}`: its completion "
-            "event carries this work's result. Do not start this work again.",
-        ]
-    )
+    return "\n".join([SUBAGENT_COMPLETION_PREFIX, *resumed_lines(agent_id, new_id)])

@@ -125,9 +125,6 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'kirocrew:comment-hint-dismissed',
   // The tip that names the image gesture, closed (components/useCommentHint.ts).
   'kirocrew:comment-hint-image-dismissed',
-  // The composer's list-indent keyboard hint, dismissed (components/ChatInput.tsx).
-  // Written only by the Dismiss click, through savePrefExplicitly.
-  'kirocrew:list-indent-hint-dismissed',
   // The "hooks have no effect in this session" notice, dismissed
   // (pages/chat/SpecHooksNotice.tsx). Written only by its Dismiss click,
   // through savePrefExplicitly. It hides a notice and gates nothing.

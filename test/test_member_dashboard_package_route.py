@@ -40,11 +40,9 @@ from kiro_crew.dashboard.handlers import member_dashboard as md
 from kiro_crew.dashboard.handlers import member_dashboard_fields as mdf
 from kiro_crew.platform.context import redact_via_context
 
-# --------------------------------------------------------------------------- #
 # The resolver that makes the package page reachable at all. Without it nothing
 # in the product knew a package's slug, so the route, the push and the refetch
 # were unreachable code -- which is what First Principles blocked on.
-# --------------------------------------------------------------------------- #
 
 
 def _record(slug: str, package: dict[str, Any], **over: Any) -> Any:

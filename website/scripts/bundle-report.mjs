@@ -41,15 +41,11 @@ if (diffAt !== -1) {
   } else {
     process.stdout.write('\n  No per-contributor change.\n')
   }
-  process.exit(0)
-}
-
-if (args.includes('--json')) {
+} else if (args.includes('--json')) {
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
-  process.exit(0)
+} else {
+  const topAt = args.indexOf('--top')
+  const top = topAt !== -1 ? Number.parseInt(args[topAt + 1], 10) : undefined
+  process.stdout.write(`${renderReport(summary, { top })}\n`)
+  process.stdout.write(`\nFull data: ${REPORT_PATH}\n`)
 }
-
-const topAt = args.indexOf('--top')
-const top = topAt !== -1 ? Number.parseInt(args[topAt + 1], 10) : undefined
-process.stdout.write(`${renderReport(summary, { top })}\n`)
-process.stdout.write(`\nFull data: ${REPORT_PATH}\n`)

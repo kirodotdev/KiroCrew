@@ -101,6 +101,21 @@ def test_a_missing_backend_strips_a_log_an_earlier_run_installed(store, monkeypa
 
 
 @pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_a_follower_with_the_backend_missing_leaves_the_log_alone(store, monkeypatch):  # noqa: F811
+    """A recall-pool child reads the log the gateway keeps: only the gateway strips it."""
+    with store._db_lock:
+        changelog.install(store.db, store._lineage)
+        store.db.commit()
+    store._index_follower = True
+    index = _index(store, monkeypatch, missing="usearch is not installed")
+    assert index.follower
+
+    assert index._usable() is None
+
+    assert changelog.is_installed(store.db, store._lineage), "the gateway's log must stay"
+
+
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
 def test_the_log_strip_holds_the_store_lock(store, monkeypatch):  # noqa: F811
     """The shared connection serves every thread, so the strip's transaction runs
     under the store's lock even when called on its own."""

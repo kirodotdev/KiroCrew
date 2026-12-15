@@ -164,22 +164,33 @@ async def cancel_disabled_queue(service: AdmissionService) -> None:
 
 
 async def sweep_parked(service: AdmissionService, at: float) -> int:
-    """End parked messages past their expiry whose queue entry is gone.
+    """End parked messages nobody can run any more, and only those.
 
-    A parked message waits on its session's own turn, so its expiry is a
-    check-in, not a deadline: while its queue entry still exists it waits
-    on. With no way to ask (no probe) it expires like queued work.
+    Who owns a parked message's work decides who may end it (the states are in
+    the shared-crew spec, "parked message states"):
+
+    - Being sent (not stamped yet): the send owns it. The sweep waits one
+      queue expiry from the reservation before it treats it as a send that
+      never finished. shortcut: a send whose own store write takes longer than
+      that loses its place; mark the reservation explicitly if that is seen.
+    - Waiting in the queue: its expiry is a check-in, renewed while the entry
+      exists.
+    - Left the queue any other way than the drain (a cancel, a cleared or
+      rebuilt queue, a closed or replaced chat): ended on this tick.
+    - Handed off to the drain's turn: kept until the expiry the hand-off set.
+    - Started or merged into another turn (not parked): not the sweep's.
+
+    With no way to ask (no probe) it expires like queued work.
     """
     from kiro_crew.shared_crew.admission_gate import RECONCILE_DETAIL_KEY
 
+    expiry = service._limits.queue_expiry_seconds
     ended = 0
     for ticket in service._scheduler.parked_tickets():
-        if ticket.expires_at > at:
+        # The snapshot is stale after any await below: re-read who owns it.
+        if not service._scheduler.is_parked(ticket.work_id):
             continue
         live = service._live.get(ticket.work_id)
-        if live is None:
-            service._scheduler.cancel_queued(ticket.work_id)
-            continue
         present: bool | None = None
         if service._parked_present is not None:
             try:
@@ -187,9 +198,20 @@ async def sweep_parked(service: AdmissionService, at: float) -> int:
             except Exception:  # noqa: BLE001 -- unknown keeps the default expiry
                 present = None
         if present:
-            ticket.expires_at = at + service._limits.queue_expiry_seconds
+            if ticket.expires_at <= at:
+                ticket.expires_at = at + expiry
             continue
-        if present is False:
+        if present is None or ticket.handed_off:
+            due = ticket.expires_at <= at
+        elif not ticket.stamped:
+            due = at - ticket.enqueued_at >= expiry
+        else:
+            due = True  # it left the queue
+        if not due:
+            continue
+        if live is None:
+            service._scheduler.cancel_queued(ticket.work_id)
+        elif present is False:
             await service._end(
                 live, S.CANCELLED, reason=None, extra={RECONCILE_DETAIL_KEY: "queue_entry_gone"}
             )
@@ -199,11 +221,37 @@ async def sweep_parked(service: AdmissionService, at: float) -> int:
     return ended
 
 
+def note_stamped(service: AdmissionService | None, work_id: str) -> None:
+    """Mark parked *work_id* as named on its queue entry: the send is done with it."""
+    if service is None or not work_id:
+        return
+    for ticket in service._scheduler.parked_tickets():
+        if ticket.work_id == work_id:
+            ticket.stamped = True
+
+
+def note_handed_off(service: AdmissionService | None, work_ids: list[str]) -> None:
+    """Mark parked *work_ids* as taken by a session drain for the turn it starts.
+
+    Their queue entries are gone from then on, so :func:`sweep_parked` keeps
+    them for one more queue expiry, the time the turn has to start them.
+    """
+    if service is None or not work_ids:
+        return
+    renewed = service._clock() + service._limits.queue_expiry_seconds
+    for ticket in service._scheduler.parked_tickets():
+        if ticket.work_id in work_ids:
+            ticket.handed_off = True
+            ticket.expires_at = max(ticket.expires_at, renewed)
+
+
 __all__ = [
     "MERGED_INTO_KEY",
     "PERSON_STOPS",
     "cancelled_parked",
     "end_unstarted",
+    "note_handed_off",
+    "note_stamped",
     "settle_followers",
     "stop_late_start",
 ]

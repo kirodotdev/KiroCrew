@@ -98,7 +98,7 @@ _TOPIC_PROMPT_TEMPLATE = (
 # Filled into the ``{language}`` slot of ``_TOPIC_PROMPT_TEMPLATE`` when the
 # workspace has an explicit UI language. A tag is persisted and rendered beside
 # chrome in that language, so it follows the configured tag and not the language of
-# the message (``chat_title._TITLE_LANGUAGE_TEMPLATE``). ``NONE`` is the parser's
+# the message (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``). ``NONE`` is the parser's
 # control word (``_parse_topic_tags`` drops it), so a translation of it would be
 # stored as a tag; the line keeps it literal.
 _LANGUAGE_TEMPLATE = (

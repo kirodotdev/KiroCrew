@@ -39,9 +39,7 @@ def _build(mod, home: pathlib.Path, out: pathlib.Path, select):
     return mod.build_bundle(crew, spec, cands, plan, out)
 
 
-# ---------------------------------------------------------------------------
 # W1
-# ---------------------------------------------------------------------------
 def test_the_marker_check_answers_false_for_an_absent_parent(tmp_path: pathlib.Path) -> None:
     """No parent means no marker. It must not raise."""
     mod = load_build()
@@ -87,9 +85,7 @@ def test_a_write_into_an_absent_directory_refuses_cleanly(tmp_path: pathlib.Path
     assert "is not there" in str(caught.value)
 
 
-# ---------------------------------------------------------------------------
 # W2
-# ---------------------------------------------------------------------------
 @_posix_only
 @pytest.mark.parametrize("name", ["agent.json", "mcp.json", "manifest.json", "curation-plan.json"])
 def test_an_empty_directory_named_after_a_file_entry_is_refused(

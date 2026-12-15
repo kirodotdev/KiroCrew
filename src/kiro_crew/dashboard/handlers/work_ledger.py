@@ -94,6 +94,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         session_is_bound_worker,
     )
     from kiro_crew.dashboard.handlers.work_ledger_conductor import (  # noqa: F401
+        _DISPATCH_GUIDANCE_FIELDS,
+        _RELEASE_LOCKS,
+        CODE_WORKER_RELEASE_UNRECORDED,
         DISPATCH_FIELD,
         RECORD_ACTIONS,
         _bootstrap,
@@ -101,6 +104,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _close_warning,
         _count_crew_mode_run,
         _count_recorded,
+        _dispatch_guidance,
         _ensure,
         _forward_remote_decide,
         _is_code_channel_worker,
@@ -110,7 +114,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_dispatch_without_ledger,
         _refuse_dispatched_worker,
         _refuse_granted_bind_too_deep,
+        _refuse_release,
         _refuse_unowned_worker,
+        _release_deleted_worker_locked,
         _set_pair_field,
         _widest_retired_bindings,
         _work_ledger_record,
@@ -120,6 +126,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_work_ledger_record,
         holds_ledger,
         nests_too_deep,
+        release_deleted_worker,
         release_on_handoff,
     )
     from kiro_crew.dashboard.handlers.work_ledger_handback import (  # noqa: F401
@@ -143,6 +150,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _QUERY_TRUE,
         _UNPLACED_WHY,
         _bar_is_placed,
+        _conductor_slot_open,
         _find_slot,
         _goal_line,
         _passes_filters,
@@ -247,6 +255,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         unit_for_session_key,
     )
     from kiro_crew.dashboard import (  # noqa: F401
+        ready_worker,
         session_control,
         session_control_replay,
         session_managers,

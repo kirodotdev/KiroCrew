@@ -76,7 +76,9 @@ def _hermetic_git(monkeypatch) -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
 
 
 def _seed_repo(repo: Path) -> None:
@@ -86,9 +88,7 @@ def _seed_repo(repo: Path) -> None:
     _git(repo, "config", "user.name", "Test")
 
 
-# --------------------------------------------------------------------------
 # resolve_profile.py
-# --------------------------------------------------------------------------
 def test_generic_fallback_on_empty_repo(tmp_path):
     prof = resolve_profile.resolve(str(tmp_path))
     assert prof["source"] == "generic"
@@ -471,6 +471,13 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # gate; its inputs (a run's token and the published bundle) exist only
         # in Actions.
         "scripts/ci_test_selection_step.py",
+        # Runs only while the repository variable TEST_SELECTION is `enforce`:
+        # `decide` turns the run's event, labels and uploaded verdict into the
+        # `changes` job's selection outputs and exits 0 whatever it reads, and
+        # `list` prints which tests a shard runs. It chooses a scope and judges
+        # no code; its inputs (the variable and the verdict artifact) exist only
+        # in Actions.
+        "scripts/ci_test_selection_enforce.py",
         # Chooses WHICH tests to run for the changed surface; not itself a gate.
         "scripts/ci-surface-tests.py",
         # Prints what a Windows shard's retry did (`summary`) from the record
@@ -688,6 +695,19 @@ def test_the_backend_test_gate_runs_the_whole_tree_guards():
     assert entries[0].endswith("run_scoped_tests.py --surface backend --tree-scans"), entries[0]
 
 
+def test_the_frontend_test_gate_runs_the_directory_listing_specs():
+    """The floor's frontend gate runs the tree-scan tier, as its backend gate does.
+
+    A spec that lists a directory names no changed file (`settingsConfigKey.test.ts`
+    holds every panel under `website/src` to a baseline), so without the tier a panel
+    change passes every floor gate and then fails that spec in CI.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    entries = [g for g in data["gates"] if "run_scoped_tests.py --surface frontend" in g]
+    assert len(entries) == 1, entries
+    assert entries[0].endswith("run_scoped_tests.py --surface frontend --tree-scans"), entries[0]
+
+
 def test_scoped_frontend_gate_keeps_the_lanes_npm_test_used_to_carry():
     """A reduced frontend run must not silently drop jscpd or the Electron specs.
 
@@ -728,6 +748,18 @@ def test_setup_installs_the_electron_shell_packages_its_gate_requires():
     assert (
         "[ -d node_modules ] ||" in installs[0]
     ), "the install must leave an existing node_modules alone"
+
+
+def test_the_website_install_is_checked_before_the_first_website_gate():
+    """A worktree installed before main added a package fails every website gate on
+    that import, which reads as a defect in the branch. The install check names the
+    real cause, so it has to come first."""
+    gates = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))["gates"]
+    check = gates.index("python3 scripts/check_website_install.py")
+    website_gates = [
+        i for i, gate in enumerate(gates) if re.search(r"\bwebsite\b|--surface frontend", gate)
+    ]
+    assert website_gates and check < min(website_gates)
 
 
 # A whole-tree scan: CI's surface selector and the related-set checks read every
@@ -1234,9 +1266,7 @@ def test_symlinked_config_is_refused(tmp_path):
     assert prof["source"] != "config"
 
 
-# --------------------------------------------------------------------------
 # TreeReader interface parity
-# --------------------------------------------------------------------------
 def test_tree_reader_worktree_and_pinned_parity(tmp_path, monkeypatch):
     """WorktreeReader and PinnedTreeReader share the TreeReader contract."""
     _hermetic_git(monkeypatch)
@@ -1294,9 +1324,7 @@ def test_unreadable_prepare_pr_toml_raises(tmp_path):
         resolve_profile.resolve(str(tmp_path))
 
 
-# --------------------------------------------------------------------------
 # pr_status.py readiness-context override
-# --------------------------------------------------------------------------
 def test_readiness_context_default():
     ctx = pr_status.resolve_readiness_context(["pr_status.py", "662"], {})
     assert ctx == "PR Readiness"

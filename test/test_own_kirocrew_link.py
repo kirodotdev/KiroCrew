@@ -313,6 +313,16 @@ def no_exe_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: None)
 
 
+# Bound at import, before the suite's per-test guard turns the stub off.
+_REAL_WINDOWS_EXE_STUB = own_mod.windows_exe_stub
+
+
+@pytest.fixture
+def real_exe_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This interpreter's own launcher stub, for the tests that run the real ``.exe``."""
+    monkeypatch.setattr(own_mod, "windows_exe_stub", _REAL_WINDOWS_EXE_STUB)
+
+
 class _Jobs:
     """A stand-in ``subprocess_executor()`` that records each job; *inline* runs it at once."""
 
@@ -339,6 +349,26 @@ def _use_jobs(monkeypatch: pytest.MonkeyPatch, inline: bool) -> _Jobs:
 def inline_jobs(monkeypatch: pytest.MonkeyPatch) -> _Jobs:
     """The background ``.exe`` job runs to completion inside the refresh."""
     return _use_jobs(monkeypatch, inline=True)
+
+
+class TestTheSuiteNeverRunsTheLauncherInTheBackground:
+    """A test that reaches the refresh queues no ``kirocrew.exe`` check unless it asks to."""
+
+    def test_a_prefix_with_the_launcher_stub_queues_no_job(
+        self, forwarder_dir, monkeypatch, tmp_path
+    ) -> None:
+        # The layout every Windows interpreter has: pip's console launcher stub.
+        distlib = tmp_path / "prefix" / "Lib" / "site-packages" / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        for name in ("t64.exe", "t64-arm.exe"):
+            (distlib / name).write_bytes(b"STUB")
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "prefix"))
+        jobs = _use_jobs(monkeypatch, inline=False)
+
+        agent_mod._refresh_windows_forwarder(forwarder_dir, r"C:\install\Scripts\kirocrew.cmd")
+
+        assert jobs.jobs == []
+        assert own_mod.windows_exe_stub() is None
 
 
 @pytest.mark.usefixtures("no_exe_stub")
@@ -589,7 +619,7 @@ class TestTheWindowsExeEntry:
         assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
 
     def test_the_stub_is_read_from_this_prefix_never_from_sys_path(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, real_exe_stub
     ) -> None:
         planted = tmp_path / "pip" / "_vendor" / "distlib"
         planted.mkdir(parents=True)
@@ -600,7 +630,83 @@ class TestTheWindowsExeEntry:
 
         assert own_mod.windows_exe_stub() != b"PLANTED"
 
+    def test_a_venv_without_pip_reads_the_stub_from_the_shared_pip_its_pth_names(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        shared = tmp_path / "shared" / "Lib" / "site-packages"
+        distlib = shared / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        (distlib / "t64.exe").write_bytes(b"SHARED")
+        (distlib / "t64-arm.exe").write_bytes(b"SHARED")
+        site_packages = tmp_path / "venv" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / "pipx_shared.pth").write_text(
+            f"# shared libraries\nimport os\n{shared}\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
 
+        assert own_mod.windows_exe_stub() == b"SHARED"
+
+    @staticmethod
+    def _plant_stub(root: Path, data: bytes) -> None:
+        distlib = root / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        (distlib / "t64.exe").write_bytes(data)
+        (distlib / "t64-arm.exe").write_bytes(data)
+
+    def _venv(self, tmp_path, monkeypatch, pth_name: str, pth_text: str) -> Path:
+        site_packages = tmp_path / "venv" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / pth_name).write_text(pth_text, encoding="utf-8")
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+        return site_packages
+
+    def test_the_prefix_stub_wins_over_the_shared_pip(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        shared = tmp_path / "shared"
+        self._plant_stub(shared, b"SHARED")
+        site_packages = self._venv(tmp_path, monkeypatch, "pipx_shared.pth", f"{shared}\n")
+        self._plant_stub(site_packages, b"PREFIX")
+
+        assert own_mod.windows_exe_stub() == b"PREFIX"
+
+    def test_a_relative_pipx_shared_line_is_not_read_from_the_working_directory(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        work = tmp_path / "work"
+        self._plant_stub(work / "shared", b"PLANTED")
+        self._venv(tmp_path, monkeypatch, "pipx_shared.pth", "shared\n")
+        monkeypatch.chdir(work)
+
+        assert own_mod.windows_exe_stub() is None
+
+    def test_a_pth_file_other_than_pipx_shared_is_not_read(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        other = tmp_path / "editable-src"
+        self._plant_stub(other, b"OTHER")
+        self._venv(tmp_path, monkeypatch, "__editable__.thing.pth", f"{other}\n")
+
+        assert own_mod.windows_exe_stub() is None
+
+    def test_a_pipx_shared_line_with_a_nul_gives_no_stub_rather_than_an_error(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        self._venv(tmp_path, monkeypatch, "pipx_shared.pth", f"{tmp_path}/a\0b\n")
+
+        assert own_mod.windows_exe_stub() is None
+
+    def test_a_pipx_shared_file_that_is_not_utf8_gives_no_stub_rather_than_an_error(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        site_packages = self._venv(tmp_path, monkeypatch, "pipx_shared.pth", "")
+        (site_packages / "pipx_shared.pth").write_bytes(b"\xff\xfe\n")
+
+        assert own_mod.windows_exe_stub() is None
+
+
+@pytest.mark.usefixtures("real_exe_stub")
 @pytest.mark.skipif(os.name != "nt", reason="needs pip's Windows launcher stub")
 class TestOnWindowsTheExePassesArgumentsUnparsed:
     @pytest.fixture

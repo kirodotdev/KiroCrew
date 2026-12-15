@@ -31,6 +31,7 @@ from kiro_crew.apps.manager import (
     is_app_enabled,
     list_apps,
     uninstall_app,
+    update_app,
 )
 
 # InstalledApp dataclass
@@ -228,29 +229,17 @@ class TestInstalledApp:
         assert meta.lifecycle == "gateway"
         assert meta.schemaVersion == 2
 
-    def test_migrate_managed_kirocrew_local_source(self):
-        """Old managed='kirocrew' with filesystem source → origin='local'."""
-        meta = InstalledApp.from_dict(
-            {
-                "name": "old",
-                "managed": "kirocrew",
-                "source": "/Users/dev/my-tool",
-            }
-        )
-        assert meta.origin == "local"
-        assert meta.resources == "gateway"
-        assert meta.lifecycle == "gateway"
-
-    def test_migrate_managed_kirocrew_registry_source(self):
-        """Old managed='kirocrew' with registry: source → origin='registry'."""
-        meta = InstalledApp.from_dict(
-            {
-                "name": "old",
-                "managed": "kirocrew",
-                "source": "registry:my-app",
-            }
-        )
-        assert meta.origin == "registry"
+    @pytest.mark.parametrize(
+        "source, origin",
+        [
+            pytest.param("/Users/dev/my-tool", "local", id="local_source"),
+            pytest.param("registry:my-app", "registry", id="registry_source"),
+        ],
+    )
+    def test_migrate_managed_kirocrew_source(self, source, origin):
+        """Old managed='kirocrew' takes its origin from the source's form."""
+        meta = InstalledApp.from_dict({"name": "old", "managed": "kirocrew", "source": source})
+        assert meta.origin == origin
         assert meta.resources == "gateway"
         assert meta.lifecycle == "gateway"
 
@@ -676,6 +665,24 @@ class TestRecordThatIsNotAnObject:
         with pytest.raises(InstalledRecordShapeError):
             _read_installed("bad-record")
         assert app_enabled_state("bad-record") is None
+
+    @pytest.mark.parametrize("payload", [[], None, "x", 3])
+    def test_install_and_update_refuse_it_and_leave_it_as_it_is(self, app_home, tmp_path, payload):
+        from kiro_crew.apps.manager_records import InstalledRecordShapeError
+
+        src = _make_app_source(tmp_path, name="bad-record")
+        bad = self._write(app_home, "bad-record", payload)
+        before = bad.read_bytes()
+
+        try:
+            results = (install_app(src), update_app(src, expected_name="bad-record"))
+        except InstalledRecordShapeError as exc:
+            pytest.fail(f"the damaged record escaped as an exception: {exc}")
+        for result in results:
+            assert result.ok is False
+            assert result.to_dict()["code"] == "app_record_damaged"
+            assert "'bad-record' has a damaged installed.json" in result.error
+        assert bad.read_bytes() == before
 
     def test_the_orphan_scan_never_marks_it_for_teardown(self, app_home):
         from kiro_crew.apps.manager_builtins import (

@@ -62,14 +62,7 @@ sites whose contract is to hold, and those are the ones whose shape is asserted.
 NOTHING here is skipped on Windows, which is the platform whose junctions are the
 reason the hold exists. The shape gates read source, so they reach the same
 verdict everywhere, including the mutation that proves the shape gate can tell a
-held use from an unheld one. The two behavioural controls create their link with
-:func:`platform_compat.symlink_or_junction` -- a symlink where the privilege
-allows one, a directory junction otherwise -- so the layout under test is the
-shape the product itself creates rather than a POSIX-only stand-in, and each one
-drives BOTH platform branches: the one this host takes, and the chain-walking one
-with the descriptor capability forced off, which is the only branch Windows has.
-A control that silently skipped the branch it names would pass everywhere and
-prove nothing where it matters.
+held use from an unheld one.
 """
 
 from __future__ import annotations
@@ -83,9 +76,6 @@ from typing import NamedTuple
 import pytest
 from link_screen_sites import DECLARED_SITES
 from source_corpus import candidate_sources, parsed_candidates, src_root, untraced
-
-from kiro_crew import atomic_write as atomic_write_module
-from kiro_crew import platform_compat
 
 #: Every test here reads the whole package, so they share one worker rather than
 #: paying that scan once per worker under ``--dist loadgroup``.
@@ -217,40 +207,27 @@ CONTROL_MODULES = (
 
 #: Sites whose contract is to hold the chain across the screen AND the use. The
 #: shape of each is asserted structurally below. A site earns a place here by
-#: holding, not by being important.
-HELD_SITES = frozenset(
-    {
-        ("apps/builtins/issue_radar/backend/crew_store_unit_order.py", "_write_unit_order"),
-    }
-)
+#: holding, not by being important. None is left in the package: the one that held
+#: left with the wheel copy it was in, whose repository runs its cases.
+HELD_SITES: frozenset[tuple[str, str]] = frozenset()
 
 #: The helper a held site walks the chain with, and the one that releases it.
 HOLD_CALL = "_hold_chain_no_follow"
 RELEASE_CALL = "_release_held"
 
-#: Floors on the gate's OWN lists. Both lists are the subject of a check that
-#: iterates them, so deleting an entry shrinks the check that would have caught the
+#: The floor on the gate's OWN control list. The list is the subject of a check that
+#: iterates it, so deleting an entry shrinks the check that would have caught the
 #: deletion and everything stays green. A floor is the one assertion a deletion
-#: cannot satisfy, which is why these are numbers and a named member rather than a
-#: second copy of the lists.
+#: cannot satisfy, which is why it is a number rather than a second copy of the list.
 MIN_CONTROL_MODULES = 12
-REQUIRED_HELD_SITE = (
-    "apps/builtins/issue_radar/backend/crew_store_unit_order.py",
-    "_write_unit_order",
-)
 
 
 def test_the_gates_own_lists_are_not_shrunk() -> None:
-    """Dropping a control module or the held site is a loosening, and it reddens."""
+    """Dropping a control module is a loosening, and it reddens."""
     assert len(CONTROL_MODULES) >= MIN_CONTROL_MODULES, (
         f"CONTROL_MODULES is down to {len(CONTROL_MODULES)} from a floor of "
         f"{MIN_CONTROL_MODULES}. Shrinking it weakens the UNKNOWN-rather-than-clean "
         "safeguard, which is the only thing making this gate's silence mean anything."
-    )
-    assert REQUIRED_HELD_SITE in HELD_SITES, (
-        f"{REQUIRED_HELD_SITE[1]} is no longer named in HELD_SITES, so its shape is no "
-        "longer asserted. A site leaves this set when it stops holding, which is a "
-        "change to the site, not to this gate."
     )
 
 
@@ -729,133 +706,26 @@ def test_the_relocation_proves_itself_by_what_it_moved() -> None:
     """The mutation's proof of application is one an input can actually fail.
 
     A guard that cannot fire is worth nothing, so both halves of the one above are
-    checked here against the real held site. ``ast.unparse`` renormalises whatever
-    it is handed, so its output differs from the file's own text whether or not a
+    checked here against the correct shape. ``ast.unparse`` renormalises whatever
+    it is handed, so its output differs from the source text whether or not a
     statement moved -- which is why the proof is the reported relocation plus a
     comparison against the unparse of the same original.
     """
-    module, func = REQUIRED_HELD_SITE
-    source = (src_root() / module).read_text(encoding="utf-8")
+    module, func, source = "synthetic.py", "target", _CORRECT_SHAPE
     mutation = _use_moved_out_of_the_hold(source, module, func)
 
     assert mutation.moved, "the relocation reports nothing it moved"
-    assert any("atomic_write" in moved for moved in mutation.moved), (
+    assert any("read_text" in moved for moved in mutation.moved), (
         f"the relocated statements do not include the resolve this site holds for: "
         f"{mutation.moved}"
     )
 
     normalised = ast.unparse(ast.parse(source, filename=module))
     assert normalised != source, (
-        "unparse returns this file's own text byte for byte, so comparing a mutation "
+        "unparse returns the source text byte for byte, so comparing a mutation "
         "against the raw text would already be a real test and this guard is idle"
     )
     assert mutation.source != normalised, "the relocation does not change the source"
-
-
-def test_an_ordinary_link_layout_is_not_broken_by_the_hold(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A write whose own chain carries no link still works on a host that HAS links.
-
-    The passing control for this gate. A hold that refused any host where a reparse
-    point exists would read as correct against the refusal direction alone, while
-    breaking every machine whose config tree is placed by a dotfile manager: a
-    supported layout, not an attack. What the hold owes is that the screen and the
-    use reach the same object, NOT that no junction exists here.
-
-    Both branches are exercised on every platform, because one of them is otherwise
-    unreachable and a control that never runs the code it names proves nothing.
-    Where a parent descriptor can carry the rename, the write takes the pinned
-    parent and returns before the chain is ever walked -- so the hold is also driven
-    with that capability forced off, which is the only branch Windows has.
-
-    The link is made with the product's own :func:`platform_compat.symlink_or_junction`,
-    so the layout is the shape the product itself creates: a symlink where the
-    privilege allows one, a directory junction on an unelevated Windows host.
-    """
-    from kiro_crew.apps.builtins.issue_radar.backend import crew_store
-
-    real = tmp_path / "real"
-    (real / "crew").mkdir(parents=True)
-    platform_compat.symlink_or_junction(real, tmp_path / "linked")
-    assert (tmp_path / "linked" / "crew").is_dir(), "the link layout was not created"
-
-    def write_under(root: Path, *, force_hold: bool) -> None:
-        (root / "crew").mkdir(parents=True)
-        target = root / "crew" / "unit-order.txt"
-        with monkeypatch.context() as patched:
-            if force_hold:
-                patched.setattr(
-                    atomic_write_module, "pinned_parent_replace_supported", lambda: False
-                )
-            walks_the_chain = not atomic_write_module.pinned_parent_replace_supported()
-            if walks_the_chain and platform_compat.first_linked_ancestor(target) is not None:
-                # MEASURED, not assumed, and it still asserts rather than passing
-                # silently. A host can place its own temp tree under a link -- macOS
-                # ``/tmp`` is one -- so a chain with no link on it is not expressible
-                # under ``tmp_path`` there, and the write refuses for the host's link
-                # rather than for anything this gate is about.
-                with pytest.raises(OSError):
-                    crew_store._write_unit_order(
-                        target, ("alpha", "beta"), max_depth=len(target.parts) + 32
-                    )
-                return
-            crew_store._write_unit_order(
-                target, ("alpha", "beta"), max_depth=len(target.parts) + 32
-            )
-        assert target.read_text(encoding="utf-8") == "alpha\nbeta\n"
-
-    write_under(tmp_path / "platform", force_hold=False)
-    write_under(tmp_path / "held", force_hold=True)
-
-
-def test_write_through_a_link_reaches_the_object_the_screen_inspected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Addressed THROUGH a link, the write lands in the screened object or refuses.
-
-    Which of the two happens is the platform's answer, not this gate's: where a
-    parent descriptor can carry the rename, the write goes through the pinned parent
-    and lands in the real directory; where the chain is walked and held instead, a
-    link on that chain is refused outright. Both are asserted here on every
-    platform, the second by forcing the descriptor capability off, so the refusal is
-    measured everywhere rather than only where it is the default.
-
-    That refusal is the reason this gate converts nothing. On the held branch --
-    which is the only branch the platform with junctions has -- this function does
-    not write through an ordinary dotfile-manager layout at all: it already refuses
-    every link on its parent chain, so extending the hold to further call sites buys
-    no privilege and costs supported layouts. Which is why :data:`HELD_SITES` names
-    the sites that vet a target and continue, and leaves the refusing ones alone.
-    """
-    from kiro_crew.apps.builtins.issue_radar.backend import crew_store
-
-    real = tmp_path / "real"
-    (real / "crew").mkdir(parents=True)
-    link = tmp_path / "linked"
-    platform_compat.symlink_or_junction(real, link)
-    settled = real / "crew" / "unit-order.txt"
-    settled.write_text("alpha\nbeta\n", encoding="utf-8")
-    through_link = link / "crew" / "unit-order.txt"
-
-    if atomic_write_module.pinned_parent_replace_supported():
-        crew_store._write_unit_order(
-            through_link, ("gamma",), max_depth=len(through_link.parts) + 32
-        )
-        assert settled.read_text(encoding="utf-8") == "gamma\n"
-        settled.write_text("alpha\nbeta\n", encoding="utf-8")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(atomic_write_module, "pinned_parent_replace_supported", lambda: False)
-        with pytest.raises(OSError):
-            crew_store._write_unit_order(
-                through_link, ("gamma",), max_depth=len(through_link.parts) + 32
-            )
-    assert settled.read_text(encoding="utf-8") == "alpha\nbeta\n"
-
-    # Either way nothing was created outside the object the screen inspected.
-    assert sorted(p.name for p in (real / "crew").iterdir()) == ["unit-order.txt"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["linked", "real"]
 
 
 def test_the_generator_writes_its_baseline_atomically() -> None:

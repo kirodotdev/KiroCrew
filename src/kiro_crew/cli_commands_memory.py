@@ -60,7 +60,7 @@ def _finding_store_suffix(finding: dict) -> str:
     return f" (store {name})" if name else ""
 
 
-#: The facet columns a V2 export carries, LITERAL here for the same reason the
+#: The facet columns an export's rows carry, LITERAL here for the same reason the
 #: `memory carve` parser spells its choices out: `memory_schema` must stay off the
 #: `kirocrew gateway` boot path, which every launch pays for. Drift is caught rather
 #: than prevented -- a test asserts this equals ``memory_schema.FACET_NAMES``, so a
@@ -301,10 +301,20 @@ def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
         keep = getattr(args, "keep", None)
         if keep is None:
             keep = KiroCrewConfig.load().memory.backup_keep
+        only = getattr(args, "store", None)
+        path = None
+        if only is not None:
+            from kiro_crew.memory_stores import declared_store_names, owned_store_path
+
+            # Refused as `backups --store` refuses it, before anything is copied.
+            path = owned_store_path(only) if only in declared_store_names() else None
+            if path is None:
+                print(f"{only}: not a declared memory store")
+                sys.exit(1)
         # ``force``: the interval guard is for the heartbeat sweep. An operator typing
         # this verb wants a copy of the store as it is NOW, as the dashboard's
         # "back up now" and the pre-update snapshot do.
-        result = memory_backup.back_up_all_stores(int(keep), force=True)
+        result = memory_backup.back_up_all_stores(int(keep), force=True, only=path)
         # With the guard bypassed, ``skipped`` means the store was never opened or its
         # file is empty, so a pass that copied nothing says so.
         print(
@@ -798,11 +808,12 @@ def _memory_forget_file(store: VectorMemoryStore, args: argparse.Namespace, key_
 
 
 def _memory_dream(args: argparse.Namespace) -> None:
-    """``kirocrew memory dream run|list``: ask for a Dreaming run, or print its approval list.
+    """``kirocrew memory dream run|list|label``: ask for a run, print the list, or label it.
 
     ``run`` only leaves a request for the gateway, which starts the pass under its own
     lock and idle check. ``list`` opens the store's file read-only and prints ids,
-    kinds and counts (and a proposed merged sentence); it never writes.
+    kinds and counts (and a proposed merged sentence); it never writes. ``label``
+    reads the same way and writes only the owner's label file (:func:`_memory_dream_label`).
     """
     from kiro_crew import memory_dream
 
@@ -839,6 +850,9 @@ def _memory_dream(args: argparse.Namespace) -> None:
             )
         finally:
             conn.close()
+    if getattr(args, "dream_action", None) == "label":
+        _memory_dream_label(args, store_name, db_path, listing["proposals"])
+        return
     if getattr(args, "json", False):
         print(json.dumps(listing, indent=2, ensure_ascii=False))
         return
@@ -852,6 +866,19 @@ def _memory_dream(args: argparse.Namespace) -> None:
             print(f"    would change: {safe_terminal_line(', '.join(map(str, p['changes'])))}")
         if p.get("kind") == memory_dream.KIND_MISLABELED:
             print("    would relabel: source user_explicit -> consolidation, applies on_topic")
+        if p.get("kind") in memory_dream.CLUSTER_KINDS:
+            print(
+                f"    {p.get('size')} rows, mean cosine {p.get('cohesion')}, "
+                f"checked by {p.get('checked')}"
+            )
+            if p.get("kind") == memory_dream.KIND_SKILLIFY:
+                print("    would become a script or skill, then the rows retire")
+            if p.get("owner_approval"):
+                owner = ", ".join(str(k) for k in p["owner_approval"])
+                print(f"    needs owner approval: {safe_terminal_line(owner)}")
+            if p.get("keeps_clause"):
+                kept = ", ".join(str(k) for k in p["keeps_clause"])
+                print(f"    keeps its NOT-clause, not changed: {safe_terminal_line(kept)}")
         if p.get("text"):
             print(f"    merged: {safe_terminal_line(str(p['text']))}")
     run = listing["last_run"]
@@ -861,6 +888,147 @@ def _memory_dream(args: argparse.Namespace) -> None:
             f"{run.get('rows', 0)} rows, proposed {run.get('proposed') or {}}, "
             f"refused {run.get('refused') or {}}, stopped={run.get('stopped')}"
         )
+
+
+def _dream_row_texts(db_path: Path, keys: list[str]) -> dict[str, str]:
+    """``{key: rule text}`` for *keys*, read through a ``mode=ro`` connection."""
+    from kiro_crew.sqlite_uri import read_only_uri
+
+    out: dict[str, str] = {}
+    if not keys or not db_path.exists():
+        return out
+    conn = sqlite3.connect(read_only_uri(db_path.resolve()), uri=True)
+    try:
+        for start in range(0, len(keys), 500):
+            chunk = keys[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            for key, raw in conn.execute(
+                f"SELECT key, value_json FROM semantic_memory "  # nosec B608: placeholders only
+                f"WHERE is_deleted = 0 AND key IN ({marks})",
+                chunk,
+            ).fetchall():
+                try:
+                    value = json.loads(raw)
+                except ValueError:
+                    value = raw
+                if isinstance(value, dict):
+                    text = str(value.get("rule") or value.get("value") or json.dumps(value))
+                    if value.get("negative"):
+                        text += f" -- NOT: {value['negative']}"
+                else:
+                    text = str(value)
+                out[str(key)] = text
+    except (sqlite3.Error, StdlibSQLiteError):
+        logging.getLogger("kiro_crew.cli_commands").debug("no rows in %s", db_path, exc_info=True)
+    finally:
+        conn.close()
+    return out
+
+
+def _memory_dream_label(
+    args: argparse.Namespace, store_name: str, db_path: Path, proposals: list[dict]
+) -> None:
+    """``kirocrew memory dream label``: draw, mark and score a per-kind sample.
+
+    Reads the store read-only; writes only the owner's label file under the data
+    home (:mod:`kiro_crew.memory_dream_eval`).
+    """
+    from kiro_crew import memory_dream_eval as ev
+    from kiro_crew.config.paths import data_home
+
+    path = ev.labels_path(data_home() / "usage", store_name)
+    labels = ev.read_labels(path)
+    as_json = getattr(args, "json", False)
+    if getattr(args, "report", False):
+        scores = ev.precision(labels.values())
+        if as_json:
+            print(json.dumps(scores, indent=2, sort_keys=True))
+            return
+        if not scores:
+            print("No labels yet. Start with: kirocrew memory dream label")
+        for kind, s in sorted(scores.items()):
+            share = f"{s['precision']:.0%}" if s["precision"] is not None else "-"
+            print(f"  {kind}: agree={s['agree']} disagree={s['disagree']} precision={share}")
+        return
+    by_id = {ev.proposal_id(p): p for p in proposals}
+    marks = getattr(args, "mark", None)
+    if marks:
+        unknown = [pid for pid, _ in marks if pid not in by_id]
+        if unknown:
+            print(f"Error: no open proposal with id {', '.join(unknown)}", file=sys.stderr)
+            sys.exit(1)
+        try:
+            n = ev.write_labels(path, [(by_id[pid], verdict) for pid, verdict in marks])
+        except (ValueError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Stored {n} label(s).")
+        return
+    per_kind = max(0, int(getattr(args, "per_kind", ev.PER_KIND_DEFAULT)))
+    drawn = ev.draw(
+        proposals,
+        labels,
+        per_kind=per_kind,
+        kind=getattr(args, "kind", None),
+        seed=int(getattr(args, "seed", 0)),
+    )
+    texts = _dream_row_texts(db_path, sorted({str(k) for p in drawn for k in p.get("keys", [])}))
+    if getattr(args, "list", False):
+        rows = [
+            {
+                "id": ev.proposal_id(p),
+                "kind": p.get("kind"),
+                "changes": p.get("changes") or [],
+                "rows": {k: texts.get(k, "") for k in p.get("keys", [])},
+                **({"text": p["text"]} if p.get("text") else {}),
+            }
+            for p in drawn
+        ]
+        if as_json:
+            print(json.dumps(rows, indent=2, ensure_ascii=False))
+            return
+        for row in rows:
+            print(f"[{row['kind']}] id {row['id']}")
+            for key, text in row["rows"].items():
+                print(f"    {safe_terminal_line(key)}: {safe_terminal_line(text[:300])}")
+            if row.get("text"):
+                print(f"    merged: {safe_terminal_line(str(row['text']))}")
+        print(f"{len(rows)} drawn. Mark with: kirocrew memory dream label --mark <id> agree")
+        return
+    if not drawn:
+        print("Nothing to label: every open proposal of the chosen kinds has a label.")
+        return
+    if not sys.stdin.isatty():
+        print(
+            "Error: labelling asks on a terminal. Use --list, then --mark <id> agree|disagree.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    answers = {"a": ev.AGREE, "d": ev.DISAGREE}
+    stored = 0
+    for index, p in enumerate(drawn, 1):
+        print(f"\n({index}/{len(drawn)}) [{p.get('kind')}] id {ev.proposal_id(p)}")
+        for key in p.get("keys", []):
+            mark = "*" if key in (p.get("changes") or []) else " "
+            text = safe_terminal_line(texts.get(key, "(gone)")[:400])
+            print(f"  {mark} {safe_terminal_line(str(key))}: {text}")
+        if p.get("text"):
+            print(f"    merged: {safe_terminal_line(str(p['text']))}")
+        print("  (* = the row this would change)")
+        try:
+            choice = input("  Agree with this proposal? [a]gree / [d]isagree / [s]kip / [q]uit: ")
+        except EOFError:
+            choice = "q"
+        choice = choice.strip().lower()[:1]
+        if choice == "q":
+            break
+        if choice in answers:
+            try:
+                stored += ev.write_labels(path, [(p, answers[choice])])
+            except (ValueError, OSError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                sys.exit(1)
+    print(f"\nStored {stored} label(s). Precision: kirocrew memory dream label --report")
 
 
 def _memory_shadow(args: argparse.Namespace) -> None:
@@ -899,8 +1067,8 @@ def _refuse_v2_import_destination(store_name: str) -> None:
     REFUSED BEFORE THE OPEN: ``import`` and ``import-text`` write rows through
     ``set_semantic`` and ``write_episodic`` with no ``facets=``, so a V2 destination
     would receive rows stripped of scope, surface, crew, session_key and derived_from
-    while reporting success. A named V1 destination still works; V1 has no facets to
-    lose.
+    while reporting success. A named V1 destination still takes the rows, without
+    their facets; the note after the import counts the rows that carried them.
 
     ``memory_store_version`` is the same resolver ``VectorMemoryStore.__init__``
     uses, so this does not depend on the store object being built.
@@ -954,6 +1122,20 @@ def _memory_verb(args: argparse.Namespace) -> None:
     if action == "show":
         _memory_show(args)
         return
+    # The markdown layer is the DEFAULT store's only (see `_markdown_memory_store`),
+    # so a named store's search reads its own rows and never the default's history.
+    # Only an omitted `--store` or the exact default name reaches that history: an
+    # empty or padded name is not normalised here, so admission still refuses it.
+    if action == "search" and getattr(args, "store", None) not in (None, DEFAULT_MEMORY_STORE):
+        if getattr(args, "layer", "all") == "history":
+            print(
+                f"Error: memory store {args.store!r} has no history layer; the markdown "
+                "history belongs to the default store. Re-run with --layer vector, or "
+                "without --store.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        args.layer = "vector"
     # "search --layer history" reads only the markdown FTS index, so don't open
     # (or create) the vector store for it — same reason as "show" above.
     if action == "search" and getattr(args, "layer", "all") == "history":
@@ -999,8 +1181,8 @@ def _memory_verb(args: argparse.Namespace) -> None:
         _memory_shadow(args)
         return
     cfg = KiroCrewConfig.load()
-    # Only `export` and `import` name a store here; every other verb resolves the
-    # DEFAULT store, the same `config_dir()/MEMORY_DB_FILE` `VectorMemoryStore()`
+    # `export`, `import`, `list`, `search` and `stats` name a store here; every other
+    # verb resolves the DEFAULT store, the same `config_dir()/MEMORY_DB_FILE` `VectorMemoryStore()`
     # derives for itself.
     #
     # Defaulted only when the flag is ABSENT: an `or` would swallow `--store ''`
@@ -1016,7 +1198,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
     #
     # `memory_store_namespace_lock` is ordered BEFORE the store's own file locks, so
     # holding it around the open cannot invert. Taken for every verb that names a
-    # store here (`import`, `export --store`): an `import` into a NAMED store removes
+    # store here (`import`, a read's `--store`): an `import` into a NAMED store removes
     # the empty database it created, and a read that checked the file in between and
     # opened it after would recreate it, so the read's check and open are one hold
     # too. A read ends it once `init()` returns: an import that starts later finds a
@@ -1048,12 +1230,17 @@ def _memory_verb(args: argparse.Namespace) -> None:
             if not path.is_file():
                 print(f"File not found: {import_file}", file=sys.stderr)
                 sys.exit(1)
+            from kiro_crew.cli_config import _wide_encoding_reason
+            from kiro_crew.user_json import loads_user_json
+
             try:
-                loaded = json.loads(safe_read_file(str(path)))
+                loaded = loads_user_json(safe_read_file(str(path)))
             except (OSError, ValueError) as exc:
                 # OSError as well as ValueError: `safe_read_file` re-raises a
                 # PermissionError or a mid-read truncation unchanged.
-                print(f"Error: {import_file} could not be read as JSON: {exc}", file=sys.stderr)
+                wide = _wide_encoding_reason(exc)
+                detail = f": {wide}" if wide else f" could not be read as JSON: {exc}"
+                print(f"Error: {import_file}{detail}", file=sys.stderr)
                 sys.exit(1)
             if not isinstance(loaded, dict):
                 # `import_memory` reads `data.get(...)`, so a top-level list or scalar
@@ -1254,6 +1441,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
                 # Read on both sides of the row read; see the vector block below.
                 space_before = store.recorded_embedding_space()
                 semantic = store.get_all_semantic()
+                store.attach_export_facets(semantic, episodic)
                 data: dict[str, object] = {
                     "semantic": semantic,
                     "episodic": episodic,
@@ -1322,7 +1510,8 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     if not rows:
                         print("No episodes were superseded by a semantic write.")
                     for row in rows:
-                        print(f"  {row['id']}  superseded by {row['superseded_by']}")
+                        winner = row["superseded_by"] or "a fact change (key not recorded)"
+                        print(f"  {row['id']}  superseded by {winner}")
                         print(f"    {row['text'][:120]}")
 
             elif action == "forget":
@@ -1344,7 +1533,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
                         continue
                     for entry in imported:
                         if isinstance(entry, dict) and any(
-                            entry.get(facet) is not None for facet in _IMPORT_FACET_KEYS
+                            entry.get(facet) for facet in _IMPORT_FACET_KEYS
                         ):
                             dropped += 1
                 print(f"Import complete:")  # noqa: F541
@@ -1359,14 +1548,14 @@ def _memory_verb(args: argparse.Namespace) -> None:
                 ) and store.has_pending_embeddings():
                     print(_IMPORT_EMBED_NOTE)
                 if dropped and memory_store_version(store_name) != 2:
-                    # A V2 export's rows carry facets that a V1 store cannot hold, so
-                    # the rows land without their attribution; say so. Counted over
-                    # the PAYLOAD, which includes skipped rows, so the note does not
-                    # claim every counted row was written.
+                    # An export's rows carry facets this import does not write, so the
+                    # rows land without their attribution; say so. Counted over the
+                    # PAYLOAD, which includes skipped rows, so the note does not claim
+                    # every counted row was written. An empty facet attributes nothing.
                     print(
                         f"Note: {dropped} payload row(s) carried carve facets "
                         "(scope, surface, crew, session_key, derived_from). This "
-                        "destination does not store facets, so any of those rows "
+                        "import does not write facets, so any of those rows "
                         "that imported did so WITHOUT that attribution; the export "
                         "file still holds it."
                     )

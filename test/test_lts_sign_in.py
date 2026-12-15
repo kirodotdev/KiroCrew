@@ -272,6 +272,42 @@ class TestKiroCli:
 
         assert sign_in.KIRO_CLI_STORE_READ_ID in hooks._AUDIT_ONLY_READ_IDS
 
+    @staticmethod
+    def _store_audits(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        from kiro_crew import hooks
+
+        outcomes: list[str] = []
+        real = hooks.emit_internal_read_audit
+
+        def emit(read_id: str, outcome: str) -> bool:
+            if read_id == sign_in.KIRO_CLI_STORE_READ_ID:
+                outcomes.append(outcome)
+            return real(read_id, outcome)
+
+        monkeypatch.setattr(hooks, "emit_internal_read_audit", emit)
+        return outcomes
+
+    def test_one_block_reads_the_store_once_and_audits_that_read(
+        self, store, kiro_cli, monkeypatch
+    ) -> None:
+        audits = self._store_audits(monkeypatch)
+        kiro_cli()
+        with sign_in.one_kiro_cli_store_read():
+            assert sign_in.resolve().source is sign_in.Source.KIRO_CLI
+            assert sign_in.resolve(with_token=True).token == "cli-access"
+        assert audits == ["success"]
+        # Nothing outlives the block: the next answer reads and audits again.
+        assert sign_in.resolve().source is sign_in.Source.KIRO_CLI
+        assert audits == ["success", "success"]
+
+    def test_a_failed_read_in_a_block_is_read_again(self, store, kiro_cli, monkeypatch) -> None:
+        audits = self._store_audits(monkeypatch)
+        kiro_cli().write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
+        with sign_in.one_kiro_cli_store_read():
+            assert _cause() == sign_in.CAUSE_SIGN_IN_UNUSABLE
+            assert _cause() == sign_in.CAUSE_SIGN_IN_UNUSABLE
+        assert audits == ["unreadable", "unreadable"]
+
     def test_a_malformed_token_row_is_unusable_not_absent(self, store, kiro_cli) -> None:
         kiro_cli(raw_token="{not json")
         assert _cause() == sign_in.CAUSE_SIGN_IN_UNUSABLE
@@ -821,3 +857,26 @@ class TestStoredSignIns:
         vault()
         kiro_cli(profile_arn=None, key="kirocli:social:token")
         assert sign_in.select().source is sign_in.Source.VAULT
+
+    def test_sign_in_command_rejects_trailing_newline_in_start_url(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        stored_url = "https://example-org.awsapps.com/start"
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.default_token_store",
+            lambda: SimpleNamespace(resolve=lambda: SimpleNamespace(region="us-east-1")),
+        )
+        monkeypatch.setattr(
+            "kiro_crew.auth.whoami.recorded_start_url",
+            lambda _tok: stored_url,
+        )
+        cmd, has_url = sign_in.sign_in_command()
+        assert has_url is True and stored_url in cmd
+
+        monkeypatch.setattr(
+            "kiro_crew.auth.whoami.recorded_start_url",
+            lambda _tok: stored_url + "\n",
+        )
+        assert sign_in.sign_in_command() == (sign_in.vault_sign_in_command(), False)

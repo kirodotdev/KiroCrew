@@ -22,6 +22,8 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.cron_script import (
+    _MAX_COMMAND_STDERR,
+    _MAX_FAILED_COMMAND_STDOUT,
     _split_script_spec,
     resolve_script_path,
     run_command_sandboxed,
@@ -157,7 +159,7 @@ class TestRunCommandSandboxed:
 
     def test_nonzero_exit_reports_stderr_tail_not_head(self):
         """A leading startup warning must not displace the terminal error."""
-        leading_warning = "startup warning: " + ("x" * 1000)
+        leading_warning = "startup warning: " + ("x" * _MAX_COMMAND_STDERR)
         terminal_error = "sh: fatal: actual cause"
         mock_proc = MagicMock()
         mock_proc.returncode = 1
@@ -165,11 +167,78 @@ class TestRunCommandSandboxed:
         with patch("subprocess.Popen", return_value=mock_proc):
             result = run_command_sandboxed("boom")
         assert result["status"] == "error"
-        assert "actual cause" in result["output"]
+        assert result["stderr"] == "[first 1 line omitted]\n" + terminal_error
         assert "startup warning" not in result["output"]
 
+    def test_a_long_stdout_line_is_cut_mid_line_not_dropped(self):
+        """One stdout line past the bound keeps its start, not just the lines before it."""
+        mock_proc = MagicMock()
+        mock_proc.returncode = 1
+        mock_proc.communicate.return_value = ("start\n" + "x" * 40000, "")
+        with patch("subprocess.Popen", return_value=mock_proc):
+            result = run_command_sandboxed("boom")
+        assert result["stdout"] == (
+            "start\n"
+            + "x" * (_MAX_FAILED_COMMAND_STDOUT - 6)
+            + f"\n[truncated — output exceeded {_MAX_FAILED_COMMAND_STDOUT // 1024}KB]"
+        )
+
+    def test_a_long_traceback_is_kept_whole(self):
+        """A 400-line traceback fits the bound and reaches the run in full."""
+        traceback = "\n".join(f'  File "/workspace/x.py", line {n}, in f{n}' for n in range(400))
+        mock_proc = MagicMock()
+        mock_proc.returncode = 1
+        mock_proc.communicate.return_value = ("", "Traceback:\n" + traceback + "\n")
+        with patch("subprocess.Popen", return_value=mock_proc):
+            result = run_command_sandboxed("boom")
+        assert result["stderr"] == "Traceback:\n" + traceback
+        assert result["output"].endswith("stderr:\nTraceback:\n" + traceback)
+
+    def test_an_over_long_stderr_is_cut_at_a_line_and_says_so(self):
+        """The kept end starts at a line, under a note counting the lines left out."""
+        lines = [f"line {n:05d} " + "y" * 50 for n in range(1000)]
+        mock_proc = MagicMock()
+        mock_proc.returncode = 1
+        mock_proc.communicate.return_value = ("", "\n".join(lines))
+        with patch("subprocess.Popen", return_value=mock_proc):
+            result = run_command_sandboxed("boom")
+        note, _, kept = result["stderr"].partition("\n")
+        kept_lines = kept.split("\n")
+        assert kept_lines == lines[-len(kept_lines) :]
+        assert note == f"[first {1000 - len(kept_lines)} lines omitted]"
+        assert len(kept) <= _MAX_COMMAND_STDERR
+
+    def test_stderr_survives_the_history_trace_cap_behind_a_large_stdout(self, tmp_path):
+        """A full stdout and stderr both fit the stored trace, so stderr's end is kept."""
+        from kiro_crew.cron_history import CronHistoryStore, CronRunRecord
+
+        stdout = "\n".join(f"progress {n:05d} " + "o" * 50 for n in range(1200))
+        stderr = "\n".join(f"frame {n:05d} " + "e" * 50 for n in range(600)) + "\nFATAL: cause"
+        mock_proc = MagicMock()
+        mock_proc.returncode = 1
+        mock_proc.communicate.return_value = (stdout, stderr)
+        with patch("subprocess.Popen", return_value=mock_proc):
+            result = run_command_sandboxed("boom")
+        assert result["stdout"].endswith("[truncated — output exceeded 16KB]")
+        record = CronRunRecord(trace=result["output"])
+        CronHistoryStore(base_dir=tmp_path, _defer_prepare=True)._fit(record)
+        assert record.trace == result["output"]
+        assert "stderr:\n[first " in record.trace
+        assert record.trace.endswith("\nFATAL: cause")
+
+    def test_a_last_line_longer_than_the_bound_keeps_its_end(self):
+        mock_proc = MagicMock()
+        mock_proc.returncode = 1
+        mock_proc.communicate.return_value = ("", "z" * (_MAX_COMMAND_STDERR + 10))
+        with patch("subprocess.Popen", return_value=mock_proc):
+            result = run_command_sandboxed("boom")
+        assert result["stderr"] == (
+            f"[start cut: the error output exceeded {_MAX_COMMAND_STDERR // 1024}KB]\n"
+            + "z" * _MAX_COMMAND_STDERR
+        )
+
     def test_nonzero_exit_redacts_stderr_before_truncating(self):
-        """A credential straddling the 1000-char boundary must not leak its tail.
+        """A credential straddling the tail bound must not leak its tail.
 
         Redaction must run on the WHOLE stderr before the tail slice: slicing
         first can cut off a secret's detectable prefix, so the pattern no
@@ -177,15 +246,15 @@ class TestRunCommandSandboxed:
         """
         # Built at runtime so no credential-shaped literal lands in the repo.
         fake_key = _SECRET
-        # Sized so the 1000-char tail window starts 2 chars into the credential:
+        # Sized so the tail window starts 2 chars into the credential:
         # a slice-then-redact order keeps all but the token's first 2 chars,
         # so the pattern does not match and the tail leaks.
         # Spaces bound the token: a GitHub token glued to more word characters
         # is not read as the token.
         padding = "p" * 99 + " "
-        trailing = " " + "e" * 961
+        trailing = " " + "e" * (_MAX_COMMAND_STDERR - len(fake_key) + 1)
         stderr_text = padding + fake_key + trailing
-        assert len(stderr_text) - 1000 == len(padding) + 2
+        assert len(stderr_text) - _MAX_COMMAND_STDERR == len(padding) + 2
         mock_proc = MagicMock()
         mock_proc.returncode = 1
         mock_proc.communicate.return_value = ("", stderr_text)
@@ -199,14 +268,38 @@ class TestRunCommandSandboxed:
         assert "credential]" in result["output"]
         assert "e" * 50 in result["output"]
 
+    def test_nonzero_exit_redacts_stdout_before_truncating(self):
+        """A credential straddling the failed run's stdout bound must not leak its head."""
+        fake_key = _SECRET
+        # One line, sized so the stdout cut keeps the token's first 20 chars:
+        # too few for the pattern to match if the cut came first.
+        padding = "p" * (_MAX_FAILED_COMMAND_STDOUT - 21) + " "
+        stdout_text = padding + fake_key + " " + "o" * 100
+        mock_proc = MagicMock()
+        mock_proc.returncode = 1
+        mock_proc.communicate.return_value = (stdout_text, "")
+        with patch("subprocess.Popen", return_value=mock_proc):
+            result = run_command_sandboxed("boom")
+        assert fake_key[:20] not in result["output"]
+        assert "[REDACTED:" in result["stdout"]
+
     def test_nonzero_exit_short_stderr_stays_whole(self):
-        """A stderr already shorter than the 1000-char bound is kept whole."""
+        """A stderr already shorter than the bound is kept whole."""
         mock_proc = MagicMock()
         mock_proc.returncode = 1
         mock_proc.communicate.return_value = ("", "short failure\n")
         with patch("subprocess.Popen", return_value=mock_proc):
             result = run_command_sandboxed("boom")
         assert result["output"].endswith("stderr:\nshort failure")
+
+    def test_nonzero_exit_many_leading_blank_stderr_lines_are_trimmed(self):
+        """A stderr led by a great many blank lines keeps only its diagnostic."""
+        mock_proc = MagicMock()
+        mock_proc.returncode = 1
+        mock_proc.communicate.return_value = ("", "\n" * 400_000 + "fatal: cause\n")
+        with patch("subprocess.Popen", return_value=mock_proc):
+            result = run_command_sandboxed("boom")
+        assert result["stderr"] == "fatal: cause"
 
 
 class TestCronSandboxUnavailableIsStructuredNotRaised:
@@ -716,31 +809,27 @@ class TestRunScriptSandboxed:
         assert _SECRET[1:] not in result["error"]
         assert "credential]\nXXXX" in result["error"]
 
-    def test_ok_status(self, tmp_path):
+    @pytest.mark.parametrize(
+        "run_body, message, status",
+        [
+            pytest.param("    pass  # normal return = ok\n", "test-msg", "ok", id="ok_status"),
+            pytest.param("    raise Skip()\n", "", "skip", id="skip_status"),
+            pytest.param(
+                '    if ctx.message != "hello-world":\n'
+                '        raise RuntimeError(f"expected hello-world, got {ctx.message!r}")\n',
+                "hello-world",
+                "ok",
+                id="ctx_message_passed",
+            ),
+        ],
+    )
+    def test_status(self, tmp_path, run_body, message, status):
         script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    pass  # normal return = ok
-""",
+            tmp_path, "\nfrom kiro_crew.cron_script import Skip, Done\ndef run(ctx):\n" + run_body
         )
         with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "test-msg")
-        assert result["status"] == "ok"
-
-    def test_skip_status(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    raise Skip()
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
-        assert result["status"] == "skip"
+            result = run_script_sandboxed(script_path + ":run", "test-job-id", message)
+        assert result["status"] == status
 
     def test_done_status_with_message(self, tmp_path):
         script_path = self._write_script(
@@ -756,46 +845,26 @@ def run(ctx):
         assert result["status"] == "done"
         assert result["message"] == "task complete"
 
-    def test_error_status(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    raise RuntimeError("something broke")
-""",
-        )
+    @pytest.mark.parametrize(
+        "script, error",
+        [
+            pytest.param(
+                "\nfrom kiro_crew.cron_script import Skip, Done\ndef run(ctx):\n"
+                '    raise RuntimeError("something broke")\n',
+                "something broke",
+                id="error_status",
+            ),
+            pytest.param(
+                "\ndef other_func(ctx):\n    pass\n", "Function not found", id="function_not_found"
+            ),
+        ],
+    )
+    def test_error(self, tmp_path, script, error):
+        script_path = self._write_script(tmp_path, script)
         with patch("pathlib.Path.home", return_value=tmp_path):
             result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
         assert result["status"] == "error"
-        assert "something broke" in result["error"]
-
-    def test_function_not_found(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-def other_func(ctx):
-    pass
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
-        assert result["status"] == "error"
-        assert "Function not found" in result["error"]
-
-    def test_ctx_message_passed(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    if ctx.message != "hello-world":
-        raise RuntimeError(f"expected hello-world, got {ctx.message!r}")
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "hello-world")
-        assert result["status"] == "ok"
+        assert error in result["error"]
 
     def test_dataclass_with_postponed_annotations_loads(self, tmp_path):
         """A script that runs under plain Python must also load in the child.

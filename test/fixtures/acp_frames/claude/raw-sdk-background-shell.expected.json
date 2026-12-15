@@ -18,6 +18,42 @@
     "action": "update",
     "events": [
       {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "sleep 8; echo bg-finished"
+        },
+        "title": "sleep 8; echo bg-finished",
+        "tool_call_id": "toolu_probe_1",
+        "tool_input": "{\n  \"command\": \"sleep 8; echo bg-finished\"\n}",
+        "wire_title": "sleep 8; echo bg-finished"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "sleep 8; echo bg-finished",
+          "description": "Sleep 8 seconds then print a message"
+        },
+        "title": "Sleep 8 seconds then print a message",
+        "tool_call_id": "toolu_probe_1",
+        "tool_input": "{\n  \"command\": \"sleep 8; echo bg-finished\",\n  \"description\": \"Sleep 8 seconds then print a message\"\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
         "kind": "tool_result",
         "tool_call_id": "toolu_probe_1",
         "tool_output": "Sleep 8 seconds then print a message",
@@ -47,7 +83,7 @@
       "message": {
         "description": "Sleep 8 seconds then print a message",
         "is_backgrounded": true,
-        "run_id": "0mwgedo5r-44e5429e",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-shell",
         "subtype": "task_started",
         "task_id": "bnds7ry9r",
@@ -87,7 +123,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_probe_1",
+        "message_id": "msg_stub_003",
         "text": "STARTED"
       }
     ],
@@ -104,7 +140,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      81517,
+      14182,
       1000000
     ],
     "usage_cost": null
@@ -113,10 +149,10 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      4,
-      241,
-      95305,
-      67260
+      28138,
+      40,
+      0,
+      0
     ],
     "stop_reason": "end_turn"
   },
@@ -126,10 +162,10 @@
     "params": {
       "message": {
         "patch": {
-          "end_time": 1794660264160,
+          "end_time": 1796382842954,
           "status": "completed"
         },
-        "run_id": "0mwgedo5r-44e5429e",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-shell",
         "subtype": "task_updated",
         "task_id": "bnds7ry9r",
@@ -146,7 +182,7 @@
     "params": {
       "message": {
         "output_file": "<tasks>/bnds7ry9r.output",
-        "run_id": "0mwgedo5r-44e5429e",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-shell",
         "status": "completed",
         "subtype": "task_notification",
@@ -165,62 +201,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_probe_2",
-        "text": "The background job fin"
+        "message_id": "msg_stub_004",
+        "text": "The background job finished. It printed `bg-finished` and exited with code 0."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "The background job fin",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_2",
-        "text": "ished. It printed `bg"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "ished. It printed `bg",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_2",
-        "text": "-finished` and exited with"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "-finished` and exited with",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_2",
-        "text": " code 0."
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " code 0.",
+      "text": "The background job finished. It printed `bg-finished` and exited with code 0.",
       "thinking": false
     }
   },
@@ -230,7 +218,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      82342,
+      14484,
       1000000
     ],
     "usage_cost": null

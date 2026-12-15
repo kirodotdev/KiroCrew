@@ -97,6 +97,23 @@ def _theme_contrast_hint(flagged: object) -> str:
     )
 
 
+def _write_failure_text(d: dict[str, Any], check: str) -> str:
+    """Phrase a refused artifact write; a lost reply says its outcome is unknown.
+
+    ``transport_error`` marks a failure after the request may have reached the
+    gateway, most often this client's read timeout while the route is still
+    writing. A bare error reads as "not written", so the model retries: a second
+    artifact for a save, a second comment for a comment. A refused connection
+    never sets the flag, because nothing was sent.
+    """
+    if d.get("transport_error"):
+        return (
+            f"Error: {d['error']}. The outcome is unknown: the gateway may still "
+            f"finish this after the call stopped waiting. Check {check} before retrying."
+        )
+    return f"Error: {d['error']}"
+
+
 def artifact_save(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_SAVE_SCHEMA)
     save_body: dict[str, Any] = {
@@ -205,7 +222,7 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
             pass
     d = mcp_core._post("/api/artifacts", save_body)
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_list")
     slug = d.get("slug", "?")
     version = d.get("version", 1)
     name = d.get("name", args.get("name", ""))
@@ -406,6 +423,15 @@ def artifact_revert(name: str, args: dict[str, Any]) -> str:
     target = mcp_core._get(f"/api/artifacts/{slug}/versions/{target_version}")
     if target.get("error"):
         return f"Error: cannot fetch version {target_version}: {target['error']}"
+    if target.get("content_redacted"):
+        # Same rule as the page's Revert: a masked read is never written back.
+        return (
+            f"Error: cannot revert {slug} to v{target_version}: the read of that version "
+            "masked part of its content (a credential or a suspicious link), so a revert "
+            "would save the mask in its place. Nothing was written. artifact_get shows the "
+            "same masked text, so do not copy it back with artifact_update; tell the user "
+            "this version cannot be restored automatically."
+        )
     target_content = target.get("content") or ""
     # Step 2: PATCH the artifact with the target's content + reverted
     # event metadata. Snapshot is forced True for reverted updates by
@@ -502,8 +528,16 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
     comments = d.get("comments", [])
     if not comments:
         return f"No comments on artifact `{slug}`."
+    # A thread's status lives on its root (Resolve, Review and Reopen act on the
+    # root; a reply keeps the status it was written with), so each comment is
+    # shown with the status of the comment its thread_id names, as
+    # artifact_store.comments.thread_root does. A reply whose root is missing
+    # keeps its own.
+    by_id = {c.get("id"): c for c in comments if c.get("id")}
     lines = []
     for c in comments:
+        root = by_id.get(c.get("thread_id") or c.get("id"), c)
+        status = root.get("status", "open")
         # Agent provenance rides on the structured is_agent field, not the
         # persisted body — prefix a plain-text marker on this CLI/text surface
         # (the dashboard shows a lucide Bot icon from the same field).
@@ -534,7 +568,7 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
             meta += f" at={c['created_at']}"
         lines.append(
             f"{indent}{prefix}{c.get('author', '?')}: {comment_body}"
-            f"{anchor} [{c.get('status', 'open')}]{id_tag}{meta}"
+            f"{anchor} [{status}]{id_tag}{meta}"
         )
     result_str = f"Comments on `{slug}` ({len(comments)}):\n" + "\n".join(lines)
     # Route verbatim comment egress through the canonical context-aware shim
@@ -567,7 +601,7 @@ def artifact_post_comment(name: str, args: dict[str, Any]) -> str:
         },
     )
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_get_comments")
     cmt = d.get("comment", {})
     return f"Comment posted (id={cmt.get('id', '?')}, sync={cmt.get('sync_state', '?')})"
 
@@ -653,7 +687,7 @@ def artifact_folder_create(name: str, args: dict[str, Any]) -> str:
         create_body["parent"] = args["parent"]
     d = mcp_core._post("/api/artifact-folders", create_body)
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_folder_list")
     return f"Created folder `{d.get('path') or d.get('name', '?')}` (id={d.get('id', '?')})."
 
 
@@ -762,7 +796,11 @@ def _scan_block(d: dict) -> dict | None:
 
 def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     has_slug = bool(args.get("artifact_slug"))
-    has_dir = bool(args.get("local_dir"))
+    # local_dir is validated byte-for-byte downstream (item_no_sanitize), so trim
+    # its edge whitespace here, once: the forwarded preview value and the stored
+    # confirm value must match, or confirm never finds the folder.
+    local_dir = str(args.get("local_dir") or "").strip()
+    has_dir = bool(local_dir)
     if has_slug and has_dir:
         return "Error: provide exactly one of artifact_slug or local_dir"
     if not has_slug and not has_dir:
@@ -780,8 +818,8 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     deploy_body: dict[str, Any] = {"site_id": args["site_id"]}
     if args.get("artifact_slug"):
         deploy_body["artifact_slug"] = args["artifact_slug"]
-    if args.get("local_dir"):
-        deploy_body["local_dir"] = args["local_dir"]
+    if local_dir:
+        deploy_body["local_dir"] = local_dir
     if args.get("profile"):
         deploy_body["profile"] = args["profile"]
     if args.get("ttl_hours") is not None:
@@ -823,7 +861,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
             "created_at_epoch": created,
             "site_id": args["site_id"],
             "artifact_slug": args.get("artifact_slug", ""),
-            "local_dir": args.get("local_dir", ""),
+            "local_dir": local_dir,
             "profile": d.get("profile", args.get("profile", "")),
             "region": d.get("region", ""),
             "ttl_hours": args.get("ttl_hours", 72),
@@ -853,7 +891,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
         "created_at_epoch": created,
         "site_id": args["site_id"],
         "artifact_slug": args.get("artifact_slug", ""),
-        "local_dir": args.get("local_dir", ""),
+        "local_dir": local_dir,
         "profile": d.get("profile", args.get("profile", "")),
         "region": d.get("region", deploy_body.get("region", "")),
         "ttl_hours": args.get("ttl_hours", 72),

@@ -20,6 +20,7 @@ from pathlib import Path
 
 from kiro_crew import pinned_fs
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME, merge_ledger_file
 from kiro_crew.snapshot_archive import _safe_name
 from kiro_crew.snapshot_components import (
     _CONFIG_SETTINGS_DOCUMENTS,
@@ -29,6 +30,7 @@ from kiro_crew.snapshot_components import (
     _WHOLE_TREE_COMPONENTS,
     COMPONENTS,
     CORE_FILES,
+    CRONS_HOME_FILE,
     ComponentRefused,
     UnsafeComponentRoot,
     _facade,
@@ -172,9 +174,10 @@ def _do_merge(
                 _copy_tree_no_overwrite(sd, dd, allow_unpinned=allow_unpinned)
 
     if _want(components, "crons"):
-        sc, dc = snap / "crons.json", mc / "crons.json"
+        sc, dc = snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE
         crons_ok = True
         if sc.is_file():
+            dc.parent.mkdir(exist_ok=True)  # the store's own directory, on a fresh home
             if dc.is_file():
                 crons_ok = _merge_crons(sc, dc)
             elif _install_core_file_if_absent(sc, dc):
@@ -288,6 +291,29 @@ def _do_merge(
         if notifications_ok:
             print("  ✅ notifications")
 
+    if _want(components, "dashboard"):
+        # Installed only where this install has none: these are this install's own
+        # folders and tags, which a merge never overwrites.
+        dashboard_ok = True
+        for f in CORE_FILES["dashboard"]:
+            s, d = snap / f, mc / f
+            if not s.is_file():
+                continue
+            if d.is_file() and filecmp.cmp(s, d, shallow=False):
+                continue
+            if not os.path.lexists(d) and _install_core_file_if_absent(s, d):
+                print(f"  {f}: restored (was missing)")
+            elif os.path.lexists(d) and d.is_file() and not d.is_symlink():
+                print(
+                    f"  ↩  {f}: kept the existing file. To take the bundle's instead, "
+                    "re-run with --mode replace --components dashboard."
+                )
+            else:
+                dashboard_ok = False
+                print(f"  ↩  {_core_file_not_installed(d)}")
+        if dashboard_ok:
+            print("  ✅ dashboard")
+
     if _want(components, "security"):
         for f in CORE_FILES["security"]:
             s, d = snap / f, mc / f
@@ -295,6 +321,19 @@ def _do_merge(
                 if _copy_locked(s, d):
                     print(f"  {f}: restored (was missing)")
         print("  ✅ security")
+
+    merged: bool | None = True  # False: skill-usage.json was left as it was, so no tick
+    if _want(components, "skills") and (snap / SKILL_USAGE_FILENAME).is_file():
+        # Merged per skill, not copied where absent; a bundle without one leaves the live file.
+        d = mc / SKILL_USAGE_FILENAME
+        name = _safe_name(d.name)
+        if os.path.lexists(d) and (d.is_symlink() or not d.is_file()):
+            merged = False
+            print(f"  ↩️  {name}: not restored; the existing entry is not a regular file.")
+        elif (merged := merge_ledger_file(d, snap / SKILL_USAGE_FILENAME)) is None:
+            print(f"  ↩️  {name}: not merged; the bundle's copy holds no readable use.")
+        elif not merged:
+            print(f"  ⚠️  {name}: not merged; could not lock, read or write this home's copy.")
 
     for comp in _WHOLE_TREE_COMPONENTS:
         # A component with no trees this run (`named-workspaces` in a bundle without it)
@@ -319,6 +358,6 @@ def _do_merge(
                 dd = mc / dirname
                 dd.mkdir(parents=True, exist_ok=True)
                 _copy_tree_no_overwrite(sd, dd, allow_unpinned=allow_unpinned)
-        print(f"  ✅ {comp}")
+        print(f"  {'⚠️ ' if comp == 'skills' and merged is False else '✅'} {comp}")
 
     print("✅ Merge complete.")

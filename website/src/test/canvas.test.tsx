@@ -14,7 +14,7 @@ import { fitDash, ovalDash } from '../components/canvas/dashFit'
 import { darker, hexToHsv, hsvToHex, inkOn, luminance, toHex } from '../components/canvas/colorMath'
 import { shapeLook } from '../components/canvas/shapeLook'
 import { swatchName } from '../components/canvas/swatchNames'
-import { copyShapes, pasteClip, restack } from '../components/canvas/canvasEditing'
+import { clipForCanvas, copyShapes, pasteClip, restack } from '../components/canvas/canvasEditing'
 import { STICKER_EDGE, STICKER_EDGE_W } from '../components/canvas/canvasPaint'
 import { connectorRoute, connectorSides, movedSegment, segmentDrag } from '../components/canvas/connectorGeometry'
 
@@ -41,6 +41,22 @@ describe('canvas model', () => {
     const { canvas: pasted, ids: fresh } = pasteClip(emptyCanvas(), copyShapes(many, new Set(many.shapes.map(s => s.id)))!)
     expect(new Set(fresh).size).toBe(5_000)
     expect(new Set(pasted.shapes.map(s => s.id)).size).toBe(5_000)
+  })
+
+  it('a clip pasted into another canvas leaves out its pictures and their connectors', () => {
+    const pic: Shape = { id: 'p', kind: 'image', x: 0, y: 0, w: 100, h: 100, text: '', color: 'white', file: 'assets/x.png' }
+    const b: Canvas = {
+      ...emptyCanvas(), shapes: [pic, sticky('a', 200, 0), sticky('b', 500, 0)],
+      connectors: [{ id: 'pa', from: 'p', to: 'a' }, { id: 'ab', from: 'a', to: 'b' }],
+    }
+    const clip = copyShapes(b, new Set(['p', 'a', 'b']))!
+    expect(clipForCanvas(clip, 'one', 'one')).toBe(clip)
+    expect(clipForCanvas(clip, 'one', undefined)).toBe(clip)
+    const other = clipForCanvas(clip, 'one', 'two')!
+    expect(other.shapes.map(s => s.id)).toEqual(['a', 'b'])
+    expect(other.connectors.map(c => c.id)).toEqual(['ab'])
+    expect(clipForCanvas(copyShapes(b, new Set(['p']))!, 'one', 'two')).toBeNull()
+    expect(clipForCanvas(copyShapes(b, new Set(['a']))!, undefined, 'two')!.shapes.map(s => s.id)).toEqual(['a'])
   })
 
   it('a file that repeats an id keeps both shapes, under different ids', () => {
@@ -352,6 +368,37 @@ describe('the canvas', () => {
     expect(screen.getByTestId('canvas-shape-editor')).toBeTruthy()
   })
 
+  it('arrow keys nudge the selection to the next grid snap point, one undo step each', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 5, 12, 'A'), sticky('b', 300, 300, 'B')] }} />)
+    press(20, 30)
+    release(20, 30)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    // Off-grid x lands on the next snap point; y is untouched.
+    expect(latest().shapes[0]).toMatchObject({ x: 12, y: 12 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowUp' }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 24, y: 0 })
+    expect(latest().shapes[1]).toMatchObject({ x: 300, y: 300 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 24, y: 12 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowLeft' }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 12 })
+  })
+
+  it('an arrow key pressed mid-drag is ignored, so the drag stays one undo step', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'A')] }} />)
+    press(100, 100)
+    moveTo(160, 140)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    moveTo(184, 140)
+    release(184, 140)
+    expect(latest().shapes[0]).toMatchObject({ x: 84, y: 36 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+  })
+
   it('dragging a shape moves it; Delete removes it; undo brings each step back', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'Move me')] }} />)
     press(100, 100)
@@ -378,6 +425,14 @@ describe('the canvas', () => {
     expect(latest().shapes.find(s => s.id === 'c')).toMatchObject({ x: 116, y: 116 })
   })
 
+  it('resize handles are rounded squares and connect dots are circles', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
+    press(100, 100)
+    release(100, 100)
+    expect(screen.getByTestId('handle-se').style.borderRadius).toBe('4px')
+    expect(screen.getAllByTestId('connect-dot')[0].style.borderRadius).toBe('50%')
+  })
+
   it('a corner handle resizes; a sticky stays square', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
     press(100, 100)
@@ -387,6 +442,28 @@ describe('the canvas', () => {
     release(290, 260)
     // The dragged corner snaps to (288, 264); a sticky takes the larger side.
     expect(latest().shapes[0]).toMatchObject({ w: 288, h: 288 })
+  })
+
+  it('Shift while drawing a shape keeps it square, and follows Shift pressed or released mid-drag', () => {
+    render(<Harness initial={emptyCanvas()} />)
+    fireEvent.click(screen.getByTestId('tool-ellipse'))
+    press(100, 100)
+    moveTo(290, 160, { shiftKey: true })
+    expect(latest().shapes[0]).toMatchObject({ kind: 'ellipse', x: 96, y: 96, w: 192, h: 192 })
+    moveTo(290, 160)
+    expect(latest().shapes[0]).toMatchObject({ w: 192, h: 60 })
+    release(290, 160)
+  })
+
+  it('Shift on a corner handle scales a shape from the opposite corner at its own proportions', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 96, y: 96, w: 192, h: 96, text: '', color: 'sky' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(150, 150)
+    release(150, 150)
+    act(() => { fireEvent.pointerDown(screen.getByTestId('handle-se'), at(288, 192)) })
+    moveTo(384, 216, { shiftKey: true })
+    release(384, 216)
+    expect(latest().shapes[0]).toMatchObject({ x: 96, y: 96, w: 288, h: 144 })
   })
 
   it('a text box left empty leaves no undo step behind, so Undo never brings back an empty box', () => {

@@ -221,8 +221,16 @@ async def test_git_ahead_returns_none_on_failure():
 
 # --- prunable verdict ---
 @pytest.mark.asyncio
-async def test_prunable_merged_clean():
-    """PR merged + clean -> ok:true WITHOUT requiring ahead==0 (squash-safe)."""
+@pytest.mark.parametrize(
+    "ahead, head",
+    [
+        pytest.param(3, "a" * 40, id="clean"),
+        # a squash merge leaves git cherry non-empty (ahead>0)
+        pytest.param(5, "b" * 40, id="squash_sim"),
+    ],
+)
+async def test_prunable_merged(ahead, head):
+    """PR merged + clean -> ok:true whatever the ahead count (squash-safe)."""
     import kiro_crew.apps.builtins.dev_fleet.server as mod
 
     with (
@@ -232,42 +240,13 @@ async def test_prunable_merged_clean():
             new_callable=AsyncMock,
             return_value={"state": "MERGED"},
         ),
-        patch.object(repository_mod, "_own_commits_count", new_callable=AsyncMock, return_value=3),
+        patch.object(
+            repository_mod, "_own_commits_count", new_callable=AsyncMock, return_value=ahead
+        ),
         patch.object(repository_mod, "_real_dirty", new_callable=AsyncMock, return_value=False),
-        patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value="a" * 40),
+        patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value=head),
         patch.object(
-            fleet_state_mod, "_fetch_pr_head_oid", new_callable=AsyncMock, return_value="a" * 40
-        ),
-        patch.object(
-            repository_mod, "_upstream_remote", new_callable=AsyncMock, return_value="origin"
-        ),
-    ):
-        v = await mod._prunable("/fake/path", "feat-branch")
-    assert v["ok"] is True
-    assert v["code"] == "merged"
-
-
-@pytest.mark.asyncio
-async def test_prunable_merged_squash_sim():
-    """Squash merge sim: git cherry non-empty (ahead>0) but PR merged -> candidate.
-
-    This is the core bug fix: old code would see ahead>0 and reject with
-    'merged_new_commits'. New code does NOT check ahead at all.
-    """
-    import kiro_crew.apps.builtins.dev_fleet.server as mod
-
-    with (
-        patch.object(
-            fleet_state_mod,
-            "_pr_status_cached",
-            new_callable=AsyncMock,
-            return_value={"state": "MERGED"},
-        ),
-        patch.object(repository_mod, "_own_commits_count", new_callable=AsyncMock, return_value=5),
-        patch.object(repository_mod, "_real_dirty", new_callable=AsyncMock, return_value=False),
-        patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value="b" * 40),
-        patch.object(
-            fleet_state_mod, "_fetch_pr_head_oid", new_callable=AsyncMock, return_value="b" * 40
+            fleet_state_mod, "_fetch_pr_head_oid", new_callable=AsyncMock, return_value=head
         ),
         patch.object(
             repository_mod, "_upstream_remote", new_callable=AsyncMock, return_value="origin"
@@ -1076,28 +1055,20 @@ def test_reclaim_falls_back_to_the_return_code_when_stderr_is_empty(tmp_path):
 
 # --- _upstream_remote fallback + override ---
 @pytest.mark.asyncio
-async def test_upstream_remote_fallback_to_origin():
+@pytest.mark.parametrize(
+    "cmd_result, remote",
+    [
+        pytest.param((1, "", "not configured"), "origin", id="fallback_to_origin"),
+        pytest.param((0, "kirocrew\n", ""), "kirocrew", id="reads_config"),
+    ],
+)
+async def test_upstream_remote(cmd_result, remote):
     import kiro_crew.apps.builtins.dev_fleet.server as mod
 
     repository_mod._UPSTREAM_REMOTE = None
-    with patch.object(
-        runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(1, "", "not configured")
-    ):
+    with patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=cmd_result):
         result = await mod._upstream_remote()
-    assert result == "origin"
-    repository_mod._UPSTREAM_REMOTE = None
-
-
-@pytest.mark.asyncio
-async def test_upstream_remote_reads_config():
-    import kiro_crew.apps.builtins.dev_fleet.server as mod
-
-    repository_mod._UPSTREAM_REMOTE = None
-    with patch.object(
-        runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "kirocrew\n", "")
-    ):
-        result = await mod._upstream_remote()
-    assert result == "kirocrew"
+    assert result == remote
     repository_mod._UPSTREAM_REMOTE = None
 
 

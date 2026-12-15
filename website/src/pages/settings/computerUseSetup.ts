@@ -109,13 +109,25 @@ export function viewFor(doc: ComputerUseSetupDoc): SetupView {
 
 /** The step list the progress rail shows. The document's own steps win; a
  *  document that carries none (an early error, a backend that has not run yet)
- *  gets the platform's standard walk, all pending. macOS walks the built-in
- *  driver's check only: no install, and its grants are advisory rows on the card. */
+ *  gets its driver's standard walk, all pending. An early error names no driver,
+ *  so it gets the built-in driver's walk, the default everywhere. The open-source
+ *  driver installs, checks the session and runs a desktop check. The built-in
+ *  driver installs nothing: on Linux it runs a desktop check, and on macOS and
+ *  Windows it runs none yet, so its walk is Ready alone; the macOS grants are
+ *  advisory rows on the card. */
 export function stepsFor(doc: ComputerUseSetupDoc): ComputerUseSetupStep[] {
   if (doc.steps.length > 0) return doc.steps
-  const ids: ComputerUseSetupStep['id'][] =
-    doc.platform === 'macos' ? ['verify', 'ready'] : ['install', 'session', 'verify', 'ready']
+  let ids: ComputerUseSetupStep['id'][] = ['ready']
+  if (doc.driver.kind === 'upstream') ids = ['install', 'session', 'verify', 'ready']
+  else if (doc.platform === 'linux') ids = ['verify', 'ready']
   return ids.map(id => ({ id, status: 'pending' }))
+}
+
+/** Whether the document's driver runs a desktop check (Run check): the
+ *  open-source driver, and the built-in driver on Linux. The built-in macOS and
+ *  Windows drivers run none yet, so their verify step does not apply. */
+export function runsDesktopCheck(doc: ComputerUseSetupDoc): boolean {
+  return doc.driver.kind === 'upstream' || (doc.driver.kind === 'native' && doc.platform === 'linux')
 }
 
 /** Catalog key for a step's label. A flat record of literal keys so the i18n
@@ -231,12 +243,13 @@ export const SETUP_QUERY_PARAM = 'setup'
 /** The i18n key for the reason the system (endpoint security software) stopped
  *  the upstream driver at launch, or null. On the native driver the text says
  *  Computer Use keeps working on it; elsewhere it replaces the English
- *  `user_action`. Pass `{ how: doc.blocked }` when translating. */
+ *  `user_action` and names the built-in driver to step back to. Only the
+ *  open-source driver is blocked, and it runs only on Linux and Windows, which
+ *  both have the built-in driver. Pass `{ how: doc.blocked }` when translating. */
 export function blockedKey(doc: ComputerUseSetupDoc): string | null {
   if (!doc.blocked) return null
-  if (doc.driver.kind === 'native') return 'pages.settings.computerUseSetup.upstream_blocked_native'
-  return doc.platform === 'linux'
-    ? 'pages.settings.computerUseSetup.driver_blocked_no_native'
+  return doc.driver.kind === 'native'
+    ? 'pages.settings.computerUseSetup.upstream_blocked_native'
     : 'pages.settings.computerUseSetup.driver_blocked'
 }
 

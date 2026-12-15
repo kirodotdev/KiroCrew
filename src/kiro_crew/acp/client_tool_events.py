@@ -425,6 +425,8 @@ async def _maybe_fire_pre_tool_hooks(self: AcpClient, tool_event: "AcpEvent") ->
             tool_event.title or "unknown",
             _redacted_input,
             agent_role=self._agent or None,
+            # A bot- or folder-scoped hook names its caller from this key.
+            session_key=self._session_key or None,
             raw_tool_params=getattr(tool_event, "raw_tool_params", None),
         )
     except Exception:
@@ -478,6 +480,8 @@ async def _maybe_fire_post_tool_hooks(self: AcpClient, tool_result_event: "AcpEv
             tool_name=tool_name,
             tool_response=bounded_hook_output(_redacted_output),
             agent_role=self._agent or None,
+            # The same key its PreToolUse fire names (scoped hooks).
+            session_key=self._session_key or None,
         )
     except Exception:
         logger.warning("ACP-layer PostToolUse hook failed", exc_info=True)

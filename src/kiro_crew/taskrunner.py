@@ -139,6 +139,7 @@ class TaskRunner:
     # ── Run scope: sessions, identity, trust, teardown (run_scope) ──
     _capture_execution = _run_scope._capture_execution
     _bind_run_execution = _run_scope._bind_run_execution
+    _register_run_origin = _run_scope._register_run_origin
     _bound_history_key = _run_scope._bound_history_key
     _grant_run_trust = _run_scope._grant_run_trust
     _reset_incomplete_tasks = staticmethod(_run_scope._reset_incomplete_tasks)
@@ -253,14 +254,18 @@ class TaskRunner:
         # task execution, so _resolve_workspace_dir rejects credential/secret
         # locations (canonicalized first to defeat traversal/symlink bypasses).
         self._workspace_dir = _resolve_workspace_dir(workspace_dir)
+        base_work_dir = work_dir or Path.cwd()
         if self._workspace_dir:
             self._work_dir = Path(self._workspace_dir)
         else:
-            self._work_dir = work_dir or Path.cwd()
+            self._work_dir = base_work_dir
         # What the constructor was handed, so a config write that later reverts
         # ``taskrunner.workspace_dir`` restores exactly this (see _refresh_from_config).
         self._ctor_workspace_dir = self._workspace_dir
-        self._ctor_work_dir = self._work_dir
+        # The base a cleared ``workspace_dir`` falls back to: the ``work_dir`` the
+        # constructor was handed, not the workspace it was built with, so clearing
+        # the field live lands runs where a restart with it cleared would.
+        self._ctor_work_dir = base_work_dir
         # The operator's taskrunner.test_command argv; never inferred from the project.
         self._test_cmd: list[str] | None = list(test_cmd) if test_cmd else None
         self._require_verification = require_verification
@@ -299,6 +304,8 @@ class TaskRunner:
         )
         self._ctor_max_parallel_steps = max_parallel_steps
         self._runs: dict[str, Project] = {}
+        # Plans still being decomposed, before they enter ``_runs`` (``plan_mode.plan``).
+        self._planning_runs: dict[str, Project] = {}
         # Serialize registry writes and enforce monotonic ordering. Snapshots
         # are always built on the event-loop thread (see _serialize_runs), so
         # an older snapshot whose offloaded write lands late must not clobber a
@@ -335,6 +342,7 @@ class TaskRunner:
         # mirrors lifecycle and progress for one unified management surface.
         self._workflow_service = workflow_service
         self._workflow_initializing = False
+        self._workflow_attach_waiters: list[asyncio.Future[None]] = []
         # Durable task queue (``taskq``): attached by the gateway once the
         # SubagentManager's store is open. None keeps the legacy behaviour --
         # a fixed run cap and no rows. See ``attach_task_admission``.
@@ -619,7 +627,8 @@ class TaskRunner:
             previous_tasks = [
                 (task, task.status, task.error, task.result, task.verification, task.attempts)
                 for task in run.tasks
-                if task.index >= from_task
+                # A step a revised plan replaced is never run again, as in execute_plan.
+                if task.index >= from_task and not task.superseded
             ]
             try:
                 for task, *_ in previous_tasks:
@@ -660,10 +669,14 @@ class TaskRunner:
 
         async def _retry() -> None:
             watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+            # Pessimistic until the worktree is vouched for, as in execute_plan:
+            # finalize() force-removes run.worktree_path.
+            workspace_lost = bool(run.branch_name)
             try:
                 await self._workflow_rebind(run)
                 if not await self._ensure_resumable_workspace(run, "retry"):
                     return
+                workspace_lost = False
                 await self._notify("Retrying", f"From task {from_task}", run=run)
                 await self._taskq_begin_run(run)
                 watchdog_task = asyncio.create_task(self._watchdog_loop(run))
@@ -672,10 +685,7 @@ class TaskRunner:
                     run.status = "completed"
                     run.finished_at = time.time()
                     await self._apersist_runs()
-                    passed = sum(1 for t in run.tasks if t.status == TaskStatus.PASSED)
-                    await self._notify(
-                        "Task completed", f"{passed}/{len(run.tasks)} passed", run=run
-                    )
+                    await self._notify("Task completed", format_completion_summary(run), run=run)
             except asyncio.CancelledError:
                 # Always a cancellation, never read as the stop: the stop ends a
                 # run through failures, while a cancel can come from an operator
@@ -693,6 +703,7 @@ class TaskRunner:
                     logger.exception("Retry failed")
                     run.status = "failed"
                     run.error = str(exc)
+                    await self._notify("Error: Task error", str(exc), run=run)
             finally:
                 try:
                     await asyncio.shield(self._cleanup_run_sessions(run))
@@ -724,7 +735,14 @@ class TaskRunner:
                         save_progress(run)
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
+                        if run.branch_name and not workspace_lost:
+                            try:
+                                await git_coord.finalize(run)
+                            except Exception:
+                                logger.debug("Git finalize failed", exc_info=True)
                         await self._workflow_finalize(run)
+                        if self._consolidator:
+                            self._consolidator.maybe_consolidate(history_key)
                 finally:
                     if watchdog_task and not watchdog_task.done():
                         watchdog_task.cancel()

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, fireEvent, act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, act, cleanup, renderHook, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
@@ -1096,6 +1096,24 @@ describe('CommandPalette — scoped provider error state (issue #1928)', () => {
     expect(screen.getByRole('button', { name: /Retry/ })).toBeInTheDocument()
     // The ordinary empty copy must NOT appear for a failure.
     expect(screen.queryByText('No matches')).toBeNull()
+  })
+
+  it('draws a session hit\'s badge as a chip beside its title, and none without one', async () => {
+    H.sessionsProvider.search.mockResolvedValue([
+      { ...H.sessResult, id: 'sessions:meaning', title: 'Meaning Hit', subtitle: 'the matched passage', badge: 'Related' },
+      { ...H.sessResult, id: 'sessions:text', title: 'Text Hit', subtitle: 'the typed words' },
+    ])
+    render(<CommandPalette open onClose={vi.fn()} />, { wrapper })
+    await screen.findByText('Recent Session')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search everywhere' }), { target: { value: 'sess' } })
+    await screen.findByText('Sessions')
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Tab' })
+    })
+    const meaning = (await screen.findByText('Meaning Hit')).closest('[role="option"]') as HTMLElement
+    const text = screen.getByText('Text Hit').closest('[role="option"]') as HTMLElement
+    expect(within(meaning).getByTestId('palette-result-badge')).toHaveTextContent('Related')
+    expect(within(text).queryByTestId('palette-result-badge')).toBeNull()
   })
 
   it('re-runs the Sessions search when a tab opens, inside the cache window', async () => {

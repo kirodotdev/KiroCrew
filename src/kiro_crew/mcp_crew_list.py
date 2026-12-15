@@ -9,7 +9,12 @@ this body only renders its rows. The tool is advertised only while
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlencode
 
+from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this module's own
+    listed,
+    with_crew_list,
+)
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import Tool, ToolContext
 from kiro_crew.platform import redact_via_context as redact
@@ -29,6 +34,14 @@ def _number(value: object, unit: str) -> str:
     if isinstance(value, int):
         return f"{value}{unit}"
     return f"{value:g}{unit}"
+
+
+def _more(row: dict[str, Any], key: str) -> str:
+    """The count of *key* names past the hub's cap, said on that list's line."""
+    count = row.get(f"{key}_omitted")
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        return ""
+    return f" (+{count} more not listed: the list is capped)"
 
 
 def _line(row: dict[str, Any]) -> str:
@@ -66,6 +79,19 @@ def _line(row: dict[str, Any]) -> str:
     if isinstance(logins, dict):
         shown = [f"{k} {v}" for k, v in logins.items() if isinstance(v, str)]
         parts.append(f"  logins: {', '.join(shown) or 'none reported'}")
+    skills = row.get("skills")
+    if isinstance(skills, list):
+        kept = ", ".join(s for s in skills if isinstance(s, str)) or "none"
+        parts.append(f"  skills: {kept}{_more(row, 'skills')}")
+    servers = row.get("mcp_servers")
+    if isinstance(servers, list):
+        states = row.get("mcp")
+        named = [
+            f"{s} {states.get(s) or 'unknown'}" if isinstance(states, dict) else s
+            for s in servers
+            if isinstance(s, str)
+        ]
+        parts.append(f"  mcp: {', '.join(named) or 'none'}{_more(row, 'mcp_servers')}")
     agents = [a for a in row.get("agents") or [] if isinstance(a, str)]
     if agents:
         default = row.get("default_agent") or ""
@@ -82,8 +108,9 @@ def _line(row: dict[str, Any]) -> str:
 
 
 def run_crew_list(args: dict[str, Any], ctx: ToolContext) -> str:
-    # Opt-in: each crew then waits up to a few seconds on its login checks.
-    path = f"{ROUTE}?logins=1" if args.get("logins") is True else ROUTE
+    # Opt-in: each crew then waits up to a few seconds on its login or MCP checks.
+    query = {key: "1" for key in ("logins", "mcp") if args.get(key) is True}
+    path = f"{ROUTE}?{urlencode(query)}" if query else ROUTE
     try:
         resp = ctx.client.get(path, session_key=ctx.caller_key, timeout=GET_TIMEOUT_S)
     except DashboardError as refused:
@@ -107,34 +134,8 @@ def run_crew_list(args: dict[str, Any], ctx: ToolContext) -> str:
 def crew_list_tool() -> Tool:
     """The ``crew_list`` row, a session-control read on the strict gate."""
     return Tool(
-        name=NAME,
-        description=(
-            "Preview. List the remote crews registered on this hub: id, name, connection "
-            "state, version match, a headroom snapshot (free memory and disk, load, "
-            "open hub workers), its tags, and the crew's agent and model names. "
-            "Read-only. Before your first crew or work_item call, read "
-            "references/remote-dispatch.md in the goal-conductor skill's directory "
-            "and follow it."
-        ),
-        schema={
-            "type": "object",
-            "properties": {
-                "logins": {
-                    "type": "boolean",
-                    "description": (
-                        "Also show each crew's login states (gh, glab, az: valid, "
-                        "expired or unknown), as requires.logins reads them. Slower: "
-                        "each crew checks its logins first."
-                    ),
-                }
-            },
-        },
+        **listed(NAME),
         run=run_crew_list,
         identity="strict",
         routes=(f"GET {ROUTE}",),
     )
-
-
-def with_crew_list(tools: list[dict[str, Any]], enabled: bool) -> list[dict[str, Any]]:
-    """*tools* without ``crew_list`` while remote dispatch is off."""
-    return tools if enabled else [t for t in tools if t.get("name") != NAME]

@@ -48,12 +48,10 @@ _TEST_SCHEME = "kctest"
 _TEST_SOURCE = f"{_TEST_SCHEME}://policy.example/security_policy.json"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Helpers -- same document-building idiom as test_governance_policy.py /
 # test_governance_distribution.py: a minimal valid body, tagged by
 # ``identity.issuer`` so a precedence assertion can name the document that won
 # without parsing a control out of it.
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def _doc(marker: str = "", **extra: object) -> dict:
@@ -91,9 +89,7 @@ def _rows(stub, operation: str) -> list:
     return [c["resources"] for c in stub.calls if c.get("operation") == operation]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fixtures
-# ──────────────────────────────────────────────────────────────────────────
 
 
 @pytest.fixture(autouse=True)
@@ -170,9 +166,7 @@ def central(monkeypatch):
             pd._FETCHERS.update(snapshot)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A subordinate may only tighten
-# ──────────────────────────────────────────────────────────────────────────
 class TestASubordinateMayOnlyTighten:
     def _compose(self, monkeypatch, tmp_path, central, authority: dict, subordinate: dict):
         """Load with a central *authority* and a home *subordinate*."""
@@ -543,6 +537,9 @@ class TestEveryCeilingFieldHasAComposeClass:
             "mcp_registry_mode",
             # A collector metrics go to: a lower tier supplying one adds egress.
             "telemetry_otlp_endpoint",
+            # A size the fleet chose: a lower tier supplying one would replace it.
+            "skill_index_budget_chars",
+            "skill_project_always_budget_chars",
             "tier",
             # A lower tier never supplies it; compose_tier_ladder sets it after the fold.
             "lower_tier_folded",
@@ -574,6 +571,8 @@ class TestEveryCeilingFieldHasAComposeClass:
             agentcore_gateway_url="https://sub.example",
             agentcore_workload_name="sub-workload",
             agentcore_identity_posture="login",
+            skill_index_budget_chars=99_000,
+            skill_project_always_budget_chars=99_000,
             lower_tier_folded=True,
         )
 
@@ -749,9 +748,7 @@ class TestBootFlagsComposeStrictestWins:
         assert boot.allow_terminal is expected
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Everything outside ``controls`` stays the authority's
-# ──────────────────────────────────────────────────────────────────────────
 class TestNonControlFieldsStayWithTheAuthority:
     @pytest.fixture
     def composed(self, monkeypatch, tmp_path, central):
@@ -981,9 +978,7 @@ class TestUpdatePinsFoldAsRestrictions:
         assert refreshed.updates.min_version == "1.5.0"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A distribution block that spells out the defaults is still a declaration
-# ──────────────────────────────────────────────────────────────────────────
 class TestAnExplicitDefaultDistributionIsDeclared:
     """``declared`` must read presence, not value.
 
@@ -1080,9 +1075,7 @@ class TestAnExplicitDefaultDistributionIsDeclared:
         assert refreshed.distribution.on_unavailable == governance.UNAVAILABLE_FAIL_CLOSED
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # An unreadable home file beneath a present authority is skipped, not fatal
-# ──────────────────────────────────────────────────────────────────────────
 class TestAnUnreadableHomeFileBeneathAnAuthorityIsSkipped:
     """An unusable home file is fatal only when that file is the sole ceiling.
 
@@ -1283,9 +1276,7 @@ class TestAnUnreadableHomeFileBeneathAnAuthorityIsSkipped:
             load_security_policy()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # An unexpected exception while loading refuses boot, never boots ungoverned
-# ──────────────────────────────────────────────────────────────────────────
 class TestAnUnexpectedLoaderErrorRefusesBoot:
     """Any non-composition exception from the loader is raised as a composition error.
 
@@ -1359,9 +1350,7 @@ class TestAnUnexpectedLoaderErrorRefusesBoot:
         assert "refusing to boot ungoverned" not in str(info.value)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A policy saved as "UTF-8 with BOM" loads at its own tier
-# ──────────────────────────────────────────────────────────────────────────
 _UTF8_BOM = b"\xef\xbb\xbf"
 
 

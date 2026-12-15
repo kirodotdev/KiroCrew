@@ -20,6 +20,7 @@ from kiro_crew.cli_commands import _cron
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.fields import validate_managed_by
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 KEY = "acme:owner/version-check"
 
@@ -62,7 +63,8 @@ def _add(**overrides) -> argparse.Namespace:
 
 
 def _rows() -> list[dict]:
-    path = config_dir() / "crons.json"
+    path = config_dir() / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         return []
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -162,7 +164,8 @@ class TestReinstall:
     def test_a_store_holding_the_key_twice_still_refuses_an_add(self, home, capsys):
         _cron(_add())
         capsys.readouterr()
-        path = config_dir() / "crons.json"
+        path = config_dir() / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         data = json.loads(path.read_text(encoding="utf-8"))
         jobs = data["jobs"] if isinstance(data, dict) else data
         jobs.append(dict(jobs[0], id="deadbeef"))
@@ -216,7 +219,8 @@ class TestRemove:
         assert _rows() == before
 
     def test_remove_by_key_over_an_unreadable_store_refuses(self, home, capsys):
-        (config_dir() / "crons.json").write_text("{not json", encoding="utf-8")
+        (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (config_dir() / _CRONS_FILE).write_text("{not json", encoding="utf-8")
         with pytest.raises(SystemExit) as exc:
             _cron(self._remove(managed_by=KEY))
         assert exc.value.code == 1

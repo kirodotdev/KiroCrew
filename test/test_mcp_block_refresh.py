@@ -2,7 +2,7 @@
 
 The block is built with the turn's context and the prompt is written later. A
 server that connects in between must not reach the model as still starting:
-the model would announce a wait for a server it can already use. Both
+the model would spend a wait on a server it can already use. Both
 transports read the block again right before the write
 (``acp.mcp_block_refresh``); each wiring test fails when its call is removed.
 """

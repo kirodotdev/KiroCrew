@@ -35,6 +35,7 @@ from pinned_staging_helpers import (
 )
 
 from kiro_crew import pinned_fs, snapshot
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 def _tree_with_victim(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -373,14 +374,15 @@ def test_restore_moves_a_symlinked_core_file_aside_instead_of_writing_through_it
     """
     snap = tmp_path / "payload"
     snap.mkdir()
-    (snap / "crons.json").write_text("[]\n", encoding="utf-8")
+    (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (snap / _CRONS_FILE).write_text("[]\n", encoding="utf-8")
 
     victim = tmp_path / "victim.json"
     victim.write_text("PRECIOUS\n", encoding="utf-8")
 
     mc = tmp_path / "home"
     mc.mkdir()
-    _symlink_or_skip(mc / "crons.json", victim)
+    _symlink_or_skip(mc / _CRONS_FILE, victim)
 
     backup = mc / "backup"
     backup.mkdir()
@@ -390,11 +392,11 @@ def test_restore_moves_a_symlinked_core_file_aside_instead_of_writing_through_it
     assert (
         victim.read_text(encoding="utf-8") == "PRECIOUS\n"
     ), "the restore wrote through the symlink it was supposed to move aside"
-    assert (mc / "crons.json").read_text(
+    assert (mc / _CRONS_FILE).read_text(
         encoding="utf-8"
     ) == "[]\n", "the archive's version was not restored -- a silent partial restore"
-    assert not (mc / "crons.json").is_symlink()
-    assert (backup / "crons.json").is_symlink(), "the link itself belongs in the backup"
+    assert not (mc / _CRONS_FILE).is_symlink()
+    assert (backup / _CRONS_FILE).is_symlink(), "the link itself belongs in the backup"
     assert "Moving symlinked core file aside" in capsys.readouterr().out
 
 
@@ -412,11 +414,13 @@ def test_restore_refuses_when_the_name_is_still_occupied_after_the_backup_pass(
     """
     snap = tmp_path / "payload"
     snap.mkdir()
-    (snap / "crons.json").write_text("[]\n", encoding="utf-8")
+    (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (snap / _CRONS_FILE).write_text("[]\n", encoding="utf-8")
 
     mc = tmp_path / "home"
     mc.mkdir()
-    (mc / "crons.json").write_text("occupied\n", encoding="utf-8")
+    (mc / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (mc / _CRONS_FILE).write_text("occupied\n", encoding="utf-8")
     backup = mc / "backup"
     backup.mkdir()
 
@@ -426,7 +430,7 @@ def test_restore_refuses_when_the_name_is_still_occupied_after_the_backup_pass(
         snapshot._backup_and_copy(mc, backup, snap, "crons")
 
     assert "still occupies that name" in str(excinfo.value)
-    assert (mc / "crons.json").read_text(
+    assert (mc / _CRONS_FILE).read_text(
         encoding="utf-8"
     ) == "occupied\n", "the live file was overwritten even though it was never moved aside"
 
@@ -585,7 +589,8 @@ def test_core_files_alone_still_consult_the_platform_gate(
     """
     mc = tmp_path / "home"
     mc.mkdir()
-    (mc / "crons.json").write_text("[]\n", encoding="utf-8")
+    (mc / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (mc / _CRONS_FILE).write_text("[]\n", encoding="utf-8")
     monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
 
     with pytest.raises(pinned_fs.PinnedPathRefusal) as excinfo:
@@ -701,7 +706,7 @@ def test_the_import_path_records_unpinned_staging_instead_of_removing_the_featur
         "an unpinnable import must record that it was staged by name, or the weaker mode "
         "becomes invisible to whoever reads the summary"
     )
-    assert (mc / "crons.json").exists(), "the import was refused instead of proceeding"
+    assert (mc / _CRONS_FILE).exists(), "the import was refused instead of proceeding"
 
 
 def test_a_pinnable_import_records_that_it_was_pinned(
@@ -759,7 +764,7 @@ def test_the_import_path_passes_its_staging_decision_to_both_branches() -> None:
         "except PinnedPathRefusal" not in source
     ), "the refusal is being swallowed again; a returned summary reads as success"
     assert "rejected_replace" not in source
-    assert "_do_replace(snap, mc, None, allow_unpinned=not staging_pinned)" in source, (
+    assert "_do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)" in source, (
         "the replace branch does not receive the entry decision, so it will re-gate and "
         "refuse on a platform that cannot pin"
     )
@@ -884,7 +889,8 @@ def test_merge_consults_the_gate_before_writing_any_core_file(
     """
     snap = tmp_path / "payload"
     snap.mkdir()
-    (snap / "crons.json").write_text("[]\n", encoding="utf-8")
+    (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (snap / _CRONS_FILE).write_text("[]\n", encoding="utf-8")
     mc = tmp_path / "home"
     mc.mkdir()
     monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
@@ -893,7 +899,7 @@ def test_merge_consults_the_gate_before_writing_any_core_file(
         snapshot._do_merge(snap, mc, None)
 
     assert not (
-        mc / "crons.json"
+        mc / _CRONS_FILE
     ).exists(), "a core file was written before the platform gate was consulted"
 
 

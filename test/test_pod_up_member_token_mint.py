@@ -28,15 +28,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 from kiro_crew import member_memory_auth as auth
 from kiro_crew import platform_compat as pc
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops
 
 
-# --------------------------------------------------------------------------- #
 # Step 1 -- the differentiator, at the gate that actually refused.
-# --------------------------------------------------------------------------- #
 @pytest.fixture
 def linux_owner_gate(monkeypatch):
     """Drive ``local_owner_bootstrap_allowed`` on a synthetic Linux host.
@@ -80,9 +79,7 @@ def test_a_sandboxed_member_child_is_refused_as_the_local_owner(linux_owner_gate
     assert auth.local_owner_bootstrap_allowed(linux_owner_gate.request_for(300)) is False
 
 
-# --------------------------------------------------------------------------- #
 # Step 2 -- the fix: _pod_up mints in the gateway and boots the child --no-token.
-# --------------------------------------------------------------------------- #
 @pytest.fixture
 def pod_up_stubs(monkeypatch):
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
@@ -297,10 +294,8 @@ async def test_pod_up_withholds_token_when_ownership_is_unproven(monkeypatch, po
     assert row["error"] == "ownership unprovable; credential withheld"
 
 
-# --------------------------------------------------------------------------- #
 # The dashboard's buttons run these helpers in the SANDBOXED backend, which the
 # pod refuses exactly as it refuses a member child. There they must not mint.
-# --------------------------------------------------------------------------- #
 @pytest.fixture
 def in_backend(monkeypatch):
     """Mark this process as the backend the way ``server.main`` does."""
@@ -312,18 +307,17 @@ def in_backend(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pod_up_in_the_backend_boots_no_token_and_skips_the_mint(
+async def test_pod_up_in_the_backend_is_refused_without_a_spawn_or_a_mint(
     monkeypatch, pod_up_stubs, in_backend
 ):
-    """The Up button's path: the pod boots, and no refused mint turns it into a failure.
+    """The sandboxed backend neither boots a pod nor mints for one.
 
-    Before the fix the backend minted after boot, the pod answered 403
-    member_owner_token_refused, and the button reported a pod that was actually up
-    as failed. The token now comes from the gateway's owner-only pod-token route.
+    It cannot reach the user service manager a pod runs under, so the Up button calls
+    the gateway's owner-only ``pod-up`` route, and the token comes from its
+    ``pod-token`` route. A stale caller of the backend's own route gets a named refusal.
     """
     run_cmd = AsyncMock(return_value=(0, '{"port": 7100, "token": ""}', ""))
     monkeypatch.setattr(worktree_ops.runtime, "_run_cmd", run_cmd)
-    monkeypatch.setattr(worktree_ops.runtime.rt, "active_names", lambda cfg: {"kc-wt-x"})
 
     def _no_backend_mint(*args):
         pytest.fail("the sandboxed backend must never mint a pod token")
@@ -332,8 +326,8 @@ async def test_pod_up_in_the_backend_boots_no_token_and_skips_the_mint(
 
     result = await worktree_ops._pod_up("kc-wt-x")
 
-    assert result == {"ok": True, "port": 7100, "token": ""}
-    assert "--no-token" in run_cmd.await_args.args[0]
+    assert result["ok"] is False and result["code"] == "wrong_process"
+    run_cmd.assert_not_awaited()
     pod_up_stubs.audit.log_api_access.assert_not_called()
 
 
@@ -356,9 +350,7 @@ async def test_pod_token_in_the_backend_refuses_without_minting(monkeypatch, in_
     guard.assert_not_awaited()
 
 
-# --------------------------------------------------------------------------- #
 # The `pod up --no-token` CLI switch the gateway relies on.
-# --------------------------------------------------------------------------- #
 class _CfgStub:
     """A PodConfig stand-in exposing only the attributes `_up` reads directly."""
 

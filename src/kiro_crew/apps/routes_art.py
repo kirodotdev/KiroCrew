@@ -36,11 +36,14 @@ from kiro_crew.apps.registry import (
     _blob_cache_key,
     _context_clone_sandbox_mode,
     _entry_git_url,
+    _gh_access,
     _git_fetch_branch,
     _git_target_is_unsupported,
+    _github_https_repo,
     _loggable_git_transport_output,
     _mkdtemp_settled,
     _owner_designated_repo_target,
+    _private_github_shaped,
     _repo_key_owner_count,
     _sel_credential_grant,
     _strip_git_target_userinfo,
@@ -49,11 +52,15 @@ from kiro_crew.apps.registry import (
     known_registry_repos,
     minimal_env,
 )
-from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
-from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
+from kiro_crew.apps.registry_pipeline.checkout import (
+    _HOOKS_NEUTRALIZER_ARGV,
+    _local_checkout,
+    _transfer_env,
+    _trusted_git,
+)
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
-    _git_network_step_env,
     _proxy_env_has_credentials,
+    transfer_home,
 )
 from kiro_crew.apps.routes_static import _CONTENT_TYPES
 from kiro_crew.dashboard.conditional_get import conditional_response, is_not_modified
@@ -424,6 +431,7 @@ async def _fetch_git_blob(
     git_url: str,
     owner_designated: bool = False,
     credential_target: str | None = None,
+    gh_path: str = "",
 ) -> bool:
     """Fetch a single file from a registry app's git repo via a shallow clone.
 
@@ -458,6 +466,13 @@ async def _fetch_git_blob(
     The public identity and optional transport target must sanitize to the same
     URL, so the granted credentials and the repository they reach cannot
     disagree. The grant is SEL-audited against the public ``git_url``.
+
+    ``gh_path``: a private ``https://github.com/<owner>/<repo>`` source. An
+    ``owner_designated``, credential-free fetch that fails the way a private
+    repository fails asks :func:`_gh_access` and, when the host's ``gh`` can read
+    the repository, runs once more with ``gh_path`` through the split fetch, whose
+    network step alone signs in, as the manifest fetch does. A fetch that is not
+    owner-designated never reaches ``gh``.
     """
     # ``git_url`` is the caller's once-resolved public clone identity. The caller
     # already rejects an unresolvable URL (the
@@ -483,9 +498,42 @@ async def _fetch_git_blob(
         logger.warning("blob clone credential target did not match repository identity")
         return False
     credentialed_transport = credential_target != git_url
+    if gh_path and (credentialed_transport or not owner_designated):
+        raise ValueError("a gh sign-in is only for an owner-designated, credential-free URL")
     # A proxy URL holding a password is a credential too: it takes the split path,
     # so no checkout-time filter inherits it (see `_proxy_env_has_credentials`).
-    isolate_transport = credentialed_transport or _proxy_env_has_credentials(git_url)
+    # A gh sign-in takes it as well: only the network step may run the helper.
+    isolate_transport = (
+        credentialed_transport or bool(gh_path) or _proxy_env_has_credentials(git_url)
+    )
+    # Where a private-looking failure may go on to the host's gh sign-in.
+    gh_repo = (
+        _github_https_repo(git_url)
+        if owner_designated and not gh_path and not credentialed_transport
+        else ""
+    )
+
+    async def _retry_with_gh(output: str) -> bool:
+        """The blob fetched through gh; False when gh does not apply or fails.
+
+        Only :func:`handle_blob_proxy` takes ``_BLOB_FETCH_SEMAPHORE``, so this
+        second fetch runs in the caller's slot.
+        """
+        if not gh_repo or not _private_github_shaped(output):
+            return False
+        found, cause = await _gh_access(gh_repo)
+        if cause:
+            logger.debug("blob fetch through gh refused (%s)", cause)
+            return False
+        return await _fetch_git_blob(
+            repo,
+            ref,
+            file_path,
+            cache_path,
+            git_url=git_url,
+            owner_designated=True,
+            gh_path=found,
+        )
 
     # SSRF gate: a configured external registry's (untrusted) index can list an
     # app ``repo`` pointing at an internal address (e.g. ``https://127.0.0.1/x``)
@@ -497,6 +545,7 @@ async def _fetch_git_blob(
     # host the owner configured as a registry); this is rebinding-proof because
     # it gates on the hostname, not its resolvable IP.
     from kiro_crew.apps.registry import is_clone_host_trusted
+    from kiro_crew.apps.registry_pipeline.checkout import _communicate_with_timeout
 
     if not await asyncio.to_thread(is_clone_host_trusted, git_url):
         logger.warning(
@@ -559,6 +608,8 @@ async def _fetch_git_blob(
                 credential_target=credential_target,
                 clone_env=clone_env,
                 sandbox_mode=clone_mode,
+                index_originated=not owner_designated,
+                gh_path=gh_path,
             )
             if fetch_error is not None:
                 logger.debug(
@@ -567,13 +618,19 @@ async def _fetch_git_blob(
                     file_path,
                     _loggable_git_transport_output("\n".join(fetch_log), credentialed=True),
                 )
-                return False
+                return await _retry_with_gh("\n".join(fetch_log))
         else:
+            git_bin = await asyncio.to_thread(_trusted_git)
+            if not git_bin:
+                return False
+            # TRANSFER only (``--no-checkout``) under the isolated transfer env plus
+            # the owner subset when owner-designated; the LOCAL checkout below runs
+            # under the normal env so a filter-driven or LFS-tracked blob resolves.
             clone_cmd = [
-                "git",
+                git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
-                *_lfs_endpoint_pin_argv(git_url),
                 "clone",
+                "--no-checkout",
                 "--depth",
                 "1",
                 "--branch",
@@ -591,43 +648,60 @@ async def _fetch_git_blob(
                 _prepare=wrap_argv,
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
-            proc = await create_subprocess_limited(
-                *sandboxed_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=await _git_network_step_env(
-                    clone_env, git_url, forward_applied=forward_applied
-                ),
+            # The ssh agent socket is kept and repaired only when the wrap applied
+            # the forward (``forward_applied``); an owner-designated branch also
+            # gets the vetted owner-config subset.
+            blob_env = await _transfer_env(
+                clone_env,
+                git_url,
+                credential_target,
+                owner_designated=owner_designated,
+                forward_applied=forward_applied,
             )
-            try:
-                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_BLOB_FETCH_TIMEOUT)
-            except asyncio.CancelledError:
-                # A gateway shutdown must not leave the clone running with no owner.
-                await platform_compat.kill_and_reap(proc)
-                raise
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.communicate()
-                logger.warning(
-                    "git clone timed out for %s/%s",
-                    _strip_git_target_userinfo(repo),
-                    file_path,
+            # Owner-designated keeps the real HOME (credential store / .netrc);
+            # an index-chosen sibling gets the empty HOME. Config is off either way.
+            with transfer_home(owner_designated) as _home_env:
+                blob_env = {**blob_env, **_home_env}
+                proc = await create_subprocess_limited(
+                    *sandboxed_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=blob_env,
+                    # Its own group, so a timeout or a cancel ends `git` together with
+                    # the transport helper (`git remote-http`, `ssh`) holding its pipes.
+                    start_new_session=platform_compat.IS_POSIX,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
                 )
-                return False
+                try:
+                    # Kills the whole group and reaps under a bound on a timeout or a cancel.
+                    _, stderr = await _communicate_with_timeout(proc, timeout=_BLOB_FETCH_TIMEOUT)
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "git clone timed out for %s/%s",
+                        _strip_git_target_userinfo(repo),
+                        file_path,
+                    )
+                    return False
 
             if proc.returncode != 0:
+                clone_output = stderr.decode(errors="replace").strip() if stderr else ""
                 logger.debug(
                     "git clone failed for %s/%s: %s",
                     _strip_git_target_userinfo(repo),
                     file_path,
-                    (
-                        _loggable_git_transport_output(
-                            stderr.decode(errors="replace").strip(),
-                            credentialed=False,
-                        )
-                        if stderr
-                        else ""
-                    ),
+                    _loggable_git_transport_output(clone_output, credentialed=False),
+                )
+                return await _retry_with_gh(clone_output)
+            # LOCAL checkout under the normal env so an LFS/filter-driven blob
+            # materialises before it is read.
+            co_code, _co_out = await _local_checkout(
+                git_bin, git_url, ref, Path(tmp_root), clone_mode, clone_env, owner_designated
+            )
+            if co_code != 0:
+                logger.debug(
+                    "blob checkout failed for %s/%s",
+                    _strip_git_target_userinfo(repo),
+                    file_path,
                 )
                 return False
 

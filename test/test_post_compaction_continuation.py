@@ -49,9 +49,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.state import COMPACTION_RECOVERY_PREFIX
 
-# --------------------------------------------------------------------------- #
 # 1. ACP-layer notice translation
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -113,9 +111,7 @@ def test_started_and_completed_are_distinguishable() -> None:
     assert started[0] != completed[0]
 
 
-# --------------------------------------------------------------------------- #
 # 2. The synthesized terminal for an automatic compaction
-# --------------------------------------------------------------------------- #
 
 
 def _bare_client(*, claude: bool = True) -> AcpClient:
@@ -250,9 +246,7 @@ def test_other_backends_are_never_reinterpreted() -> None:
     assert client._settle_harness_compaction(STOP_REASON_END_TURN) is None
 
 
-# --------------------------------------------------------------------------- #
 # 3. The dashboard's continuation decision
-# --------------------------------------------------------------------------- #
 
 #: The arguments for a turn that SHOULD be continued: context was compacted
 #: mid-turn, the compaction settled, and the turn then ended clean with nothing
@@ -351,9 +345,7 @@ def test_whitespace_only_final_segment_still_fires() -> None:
     assert should_continue_after_compaction(**args)  # type: ignore[arg-type]
 
 
-# --------------------------------------------------------------------------- #
 # The injected prompt
-# --------------------------------------------------------------------------- #
 
 
 def test_continuation_prompt_shape() -> None:
@@ -368,9 +360,7 @@ def test_continuation_prompt_shape() -> None:
     assert "already completed" in body
 
 
-# --------------------------------------------------------------------------- #
 # The runner wiring
-# --------------------------------------------------------------------------- #
 
 
 def test_the_runner_gates_continuation_on_completed_not_on_any_terminal() -> None:
@@ -408,9 +398,7 @@ def test_the_runner_gates_continuation_on_completed_not_on_any_terminal() -> Non
     ), '_compaction_completed must be guarded by an `event.text == "completed"` check'
 
 
-# --------------------------------------------------------------------------- #
 # 4. The never-delete-a-chunk invariant
-# --------------------------------------------------------------------------- #
 
 
 def test_an_ordinary_chunk_is_not_flagged_a_control_notice() -> None:

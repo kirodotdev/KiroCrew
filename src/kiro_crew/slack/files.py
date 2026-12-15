@@ -386,6 +386,37 @@ async def upload_outbound_files(
     return rejections
 
 
+async def resolve_file_references(client: SlackClientOps, files: list[dict]) -> list[dict]:
+    """*files* with each Slack Connect reference replaced by the file's own entry.
+
+    A file shared in a Slack Connect conversation arrives as its id and
+    ``"file_access": "check_file_info"`` alone: no name, type or download URL, and
+    the app is to ask ``files.info`` for them. A reference Slack will not describe
+    stays as it came, which the ingest reports as a file with no download URL.
+    Only the entries the ingest's per-message cap admits are looked up, so one
+    message costs at most that many calls.
+    """
+    resolved: list[dict] = []
+    for index, entry in enumerate(files):
+        file_id = entry.get("id")
+        if (
+            index < _LIMITS.max_attachments
+            and entry.get("file_access") == "check_file_info"
+            and file_id
+        ):
+            try:
+                entry = await client.file_info(str(file_id)) or entry
+            except Exception as exc:
+                # The type only: an API error's text can quote the request.
+                logger.warning(
+                    "slack: files.info failed for Slack Connect file %s (%s)",
+                    file_id,
+                    type(exc).__name__,
+                )
+        resolved.append(entry)
+    return resolved
+
+
 def _to_attachment(f: dict) -> Attachment:
     """Map one Slack ``files[]`` entry onto the neutral shape."""
     return Attachment(

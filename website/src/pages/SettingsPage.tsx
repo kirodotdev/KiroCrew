@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { Bell, Brain, Code, Cpu, Fingerprint, Globe, Import, Info, Keyboard, KeyRound, Link2, MessageSquare, Mic, Palette, PanelsTopLeft, Plug, Server, ShieldCheck, Sparkles, SquareMousePointer, Users, Webhook } from 'lucide-react'
+import { BarChart3, Bell, Brain, Code, Cpu, Fingerprint, Globe, Info, Keyboard, KeyRound, Link2, MessageSquare, Mic, Palette, Plug, Server, Settings2, ShieldCheck, Sparkles, SquareMousePointer, Users, Webhook } from 'lucide-react'
 import { KiroGhostMark } from '../components/KiroGhostMark'
 import { useAppSelector } from '../store'
 import SidePanelLayout from '../components/SidePanelLayout'
@@ -13,13 +13,16 @@ import { useSharedCrewCapabilities } from '../hooks/sharedCrew/useSharedCrew'
 import { sharedCrewPreviewOn } from '../api/sharedCrewUi'
 import { isEmbeddedPane } from '../lib/embedded'
 import { DisplayPanel } from './settings/DisplayPanel'
+import { GeneralSettings } from './settings/GeneralSettings'
+import { PhoneAccessSection } from './settings/PhoneAccessSection'
+import { legacySettingsMove } from './settings/legacySettingsMoves'
 import { ChatPanel } from './settings/ChatPanel'
 import { SkillsPanel } from './settings/SkillsPanel'
 import { VoicePanel } from './settings/VoicePanel'
 import { DeveloperPanel } from './settings/DeveloperPanel'
 import { SecurityPanel } from './settings/SecurityPanel'
 import { ChannelsPanel, CHANNEL_KEYS } from './settings/ChannelsPanel'
-import { OverviewPanel } from './settings/OverviewPanel'
+import OverviewPage from './OverviewPage'
 import { MemoryPanel } from './settings/MemoryPanel'
 import { MEMORY_PARAMS, legacyMemoryRedirect } from './settings/memoryRoute'
 import { NotificationsPanel } from './settings/NotificationsPanel'
@@ -63,7 +66,7 @@ const BrowserPanel = lazy(() =>
   import('./settings/BrowserPanel').then(m => ({ default: m.BrowserPanel })),
 )
 /**
- * Lazy: the Session Environments card (Coder, Sprites, boxd and Kiro Cloud editors)
+ * Lazy: the Session Environments card (Coder, Sprites and boxd editors)
  * mounts only behind its feature preview, so most Settings visits never need it.
  */
 const SessionEnvironmentsCard = lazy(() =>
@@ -88,7 +91,7 @@ import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { useConfigPendingCount } from './settings/configPendingQuery'
 import { PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 import { GuideTrustRootRegion } from '../guide/trustRoot'
-import { isOverviewDrillView } from './overviewDrillViews'
+import { USAGE_PAGE_DRILL_VIEW } from './overviewDrillViews'
 // Group headers double as the grouping KEY (SidePanelLayout starts a new header
 // whenever this string changes), so they are resolved inside `buildTabs()` —
 // which runs per render — rather than at module load. Translating them at module
@@ -109,45 +112,45 @@ function buildTabs() {
   const GROUP_PREFERENCES = i18nT('settings.groups.preferences')
   const GROUP_SYSTEM = i18nT('settings.groups.system')
   return [
-    // OverviewPage's drill-in (`?view=usage`, `?view=wakatime`).
-    { key: 'overview', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.overview.label'), icon: <PanelsTopLeft size={16} />, description: i18nT('settings.tabs.overview.description'), drillInParams: ['view'] },
+    // The usage report, plus OverviewPage's WakaTime drill-in (`?view=wakatime`).
     // Its own entry: inside Overview it was too hard to find. `?store=` picks a bot.
-    { key: 'memory', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.memory.label'), icon: <Brain size={16} />, description: i18nT('settings.tabs.memory.description'), drillInParams: MEMORY_PARAMS },
     // Kiro sign-in, on its own tab: the agent harness is one of several things
     // that run as this account (Team Crews and Shared Crews do too), so it is
     // reachable whichever harness is selected.
     // The account is a Kiro account, so its mark is the Kiro ghost on Kiro purple.
-    { key: 'kiro-account', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.kiroAccount.label'), icon: <KiroGhostMark size={16} />, description: i18nT('settings.tabs.kiroAccount.description'), ownHeader: true },
-    { key: 'imports', tile: 'var(--tile-blue)', label: i18nT('settings.tabs.imports.label'), icon: <Import size={16} />, description: i18nT('settings.tabs.imports.description') },
+    { key: 'kiro-account', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.kiroAccount.label'), icon: <KiroGhostMark size={16} />, ownHeader: true },
+    { key: 'general', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.general.label'), icon: <Settings2 size={16} /> },
+    { key: 'usage', tile: 'var(--tile-green)', label: i18nT('settings.tabs.usage.label'), icon: <BarChart3 size={16} />, drillInParams: ['view'] },
     // The coding-agent switch used to be a
     // Developer-page tab, which the sidebar only shows in Developer Mode. First-run
     // setup now lets a user pick Claude Code, Codex and the rest, so switching
     // agents is an ordinary preference and has to be reachable without that mode.
     // Old `/developer?tab=agent-backend` links are forwarded here by DeveloperPage.
-    { key: 'agent', tile: 'var(--tile-teal)', label: i18nT('settings.tabs.agent.label'), icon: <Cpu size={16} />, group: GROUP_PREFERENCES, description: i18nT('settings.tabs.agent.description') },
-    { key: 'chat', tile: 'var(--tile-green)', label: i18nT('settings.tabs.chat.label'), icon: <MessageSquare size={16} />, group: GROUP_PREFERENCES, description: i18nT('settings.tabs.chat.description'), hostsSubNav: true },
-    { key: 'display', tile: 'var(--tile-indigo)', label: i18nT('settings.tabs.display.label'), icon: <Palette size={16} />, group: GROUP_PREFERENCES, description: i18nT('settings.tabs.display.description'), hostsSubNav: true },
-    { key: 'voice', tile: 'var(--tile-pink)', label: i18nT('settings.tabs.voice.label'), icon: <Mic size={16} />, group: GROUP_PREFERENCES, description: i18nT('settings.tabs.voice.description') },
-    { key: 'notifications', tile: 'var(--tile-red)', label: i18nT('settings.tabs.notifications.label'), icon: <Bell size={16} />, group: GROUP_PREFERENCES, description: i18nT('settings.tabs.notifications.description'), hostsSubNav: true },
-    { key: 'shortcuts', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.shortcuts.label'), icon: <Keyboard size={16} />, group: GROUP_PREFERENCES, description: i18nT('settings.tabs.shortcuts.description') },
-    { key: 'skills', tile: 'var(--tile-orange)', label: i18nT('settings.tabs.skills.label'), icon: <Sparkles size={16} />, group: GROUP_PREFERENCES, description: i18nT('settings.tabs.skills.description') },
-    { key: 'channels', tile: 'var(--tile-teal)', label: i18nT('settings.tabs.channels.label'), icon: <Link2 size={16} />, description: i18nT('settings.tabs.channels.description'), hostsSubNav: true },
-    { key: 'browser', tile: 'var(--tile-blue)', label: i18nT('settings.tabs.browser.label'), icon: <Globe size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.browser.description') },
-    { key: 'computer-use', tile: 'var(--tile-indigo)', label: i18nT('settings.tabs.computerUse.label'), icon: <SquareMousePointer className="lucide-inline" />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.computerUse.description') },
-    { key: 'webhooks', tile: 'var(--tile-orange)', label: i18nT('settings.tabs.webhooks.label'), icon: <Webhook size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.webhooks.description') },
-    { key: 'instances', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.instances.label'), icon: <Server size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.instances.description') },
-    { key: 'people', tile: 'var(--tile-teal)', label: i18nT('sharedCrew.settings_tab_label'), icon: <Users size={16} />, group: GROUP_SYSTEM, description: i18nT('sharedCrew.settings_tab_description') },
-    { key: 'privacy', tile: 'var(--tile-blue)', label: i18nT('privacyDisclosure.settingsLabel'), icon: <Fingerprint className="lucide-inline" />, group: GROUP_SYSTEM, description: i18nT('privacyDisclosure.settingsDescription') },
-    { key: 'security', tile: 'var(--tile-red)', label: i18nT('settings.tabs.security.label'), icon: <ShieldCheck size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.security.description'), hostsSubNav: true },
-    { key: 'connections', tile: 'var(--tile-green)', label: i18nT('settings.tabs.connections.label'), icon: <Plug size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.connections.description') },
-    { key: 'secrets', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.secrets.label'), icon: <KeyRound size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.secrets.description'), hostsSubNav: true },
-    { key: 'session-environments', tile: 'var(--tile-blue)', label: i18nT('sessionEnvironments.title'), icon: <Server size={16} />, group: GROUP_SYSTEM, description: i18nT('sessionEnvironments.settingsDescription') },
-    { key: 'developer', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.developer.label'), icon: <Code size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.developer.description'), hostsSubNav: true },
+    { key: 'agent', tile: 'var(--tile-teal)', label: i18nT('settings.tabs.agent.label'), icon: <Cpu size={16} />, group: GROUP_PREFERENCES },
+    { key: 'chat', tile: 'var(--tile-green)', label: i18nT('settings.tabs.chat.label'), icon: <MessageSquare size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
+    { key: 'display', tile: 'var(--tile-indigo)', label: i18nT('settings.tabs.display.label'), icon: <Palette size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
+    { key: 'voice', tile: 'var(--tile-pink)', label: i18nT('settings.tabs.voice.label'), icon: <Mic size={16} />, group: GROUP_PREFERENCES },
+    { key: 'notifications', tile: 'var(--tile-red)', label: i18nT('settings.tabs.notifications.label'), icon: <Bell size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
+    { key: 'shortcuts', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.shortcuts.label'), icon: <Keyboard size={16} />, group: GROUP_PREFERENCES },
+    { key: 'skills', tile: 'var(--tile-orange)', label: i18nT('settings.tabs.skills.label'), icon: <Sparkles size={16} />, group: GROUP_PREFERENCES },
+    { key: 'memory', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.memory.label'), icon: <Brain size={16} />, group: GROUP_PREFERENCES, drillInParams: MEMORY_PARAMS },
+    { key: 'channels', tile: 'var(--tile-teal)', label: i18nT('settings.tabs.channels.label'), icon: <Link2 size={16} />, hostsSubNav: true },
+    { key: 'browser', tile: 'var(--tile-blue)', label: i18nT('settings.tabs.browser.label'), icon: <Globe size={16} />, group: GROUP_SYSTEM },
+    { key: 'computer-use', tile: 'var(--tile-indigo)', label: i18nT('settings.tabs.computerUse.label'), icon: <SquareMousePointer className="lucide-inline" />, group: GROUP_SYSTEM },
+    { key: 'webhooks', tile: 'var(--tile-orange)', label: i18nT('settings.tabs.webhooks.label'), icon: <Webhook size={16} />, group: GROUP_SYSTEM },
+    { key: 'instances', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.instances.label'), icon: <Server size={16} />, group: GROUP_SYSTEM },
+    { key: 'people', tile: 'var(--tile-teal)', label: i18nT('sharedCrew.settings_tab_label'), icon: <Users size={16} />, group: GROUP_SYSTEM },
+    { key: 'privacy', tile: 'var(--tile-blue)', label: i18nT('privacyDisclosure.settingsLabel'), icon: <Fingerprint className="lucide-inline" />, group: GROUP_SYSTEM },
+    { key: 'security', tile: 'var(--tile-red)', label: i18nT('settings.tabs.security.label'), icon: <ShieldCheck size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
+    { key: 'connections', tile: 'var(--tile-green)', label: i18nT('settings.tabs.connections.label'), icon: <Plug size={16} />, group: GROUP_SYSTEM },
+    { key: 'secrets', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.secrets.label'), icon: <KeyRound size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
+    { key: 'session-environments', tile: 'var(--tile-blue)', label: i18nT('sessionEnvironments.title'), icon: <Server size={16} />, group: GROUP_SYSTEM },
+    { key: 'developer', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.developer.label'), icon: <Code size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
     // No 'advanced' tab: Settings -> Advanced (AdvancedPanel, the All settings list)
     // is not routed or searchable, and /settings/advanced opens the first tab.
     // The trailing divider fences off About, the one entry that is not a
     // setting at all. About stays last, where every platform puts it.
-    { key: 'about', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.about.label'), icon: <Info size={16} />, dividerBefore: true, description: i18nT('settings.tabs.about.description'), drillInParams: [RELEASE_PARAM] },
+    { key: 'about', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.about.label'), icon: <Info size={16} />, dividerBefore: true, drillInParams: [RELEASE_PARAM] },
   ]
 }
 
@@ -311,11 +314,12 @@ export default function SettingsPage() {
         : t
   ))
 
-  // An Overview drill-in (Usage, WakaTime) draws its own back row and
-  // title, so the tab's "Overview" title and the mobile back bar step aside.
+  // The WakaTime drill-in draws its own back row and title, so the tab's
+  // "Usage" title and the mobile back bar step aside. `?view=usage` is the
+  // Usage page itself and keeps them.
   const memorySelection = new URLSearchParams(search)
-  const overviewDrillIn = pathname.replace(/\/$/, '') === '/settings/overview'
-    && isOverviewDrillView(memorySelection.get('view'))
+  const overviewDrillIn = /^\/settings\/usage$/.test(pathname.replace(/\/$/, ''))
+    && memorySelection.get('view') === USAGE_PAGE_DRILL_VIEW
 
   // The release notes used to be a Releases tab of their own and now sit at the
   // foot of About, so its old addresses (`/settings/releases`,
@@ -327,6 +331,25 @@ export default function SettingsPage() {
   // lessons", bookmarks) land on Settings > Memory with the same store and focus.
   const memoryRedirect = legacyMemoryRedirect(pathname, search)
   if (memoryRedirect) return <Navigate replace to={memoryRedirect} />
+
+  // Addresses of pages that moved. Overview was split up (status to About,
+  // usage and WakaTime to Usage), Imports joined General, and Display's
+  // Theme, Zoom & Font, View and Sidebar colors pages were regrouped. Any
+  // other query (`highlight`) rides along. A legacy query-form address
+  // (`?tab=display&highlight=...`) waits for the translate effect above to
+  // turn it into the path form, so the forward reads the real tab and page.
+  if (!['tab', SUBNAV_PARAM, ...SUBNAV_LEGACY_PARAMS].some(p => memorySelection.has(p))) {
+    const [seg0, seg1] = parsePathSegments(SETTINGS_BASE_PATH, pathname)
+    const moved = legacySettingsMove(seg0, seg1, memorySelection.get('view'), memorySelection.get('highlight'))
+    if (moved) {
+      const qs = new URLSearchParams(search)
+      if (seg0 === 'overview') qs.delete('view')
+      if (moved.view) qs.set('view', moved.view)
+      if (moved.highlight) qs.set('highlight', moved.highlight)
+      const rest = qs.toString()
+      return <Navigate replace to={rest ? `${moved.path}?${rest}` : moved.path} />
+    }
+  }
 
   const releasesSegments = parsePathSegments(SETTINGS_BASE_PATH, pathname)
   const legacyReleasesTab = !releasesSegments[0] && memorySelection.get('tab') === 'releases'
@@ -383,14 +406,14 @@ export default function SettingsPage() {
             <Btn onClick={() => { void sharedCrew.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>
           </div>
         )}
-        {tab === 'overview' && <OverviewPanel />}
+        {tab === 'usage' && <OverviewPage only="usage" />}
+        {tab === 'general' && <><GeneralSettings /><ImportPanel /></>}
         {tab === 'memory' && <MemoryPanel />}
         {tab === 'kiro-account' && (
           <Suspense fallback={<ContentSkeleton rows={6} />}>
             <KiroAccountPanel signInOffered={kiroSignInOffered} usage={kiroUsageState} showCredits={kiroAccountEntry} />
           </Suspense>
         )}
-        {tab === 'imports' && <ImportPanel />}
         {tab === 'agent' && (
           <Suspense fallback={<ContentSkeleton rows={6} />}>
             <AgentBackendTab />
@@ -420,6 +443,7 @@ export default function SettingsPage() {
             <RemoteCrewPanel key={crewAddLinkSeq} />
             {/* Below the panel's Settings section: Settings -> Advanced is not routed. */}
             <RemoteControlCard />
+            <PhoneAccessSection />
           </>
         )}
         {tab === 'people' && sharedCrewPreview && (
@@ -454,6 +478,7 @@ export default function SettingsPage() {
         {tab === 'developer' && <DeveloperPanel basePath={SETTINGS_BASE_PATH} />}
         {tab === 'about' && (
           <Suspense fallback={<ContentSkeleton rows={6} />}>
+            <OverviewPage only="status" />
             <AboutPanel />
           </Suspense>
         )}

@@ -118,9 +118,7 @@ def _scoped_client(tmp_path: Path) -> tuple[AcpClient, MagicMock]:
     return client, proc
 
 
-# --------------------------------------------------------------------------- #
 # The stage's budget and errors.
-# --------------------------------------------------------------------------- #
 
 
 def test_admission_leaves_the_client_initialize_its_reserve() -> None:
@@ -285,9 +283,7 @@ async def test_a_restricted_session_keeps_the_code_but_not_the_stderr(
     assert "Transport endpoint" not in text
 
 
-# --------------------------------------------------------------------------- #
 # The two initialize sites wait first and send what admission left.
-# --------------------------------------------------------------------------- #
 
 
 def _record_sends(client: AcpClient, reader: Any) -> list[tuple[str, int]]:
@@ -354,9 +350,7 @@ async def test_the_entitlement_probe_sends_initialize_after_admission_with_its_b
     assert budgets == [pytest.approx(_INIT_TIMEOUT - scope_admission.POLL_INTERVAL_S)]
 
 
-# --------------------------------------------------------------------------- #
 # ensure_ready: a timeout ends the start, a death keeps its one retry.
-# --------------------------------------------------------------------------- #
 
 
 def _counted_start(client: AcpClient, make_reader: Any) -> dict[str, Any]:
@@ -447,9 +441,7 @@ async def test_ensure_ready_retries_a_refused_scope_after_the_manager_settles(
     assert settle.await_count == settles
 
 
-# --------------------------------------------------------------------------- #
 # The scope's name.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_client_prefix_names_a_unit_the_runtime_readers_skip() -> None:

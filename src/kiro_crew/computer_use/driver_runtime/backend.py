@@ -29,8 +29,10 @@ screen point, and nothing this backend reads proves the target window, not a
 window kept on top, owns that point. ``sky_click`` refuses by name. A
 ``background_unavailable`` refusal reaches the model as a typed refusal, naming
 ``element_index`` for a coordinate click (a drag and an element action have no
-alternative). An action whose ``effect`` is not ``confirmed`` is reported as
-unverified ("re-read to confirm"), and ``effect: "none"`` as not done.
+alternative). ``effect: "none"`` is reported as not done. Nothing else in the
+driver's ``effect`` reaches the result: this backend takes no readback of its own, so
+every ok action carries the default Effect line ``service`` adds, whatever the driver
+claimed.
 """
 
 from __future__ import annotations
@@ -47,9 +49,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.computer_use import floors, keymap
+from kiro_crew.computer_use import desktop_session, floors, keymap
 from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
-from kiro_crew.computer_use.driver_runtime import env as env_mod
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX, OS_WINDOWS
@@ -132,10 +133,6 @@ HINT_GLOBAL_DRAG = "; leave click_method at its default (a background drag)"
 #: The only delivery this backend sends; see ``ERR_GLOBAL_POINT``.
 DELIVERY_MODE = "background"
 ERR_ACTION_NONE = "the driver reports the {verb} had no effect; nothing changed"
-NOTE_UNVERIFIED = (
-    "the driver sent the {verb} but could not confirm its effect; re-read the state to "
-    "confirm before repeating it"
-)
 ERR_BACKGROUND_UNAVAILABLE = "this desktop cannot deliver the {verb} in the background ({detail})"
 HINT_ELEMENT = "; address an element by element_index instead"
 ERR_UNSUPPORTED_KEY = "the key '{key}' is not supported by this driver"
@@ -344,6 +341,15 @@ def _png_to_jpeg(png: bytes, *, max_px: int, quality: int) -> "tuple[bytes, int,
     return out.getvalue(), rgb.size[0], rgb.size[1]
 
 
+def detect_session(platform: str) -> desktop_session.SessionInfo:
+    """The desktop session on *platform* as the upstream driver claims it.
+
+    Its Linux claims are its own (:mod:`.session`); macOS and Windows read the
+    same as for every driver.
+    """
+    return desktop_session.detect(platform, linux=session_mod.detect_linux)
+
+
 class CuaBackend(ComputerUseBackend):
     """The upstream driver behind the seam. Never raises; thread-safe."""
 
@@ -355,7 +361,7 @@ class CuaBackend(ComputerUseBackend):
         supervisor: "DriverSupervisor | None" = None,
         home: "str | os.PathLike[str] | None" = None,
         os_id: "str | None" = None,
-        session: "Callable[[], session_mod.SessionInfo] | None" = None,
+        session: "Callable[[], desktop_session.SessionInfo] | None" = None,
         launcher: "Mapping[str, Callable[..., Any]] | None" = None,
         launch_timeout: "float | None" = None,
         password_free: "Callable[[AppRef], bool] | None" = None,
@@ -363,7 +369,7 @@ class CuaBackend(ComputerUseBackend):
         self._os = os_id or install_mod.current_os()
         self._home = Path(home) if home is not None else None
         self._supervisor = supervisor
-        self._session = session or session_mod.detect
+        self._session = session or (lambda: detect_session(self.platform_id))
         #: An injected supervisor (tests, an embedding host) owns its own binary
         #: resolution; only the shared one is gated on the on-disk install.
         self._supervisor_is_default = supervisor is None
@@ -608,9 +614,9 @@ class CuaBackend(ComputerUseBackend):
         """*pid*'s Flatpak app id (Linux), casefolded, or ``""``."""
         if self._os != OS_LINUX:
             return ""
-        from kiro_crew.computer_use.driver_runtime import linux_apps
+        from kiro_crew.computer_use import launch_linux
 
-        return linux_apps.flatpak_app_id(pid).casefold()
+        return launch_linux.flatpak_app_id(pid).casefold()
 
     def _exe_name(self, pid: int) -> str:
         """Basename of *pid*'s executable (Linux ``/proc``), casefolded, or ``""``."""
@@ -644,16 +650,13 @@ class CuaBackend(ComputerUseBackend):
         if self._launcher is not None:
             return self._launcher
         if self._os == OS_LINUX:
-            from kiro_crew.computer_use.driver_runtime import linux_apps
+            from kiro_crew.computer_use import launch_linux
 
             return {
-                "resolve": linux_apps.resolve_target,
-                "identity": linux_apps.target_identity,
-                "spawn": lambda target: linux_apps.spawn_detached(
-                    # A fixed system PATH, never the gateway's: a bare name inside a
-                    # root-owned launcher must not resolve to a file the agent wrote.
-                    target,
-                    {**env_mod.desktop_env(os.environ), "PATH": linux_apps.SYSTEM_PATH},
+                "resolve": launch_linux.resolve_target,
+                "identity": launch_linux.target_identity,
+                "spawn": lambda target: launch_linux.spawn_detached(
+                    target, launch_linux.spawn_env(os.environ)
                 ),
             }
         from kiro_crew.computer_use import launch_windows
@@ -672,7 +675,11 @@ class CuaBackend(ComputerUseBackend):
         refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     ) -> DriverResult:
         def run() -> DriverResult:
-            refusal = floors.check_launch_query(query)
+            # ``service.launch_app`` has refused a path, a flag and a URL. The downloaded
+            # driver's own launch accepts a command line (see ``launch_linux``), so a query
+            # holding shell syntax is refused here too, although the launch below
+            # resolves through the in-tree catalog and never calls the driver's.
+            refusal = floors.check_launch_query(query, shell_syntax=True)
             if refusal:
                 return DriverResult(ok=False, text=refusal)
             fns = self._launch_functions()
@@ -822,6 +829,9 @@ class CuaBackend(ComputerUseBackend):
     # ── actions ──
 
     def _token(self, app: AppRef, rec: ElementRec) -> str:
+        # The element verbs take the model's walk ``budget`` and leave it unused: an
+        # index resolves to the token the shown walk minted, never through a re-walk
+        # that a different budget could number differently.
         with self._lock:
             entry = self._tokens.get((app.pid, app.window_id))
         if entry is None or entry[0] != self.supervisor.generation or rec.index not in entry[1]:
@@ -854,10 +864,9 @@ class CuaBackend(ComputerUseBackend):
         effect = str(sc.get("effect") or "")
         if effect == "none":
             return DriverResult(ok=False, text=ERR_ACTION_NONE.format(verb=verb))
-        summary = str(sc.get("summary") or text or f"{verb} sent")
-        if effect != "confirmed":
-            summary = f"{summary} ({NOTE_UNVERIFIED.format(verb=verb)})"
-        return DriverResult(ok=True, text=summary)
+        # No ``DriverResult.effect``: the driver's own claim is not a readback this
+        # backend took, so the result reads the default Effect line.
+        return DriverResult(ok=True, text=str(sc.get("summary") or text or f"{verb} sent"))
 
     def _capture_frame(
         self, app: AppRef, points: "tuple[tuple[float, float], ...]" = ()
@@ -904,7 +913,14 @@ class CuaBackend(ComputerUseBackend):
         x, y, _w, _h, scale = frame
         return {"x": round((point[0] - x) * scale, 2), "y": round((point[1] - y) * scale, 2)}
 
-    def click(self, app: AppRef, rec: "ElementRec | None", req: ClickRequest) -> DriverResult:
+    def click(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             if req.method == CLICK_METHOD_SKY_CLICK:
                 return DriverResult(ok=False, text=ERR_SKY_CLICK)
@@ -960,7 +976,14 @@ class CuaBackend(ComputerUseBackend):
 
         return self._guard("drag", run)
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             # ``tools._ELEMENT_REQUIRED_TOOLS`` refuses an indexless call first.
             assert rec is not None
@@ -988,7 +1011,14 @@ class CuaBackend(ComputerUseBackend):
             args["modifiers"] = mods
         return args
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             assert rec is not None  # refused in ``tools`` first, as for type_text
             args = {"pid": app.pid, "element_token": self._token(app, rec), **self._key_args(key)}
@@ -996,14 +1026,29 @@ class CuaBackend(ComputerUseBackend):
 
         return self._guard("press_key", run)
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             args = {"pid": app.pid, "element_token": self._token(app, rec), "value": value}
             return self._act("value change", "set_value", args, element=True)
 
         return self._guard("set_value", run)
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             args = {
                 "pid": app.pid,
@@ -1016,7 +1061,14 @@ class CuaBackend(ComputerUseBackend):
 
         return self._guard("scroll", run)
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             name = action.strip().lower()
             if name in _PRESS_ACTIONS:
@@ -1034,4 +1086,4 @@ class CuaBackend(ComputerUseBackend):
         self._drop_tokens()
 
 
-__all__ = ["CuaBackend", "REQUIRED_TOOLS", "is_secure_element"]
+__all__ = ["CuaBackend", "REQUIRED_TOOLS", "detect_session", "is_secure_element"]

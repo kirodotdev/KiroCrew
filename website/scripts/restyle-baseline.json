@@ -1,9 +1,6 @@
 {
   "website/src/apps/auto-improvement/SetupPanel.tsx": 1,
   "website/src/apps/crew-companion/SpriteImporter.tsx": 12,
-  "website/src/apps/issue-radar/components/AgentSessionButton.tsx": 2,
-  "website/src/apps/issue-radar/components/AssigneePicker.tsx": 1,
-  "website/src/apps/issue-radar/components/RepoSwitcher.tsx": 3,
   "website/src/components/AgentSelector.tsx": 15,
   "website/src/components/AgentSkillsEditor.tsx": 2,
   "website/src/components/ApprovalModePicker.tsx": 6,
@@ -24,7 +21,7 @@
   "website/src/components/library/LibraryTable.tsx": 1,
   "website/src/components/settingRef/SettingRef.tsx": 2,
   "website/src/pages/KiroCrewAgentsPageRoster.tsx": 10,
-  "website/src/pages/SchedulePage.tsx": 30,
+  "website/src/pages/SchedulePage.tsx": 28,
   "website/src/pages/SystemPage.tsx": 3,
   "website/src/pages/apps/LaunchpadTile.tsx": 2,
   "website/src/pages/chat-sidebar/SearchDock.tsx": 13,

@@ -18,6 +18,7 @@ import { Provider } from 'react-redux'
 import '../i18n/all'
 import { AppApiProvider, useHostSessions } from '../app-sdk/index'
 import { AppIdentityProvider } from '../app-sdk/identity'
+import { ComposerSpotCallerContext, __resetComposerSpotsForTests, useComposerSpots } from '../app-sdk/composerSpots'
 import { AppApiPermissionError } from '../app-sdk/apiError'
 import { apiPathAllowed } from '../app-sdk/scopedApi'
 import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
@@ -160,7 +161,14 @@ describe('an external app with the documented declaration', () => {
     await act(async () => { sent = await result.current.send('chat-new', 'look at the logs', { steer: true }) })
     expect(sent).toEqual({ status: 'dispatched' })
     const post = requests.find((r) => r.path === '/api/chat')!
-    expect(post.body).toMatchObject({ message: 'look at the logs', slot: 'chat-new', steer: true })
+    expect(post.body).toMatchObject({ message: 'look at the logs', slot: 'chat-new', steer: true, launch_origin: 'software' })
+  })
+
+  it('sends its text as context, since no person typed it', async () => {
+    const { result } = external(DOCUMENTED)
+    await act(async () => { await result.current.send('chat-new', 'look at the logs') })
+    const post = requests.find((r) => r.path === '/api/chat')!
+    expect(post.body).toMatchObject({ launch_origin: 'software' })
   })
 
   it('speaks the reply in each transcript showing that session, as a composer send is', async () => {
@@ -319,6 +327,38 @@ describe('each member is admitted on its own', () => {
     let outcome: unknown
     await act(async () => { outcome = await result.current.decide(running.pendingApproval!, 'approve') })
     expect(outcome).toEqual({ outcome: 'decided' })
+  })
+})
+
+function useSessionsBesideSend() {
+  useComposerSpots()
+  return useHostSessions()
+}
+
+function startup(callsSpots: boolean) {
+  const store = storeWithSlots()
+  const name = `app-startup-${++appSeq}`
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(Provider, { store },
+    createElement(ComposerSpotCallerContext.Provider, { value: { name, displayName: name } },
+      createElement(AppApiProvider, { appName: name, allowedApiPaths: DOCUMENTED, allowedEvents: [] }, children)))
+  return renderHook(callsSpots ? useSessionsBesideSend : useHostSessions, { wrapper })
+}
+
+describe('a startup component', () => {
+  afterEach(() => __resetComposerSpotsForTests())
+
+  it('that draws beside send sends nothing for the person', async () => {
+    const { result } = startup(true)
+    await waitFor(() => expect(result.current.can.send).toBe(false))
+    await expect(result.current.send('chat-new', 'hi')).rejects.toBeInstanceOf(AppApiPermissionError)
+    expect(requests.some((r) => r.path === '/api/chat')).toBe(false)
+  })
+
+  it('that does not draw beside send still sends', async () => {
+    const { result } = startup(false)
+    expect(result.current.can.send).toBe(true)
+    await act(async () => { await result.current.send('chat-new', 'hi') })
+    expect(requests.some((r) => r.path === '/api/chat')).toBe(true)
   })
 })
 

@@ -124,7 +124,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     # worker in a thirty-minute build from being flagged. Derived for the compact
     # read too: a patrol that reads only the status columns must still see a dead
     # worker.
-    conductor_alive = _slot_open(state, key)
+    conductor_alive = _conductor_slot_open(state, key)
     # One read for the whole board: an open item whose conductor holds no active
     # work-ledger watch has nobody reading its reports, and the flag puts that in
     # front of the conductor's next turn.
@@ -275,21 +275,19 @@ async def api_work_ledger_accept_eval(request: web.Request) -> web.Response:
         if dirty is not None:
             return dirty
         items = await asyncio.to_thread(work_ledger.list_work_items, key)
-    from kiro_crew import mcp_work
+    from kiro_crew import mcp_work, work_verify
 
     batch = work_ledger.accept_batch(items)
-    # The gateway's working directory is not the channel's worktree, so a done
-    # item whose bar leans on one (a PR with no repo, a relative file path) is
-    # skipped with that reason rather than judged against the wrong directory.
-    placed = [entry for entry in batch["items"] if _bar_is_placed(entry.get("accept"))]
-    unplaced = [
-        entry["id"]
-        for entry in batch["items"]
-        if entry not in placed and entry.get("status") == "done"
-    ]
+    rows = [item.to_dict() for item in items]
+    # The gateway's working directory is not the channel's worktree, so an item the
+    # selection hands the evaluator whose bar leans on one (a PR with no repo, a
+    # relative file path) is skipped with that reason rather than judged against the
+    # wrong directory.
+    chosen, _ = work_verify.select_done({"items": rows, "accept_batch": batch}, item_id)
+    unplaced = [entry["id"] for entry in chosen if not _bar_is_placed(entry.get("accept"))]
     board = {
-        "items": [item.to_dict() for item in items if item.item_id not in unplaced],
-        "accept_batch": {"items": placed},
+        "items": [row for row in rows if row.get("item_id") not in unplaced],
+        "accept_batch": {"items": [e for e in batch["items"] if e["id"] not in unplaced]},
     }
     args = {} if item_id is None else {"item_id": item_id}
     if item_id is not None and item_id in unplaced:
@@ -674,6 +672,27 @@ def _find_slot(state: DashboardState, key: str):
         if slot is not None:
             return slot
     return None
+
+
+def _conductor_slot_open(state: DashboardState, key: str) -> bool:
+    """Whether the conductor *key* (a ledger key) still has an open slot.
+
+    :func:`_slot_open` answers for a dashboard tab, whose slot key is the ledger key
+    (or its ``dashboard_`` spelling). An owner-DM channel conductor's tab is named by
+    its key's filename fold and linked to the channel key, which is the key its MCP
+    process presents and its board is filed under; ``caller_slot_key`` is the
+    resolver every session-control verb uses to find a caller's slot, and it finds
+    that tab. Anything unreadable answers False, as :func:`_slot_open` does.
+    """
+    if _slot_open(state, key):
+        return True
+    if not key:
+        return False
+    try:
+        return bool(session_control.caller_slot_key(state, key))
+    except Exception:  # pragma: no cover - a slot-table read must not fail a read
+        logger.debug("conductor slot lookup failed for %s", key, exc_info=True)
+        return False
 
 
 def _slot_open(state: DashboardState, key: str) -> bool:

@@ -1,10 +1,10 @@
 import { safeSetItem } from '../utils/safeStorage'
-import { useState, useEffect, useCallback, useRef, useMemo, Fragment } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo, Fragment, type RefObject } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
 import Clickable from '../components/Clickable'
-import { List, CalendarDays, CalendarClock, Plus, ClipboardList, ChevronRight, Globe, History, Trash2, FolderPlus, MoreHorizontal, Pencil, Folder, LayoutGrid, GitPullRequestArrow, Download, KeyRound, Info, X, Loader2, Clock } from 'lucide-react'
+import { List, CalendarDays, CalendarClock, Plus, ClipboardList, ChevronRight, Globe, History, Trash2, FolderPlus, MoreHorizontal, Pencil, Folder, LayoutGrid, GitPullRequestArrow, Download, KeyRound, Info, X, Loader2, Clock, FileCode2, SquareTerminal } from 'lucide-react'
 import { api, type MemberRosterRow } from '../api/client'
 import { membersRosterQuery } from '../api/membersQuery'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -29,12 +29,11 @@ import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useTableColumnWidths, type TableColumnSpec } from '../hooks/useTableColumnWidths'
 import { useAppSelector, useAppDispatch } from '../store'
 import { triggerRefresh } from '../store/dashboardSlice'
-import { SaveCreateLabel, scheduleLabel, scheduleMinutes } from '../utils/cronUtils'
-import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
+import { SaveCreateLabel, scheduleMinutes } from '../utils/cronUtils'
+import { fmtListSchedule } from '../cards/scheduleText'
 import { runWaitingUntil } from '../utils/cronRunWait'
-import { isAutoPaused } from '../appRunState'
 import { useSortableTable } from '../hooks/useSortableTable'
-import { ResizableTableHead, SortableTableHead } from '../components/SortableHeader'
+import { SortableTableHead } from '../components/SortableHeader'
 import ExecutionsView from '../components/ExecutionsView'
 import { sanitizeLlmOutput } from '../utils/sanitize'
 import { SCHEDULE_PRESETS, templateUpdate, presetCanonicalPrompt, type CronPrefill, type SchedulePreset } from '../utils/schedulePresets'
@@ -47,7 +46,9 @@ import { useScheduleBatchActions, BatchRunConfirmDialog, TelegramResultNotice } 
 import ScheduleCrewmateRosterNotice from './ScheduleCrewmateRosterNotice'
 import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
+import { JobWhen, jobWhenTitle } from './ScheduleJobWhen'
 import CronRowActions from '../components/CronRowActions'
+import { useConfirm } from '../components/ConfirmDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -65,7 +66,7 @@ import { uiLocation } from '../uiLocations/uiLocation'
 import { useGuidePredicate, useGuideSelection } from '../guide/guidePredicates'
 import { defaultAgentQuery } from '../api/defaultAgentQuery'
 import { agentOrDefaultLabel } from '../utils/agentLabel'
-import { compareText, fmtDateTimeNumeric, fmtRelative, fmtTime } from '../i18n/format'
+import { compareText, fmtDateTimeNumeric } from '../i18n/format'
 import { formatCadence } from '../utils/scheduleCadence'
 import { browserTimeZone, isValidTimeZone, jobZoneCaption } from '../utils/tz'
 import { guideConfirm, guidePick, guidePickControl } from '../uiLocations/targetRegistry'
@@ -79,15 +80,15 @@ const RENDER_TZ_STORAGE_KEY = 'kirocrew.schedule.renderTz'
  * against a 10-column table, which a browser tolerates but which silently rots
  * the moment a column is added or removed.
  */
-const SCHEDULE_COLUMNS = 10
+const SCHEDULE_COLUMNS = 6
 
 /**
  * The jobs table's declared min-width in px: the number in its
- * `min-w-[1210px]` class. It exists as a constant only so a user's column
+ * `min-w-[948px]` class. It exists as a constant only so a user's column
  * resize can move it (`JOBS_TABLE_MIN_WIDTH + jobCols.extra`); the class stays
  * the default, and `SchedulePage.columnContract.test.ts` holds the two equal.
  */
-const JOBS_TABLE_MIN_WIDTH = 1210
+const JOBS_TABLE_MIN_WIDTH = 948
 
 /**
  * The user-resizable jobs columns. Each `base` restates that column's
@@ -97,22 +98,23 @@ const JOBS_TABLE_MIN_WIDTH = 1210
  * Three columns are deliberately absent. The checkbox gutter has nothing to
  * reveal. Message is the residual: it has no width to drag, and it grows by
  * narrowing anything else. Actions is pinned `sticky right-0` and the overflow
- * cue anchors on its literal 176px.
+ * cue anchors on its literal 148px.
  *
  * Minimums sit a little under each base rather than at a shared floor: a
- * Status badge or a relative time clipped to two glyphs reads as a rendering
- * bug, not as a choice.
+ * relative time clipped to two glyphs reads as a rendering bug, not as a
+ * choice.
+ *
+ * The row has no ID, Type, Status or Last run column (#52665). The job's id,
+ * agent and owning session are its Name's hover text and its detail panel; a
+ * script or command shows as code in Message; the status and the last run are
+ * the When cell's two lines (`JobWhen`).
  */
 const JOB_COLUMNS = {
-  id: { base: 68, min: 48, max: 360 },
-  name: { base: 160, min: 80, max: 640 },
-  type: { base: 116, min: 64, max: 480 },
-  schedule: { base: 180, min: 80, max: 480 },
-  status: { base: 104, min: 60, max: 240 },
+  name: { base: 220, min: 80, max: 640 },
+  schedule: { base: 232, min: 80, max: 480 },
   // Wide enough for the label plus the sort arrow: the jobs open sorted by
   // Next Run, and a narrower column ellipsized its own header ("Next R…").
-  lastRun: { base: 94, min: 56, max: 240 },
-  nextRun: { base: 96, min: 56, max: 240 },
+  nextRun: { base: 132, min: 72, max: 280 },
 } satisfies Record<string, TableColumnSpec>
 
 const JOB_COLUMNS_STORAGE_KEY = 'kc:schedule:jobs-column-widths'
@@ -171,23 +173,6 @@ export function CollapsibleMessage({ message }: { message: string }) {
   )
 }
 
-
-const fmtAgo = (ts?: number) => {
-  if (!ts) return '—'
-  const s = Math.floor((Date.now() / 1000) - ts)
-  if (s < 60) return i18nT('pages.schedulePage.just_now')
-  // The locale words the past offset in the largest unit that fits, so a run a
-  // year ago reads `1y ago`, not `400d ago`, and matches the Next-run column.
-  return fmtRelative(ts * 1000, { numeric: 'always' })
-}
-
-const fmtIn = (ts?: number | null) => {
-  if (ts == null) return '—'
-  if (ts - Date.now() / 1000 <= 0) return i18nT('pages.schedulePage.now')
-  // The locale words the future offset (`in 5m`, `in 5 m`, `5分钟后`) in the
-  // largest unit that fits.
-  return fmtRelative(ts * 1000, { numeric: 'always' })
-}
 
 /**
  * Empty-state folder chip with confirm-before-delete, inline rename, and error display.
@@ -557,17 +542,32 @@ export default function SchedulePage() {
     }
   }, [load, refreshFolders, setActionError])
 
-  // performDelete reports its own errors, so confirmDelete never rejects.
+  // A row's Delete lives in its ⋯ menu, which closes on select, so the
+  // confirm is a dialog rather than an armed second click on the row.
+  // performDelete reports its own errors, so askDelete never rejects.
+  const { confirm: confirmAction, confirmDialog } = useConfirm()
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set())
   const performDelete = useCallback(async (id: string) => {
+    setDeletingIds(prev => new Set(prev).add(id))
     try {
       await api.deleteCron(id)
       setSelected(prev => prev?.id === id ? null : prev)
       await load()
     } catch (e: unknown) {
       setActionError({ id, msg: e instanceof Error ? e.message : i18nT('pages.schedulePage.delete_failed') })
+    } finally {
+      setDeletingIds(prev => { const next = new Set(prev); next.delete(id); return next })
     }
   }, [load, setActionError])
-  const { armedId: confirmDeleteId, arm: armDelete, confirm: confirmDelete, isDeleting } = useArmedDelete(performDelete)
+  const askDelete = useCallback(async (job: CronJob, returnFocusTo: RefObject<HTMLElement | null>) => {
+    const yes = await confirmAction({
+      title: i18nT('pages.schedulePage.delete_named_job', { name: job.name }),
+      body: i18nT('pages.schedulePage.this_will_permanently_remove_the_scheduled_job_t'),
+      confirmLabel: i18nT('pages.schedulePage.delete_job'),
+      returnFocusTo,
+    })
+    if (yes) await performDelete(job.id)
+  }, [confirmAction, performDelete])
   // The crewmates that own at least one listed job, for the filter.
   const crewmateOptions = useMemo(() => {
     const byName = new Map<string, MemberRosterRow>()
@@ -599,21 +599,13 @@ export default function SchedulePage() {
       const ka = scheduleMinutes(a), kb = scheduleMinutes(b)
       if (ka === null || kb === null) {
         if (ka !== kb) return ka === null ? 1 : -1
-        return compareText(scheduleLabel(a), scheduleLabel(b))
+        return compareText(fmtListSchedule(a), fmtListSchedule(b))
       }
-      return ka - kb || compareText(scheduleLabel(a), scheduleLabel(b))
+      return ka - kb || compareText(fmtListSchedule(a), fmtListSchedule(b))
     },
-    status: (a: CronJob, b: CronJob) => {
-      // A partly blocked run sorts between a failed one and a clean one, the
-      // same order its badge reads in: worse than OK, better than Error.
-      const rank = (j: CronJob) =>
-        j.is_running ? 5 : !j.enabled ? 0 : isPartlyBlocked(j) ? 2 : j.last_status === 'error' ? 1 : j.last_status === 'ok' ? 3 : 4;
-      return rank(a) - rank(b);
-    },
-    lastRun: (a: CronJob, b: CronJob) => (a.last_run_ts || 0) - (b.last_run_ts || 0),
     nextRun: (a: CronJob, b: CronJob) => (a.next_run_ts ?? Infinity) - (b.next_run_ts ?? Infinity),
   }), [])
-  const { sorted: sortedScheduleJobs, sort: schedSort, toggle: toggleSchedSort } = useSortableTable(filteredJobs, 'cron-schedule', scheduleComparators, { key: 'nextRun', dir: 'asc' })
+  const { sorted: sortedScheduleJobs, sort: schedSort, toggle: toggleSchedSort } = useSortableTable(filteredJobs, 'cron-schedule', scheduleComparators, { key: 'nextRun', dir: 'asc' }, { resetUnknownKey: true })
 
   // ── Batch selection helpers (operate over the currently visible/filtered rows) ──
   // Rows actually visible in the table, by the rule the body renders: a Bot
@@ -851,7 +843,7 @@ export default function SchedulePage() {
                       <span className="text-[15px] font-semibold text-text-strong leading-snug">{p.title}</span>
                       <span className="text-[13px] leading-[18px] text-muted">{p.description}</span>
                       <span className="flex items-center gap-2 mt-auto">
-                        <span className="text-[12px] text-muted/80 font-medium">{formatCadence(p.prefill)}</span>
+                        <span className="text-[12px] text-muted font-medium">{formatCadence(p.prefill)}</span>
                         {p.writes && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-text bg-warn-subtle rounded-full px-2 py-0.5" title={i18nT('pages.schedulePage.writes_badge_tooltip')}>
                             <GitPullRequestArrow size={11} aria-hidden="true" />
@@ -1004,7 +996,7 @@ export default function SchedulePage() {
                 column, and restates the rule above mechanically: the px
                 columns moved by `extra`, so min-width moves by the same
                 amount and Message keeps its floor. */}
-            <Table className="table-fixed min-w-[1210px]" style={jobCols.extra ? { minWidth: JOBS_TABLE_MIN_WIDTH + jobCols.extra } : undefined} aria-label={i18nT('pages.schedulePage.jobs_table')} {...uiLocation('schedule.job-list', attachJobsTable)}>
+            <Table className="table-fixed min-w-[948px]" style={jobCols.extra ? { minWidth: JOBS_TABLE_MIN_WIDTH + jobCols.extra } : undefined} aria-label={i18nT('pages.schedulePage.jobs_table')} {...uiLocation('schedule.job-list', attachJobsTable)}>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="w-[36px] px-2 text-center">
@@ -1018,29 +1010,22 @@ export default function SchedulePage() {
                       {...uiLocation('schedule.select-all', el => { if (el instanceof HTMLInputElement) el.indeterminate = !allVisibleSelected && someVisibleSelected })}
                     />
                   </TableHead>
-                  <ResizableTableHead label={i18nT('pages.schedulePage.id')} className="w-[68px] relative" style={jobCols.style('id')} resizer={jobCols.resizer('id')} />
-                  <SortableTableHead label={i18nT('pages.schedulePage.name')} sortKey="name" sort={schedSort} onToggle={toggleSchedSort} className="w-[160px] relative" style={jobCols.style('name')} resizer={jobCols.resizer('name')} />
-                  <ResizableTableHead label={i18nT('pages.schedulePage.type')} className="w-[116px] relative" style={jobCols.style('type')} resizer={jobCols.resizer('type')} />
-                  {/* 180px, not the original 124: the value here is a clock time
-                      plus a qualifier (`12:00 AM · Mon,Wed`), and 124px fitted
-                      the time alone -- so every midnight job rendered the same
-                      truncated string and the column stopped distinguishing
-                      rows. Widening is paid for in the table's min-width below,
-                      NOT out of Message, which keeps its floor. */}
-                  <SortableTableHead label={i18nT('pages.schedulePage.schedule')} sortKey="schedule" sort={schedSort} onToggle={toggleSchedSort} className="w-[180px] relative" style={jobCols.style('schedule')} resizer={jobCols.resizer('schedule')} />
+                  <SortableTableHead label={i18nT('pages.schedulePage.name')} sortKey="name" sort={schedSort} onToggle={toggleSchedSort} className="w-[220px] relative" style={jobCols.style('name')} resizer={jobCols.resizer('name')} />
+                  {/* 232px: the value is a repeat plus a clock
+                      (`Monthly on day 1 · 10:00 AM`), and a column that fits
+                      only part of it renders the same truncated string for
+                      every monthly job. Widening is paid for in the table's
+                      min-width below, NOT out of Message, which keeps its floor. */}
+                  <SortableTableHead label={i18nT('pages.schedulePage.schedule')} sortKey="schedule" sort={schedSort} onToggle={toggleSchedSort} className="w-[232px] relative" style={jobCols.style('schedule')} resizer={jobCols.resizer('schedule')} />
                   <TableHead>{i18nT('pages.schedulePage.message')}</TableHead>
-                  <SortableTableHead label={i18nT('pages.schedulePage.status')} sortKey="status" sort={schedSort} onToggle={toggleSchedSort} className="w-[104px] relative" style={jobCols.style('status')} resizer={jobCols.resizer('status')} />
-                  <SortableTableHead label={i18nT('pages.schedulePage.last_run')} sortKey="lastRun" sort={schedSort} onToggle={toggleSchedSort} className="w-[94px] relative" style={jobCols.style('lastRun')} resizer={jobCols.resizer('lastRun')} />
-                  <SortableTableHead label={i18nT('pages.schedulePage.next_run')} sortKey="nextRun" sort={schedSort} onToggle={toggleSchedSort} className="w-[96px] relative" style={jobCols.style('nextRun')} resizer={jobCols.resizer('nextRun')} />
-                  {/* 176px, not 164: under `table-fixed` a column width is a
-                      CONTRACT, so a cell whose controls need more than it spills
-                      OUT of the table instead of widening it. The three inline
-                      controls (Run/Cancel, Delete, the ⋯ menu) measure 176px, and
-                      the 12px shortfall was being hidden by the shadcn wrapper's
-                      overflow-x-auto — i.e. a horizontal scrollbar, which this
-                      table must never need.
+                  <SortableTableHead label={i18nT('pages.schedulePage.next_run')} sortKey="nextRun" sort={schedSort} onToggle={toggleSchedSort} className="w-[132px] relative" style={jobCols.style('nextRun')} resizer={jobCols.resizer('nextRun')} />
+                  {/* 148px: under `table-fixed` a column width is a CONTRACT,
+                      so a cell whose controls need more than it spills OUT of
+                      the table instead of widening it. The two inline controls
+                      (Run or Cancel, the ⋯ menu) fit in 148px with Cancel, the
+                      wider of the two labels. Delete is a ⋯ menu item.
 
-                      `sticky right-0`: Actions is the last of ten columns, so in
+                      `sticky right-0`: Actions is the last of six columns, so in
                       a container narrower than the table's min-width it starts
                       past the scroll edge and every Run/Delete costs a horizontal
                       scroll. Pinning it to the scrollport's right edge keeps row
@@ -1048,7 +1033,7 @@ export default function SchedulePage() {
                       which is why the cell needs an OPAQUE `bg-card` (the Card's
                       own surface): the default cell background is transparent and
                       the scrolling columns would show through. Sticky changes
-                      paint position, not column width, so the `w-[176px]`
+                      paint position, not column width, so the `w-[148px]`
                       contract above still holds. The seam is TWO parts, both
                       gated on the measured overflow flag so a full-width table
                       renders neither: a 1px child div in this cell (legible over
@@ -1059,7 +1044,7 @@ export default function SchedulePage() {
                       cell's layout slot instead of travelling with the sticky
                       cell) and the gradient painted after the table (says
                       "content continues", which a 1px rule alone does not). */}
-                  <TableHead className="sticky right-0 w-[176px] bg-card">
+                  <TableHead className="sticky right-0 w-[148px] bg-card text-right">
                     {jobsTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
                     {i18nT('pages.schedulePage.actions')}
                   </TableHead>
@@ -1107,7 +1092,7 @@ export default function SchedulePage() {
                     )}
                     {!isCollapsed && group.jobs.map(j => (
               <Fragment key={j.id}>
-              <TableRow key={j.id} className={`group/jobrow cursor-pointer ${selected?.id === j.id ? 'bg-accent-subtle' : ''} ${selectedIds.has(j.id) ? 'bg-accent-subtle/60' : ''} ${selected?.id === j.id || selectedIds.has(j.id) ? '[&_button.border-border]:[--border:var(--border-strong)]' : ''}`} {...guidePick(j.name)} onClick={() => openDetail(j)}>
+              <TableRow key={j.id} className={`group/jobrow cursor-pointer ${selected?.id === j.id ? 'bg-accent-subtle' : ''} ${selectedIds.has(j.id) ? 'bg-accent-subtle/60' : ''} ${selected?.id === j.id || selectedIds.has(j.id) ? '[&_button.border-border]:[--border:var(--border-strong)]' : ''} ${deletingIds.has(j.id) ? 'opacity-60' : ''}`} aria-busy={deletingIds.has(j.id) || undefined} {...guidePick(j.name)} onClick={() => openDetail(j)}>
                 <TableCell className="px-2 text-center" onClick={e => e.stopPropagation()}>
                   <input
                     type="checkbox"
@@ -1119,14 +1104,17 @@ export default function SchedulePage() {
                     onChange={() => toggleOne(j.id)}
                   />
                 </TableCell>
-                <TableCell className="truncate"><code>{j.id}</code></TableCell>
-                {/* Name on line 1, its owning session on line 2 — same pairing
-                    as the Type and Schedule columns. The empty state renders
-                    EXPLICIT copy, italic prose against the owned state's mono,
-                    because "no owning session" is the fact that explains why a
-                    job is invisible to cron_list in chat — a blank line would
-                    hide exactly the state this line exists to show. */}
-                <TableCell className="truncate text-text-strong" title={`${j.name} · ${j.session_key ? i18nT('pages.schedulePage.owning_session_tooltip', { key: j.session_key }) : i18nT('pages.schedulePage.no_owning_session')}`}>
+                {/* The hover text carries what the row no longer spells out:
+                    who runs the job (agent and model, the Bot, or script /
+                    command) and its owning session. "No owning session" stays
+                    explicit, because it is the fact that explains why a job is
+                    invisible to cron_list in chat. */}
+                <TableCell className="truncate text-text-strong" title={[
+                  j.name,
+                  j.script ? i18nT('pages.schedulePage.script_python') : j.command ? i18nT('pages.schedulePage.command_shell')
+                    : `${j.member_id ? crewmateLabel(j.member_id, roster) : agentOrDefaultLabel(j.agent, defaultAgent)}${j.model ? ` · ${j.model}` : ''}`,
+                  j.session_key ? i18nT('pages.schedulePage.owning_session_tooltip', { key: j.session_key }) : i18nT('pages.schedulePage.no_owning_session'),
+                ].join('\n')}>
                   <span className="flex items-center gap-1.5 min-w-0">
                     <span className="block truncate min-w-0">{j.name}</span>
                     {/* A pending secret request otherwise lives only inside the
@@ -1139,23 +1127,6 @@ export default function SchedulePage() {
                       </Badge>
                     )}
                   </span>
-                  {j.session_key
-                    ? <span className="block truncate text-[11px] font-mono font-normal text-muted">{j.session_key}</span>
-                    : <span className="block truncate text-[11px] italic font-normal text-muted">{i18nT('pages.schedulePage.no_owning_session')}</span>}
-                </TableCell>
-                {/* Kind on line 1, its owner on line 2 — mirrors the
-                    schedule/timezone pair in the next column. The agent's model
-                    is tooltip-only: at this width it truncated to noise, and the
-                    detail dialog shows it in full. */}
-                <TableCell className="truncate" title={j.script ? j.script : j.command ? j.command : `${j.member_id ? crewmateLabel(j.member_id, roster) : agentOrDefaultLabel(j.agent, defaultAgent)}${j.model ? ` · ${j.model}` : ''}`}>
-                  {j.script ? <span className="font-medium text-[var(--accent)]">{i18nT('pages.schedulePage.script_python')}</span>
-                    : j.command ? <span className="font-medium text-[var(--warn)]">{i18nT('pages.schedulePage.command_shell')}</span>
-                    // The Bot's face and name sit on its group header.
-                    : j.member_id ? <span className="text-muted">{i18nT('pages.schedulePage.type_crewmate')}</span>
-                    : <>
-                        <span className="text-muted">{i18nT('pages.schedulePage.agent')}</span>
-                        <span className="block truncate text-[11px] text-muted">{agentOrDefaultLabel(j.agent, defaultAgent)}</span>
-                      </>}
                 </TableCell>
                 {/* The compact label in the cell, the verbose one in the
                     tooltip. `schedule` is cron_descriptor prose -- 53 chars for
@@ -1164,77 +1135,34 @@ export default function SchedulePage() {
                     every midnight job: the part identifying the schedule is
                     exactly the part that gets clipped.
 
-                    Derived HERE from the already-shipped `cron_expr` rather than
-                    minted server-side, so the day and month names translate with
-                    the dashboard through `fmtWeekday` / `Intl` instead of pinning
-                    English into the API. A non-cron schedule (interval, one-shot)
-                    has no `cron_expr` and already reads compactly, so it keeps
-                    the backend string.
+                    Derived HERE from the already-shipped `cron_expr` and
+                    `every_secs` rather than minted server-side, so the words
+                    translate with the dashboard through the catalog and `Intl`
+                    instead of pinning English into the API. The repeat leads
+                    (`Every hour`, `Mon-Fri · 9:00 AM`): a list is scanned for
+                    how often each job runs. A one-shot keeps the backend string.
 
                     No `<code>`: the short form is prose, and monospace is the
                     WIDEST rendering available for the least code-like value on
                     the page -- it was spending the column's pixels to fit fewer
                     characters. `fmtCron`'s raw-expression fallback stays legible
                     without it. */}
-                <TableCell className="truncate" title={j.schedule}>{scheduleLabel(j)}{j.timezone && <span className="block truncate text-[11px] text-muted">{jobZoneCaption(j)}</span>}{j.strict_schedule && <span className="flex items-center gap-1 text-[11px] text-muted" title={i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')} data-testid="schedule-strict-badge"><Clock size={11} className="shrink-0" aria-hidden="true" />{i18nT('pages.schedulePage.strict_badge')}</span>}</TableCell>
-                <TableCell className="align-top"><CollapsibleMessage message={j.script ? j.script : j.command ? j.command : j.safeMessage} /></TableCell>
-                <TableCell title={j.last_error ? '' : j.last_result || ''}><span className="block truncate">{runWaitingUntil(j) !== null ? <Badge variant="muted" title={i18nT('pages.schedulePage.waiting_to_start_hint')} data-testid="cron-waiting-badge">{i18nT('pages.schedulePage.waiting_to_start')}</Badge> : j.is_running ? <Badge variant="ok"><span className="inline-block w-1.5 h-1.5 rounded-full bg-ok animate-pulse mr-1 align-middle" />{i18nT('pages.schedulePage.running')}</Badge> : j.enabled ? (j.never_runs ? <Badge variant="warn" className="whitespace-normal max-w-full rounded-lg leading-tight" title={i18nT('pages.schedulePage.never_runs_hint')} data-testid="cron-never-runs-badge">{i18nT('pages.schedulePage.never_runs')}</Badge> : j.last_status === 'ok' ? <Badge variant="ok">{i18nT('pages.schedulePage.ok')}</Badge> : isPartlyBlocked(j) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${j.last_error || ''}`}>{i18nT('pages.schedulePage.partial')}</Badge> : j.last_status === 'error' ? <Badge variant="err">{i18nT('pages.schedulePage.error')}</Badge> : <Badge variant="ok">{i18nT('pages.schedulePage.ready')}</Badge>) : isAutoPaused(j) ? <Badge variant="err" className="whitespace-normal max-w-full rounded-lg leading-tight">{i18nT('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })}</Badge> : <Badge variant="warn">{i18nT('pages.schedulePage.paused')}</Badge>}</span>{runWaitingUntil(j) !== null && <span className="block whitespace-normal text-[11px] leading-tight text-muted" data-testid="cron-waiting-starts-by">{i18nT('pages.schedulePage.starts_by', { time: fmtTime(runWaitingUntil(j)) })}</span>}</TableCell>
-                <TableCell className="text-muted">
-                  <span className="block truncate">{fmtAgo(j.last_run_ts)}</span>
-                  {/* Retry telemetry for the LAST run only: a job that needed
-                      retries but eventually succeeded (or failed) shows how
-                      many. 0 or absent renders nothing. The note wraps rather
-                      than truncates: the column is narrow and "Retried 3 ti..."
-                      carries no information.
-
-                      Shown only when `last_retry_run_ts` matches the run this row
-                      reports. A cancelled run advances `last_run_ts` (the `every`
-                      scheduler needs it to) without overwriting the count, so
-                      without the comparison this note reads a completed run's
-                      retries as the cancelled run's — a number attached to the
-                      wrong run is worse than no number. */}
-                  {!!j.last_retry_count && j.last_retry_run_ts === j.last_run_ts && (
-                    <span className="block whitespace-normal text-[11px] leading-tight">
-                      {i18nT('pages.schedulePage.retried_n_times', { count: j.last_retry_count })}
+                <TableCell className="truncate" title={j.schedule}>{fmtListSchedule(j)}{j.timezone && <span className="block truncate text-[11px] text-muted">{jobZoneCaption(j)}</span>}{j.strict_schedule && <span className="flex items-center gap-1 text-[11px] text-muted" title={i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')} data-testid="schedule-strict-badge"><Clock size={11} className="shrink-0" aria-hidden="true" />{i18nT('pages.schedulePage.strict_badge')}</span>}</TableCell>
+                {/* A script or command is the one kind the row marks: its file or
+                    shell line in code, after the kind's icon. An agent job is
+                    the default, and a Bot's job sits under its Bot's header. */}
+                <TableCell>{j.script || j.command
+                  ? <span className="flex items-center gap-1.5 min-w-0" title={j.script ? i18nT('pages.schedulePage.script_python') : i18nT('pages.schedulePage.command_shell')}>
+                      {j.script
+                        ? <FileCode2 size={14} className="shrink-0 text-accent" aria-label={i18nT('pages.schedulePage.script_python')} />
+                        : <SquareTerminal size={14} className="shrink-0 text-warn-text" aria-label={i18nT('pages.schedulePage.command_shell')} />}
+                      <code className="truncate min-w-0 text-[12px] text-muted">{j.script || j.command}</code>
                     </span>
-                  )}
-                </TableCell>
-                {(() => {
-                  // Why the next run sits later than the schedule says: a job
-                  // with auto-pause off (or a raised limit) that keeps failing
-                  // backs off, and `next_run_ts` already carries the shift. The
-                  // gateway sends `failure_backoff_until` only when the backoff
-                  // moved the next run; a past value has elapsed and explains
-                  // nothing. Wraps like the retry note: the column is narrow.
-                  const backoffNote =
-                    typeof j.failure_backoff_until === 'number' && j.failure_backoff_until > Date.now() / 1000
-                      ? i18nT('pages.schedulePage.backing_off_after_n_failures', {
-                        count: j.consecutive_failures ?? 0,
-                        time: fmtTime(j.failure_backoff_until),
-                      })
-                      : ''
-                  const nextRunTitle = j.next_run_ts ? fmtDateTimeNumeric(j.next_run_ts) : ''
-                  return (
-                    <TableCell
-                      className="text-muted"
-                      title={backoffNote
-                        ? `${nextRunTitle}\n${backoffNote}\n${i18nT('pages.schedulePage.backoff_ends_on_success')}`
-                        : nextRunTitle}
-                    >
-                      <span className="block truncate">{fmtIn(j.next_run_ts)}</span>
-                      {backoffNote && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn">{backoffNote}</span>
-                      )}
-                      {/* A schedule that matches no date (Feb 30) has no next run
-                          to show: a short note here, the full sentence on the badge. */}
-                      {j.never_runs && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn" data-testid="cron-never-runs-note">{i18nT('pages.schedulePage.never_runs_note')}</span>
-                      )}
-                    </TableCell>
-                  )
-                })()}
-                {/* Two controls plus the overflow menu. Anything wider than this
-                    is what pushed the column off screen; see CronRowActions.
+                  : <CollapsibleMessage message={j.safeMessage} />}</TableCell>
+                <TableCell className="text-muted" title={jobWhenTitle(j)}><JobWhen job={j} /></TableCell>
+                {/* Run (or Cancel) plus the overflow menu, which holds Delete.
+                    Anything wider than this is what pushed the column off
+                    screen; see CronRowActions.
                     Pinned like the header cell above, on an OPAQUE `bg-card`.
                     The row's hover/selected tints live on the <tr>, which the
                     opaque base would hide, so the overlay div re-applies the
@@ -1247,27 +1175,14 @@ export default function SchedulePage() {
                 <TableCell className="sticky right-0 whitespace-nowrap bg-card" onClick={e => e.stopPropagation()}>
                   <div aria-hidden className={`absolute inset-0 -z-10 transition-colors group-hover/jobrow:bg-bg-hover ${selected?.id === j.id ? 'bg-accent-subtle' : ''} ${selectedIds.has(j.id) ? 'bg-accent-subtle/60' : ''}`} />
                   {jobsTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
-                  <div className="flex items-center gap-1.5">
+                  {/* Right-aligned: Run and Cancel differ in width, so a
+                      left-aligned pair puts each row's ⋯ at a different x.
+                      Pinned to the right edge, every ⋯ lines up with the
+                      others and with the folder header's ⋯ above them. */}
+                  <div className="flex items-center justify-end gap-1.5">
                     {j.is_running
                       ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
                       : <span title={j.enabled ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
-                    {/* The armed state must explain itself IN THE LABEL: the
-                        `title` tooltip below is hover-only, so on touch it does
-                        not exist, and a bare "Confirm" gives a phone user no
-                        statement of what the second tap will destroy (#4120).
-                        The tooltip stays as a redundant pointer affordance.
-                        The visible text is also the accessible name — no
-                        aria-label, which would override the label a sighted
-                        user reads and break WCAG 2.5.3 (Label in Name); the
-                        row context names the job. Same convention as
-                        ChatInput's Continue/Send buttons. While the delete runs it
-                        is busy the way Run is: focusable, named, spinner over it. */}
-                    <Btn
-                      danger
-                      aria-disabled={isDeleting(j.id) || undefined} aria-busy={isDeleting(j.id) || undefined} className="relative aria-disabled:cursor-progress"
-                      title={confirmDeleteId === j.id ? i18nT('pages.schedulePage.click_again_to_confirm') : i18nT('pages.schedulePage.delete_job')}
-                      onClick={() => { if (confirmDeleteId === j.id) void confirmDelete(j.id); else armDelete(j.id) }}
-                    >{isDeleting(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={isDeleting(j.id) ? 'opacity-0' : undefined}>{confirmDeleteId === j.id ? i18nT('pages.schedulePage.confirm_delete_job') : i18nT('pages.schedulePage.delete')}</span></Btn>
                     <CronRowActions
                       job={j}
                       folders={cronFolders}
@@ -1280,6 +1195,8 @@ export default function SchedulePage() {
                       onToggleStrict={async () => { try { await api.updateCron(j.id, { strict_schedule: !j.strict_schedule }); load() } catch (e: unknown) { setActionError({ id: j.id, msg: e instanceof Error ? e.message : i18nT('pages.schedulePage.failed') }) } }}
                       onMove={fid => handleMoveJob(j.id, fid)}
                       onNewFolder={handleNewFolder}
+                      deleting={deletingIds.has(j.id)}
+                      onDelete={opener => void askDelete(j, opener)}
                     />
                   </div>
                 </TableCell>
@@ -1309,7 +1226,7 @@ export default function SchedulePage() {
                 table shows nothing. `from-card` blends the clipped content into
                 the pinned cell's own surface. */}
             {jobsTableEdges.right && (
-              <div aria-hidden="true" data-testid="jobs-table-cue-right" className="pointer-events-none absolute right-[176px] top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent" />
+              <div aria-hidden="true" data-testid="jobs-table-cue-right" className="pointer-events-none absolute right-[148px] top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent" />
             )}
             </div>
             </Card>
@@ -1441,6 +1358,7 @@ export default function SchedulePage() {
       </Dialog>
 
       <BatchRunConfirmDialog ids={runConfirmIds} skipped={runSkipped} busy={batchBusy} onClose={closeRunConfirm} onCloseAutoFocus={batchMenuLayer.onDialogCloseAutoFocus} onConfirm={ids => void applyBatch('run', ids)} />
+      {confirmDialog}
     </div>
   )
 }

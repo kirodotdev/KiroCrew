@@ -197,14 +197,6 @@ def _bad_request(message: str, code: str) -> web.Response:
     return web.json_response({"error": message, "code": code}, status=400)
 
 
-def _owner_served_refusal(name: str) -> web.Response:
-    """The answer for a slot-keyed fold its owner serves: the same as an unregistered name."""
-    return _bad_request(
-        f"projection {name!r} is slot-keyed and is served by its owner, not by this route",
-        "unknown_projection",
-    )
-
-
 def _tree_keyed_refusal(name: str) -> web.Response:
     """The answer for a tree-keyed fold on a route that addresses ONE session.
 
@@ -283,7 +275,8 @@ def _unit_id(request: web.Request, given: str) -> tuple[str, bool]:
     read itself goes to a thread.
 
     An unresolvable key -- a slot that never ran a turn, one whose ACP session was
-    torn down -- keeps the given id and reads back an empty fold. What this function
+    torn down -- keeps the given id and reads back an empty fold (a slot-keyed fold
+    reads the open slot the key names instead: :func:`_open_slot_key`). What this function
     ALSO reports is whether the resolver answered, because that is the difference
     between "this unit holds no entries" and "no unit is addressable for this id
     right now", and only the caller of the second kind can be told the truth. A
@@ -336,10 +329,7 @@ def _session_key_of(state: Any, given: str) -> str:
     read. An id naming no live slot is returned unchanged, which is what an ACP
     unit id is.
     """
-    get_slot = getattr(state, "get_slot", None)
-    if not callable(get_slot):
-        return given
-    slot = get_slot(given.removeprefix("dashboard:"))
+    slot = _slot_named(state, given)
     if slot is None:
         return given
     from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -351,6 +341,24 @@ def _session_key_of(state: Any, given: str) -> str:
     # exact lookup into a guaranteed miss, which reads as "this session has no
     # log" rather than as the wiring problem it is.
     return key if isinstance(key, str) and key else given
+
+
+def _slot_named(state: Any, given: str) -> Any:
+    """The open dashboard slot *given* names (bare or ``dashboard:``), or ``None``."""
+    get_slot = getattr(state, "get_slot", None)
+    return get_slot(given.removeprefix("dashboard:")) if callable(get_slot) else None
+
+
+def _open_slot_key(request: web.Request, given: str) -> str:
+    """The slot name the open slot *given* names files its crew log under, or ``""``.
+
+    A dashboard turn records ``slot.key`` as its unit's slot, so this is the slot a
+    slot-keyed fold reads when no live unit's header can name one. A pure attribute
+    read, like :func:`_session_key_of`.
+    """
+    state = request.app.get("state") if hasattr(request.app, "get") else None
+    key = getattr(_slot_named(state, given), "key", "")
+    return key if isinstance(key, str) else ""
 
 
 async def api_session_crew_log(request: web.Request) -> web.Response:
@@ -400,12 +408,6 @@ async def api_session_crew_log_projection(request: web.Request) -> web.Response:
         projections.require_name(name)
     except CrewLogError as exc:
         return _bad_request(exc.message, "unknown_projection")
-    if name == projections.OWNER_SERVED_SLOT_PROJECTION:
-        # A slot-keyed fold its OWNER serves: the owner orders the slot's units by
-        # what the crew recorded and pins the live unit last, which this route cannot
-        # do, and folding the one unit it addresses would serve a part of the record
-        # as the whole. Refused the way an unregistered name is.
-        return _owner_served_refusal(name)
     if name in projections.TREE_PROJECTION_NAMES:
         # TREE-keyed, and REFUSED here rather than folded. This route addresses ONE
         # session, and a tree fold's population is not a property of the key: it is
@@ -426,16 +428,20 @@ async def api_session_crew_log_projection(request: web.Request) -> web.Response:
         if name in projections.SLOT_PROJECTION_NAMES:
             # SLOT-keyed: this fold joins every unit the slot ran under, so it is
             # addressed through the slot its resolved unit's HEADER names rather than
-            # folded from that one unit. Routed through the same resolution as the
-            # per-unit read above, so a caller holding a slot key reaches its own
-            # record either way.
-            result, published = await asyncio.to_thread(_read_slot_fold_labelled, unit_id, name)
+            # folded from that one unit. No header names the slot while its ACP session
+            # is not live (an idle timeout, a restart before its next turn) or has not
+            # run a turn yet, so the open slot the key names is read then, and a caller
+            # holding a slot key reaches its own record either way.
+            fallback = _open_slot_key(request, session_id)
+            result, published = await asyncio.to_thread(
+                _read_slot_fold_labelled, unit_id, name, fallback
+            )
         else:
-            # SESSION-keyed, which is what is LEFT: a registered name that is not the
-            # owner-served slot fold, not tree-keyed and not slot-keyed. Every
-            # registered fold is in exactly one key-kind set -- an import-time guard in
-            # the projection module requires that -- so the three branches above
-            # account for the other two kinds and nothing unkeyed reaches here.
+            # SESSION-keyed, which is what is LEFT: a registered name that is not
+            # tree-keyed and not slot-keyed. Every registered fold is in exactly one
+            # key-kind set -- an import-time guard in the projection module requires
+            # that -- so the two branches above account for the other two kinds and
+            # nothing unkeyed reaches here.
             result = await asyncio.to_thread(projections.read_projection, unit_id, name)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
@@ -573,13 +579,16 @@ def _settle_writes() -> bool:
     return emit.flush(timeout=_SETTLE_SECONDS)
 
 
-def _read_slot_fold_labelled(unit_id: str, name: str) -> "tuple[Any, int | None]":
+def _read_slot_fold_labelled(
+    unit_id: str, name: str, fallback_slot: str = ""
+) -> "tuple[Any, int | None]":
     """One slot-keyed fold for the slot *unit_id*'s header names and, for a delta fold,
     its ``published_revision``. Blocking.
 
     Takes the resolved UNIT id rather than the caller's spelling, because the slot is
     read off that unit's own header -- a slot key handed straight to the header lookup
-    would miss and answer with the empty fold.
+    would miss and answer with the empty fold. *fallback_slot* is read only when the
+    header names no slot: the open slot the caller named (:func:`_open_slot_key`).
 
     ``published_revision`` is the base the next pushed delta applies on. The value and
     the label come from ``eager.read_labelled``, which folds outside the publisher's
@@ -590,7 +599,7 @@ def _read_slot_fold_labelled(unit_id: str, name: str) -> "tuple[Any, int | None]
     from kiro_crew.crew_log import eager, fold_delta
 
     projections = _crew_log()
-    slot = projections.slot_of_session(unit_id)
+    slot = projections.slot_of_session(unit_id) or fallback_slot
     if name not in fold_delta.DELTA_FOLDS:
         return projections.read_slot_projection(slot, name), None
     if not slot:
@@ -813,10 +822,6 @@ async def api_crew_log_unit_projection(request: web.Request) -> web.Response:
         projections.require_name(name)
     except CrewLogError as exc:
         return _bad_request(exc.message, "unknown_projection")
-    if name == projections.OWNER_SERVED_SLOT_PROJECTION:
-        # Same refusal as the per-session route: this fold is slot-keyed and served
-        # by its owner; a per-unit fold of it would be a part served as the whole.
-        return _owner_served_refusal(name)
     if name in projections.TREE_PROJECTION_NAMES:
         # TREE-keyed, refused here for the same reason as on the per-session route and
         # with the same helper: this route folds the ONE unit its path names, while a

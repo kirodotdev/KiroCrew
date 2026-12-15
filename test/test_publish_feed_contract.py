@@ -117,9 +117,7 @@ def _rendered_feed(run_text: str) -> dict:
     return yaml.safe_load(doc)
 
 
-# ---------------------------------------------------------------------------
 # Key layout: exactly what electron-updater's generic provider parses.
-# ---------------------------------------------------------------------------
 
 
 def _assert_updater_layout(feed: dict, extra: frozenset[str] = frozenset()) -> None:
@@ -166,9 +164,7 @@ def test_linux_feed_layout_is_electron_updater_metadata() -> None:
     assert feed["sha512"] == _SUBS["ARTIFACT_SHA512"]
 
 
-# ---------------------------------------------------------------------------
 # sha512 encoding: base64 of the raw digest, never hex.
-# ---------------------------------------------------------------------------
 
 
 def test_feed_sha512_is_base64_not_hex() -> None:
@@ -184,9 +180,7 @@ def test_feed_sha512_is_base64_not_hex() -> None:
         )
 
 
-# ---------------------------------------------------------------------------
 # Absolute byte-host urls inside a pointer-host feed.
-# ---------------------------------------------------------------------------
 
 
 def test_feed_urls_are_absolute_byte_host_urls() -> None:
@@ -438,9 +432,7 @@ def test_mac_lane_keeps_the_legacy_json_feed_as_a_transition_bridge() -> None:
     assert "latest-linux.json" not in LINUX_WORKFLOW.read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
 # Go-live ordering: bytes -> feed -> latest alias, on parsed step indices.
-# ---------------------------------------------------------------------------
 
 
 def test_mac_publish_order_bytes_then_feed_then_alias() -> None:
@@ -541,9 +533,7 @@ def test_feed_chain_steps_share_one_skip_gate() -> None:
             ), f"{path.name}: {name!r} must fail the job, never continue past a failure"
 
 
-# ---------------------------------------------------------------------------
 # Cache TTL discipline per key class.
-# ---------------------------------------------------------------------------
 
 
 def test_versioned_keys_are_immutable_and_conditionally_written() -> None:
@@ -649,9 +639,7 @@ def test_mac_feed_verifies_the_header_clients_receive() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # environment: prod on every publishing job (OIDC trust subject).
-# ---------------------------------------------------------------------------
 
 
 def test_publishing_jobs_declare_prod_environment() -> None:
@@ -662,9 +650,7 @@ def test_publishing_jobs_declare_prod_environment() -> None:
     assert _jobs(LINUX_WORKFLOW)["publish-linux"].get("environment") == "prod"
 
 
-# ---------------------------------------------------------------------------
 # Missing artifacts fail loudly (never a silent skip serving a stale feed).
-# ---------------------------------------------------------------------------
 
 
 def test_mac_gated_artifact_contents_fail_loudly_when_missing() -> None:
@@ -695,12 +681,10 @@ def test_mac_notarize_attaches_gated_artifact_fail_closed() -> None:
     ), "the gated artifact upload must error when empty -- it is the publish job's sole input"
 
 
-# ---------------------------------------------------------------------------
 # Single-arch macOS legs: same reusable workflow, called once per arch, every
 # shared name suffixed by the variant so three legs of one channel+version
 # never share a bucket key, an artifact name or a feed file -- and with the
 # variant empty, the universal leg's names are the literal strings they were.
-# ---------------------------------------------------------------------------
 
 NIGHTLY_WORKFLOW = WORKFLOWS / "nightly.yml"
 RELEASE_WORKFLOW = WORKFLOWS / "release.yml"
@@ -943,9 +927,7 @@ def test_release_single_arch_legs_share_the_universal_gate_and_promotion_switch(
         assert with_ == universal["with"], f"{name}: inputs drift from the universal caller"
 
 
-# ---------------------------------------------------------------------------
 # Installer <-> publisher channel-name agreement
-# ---------------------------------------------------------------------------
 
 CLI_INSTALLER = ROOT / "cli.sh"
 CLI_WORKFLOW = WORKFLOWS / "publish-cli.yml"
@@ -1055,10 +1037,8 @@ def test_every_channel_file_carries_the_version_release_notes(path: Path, job: s
     ), "the notes must be read before the feed is written"
 
 
-# ---------------------------------------------------------------------------
 # The macOS differential-update blockmap: optional, credential-free, and only
 # ever paired with the bytes the CDN serves.
-# ---------------------------------------------------------------------------
 
 
 def test_mac_blockmap_job_holds_no_credentials_and_runs_when_publish_does() -> None:

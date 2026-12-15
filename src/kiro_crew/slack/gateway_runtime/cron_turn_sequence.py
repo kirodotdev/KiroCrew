@@ -38,11 +38,14 @@ if TYPE_CHECKING:
         _annotate_partial_block,
         _app_job_names_bot,
         _apply_gate_verdict,
+        _apply_stopped_early_verdict,
         _cron_auth_expiry,
         _cron_end_run_session,
         _cron_failure_attribution,
         _cron_note_released_session,
+        _cron_quiet_end,
         _cron_reclaimed_first_turn,
+        _cron_stopped_early,
         _cron_stream_with_posttoken_resume,
         _cron_turn_backs_off,
         _cron_turn_closing_defers,
@@ -53,6 +56,7 @@ if TYPE_CHECKING:
         _defer_cron_before_dispatch,
         _GateTally,
         _normalize_slot_key,
+        _record_delivered_success,
         _result_hash,
         _subagent_work_pending,
         acp_error_after_tool_activity,
@@ -82,6 +86,7 @@ if TYPE_CHECKING:
         read_effective_agent,
         rearm_reinjection,
         record_interaction_event,
+        reinjection_landed,
         rollback_skill_bodies,
         run_in_embed_pool,
         settle_turn,
@@ -227,6 +232,8 @@ async def _cron_run_sequence(
         # Run-scoped for the same reason: a refused person-only directive.
         _seq_directive_refusals: list[str] = []
         _seq_downgraded = False
+        # Why the step that ended the run stopped early, once one did.
+        _seq_stopped = ""
         # Run-scoped: a sequence where one agent got a tool through has
         # done work, even if a later agent was blocked outright.
         _gate = _GateTally()
@@ -235,6 +242,8 @@ async def _cron_run_sequence(
         # client that wrote it, which deliver it, and that session's MCP report,
         # read before the step's own reset clears it.
         _seq_empty_reply = False
+        # The directive tools the last agent's turn completed (``_cron_quiet_end``).
+        _seq_reply_directives: set[str] = set()
         _seq_reply_key = ""
         _seq_reply_client: Any = None
         _seq_reply_mcp: dict[str, Any] | None = None
@@ -288,6 +297,9 @@ async def _cron_run_sequence(
                 # post-token resume's continuation is the turn that ended).
                 _seq_reinjection = False
                 _seq_landed = False
+                # Whether its context is in the conversation, which a capped
+                # turn also counts as (``reinjection_landed``); the re-arm reads it.
+                _seq_copy_landed = False
                 # None until a completion is observed: a stream that ends
                 # without one is not landed.
                 _seq_stop: dict[str, str | None] = {"reason": None}
@@ -479,11 +491,13 @@ async def _cron_run_sequence(
                     # the episodic-query embed above are setup, not the turn.
                     _turn_t0 = time.monotonic()
                     _seq_dispatched = True
+                    _seq_directives: set[str] = set()
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
                         job_name=job.name,
                         directive_refusals=_seq_directive_refusals,
+                        directives_completed=_seq_directives,
                         on_resume=lambda: settle_turn(self.sessions, agent_session_key),
                         # The gate resolves this session's governance profile, as it
                         # does for a chat turn, and refuses when it cannot evaluate.
@@ -532,6 +546,7 @@ async def _cron_run_sequence(
                     # the finally must NOT restore the re-injection flag --
                     # only for a succeeded stop reason.
                     _seq_landed = stop_reason_landed(_seq_stop["reason"])
+                    _seq_copy_landed = reinjection_landed(_seq_stop["reason"])
                     if _seq_landed:
                         # This step's release confirms what it received inline.
                         note_turn_landed(self.sessions, agent_session_key)
@@ -546,6 +561,7 @@ async def _cron_run_sequence(
                         result_text, client, stop_reason=_seq_stop["reason"]
                     )
                     _seq_reply_key, _seq_reply_client = agent_session_key, client
+                    _seq_reply_directives = _seq_directives
                     _seq_reply_mcp = provider_mcp_payload(client)
                     _seq_step_notes.append((agent, declared_mcp_not_ready_note(client)))
                     # The spec notices for this step's session, once per agent.
@@ -596,6 +612,16 @@ async def _cron_run_sequence(
                         )
                     except Exception:
                         logger.debug("usage row (cron seq) persist failed", exc_info=True)
+                    # A step the engine stopped early is a failed step: no later
+                    # step runs, and the run is recorded as stopped early below.
+                    _seq_stopped = _cron_stopped_early(
+                        _seq_stop["reason"],
+                        teardown=(
+                            self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
+                        ),
+                    )
+                    if _seq_stopped:
+                        _seq_stopped = f"Sequence step {agent!r}: {_seq_stopped}"
                 except Exception as _seq_exc:
                     if _seq_reload_cause is None and _cron_turn_reloads(
                         _seq_exc, prompt_dispatched=_seq_dispatched
@@ -666,7 +692,7 @@ async def _cron_run_sequence(
                         self.sessions,
                         agent_session_key,
                         consumed=_seq_reinjection,
-                        landed=_seq_landed,
+                        landed=_seq_copy_landed,
                         compacted=_seq_compaction["completed"],
                     )
                     rollback_skill_bodies(self.ctx_builder, agent_session_key, landed=_seq_landed)
@@ -811,6 +837,8 @@ async def _cron_run_sequence(
                             self.cron_svc.clear_active_session_key(job.id, agent_session_key)
                         raise
             _seq_steps_ran = True
+            if _seq_stopped:
+                break
         _seq_note = "\n".join(
             f"Warning: {agent}: {note}." for agent, note in _seq_step_notes if note
         )
@@ -823,7 +851,8 @@ async def _cron_run_sequence(
                 text = "\n\n".join([*_seq_directive_refusals, text])
             if _seq_downgraded:
                 text = _annotate_model_downgrade(job, text)
-            return _annotate_partial_block(text, _gate)
+            text = _annotate_partial_block(text, _gate)
+            return f"{_seq_stopped}\n\n{text}" if _seq_stopped else text
 
         _seq_reply = result_text
         result_text = _seq_annotated(
@@ -839,12 +868,16 @@ async def _cron_run_sequence(
         # This path owns the same verdict as the single-agent one, so a
         # multi-agent job's failure counter moves in both directions —
         # which is what keeps auto-pause both reachable and clearable.
-        _seq_gate_counted = _apply_gate_verdict(job, _gate)
+        if _seq_stopped:
+            _seq_gate_counted = _apply_stopped_early_verdict(job, _gate, _seq_stopped)
+            await self._alert_cron_failure(job, job.last_error or _seq_stopped)
+        else:
+            _seq_gate_counted = _apply_gate_verdict(job, _gate)
         # The result reaches the job's tab, the bell, Slack and a channel as a
         # single-agent run's does, from the session of the agent that wrote it. No
         # context meter or turn footer goes with it: the tab runs on the job's own
         # key, which is none of the agents' sessions, and the run was several turns.
-        return await self._deliver_cron_agent_result(
+        stored_result = await self._deliver_cron_agent_result(
             job,
             _seq_reply_key,
             _seq_reply_client,
@@ -853,7 +886,16 @@ async def _cron_run_sequence(
             None,
             None,
             mcp_report=_seq_reply_mcp,
+            quiet_end=_cron_quiet_end(
+                empty_reply=_seq_empty_reply,
+                directives=_seq_reply_directives,
+                tally=_gate,
+                stopped_early=_seq_stopped,
+                directive_refusals=_seq_directive_refusals,
+            ),
         )
+        _record_delivered_success(job, _gate, _seq_stopped)
+        return stored_result
     except Exception as exc:
         # The single-agent site's failure path: the same deferral, alert and
         # charge, so a failed multi-agent run reaches its owner and auto-pause.

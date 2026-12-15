@@ -48,6 +48,7 @@ vi.mock('../api/client', () => {
       cloudStop: vi.fn(),
       cloudStart: vi.fn(),
       cloudDestroy: vi.fn(),
+      relayViewerCrews: vi.fn(async () => ({ crews: [] })),
     },
   }
 })
@@ -131,6 +132,8 @@ describe('a launch cancelled after its instance exists — the progress card', (
     expect(card.queryByText('Setting up')).toBeNull()
     // The removal does keep going on the gateway, so the footer still says so.
     expect(card.getByText(RUNS_ON_GATEWAY)).toBeInTheDocument()
+    // The launch's estimate and time do not describe the removal.
+    expect(card.queryByTestId('provision-elapsed')).toBeNull()
 
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(cancelledJob('done', REMOVED) as never)
     await act(() => vi.advanceTimersByTimeAsync(3_100))

@@ -6,8 +6,15 @@ and exchanges the returned code at the social service:
 
   open  {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256
                         &redirect_uri=http://localhost:<port>&redirect_from=kirocli
+                        &state_ext=amp1
   callback  http://localhost:<port>/oauth/callback?login_option=<p>&code=…&state=…
   exchange  POST {service}/oauth/token  {code, code_verifier, redirect_uri}
+
+``state_ext=amp1`` asks the portal to return its analytics device ID on the Google
+and GitHub callback as ``state=<state>.<base64url(device id)>``
+(:func:`split_callback_state`); a portal or browser that does not add it returns
+``state`` unchanged, and the sign-in is the same either way. The organization
+(external IdP) sign-in URL does not carry it.
 
 The callback listener binds only a Cognito-allowlisted loopback port (the auth service
 rejects any other redirect URI). ``redirect_uri`` sent to /oauth/token must equal the
@@ -23,11 +30,12 @@ import hashlib
 import hmac
 import html
 import logging
+import re
 import secrets
 import socket
 import string
 import urllib.parse
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
 
@@ -151,9 +159,26 @@ def bind_allowed_port() -> tuple[socket.socket, int]:
     raise PortalAuthError(f"all callback ports in use; last error: {last_err}")
 
 
-def build_auth_url(port: int, state: str, challenge: str) -> str:
+def build_auth_url(
+    port: int,
+    state: str,
+    challenge: str,
+    *,
+    signin_methods: str = "",
+    external_idp: Mapping[str, str] | None = None,
+    ask_device_id: bool = True,
+) -> str:
+    """The portal ``/signin`` URL for this listener.
+
+    *signin_methods* narrows the choices the portal offers (``external_idp`` for the
+    organization sign-in). *external_idp* adds the portal's optional lookup hints
+    (``external_idp_domain``, ``external_idp_start_url``, ``external_idp_region``);
+    only those keys are sent, and only when non-empty. *ask_device_id* adds the
+    ``state_ext`` opt-in; it is for the Google and GitHub sign-in only, and the
+    organization sign-in passes False (its callback never carries a device ID).
+    """
     redirect_base = f"http://localhost:{port}"
-    return (
+    url = (
         f"{portal_url()}/signin"
         f"?state={state}"
         f"&code_challenge={challenge}"
@@ -161,6 +186,72 @@ def build_auth_url(port: int, state: str, challenge: str) -> str:
         f"&redirect_uri={urllib.parse.quote(redirect_base, safe='')}"
         f"&redirect_from=kirocli"
     )
+    if ask_device_id:
+        url += f"&state_ext={STATE_EXT_OPT_IN}"
+    extra: dict[str, str] = {}
+    if signin_methods:
+        extra["signin_methods"] = signin_methods
+    for key in EXTERNAL_IDP_HINT_KEYS:
+        value = (external_idp or {}).get(key, "")
+        if value:
+            extra[key] = value
+    if extra:
+        url += "&" + urllib.parse.urlencode(extra)
+    return url
+
+
+#: The opt-in asking the portal to add its analytics device ID to the callback
+#: ``state`` (``<state>.<base64url(device id)>``), the value kiro-cli sends.
+STATE_EXT_OPT_IN = "amp1"
+
+#: A device ID suffix is base64url text, padding optional; anything else is ignored.
+_DEVICE_ID_SUFFIX_RE = re.compile(r"[A-Za-z0-9_-]{1,400}={0,2}")
+#: The decoded device ID: printable ASCII with no space, at most 256 characters.
+_DEVICE_ID_RE = re.compile(r"[\x21-\x7e]{1,256}")
+
+
+def split_callback_state(returned: str) -> tuple[str, str | None]:
+    """Split a callback ``state`` into the part to check and the portal's device ID.
+
+    The split is at the LAST ``.``. The first part is what the caller compares with
+    the state it sent, by strict equality as before, so the suffix never loosens
+    that check: ``<other>.<anything>`` still fails it. The second part is decoded as
+    ``base64url(device id)``. A ``state`` with no ``.`` comes back whole. A suffix
+    that is empty, not base64url, not UTF-8 or not a plain printable id gives
+    ``None``: the device ID is dropped and the sign-in goes on as it would without
+    one. A ``state`` with nothing before the ``.`` also comes back whole, so it
+    reads as another sign-in's state, as it did before the opt-in. The device ID
+    is only returned, never logged or stored.
+    """
+    base, dot, suffix = returned.rpartition(".")
+    if not dot or not base:
+        return returned, None
+    return base, _decode_device_id(suffix)
+
+
+def _decode_device_id(suffix: str) -> str | None:
+    if not _DEVICE_ID_SUFFIX_RE.fullmatch(suffix):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(suffix + "=" * (-len(suffix) % 4))
+        device_id = raw.decode("utf-8")
+    except ValueError:  # binascii.Error and UnicodeDecodeError are both ValueErrors
+        return None
+    return device_id if _DEVICE_ID_RE.fullmatch(device_id) else None
+
+
+#: The portal's optional organization-lookup hints for the external_idp sign-in.
+EXTERNAL_IDP_HINT_KEYS = ("external_idp_domain", "external_idp_start_url", "external_idp_region")
+
+#: ``login_option`` value of the portal's external_idp hand-off leg.
+EXTERNAL_IDP_LOGIN_OPTION = "external_idp"
+
+#: Callback path the customer IdP redirects back to with the authorization code.
+IDP_CALLBACK_PATH = "/oauth/callback"
+
+#: Answers the portal's external_idp leg: given its query, return the IdP
+#: authorization URL to redirect the browser to and the ``state`` that URL carries.
+IdpHandoff = Callable[[Mapping[str, str]], Awaitable[tuple[str, str]]]
 
 
 def _page(text: str, status: int = 200) -> web.Response:
@@ -225,12 +316,19 @@ async def wait_for_callback(
     expected_state: str,
     finish: Callable[[dict], Awaitable[_T]],
     timeout_secs: float = 600,
+    *,
+    on_idp_handoff: IdpHandoff | None = None,
 ) -> _T:
     """Serve the pre-bound loopback socket until the portal redirects back, then finish.
 
     Accepts GET on ``/oauth/callback`` or ``/signin/callback`` (kiro-cli honours
-    both) and hands ``{login_option, code, state, path}`` to ``finish``, the token
-    exchange, returning what it returns. The tab's reply waits for ``finish``, so
+    both) and hands ``{login_option, code, state, path, amplitude_device_id}`` to
+    ``finish``, the token exchange, returning what it returns. A portal ``state``
+    may carry the device ID suffix the ``state_ext`` opt-in asks for: every check
+    against *expected_state* compares the part before it
+    (:func:`split_callback_state`), and the decoded device ID, or None, is
+    ``amplitude_device_id``. It is always None on the organization sign-in, whose
+    code arrives on the IdP's own ``state``. The tab's reply waits for ``finish``, so
     it says "Login complete" only once the exchange has succeeded, and names a
     failure when it raises. ``finish`` runs as its own task, so a tab closed early
     does not stop it. Any other GET path carrying this sign-in's state fails the
@@ -242,12 +340,30 @@ async def wait_for_callback(
     listener: at once on a failure, timeout or cancel; after a sign-in at the
     deadline, or sooner by :func:`close_finished_listeners`, so a second tab of
     this sign-in still gets a page.
+
+    With *on_idp_handoff* the listener runs the two-leg organization sign-in. The
+    first hit carrying this sign-in's state must be the portal's
+    ``login_option=external_idp`` leg (no code); it is answered with a 302 to the
+    URL *on_idp_handoff* returns, and from then on only the state that URL carries
+    completes the sign-in. The second hit is the customer IdP's redirect with the
+    code, handed to ``finish`` with ``login_option`` ``external_idp`` and ``path``
+    :data:`IDP_CALLBACK_PATH`. A code before the hand-off fails the sign-in. The
+    hand-off leg again with this sign-in's own state (the dashboard's "open the
+    sign-in page again" replays the first portal URL) gets the same 302 and
+    changes nothing; any other hit with that state after the hand-off fails it.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_secs
     # Resolves to the running exchange once a valid callback arrives.
     result: asyncio.Future[asyncio.Future[_T]] = loop.create_future()
     reason = ""
+    # The organization sign-in's hand-off: once it ran, only the IdP's state completes.
+    expected = expected_state
+    handed_off = False
+    handoff_redirect = ""
+    # Serialises the callback decision: the hand-off awaits discovery, and a second
+    # hit must not read the state or the hand-off while the first is still deciding.
+    serial = asyncio.Lock()
 
     async def _exchange_page(exchange: asyncio.Future[_T]) -> web.Response:
         try:
@@ -262,33 +378,94 @@ async def wait_for_callback(
             text = _SIGNED_IN_PAGE
         return _page(text)
 
-    async def _handle(request: web.Request) -> web.Response:
-        nonlocal reason
+    def _matches(state: str, wanted: str) -> bool:
+        return hmac.compare_digest(state.encode(), wanted.encode())
+
+    async def _decide(request: web.Request) -> web.Response | None:
+        """Settle *result* for one hit, or answer it without settling (a page or a 302).
+
+        None means *result* was settled here and the caller answers from it.
+        """
+        nonlocal reason, expected, handed_off, handoff_redirect
         # First terminal outcome wins; a later hit (a refresh, a second tab) is told so.
         if result.done():
             return _page(_FINISHED_PAGE)
         query = request.query
-        state = query.get("state", "")
-        if state and not hmac.compare_digest(state.encode(), expected_state.encode()):
+        raw_state = query.get("state", "")
+        # The portal's state may end in the device ID suffix; only the part before
+        # it is compared with the state this sign-in sent.
+        portal_state, device_id = split_callback_state(raw_state)
+        if (
+            handed_off
+            and portal_state
+            and _matches(portal_state, expected_state)
+            and not query.get("code")
+            and query.get("login_option") == EXTERNAL_IDP_LOGIN_OPTION
+        ):
+            raise web.HTTPFound(handoff_redirect)
+        if handed_off and portal_state and _matches(portal_state, expected_state):
+            # This sign-in's portal state on the IdP leg: only the IdP's state may finish.
+            result.set_exception(PortalAuthError("state mismatch on portal callback"))
+            return None
+        # After the hand-off only the IdP's own state completes, and it is matched
+        # whole: the suffix is the portal's, and the IdP never adds one.
+        state = raw_state if handed_off else portal_state
+        if state and not _matches(state, expected):
             # An older sign-in's tab, back on this reused port: its code is never
             # exchanged, and this sign-in keeps waiting for its own tab.
             return _page(_REPLACED_PAGE)
         error = query.get("error")
         if error:
             reason = _PORTAL_ERROR_REASONS.get(error, "")
-            result.set_exception(PortalAuthError(f"portal returned error: {error}"))
+            result.set_exception(PortalAuthError(f"portal returned error: {error[:200]}"))
         elif not state:
             result.set_exception(PortalAuthError("portal callback carried no state"))
+        elif on_idp_handoff is not None and not handed_off:
+            if query.get("code") or query.get("login_option") != EXTERNAL_IDP_LOGIN_OPTION:
+                result.set_exception(
+                    PortalAuthError("portal callback was not the organization sign-in hand-off")
+                )
+                return None
+            try:
+                redirect_url, next_state = await on_idp_handoff(query)
+            except Exception as err:  # noqa: BLE001 - every hand-off failure ends the login
+                handoff_error: Exception | None = err
+            else:
+                handoff_error = None
+            if result.done():
+                # The listener timed out or was cancelled while discovery ran.
+                return _page(_FINISHED_PAGE)
+            if handoff_error is not None:
+                result.set_exception(
+                    PortalAuthError(f"organization sign-in hand-off failed: {handoff_error}")
+                )
+                return None
+            handed_off = True
+            expected = next_state
+            handoff_redirect = redirect_url
+            raise web.HTTPFound(redirect_url)
         elif not query.get("code"):
             result.set_exception(PortalAuthError("portal callback carried no code"))
         else:
+            idp = on_idp_handoff is not None
             callback = {
-                "login_option": query.get("login_option", ""),
+                "login_option": (
+                    EXTERNAL_IDP_LOGIN_OPTION if idp else query.get("login_option", "")
+                ),
                 "code": query["code"],
                 "state": state,
-                "path": request.path,
+                "path": IDP_CALLBACK_PATH if idp else request.path,
+                # Held in memory for the caller only: never logged or persisted here.
+                "amplitude_device_id": None if idp else device_id,
             }
             result.set_result(asyncio.ensure_future(finish(callback)))
+        return None
+
+    async def _handle(request: web.Request) -> web.Response:
+        async with serial:
+            page = await _decide(request)
+        if page is not None:
+            return page
         if result.exception() is None:
             return await _exchange_page(result.result())
         failed = f"Login failed: {reason}." if reason else "Login failed."
@@ -300,7 +477,7 @@ async def wait_for_callback(
         # this sign-in's state it is the portal's redirect, so fail now instead of
         # leaving the dashboard to wait out the timeout. Stray hits without the
         # state (favicon, a port probe) only get the page and change nothing.
-        state = request.query.get("state", "")
+        state, _ = split_callback_state(request.query.get("state", ""))
         if not hmac.compare_digest(state.encode(), expected_state.encode()):
             return web.Response(status=404, text="Not found.", content_type="text/plain")
         if not result.done():
@@ -321,7 +498,9 @@ async def wait_for_callback(
     app.router.add_get("/oauth/callback", _handle)
     app.router.add_get("/signin/callback", _handle)
     app.router.add_get("/{tail:.*}", _unexpected_path)
-    runner = web.AppRunner(app)
+    # No access log: a callback's query carries the code, the state and the
+    # portal's device ID, none of which may reach a log file.
+    runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.SockSite(runner, sock)
     await site.start()

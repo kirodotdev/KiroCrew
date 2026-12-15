@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
+        _TOOL_REGEX_CACHE_MAX,
         _TOOL_TITLE_PREFIXES,
         CORE_MCP_SERVER,
         CU_CLASS_OBSERVE,
@@ -40,6 +41,8 @@ if TYPE_CHECKING:
         ToolHookResult,
         _bounded_pattern_search,
         _every_operation_names_a_path,
+        _tool_regex_cache,
+        _tool_regex_cache_lock,
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
@@ -108,9 +111,9 @@ class ToolCall:
     #: ``description`` rather than the literal command (``select_tool_title`` in
     #: ``acp/_dispatch_parts/surfaced_text.py`` prefers ``description`` over ``command``), so it is
     #: UNTRUSTED for security decisions: every deny tier also runs against
-    #: ``command`` when one is present, and a match on EITHER denies. Auto-approve
-    #: stays keyed on the title only -- failing to auto-approve merely falls
-    #: through to interactive approval.
+    #: ``command`` when one is present, and a match on EITHER denies. A shell
+    #: call without a verified MCP identity has its ``auto_approve_tools`` grant
+    #: read from ``command``, never the title (``shell_grant_match``).
     title: str
     #: The ACP semantic kind (``read``/``edit``/``fetch``/…), passed through
     #: verbatim from the frame, so an arbitrary agent-influenced string. It lets
@@ -267,6 +270,14 @@ class ToolCall:
     #: for a slot that carries none. Not on the event, so ``from_event`` leaves it
     #: empty unless the site overrides it; empty yields no identity (fail-closed).
     resolved_agent: str = ""
+    #: The agent the session was started with (``wrapper_chain.effective_agent``,
+    #: the reading behind ``resolved_agent``), for a surface that stamps no
+    #: ``resolved_agent``. A subagent and a task step stamp the one the session's own
+    #: switch moved it to; else a subagent stamps the agent its run names, since its
+    #: shared runtime's ``_agent`` is the parent's. Read only to check a standing
+    #: grant's launch binding (``tool_grant_launch_audit``), so it lends no app
+    #: identity. Not on the event; empty leaves the binding unchecked.
+    served_agent: str = ""
     #: ``(app, agent)`` of an unattended run that has no slot: the app the gateway
     #: stamped on the run (a cron job's ``created_by``) and the agent that actually
     #: ran it. Read by the ``app-own-tools`` grant alone, and only when the surface
@@ -349,9 +360,9 @@ class ToolCall:
     def kwargs(self) -> dict[str, Any]:
         """The event-derived keywords of ``HookManager.on_tool_call`` for this call.
 
-        ``title``, ``resolved_agent`` and ``app_run`` are left out: a site passes
-        the title positionally and the other two beside the surface keywords, so a
-        splat of this dict can never collide with any of them.
+        ``title``, ``resolved_agent``, ``served_agent`` and ``app_run`` are left
+        out: a site passes the title positionally and the others beside the surface
+        keywords, so a splat of this dict can never collide with any of them.
         """
         return {
             "tool_kind": self.kind,
@@ -426,6 +437,23 @@ def _allowlist_patterns(value: object) -> tuple[str, ...] | None:
     if not isinstance(value, (tuple, list)):
         return ()
     return tuple(p for p in value if isinstance(p, str) and p)
+
+
+def raw_shell_commands(call: Any) -> list[str]:
+    """*call*'s own ``command``/``cmd`` argument when no shell command was recovered.
+
+    The source ``GateFacts.raw_shell_commands`` judges, shared with soft confirm
+    (``security.soft_confirm.event_command``) so the two readings cannot drift.
+    Empty for a call that names its MCP server.
+    """
+    raw_params = call.raw_params
+    commands: list[str] = []
+    if not call.command and not call.mcp_server and isinstance(raw_params, dict):
+        for key in ("command", "cmd"):
+            raw_command = raw_params.get(key)
+            if isinstance(raw_command, str) and raw_command and raw_command not in commands:
+                commands.append(raw_command)
+    return commands
 
 
 def hook_gate_kwargs(event: object, **overrides: Any) -> dict[str, Any]:
@@ -869,7 +897,9 @@ def set_builtin_app_agents(mapping: "Mapping[str, str]") -> None:
     Called beside the two sets (``builtin_adoption_gate.publish_gate_app_trust``)
     with ``apps.execution.builtin_app_agents()`` —
     derived only from shipped manifests whose install is builtin-owned (or adopted
-    with a kept server, ``apps.builtin_adoption_gate``), with
+    from its pin with a kept server or with agent tools its wheel copy declares,
+    ``apps.builtin_adoption_gate``; once a release deleted that copy, the agent
+    names its pin row froze), with
     ambiguous names already dropped. Dependency-inverted like
     ``set_builtin_app_names`` so ``hooks`` never imports ``apps``. Idempotent; a
     later call replaces the map.
@@ -904,7 +934,9 @@ def _builtin_app_for_agent(resolved_agent: str) -> str:
     itself is built solely from IMMUTABLE shipped manifests, so nothing the
     client sent decides which app an agent belongs to.
 
-    Used ONLY to satisfy the app-own-server auto-approve. Deliberately NOT
+    Used ONLY to satisfy the app-own-server auto-approve and the app-own-tools
+    one (``apps.own_agent_tools.gate_grants``, which also needs the run's own app
+    stamp to name the same app). Deliberately NOT
     written back to ``Slot._app``: that field also drives app ISOLATION (which
     app may delete or retitle a slot), so marking a dashboard-created slot
     app-owned would widen those checks. Pure in-memory lookup; fail-closed before
@@ -1239,6 +1271,34 @@ def _hook_tool_matches(matcher: str, tool_name: str) -> bool:
     there a ``|`` meaning would widen a saved pattern.
     """
     return any(_tool_matches(alt, tool_name) for alt in _hook_matcher_alternatives(matcher))
+
+
+def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
+    """Whether the regex *pattern* finds a match in *tool_id*, the call's stated tool id.
+
+    ``re.search`` semantics, case-sensitive, as the engine tests a hook file's
+    matcher. Run by :func:`_bounded_pattern_search`, the bounded child
+    :func:`_context_matches` also uses, so a pattern past its length cap, an invalid
+    one or one that does not finish in time counts as no match and the hook does not
+    run; that is logged. Completed answers are kept in ``_tool_regex_cache`` per
+    ``(pattern, tool_id)``, so a repeated pair starts no child.
+    """
+    key = (pattern, tool_id)
+    with _tool_regex_cache_lock:
+        cached = _tool_regex_cache.get(key)
+        if cached is not None:
+            _tool_regex_cache.move_to_end(key)
+            return cached
+    found = _bounded_pattern_search(pattern, tool_id)
+    if found is None:
+        logger.warning("Hook regex tool matcher could not be evaluated: %s", pattern[:80])
+        return False
+    with _tool_regex_cache_lock:
+        _tool_regex_cache[key] = found
+        _tool_regex_cache.move_to_end(key)
+        while len(_tool_regex_cache) > _TOOL_REGEX_CACHE_MAX:
+            _tool_regex_cache.popitem(last=False)
+    return found
 
 
 def _has_global_inline_flags(pattern: str) -> bool:

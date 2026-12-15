@@ -275,6 +275,10 @@ class _Host:
         mp.setattr(resources, "_doctor_acp_runtimes", self._marker("_doctor_acp_runtimes"))
         # Same reason: the real section reads the host's kernel limits and cgroup tree.
         mp.setattr(resources, "_doctor_task_ceilings", self._marker("_doctor_task_ceilings"))
+        import kiro_crew.doctor_checks.scratch as scratch
+
+        # Same reason: the real section walks the scratch root under the data home.
+        mp.setattr(scratch, "_doctor_unowned_scratch", self._marker("_doctor_unowned_scratch"))
         import kiro_crew.doctor_checks.workload as workload
 
         # Same reason: added after the move. The real section walks the host's
@@ -481,6 +485,7 @@ Configuration
   <<_doctor_acp_runtimes>>
   <<_doctor_task_ceilings>>
   <<_doctor_runtime_tmpfs>>
+  <<_doctor_unowned_scratch>>
   <<_doctor_temp_directories>>
   <<_doctor_cli_installer_residue>>
   <<_doctor_cron_health>>
@@ -843,6 +848,7 @@ Configuration
   <<_doctor_acp_runtimes>>
   <<_doctor_task_ceilings>>
   <<_doctor_runtime_tmpfs>>
+  <<_doctor_unowned_scratch>>
   <<_doctor_temp_directories>>
   <<_doctor_cli_installer_residue>>
   <<_doctor_cron_health>>
@@ -894,7 +900,9 @@ Slack Integration
 
 Other Channels
   telegram:    ❌ enabled but missing TELEGRAM_BOT_TOKEN and telegram.allowed_chat_ids
-               The channel will not start. Set it in Settings > Messaging Channels, or in ~/.kiro/crew/.env
+               The channel will not start.
+               Set TELEGRAM_BOT_TOKEN in Settings > Messaging Channels, or in ~/.kiro/crew/.env
+               Set telegram.allowed_chat_ids in Settings > Messaging Channels (saved to config.json)
 
 Loop-stall Crash Dumps
   last dump:   ⚠️  crash-1.dump (fired 2026-11-07T18:28:28Z, 2.0h ago)

@@ -42,6 +42,14 @@ from kiro_crew.metrics.sessions import (
     record_session_started,
 )
 from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+from kiro_crew.session_cleanup import SessionCleanup
+from kiro_crew.session_rss_rebound import (
+    RSS_SETTLE_SECS,
+    RssFootprint,
+    RssRecycle,
+    judge_rss_reading,
+    prune_rss_records,
+)
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 
 if TYPE_CHECKING:
@@ -49,10 +57,11 @@ if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider
 
 #: Tree-RSS ceiling (MiB) for the persistent background runtime when
-#: ``session.watchdog_rss_max_mb`` is 0. Its turns are tiny text prompts, so a
-#: transcript of oversized records grows the tree long before the context or
-#: prompt criteria fire; observed at 1.9 GB. Recycling it spawns the replacement
-#: first, so no user sees it.
+#: ``session.watchdog_rss_max_mb`` is 0 or higher. Its turns are tiny text
+#: prompts, so a transcript of oversized records grows the tree long before the
+#: context or prompt criteria fire; observed at 1.9 GB. A runtime that starts
+#: above it is held at its own footprint (``_rss_recycle_reason``). Recycling it
+#: spawns the replacement first, so no user sees it.
 BACKGROUND_RSS_FALLBACK_MB = 1536
 #: Seconds a parked ``_bg`` runtime may stay parked. Past it the drain reap kills
 #: it even while it still reports a session: a probe that keeps answering busy
@@ -65,10 +74,10 @@ BG_PARK_MAX_SECS = 900.0
 #: Three quick displacements therefore end the oldest runtime's turns.
 BG_PARKED_MAX = 2
 #: ``_is_stale`` reasons that kill a busy runtime instead of parking it: past the
-#: handle ceiling the process itself is the danger. ``"rss"`` is not one:
-#: a healthy kiro-cli runs at 0.6-0.8 GB, above the 500 MiB recycle threshold, so
-#: an RSS kill would end live background turns every few minutes. A busy runtime
-#: stale by RSS parks, bounded by ``BG_PARK_MAX_SECS`` and ``BG_PARKED_MAX``.
+#: handle ceiling the process itself is the danger. ``"rss"`` is not one: an RSS
+#: kill would end the live background turns of a runtime that has merely grown.
+#: A busy runtime stale by RSS parks, bounded by ``BG_PARK_MAX_SECS`` and
+#: ``BG_PARKED_MAX``.
 _BG_KILL_NOW_STALE_REASONS = frozenset({"handles"})
 #: When a runtime was parked on the drain list, for ``BG_PARK_MAX_SECS``.
 _BG_PARKED_AT_ATTR = "_kc_bg_parked_at"
@@ -197,6 +206,13 @@ class BackgroundRuntimeState:
     #: fails to spawn would otherwise leave the next call with no runtime to
     #: read the tree from, and its replacement would start an empty one.
     inherited_scratch: Path | None = None
+    #: Background runtime pid -> the tree its first two readings found it at,
+    #: which ``session_rss_rebound.judge_rss_reading`` judges later readings by.
+    rss_footprints: dict[int, RssFootprint] = field(default_factory=dict)
+    #: Never written. ``judge_rss_reading`` reads it for the rebound rule, which
+    #: is for a chat whose fresh process restores its history; a background
+    #: replacement starts an empty conversation and takes its own footprint.
+    rss_recycled: dict[str, RssRecycle] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +315,10 @@ class _ProviderBgSession:
     def __init__(self, sess: _BackgroundSessionEntry) -> None:
         self._sess = sess
         self._sem_held = False
+        #: The provider's billing stats as this handle's latest turn found them on
+        #: taking the permit, as a 1-tuple; empty while that turn still waits. The
+        #: caller's own snapshot can predate another caller's turn run in between.
+        self.stats_at_permit: tuple[Any, ...] = ()
         #: Whether ``sess`` was spawned under a looser ``agent.sandbox`` than is now
         #: configured; ``_provider_backed_bg_session`` supplies the real check.
         self.looser_than_configured: Callable[[], bool] = lambda: False
@@ -334,8 +354,13 @@ class _ProviderBgSession:
     ) -> AsyncIterator[AcpEvent]:
         # timeout is accepted for AcpSessionHandle signature parity; the
         # underlying provider/client manages its own stale-turn watchdog.
+        # Function-local: importing this module does not load the billing helpers.
+        from kiro_crew.llm_helpers import _billing_stats
+
+        self.stats_at_permit = ()
         await self._sess.semaphore.acquire()
         self._sem_held = True
+        self.stats_at_permit = (_billing_stats(self),)
         try:
             # A handle can outlive a tightening, so each turn checks once it holds the permit.
             if self.looser_than_configured():
@@ -348,8 +373,9 @@ class _ProviderBgSession:
         finally:
             self._release()
 
-    async def reject_tool(self, request_id: str | int) -> None:
-        await self._sess.provider.reject_tool(request_id)
+    async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
+        # *reason* only when given: a provider without the keyword takes the bare reject.
+        await self._sess.provider.reject_tool(request_id, **({"reason": reason} if reason else {}))
 
     async def destroy(self) -> None:
         # The background _Session is persistent and shared — never tear it down
@@ -777,8 +803,8 @@ class BackgroundSessionRuntime:
     async def reap_idle_stale_bg_runtime(self) -> bool:
         """Retire the shared background runtime once it is idle AND stale.
 
-        The staleness ceilings (``_DEFAULT_MAX_AGE_SECS`` 6 h,
-        ``_DEFAULT_MAX_RSS_MB`` 500 MiB) are otherwise checked only on the REUSE
+        The staleness ceilings (``_DEFAULT_MAX_AGE_SECS`` 6 h, and the RSS
+        ceiling :meth:`_rss_ceiling_mb`) are otherwise checked only on the REUSE
         path in :meth:`get_bg_session`, and the orphan sweep shields this pid, so
         an unused runtime would live until gateway restart. Only a runtime with NO
         active or initializing session is retired, and it is PARKED, not killed
@@ -1032,6 +1058,14 @@ class BackgroundSessionRuntime:
                                 getattr(agent_cfg, "harness_sandbox", {}),
                             ),
                             acp_backend=configured_backend,
+                            # The same ceiling ``_rss_recycle_reason`` applies
+                            # to the provider-backed background tree after a
+                            # turn. The ``AcpRuntime`` default (500 MiB) is
+                            # under a fresh KAS tree (~670 MB), which parked
+                            # every runtime at its first RSS probe, ~325 s
+                            # after spawn. Read at spawn: a config change
+                            # reaches the runtime's ``_is_stale`` on the next one.
+                            max_rss_mb=float(self._rss_ceiling_mb()),
                             expect_mcp_reports=False,
                             shared_scratch=shared_scratch,
                             # Same operator choice the foreground provider threads
@@ -1176,8 +1210,19 @@ class BackgroundSessionRuntime:
                         self._bg_runtime = None
         raise AcpRuntimeDead("get_bg_session exhausted retries")
 
+    def _rss_ceiling_mb(self) -> int:
+        """The RSS ceiling (MiB) of the background tree, runtime or provider-backed.
+
+        ``session.watchdog_rss_max_mb`` when positive and below
+        ``BACKGROUND_RSS_FALLBACK_MB``, else that fallback.
+        """
+        ceiling = self._deps.rss_max_mb()
+        if ceiling <= 0 or ceiling > BACKGROUND_RSS_FALLBACK_MB:
+            ceiling = BACKGROUND_RSS_FALLBACK_MB
+        return ceiling
+
     async def _rss_recycle_reason(self, background_key: str) -> str | None:
-        """The recycle reason when the background tree is at or over its ceiling.
+        """The recycle reason when the background tree has grown over its ceiling.
 
         The ceiling is ``session.watchdog_rss_max_mb`` when positive and below
         ``BACKGROUND_RSS_FALLBACK_MB``, else that fallback: oversized transcript
@@ -1186,11 +1231,23 @@ class BackgroundSessionRuntime:
         (this is one), and ``recycle_background`` spawns the replacement before
         retiring the old provider, so the check lives here.
 
-        No reading, or one that raises, yields ``None``.
+        The reading is judged by the rule that sweep uses
+        (``session_rss_rebound.judge_rss_reading``). A harness that launches the
+        user's MCP servers starts above the ceiling, and recycling it only buys
+        the same tree again with a cold conversation. So the first reading of a
+        runtime is only noted and a later one takes its footprint: over the
+        ceiling, the runtime is left running until it passes twice that
+        footprint; under it, every later crossing recycles.
+
+        These readings come as a turn ends, not on the watchdog's tick, so two
+        can be seconds apart while the servers are still starting. The footprint
+        therefore waits for a reading at least ``RSS_SETTLE_SECS`` after the
+        first; the ones before it are not judged.
+
+        No reading, one that raises, or ``0`` (a host that cannot measure the
+        tree) yields ``None``.
         """
-        ceiling = self._deps.rss_max_mb()
-        if ceiling <= 0 or ceiling > BACKGROUND_RSS_FALLBACK_MB:
-            ceiling = BACKGROUND_RSS_FALLBACK_MB
+        ceiling = self._rss_ceiling_mb()
         # This module owns the background runtime: it spawns the provider, is the
         # one place that retires it, and the background key is a pool of one, so
         # the reading below attributes the tree to the session that alone holds it.
@@ -1208,7 +1265,29 @@ class BackgroundSessionRuntime:
                 exc_info=True,
             )
             return None
-        if rss is None or rss < ceiling:
+        if not rss:
+            return None
+        now = time.monotonic()
+        prune_rss_records(self.state, now, {pid})
+        footprint = self.state.rss_footprints.get(pid)
+        if (
+            footprint is not None
+            and not footprint.settled
+            and now - footprint.seen_at < RSS_SETTLE_SECS
+        ):
+            return None
+        judged = judge_rss_reading(
+            self.state,
+            background_key,
+            pid,
+            rss,
+            ceiling,
+            now=now,
+            tick=SessionCleanup.MAX_TICK_INTERVAL_SECS,
+            logger=self._deps.logger,
+            notify=None,
+        )
+        if judged is None:
             return None
         return f"tree rss={rss}MB exceeds {ceiling}MB"
 

@@ -67,6 +67,14 @@ class TestWriters:
         # An app's send carries the caller as its author and no human marker.
         assert speaker.writers([row("an app's send", BOB, typed=False)]) == ([], True, False)
 
+    def test_a_withdrawn_steer_names_no_writer(self, speaker) -> None:
+        withdrawn = row("", BOB)
+        withdrawn["meta"].update({"steer": True, "steerState": "retracted"})
+        # A teammate's steer taken back leaves the owner as the only writer.
+        alone = speaker.writers([row("a", OWNER)])
+        assert alone.others is False
+        assert speaker.writers([row("a", OWNER), withdrawn]) == alone
+
     def test_two_people_with_one_name_are_two_writers(self, speaker) -> None:
         twin = tailnet_principal(
             "bob2@example.com", "b2", Provenance.TAILSCALE_SERVE, display_name="Bob"

@@ -1,5 +1,6 @@
 import { openActivityToTab, awaitSideRestore, setAgentSwitchNotice, sideSendStatus, sseSideQueue, takeSideQueueDroppedByClose, captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSlot, requestSlotFolderOpen, switchSlot } from '../../store/chatSlice'
 import { api } from '../../api/client'
+import { queryClient } from '../../api/queryClient'
 import { i18nT } from '../../i18n/t'
 import { sendTurn, SEND_ABORT_MS } from '../../chat-core/transport/sendTurn'
 import { deliveryUnconfirmedCopy } from '../../chat-core/transport/receiptCopy'
@@ -13,6 +14,7 @@ import { forkFailureMessageForCode } from '../../utils/forkFailure'
 import { restoreToComposer } from '../../utils/composerRestore'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { errMessage } from '../../utils/thunkError'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** `failed` marks a command that was recognized but could not run (no slot,
  *  side-open rejected, side-turn rejected — e.g. 409 while a side turn is in
@@ -96,6 +98,11 @@ const FORK_RE = /^\/fork(?:\s+([\s\S]+))?$/
 /** Sessions with a `/fork` still being made: a second Enter before the fork
  *  opens is not a second fork. */
 const forking = new Set<string>()
+/** Test seam: no fork being made, as at load. */
+function __resetForkingForTests(): void {
+  forking.clear()
+}
+registerModuleStateReset(__resetForkingForTests)
 
 /** Whether trimmed composer text is a `/side` (or `/btw`) command. A host
  *  with no Side Chat surface refuses it before anything opens server-side. */
@@ -174,6 +181,10 @@ export async function interceptSlashCommand(
       // `announce`: the gateway appends the "Switched to agent" line the
       // split pane's in-turn command appends, so both surfaces read the same.
       await performAgentSlotSwitch(slot, agent, dispatch, 'template', { announce: true })
+      // The switch reset the session the cached answer was read from, as the
+      // agent pickers' own re-read says; without it the cached answer holds
+      // until the next poll.
+      void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities', slot] })
     } catch (e: unknown) {
       // The caller reports it on the composer's notice, above the kept draft.
       const message = agentSwitchFailureMessage(e, agent)

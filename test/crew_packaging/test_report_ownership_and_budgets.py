@@ -57,9 +57,7 @@ def _build(mod, home: pathlib.Path, work: pathlib.Path, select):
     return mod.build_bundle(crew, spec, cands, plan, work / "bundle")
 
 
-# ---------------------------------------------------------------------------
 # S1
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_the_plan_write_refuses_a_dangling_symlink(tmp_path: pathlib.Path) -> None:
     """A dangling link is the worst case: ``write_text`` would CREATE the target."""
@@ -169,9 +167,7 @@ def test_MUTATION_a_non_exclusive_plan_write_clobbers_an_edited_plan(
     assert json.loads(target.read_text(encoding="utf-8"))["reviewed_by"] == ""
 
 
-# ---------------------------------------------------------------------------
 # S2
-# ---------------------------------------------------------------------------
 def test_a_foreign_file_at_the_report_path_is_refused(tmp_path: pathlib.Path) -> None:
     """A plain file with the report's name is not proof it is the report."""
     mod = load_build()
@@ -246,9 +242,7 @@ def test_the_build_itself_refuses_a_foreign_report(tmp_path: pathlib.Path) -> No
     assert "operator wrote this" in foreign.read_text(encoding="utf-8"), "it was truncated"
 
 
-# ---------------------------------------------------------------------------
 # S3
-# ---------------------------------------------------------------------------
 def test_the_shape_predicate_reports_a_symlink(tmp_path: pathlib.Path) -> None:
     """The POSIX half of the reparse question, which is all this host can plant."""
     mod = load_build()
@@ -278,9 +272,7 @@ def test_the_shape_predicate_asks_the_reparse_question() -> None:
     assert "is_symlink" not in calls, "the narrow test is back; a junction would pass"
 
 
-# ---------------------------------------------------------------------------
 # S4
-# ---------------------------------------------------------------------------
 def test_an_oversized_blob_does_not_disable_the_encoded_scan() -> None:
     """One huge run must not stop the shorter one carrying the credential being read.
 
@@ -323,9 +315,7 @@ def test_ordinary_text_does_not_trip_the_budget() -> None:
     assert not mod.scan_text("A" * 64 + "\n", "t")
 
 
-# ---------------------------------------------------------------------------
 # S5
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_skill_whose_instructions_are_not_utf8_is_blocked(tmp_path: pathlib.Path) -> None:
     """It must be BLOCKED and named, not silently dropped or silently shipped."""
@@ -464,11 +454,9 @@ def test_a_binary_the_copy_drops_still_hashes_from_the_source(tmp_path: pathlib.
     assert mod._staged_tree_hash(staged, source, {"SKILL.md"}) != first
 
 
-# ---------------------------------------------------------------------------
 # Round-25: values the build wrote and reads back cannot be assumed unchanged.
 # A staged file _copy_skill wrote that then vanished must REFUSE, not fall back
 # to source bytes (which counts the disappearance as reviewed).
-# ---------------------------------------------------------------------------
 def test_a_written_then_vanished_staged_file_is_refused_not_counted_reviewed(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -503,12 +491,10 @@ def test_a_source_file_the_copy_never_wrote_still_hashes_from_source(
     assert h  # returns a hash rather than raising
 
 
-# ---------------------------------------------------------------------------
 # The staged-only walk in ``_staged_tree_hash`` hashes the SHIPPING tree, so an
 # entry it cannot hash is REFUSED, not skipped -- the same subset-of-what-ships
 # hole the bundle digest closes. A clean tree of directories and regular files
 # still hashes (pin-equality preserved by the tests above).
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_staged_tree_hash_refuses_a_staged_only_symlink(tmp_path: pathlib.Path) -> None:
     """A symlink present in staging but absent from the source is refused, not passed over."""
@@ -545,12 +531,10 @@ def test_staged_tree_hash_refuses_a_staged_only_special_file(tmp_path: pathlib.P
     assert "pipe" in str(caught.value)
 
 
-# ---------------------------------------------------------------------------
 # The report is PUBLISHED with no-replace semantics: an exclusive hard link that
 # fails on a collision rather than overwriting a file a concurrent process put at
 # the path. Every refusal leaves both the destination and the staged report
 # recoverable, so a raise here is never destructive.
-# ---------------------------------------------------------------------------
 def _report_paths(mod, d: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     report_path = d / "bundle.smc-bundle.json"
     report_tmp = d / (report_path.name + f".{mod._RUN_ID}.tmp")

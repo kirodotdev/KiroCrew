@@ -21,10 +21,10 @@
         "raw_tool_params": {
           "file_path": "/work/website/public/icon-192.png"
         },
-        "title": "Read /work/website/public/icon-192.png",
+        "title": "Read website/public/icon-192.png",
         "tool_call_id": "toolu_read_image_1",
         "tool_input": "{\n  \"file_path\": \"/work/website/public/icon-192.png\"\n}",
-        "wire_title": "Read /work/website/public/icon-192.png"
+        "wire_title": "Read website/public/icon-192.png"
       }
     ],
     "frame": "session/update",

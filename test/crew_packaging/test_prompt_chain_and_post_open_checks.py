@@ -17,9 +17,7 @@ from .test_producer import load_build
 _AS_NT = ('    elif os.name == "nt":', "    elif True:")
 
 
-# ---------------------------------------------------------------------------
 # Y1
-# ---------------------------------------------------------------------------
 def test_a_chained_redirect_to_a_share_is_refused(tmp_path: pathlib.Path) -> None:
     """Two local hops and then a share. The first hop alone looks harmless."""
     mod = load_build(mutate=_AS_NT)

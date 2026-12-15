@@ -108,6 +108,8 @@ from kiro_crew.sel import SecurityEventLog  # noqa: F401
 
 if False:  # typing-only import guard
     from kiro_crew.mcp_gateway.pool import PoolKey
+if TYPE_CHECKING:  # kept out of the star-import surface ``__all__`` derives from globals
+    from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +189,10 @@ class Backend:
     # without this discriminator two private backends would share a digest and
     # an app callback could resolve onto the wrong session's process.
     exclusive_token: str = ""
+    # This process's own ``TMPDIR`` (``backend_tmp``), or None when the server
+    # declared its own temp or allocation failed. A file a result names inside it
+    # is copied where the chat can read it (``temp_result_copy``).
+    temp_dir: Optional[Path] = None
     # ``pinned`` marks a backend that the warm-pool prewarmer created ahead of
     # any stub. Such a backend sits at ``refcount == 0`` indefinitely (no stub
     # stays attached to it between chats), so the ordinary idle/LRU rules would
@@ -279,7 +285,7 @@ class Backend:
     # Initialize-cache state — first stub triggers an upstream handshake,
     # later stubs receive a synthesized response built from the cached result.
     _init_result: Optional[dict[str, Any]] = None
-    _init_state: str = "unsent"  # "unsent" | "in_flight" | "ready"
+    _init_state: Literal["unsent", "in_flight", "ready", "failed"] = "unsent"
     _init_pending: list[tuple[str, Any]] = field(default_factory=list)
     _init_first_stub: Optional[str] = None
     _init_first_id: Any = None
@@ -308,6 +314,11 @@ class Backend:
     # backend spawned by this daemon; the spawn-gate watcher reads the same
     # field, which is what keeps its permit window and this deadline aligned.
     initialize_timeout_secs: float = _DEFAULT_INITIALIZE_TIMEOUT_SECS
+    # The server ANSWERED its first ``initialize`` with an error or a malformed
+    # result: alive and responsive, so the failure is its own (an upstream
+    # sign-in that expired, a bad config), never host pressure. The spawn gate
+    # reads it to keep that failure out of its pressure evidence.
+    _init_refused: bool = False
     _dead_reason: Optional[str] = None
     # Idempotency guard for _broadcast_backend_gone (see there): the terminal
     # "backend gone" broadcast is reachable near-simultaneously from several
@@ -885,6 +896,7 @@ async def spawn_backend(
     backend._stderr_task = stderr_task
     backend._stderr_tail = stderr_tail
     backend.start_id = start_id
+    backend.temp_dir = backend_tmp
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot

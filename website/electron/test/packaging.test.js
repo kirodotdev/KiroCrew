@@ -740,7 +740,11 @@ describe("first-download installer design contract", () => {
     assert.match(buildScript, /DLLs\/_tkinter\.pyd DLLs\/tcl\*\.dll DLLs\/tk\*\.dll/);
     assert.match(
       buildScript,
-      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server/
+      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
+    );
+    assert.match(
+      buildWorkflow,
+      /precompile_windows\.py --root \$out --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
     );
   });
 
@@ -942,13 +946,13 @@ describe("first-download installer design contract", () => {
       false,
       "KiroEnsureAppInstallDir must not call the plugin-backed ${isUpdated} at include time"
     );
-    // The fresh-install protection the guard sits in front of must stay: a first
-    // install still may not adopt a directory it did not create, because the
+    // A first install reuses only a product-name folder proven ours by a non-empty
+    // executable name, and nests past any other existing directory, because the
     // generated uninstaller removes $INSTDIR recursively.
     assert.match(
       ensureInstallDir,
-      /KiroFreshInstallDirExists:\nStrCpy \$KiroInstallDir "\$KiroInstallDir\\\$\{APP_FILENAME\}"/,
-      "a fresh install must still nest past a directory it does not own"
+      /KiroCheckFreshInstallDir:\n(?:;.*\n)*\$\{If\} \$KiroAppExeName != ""\n\$\{AndIf\} \$\{FileExists\} "\$KiroInstallDir\\\$KiroAppExeName"\nGoto KiroFreshInstallDirReady\n\$\{EndIf\}\n[\s\S]*?KiroFreshInstallDirExists:\nStrCpy \$KiroInstallDir "\$KiroInstallDir\\\$\{APP_FILENAME\}"/,
+      "a fresh install must reuse only a product-name folder holding our executable and nest past any other"
     );
   });
 
@@ -1239,15 +1243,17 @@ describe("first-download installer design contract", () => {
     assert.equal(nodeFlag(""), 0);
     const deletes = [...clear.matchAll(/^Delete .*$/gm)];
     assert.equal(deletes.length, 2);
+    // Longer of installed path and move target; tested and deleted via \\?\ (a plain Delete past MAX_PATH does nothing).
     assert.match(
       clear,
-      /\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_PATH\}\n\$\{OrIf\} \$R5 == 1\nStrCpy \$R3 \$R2 "" -4\n\$\{If\} \$R4 == 1\n\$\{AndIf\} \$R3 == "\.pyc"\nDelete "\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{If\} \$R6 == 1\n\$\{AndIf\} \$R2 != "node\.exe"\n\$\{IfNot\} \$\{FileExists\} "\$KiroWalkRoot\$R0\\node\.exe"\n\$\{OrIf\} \$R2 != "LICENSE"\nDelete "\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{EndIf\}\n\$\{If\} \$\{FileExists\} "\$KiroWalkRoot\$R0\\\$R2"/
+      /StrLen \$R3 "\$KiroWalkRoot\$R0\\\$R2"\n\$\{If\} \$R3 <= \$\{KIRO_MAX_MOVE_PATH\}\nStrLen \$R3 "\$R0\\\$R2"\nIntOp \$R3 \$R3 \+ \$KiroMoveRootLength\n\$\{EndIf\}\n\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_PATH\}\n\$\{OrIf\} \$R5 == 1\nStrCpy \$R3 \$R2 "" -4\n\$\{If\} \$R4 == 1\n\$\{AndIf\} \$R3 == "\.pyc"\nDelete "\$KiroWalkPrefix\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{If\} \$R6 == 1\n\$\{AndIf\} \$R2 != "node\.exe"\n\$\{IfNot\} \$\{FileExists\} "\$KiroWalkPrefix\$KiroWalkRoot\$R0\\node\.exe"\n\$\{OrIf\} \$R2 != "LICENSE"\nDelete "\$KiroWalkPrefix\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{EndIf\}\n\$\{If\} \$\{FileExists\} "\$KiroWalkPrefix\$KiroWalkRoot\$R0\\\$R2"/
     );
-    // A root is walked only when it holds this app's executable.
+    assert.match(clear, /^FindFirst \$R1 \$R2 "\$KiroWalkRoot\$R0\\\*\.\*"$[\s\S]*^\$\{If\} \$\{FileExists\} "\$KiroWalkRoot\$R0\\\$R2\\\*\.\*"$/m);
+    // A root is walked only when it holds this app's executable, via \\?\ when that finds it.
     const root = code.match(/Function KiroClearUnmovableRoot\n[\s\S]*?FunctionEnd/)[0];
     assert.match(
       root,
-      /Pop \$KiroWalkRoot\n\$\{If\} \$KiroWalkRoot != ""\n\$\{AndIf\} \$KiroAppExeName != ""\n\$\{AndIf\} \$\{FileExists\} "\$KiroWalkRoot\\\$KiroAppExeName"\nPush ""\nCall KiroClearUnmovableFiles/
+      /Pop \$KiroWalkRoot\n\$\{If\} \$KiroWalkRoot != ""\n\$\{AndIf\} \$KiroAppExeName != ""\n\$\{AndIf\} \$\{FileExists\} "\$KiroWalkRoot\\\$KiroAppExeName"\nStrCpy \$KiroWalkPrefix ""\n\$\{If\} \$\{FileExists\} "\\\\\?\\\$KiroWalkRoot\\\$KiroAppExeName"\nStrCpy \$KiroWalkPrefix "\\\\\?\\"\n\$\{EndIf\}\nPush ""\nCall KiroClearUnmovableFiles/
     );
 
     // customInit measures, after $INSTDIR is final and in the instance that can
@@ -1319,9 +1325,11 @@ describe("first-download installer design contract", () => {
     assert.ok((moveRoot + cache).length > maxMovePath, "the uninstaller cannot move it");
     assert.ok((moveRoot + cacheDir).length <= maxMoveDir);
     assert.ok((moveRoot + source).length <= maxMovePath, "its source still moves");
+    assert.equal((win.join(installRoot, ...Array(4).fill(win.basename(installRoot))) + cache).length, 288); // five levels deep: the installed path is the longer one
 
     // The Windows installer job plants both kinds of file and re-runs the installer.
     assert.match(runtimeScript, /Invoke-SilentReinstall "Re-install over a bytecode cache too deep to move"/);
+    assert.match(runtimeScript, /\$deepMoveTarget -gt 259[\s\S]*?if \(-not \[IO\.File\]::Exists\("\\\\\?\\\$deepCacheProbe"\)\)[\s\S]*?Invoke-SilentReinstall "Re-install over a bytecode cache installed past MAX_PATH"/);
     assert.match(runtimeScript, /\$refused\.ExitCode -ne 2/);
     assert.match(runtimeScript, /\$filesAfter -ne \$filesBefore/);
     // It sizes the probes from the Win32 temp path NSIS's $TEMP comes from, not

@@ -18,6 +18,7 @@ module, and the orchestrator is a bare namespace, so nothing touches the network
 from __future__ import annotations
 
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -29,8 +30,9 @@ from kiro_crew.weixin import gateway as gw
 class _Client:
     instances: list["_Client"] = []
 
-    def __init__(self, *, token: str, base_url: str, account_id: str) -> None:
+    def __init__(self, *, token: str, base_url: str, account_id: str, proxy: str) -> None:
         self.token, self.base_url, self.account_id = token, base_url, account_id
+        self.proxy = proxy
         _Client.instances.append(self)
 
 
@@ -92,6 +94,7 @@ def _fakes(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(gw, "ContextTokenStore", _Store)
     _floor_monkeypatch.setattr(gw, "TypingTicketCache", lambda: "typing-cache")
     _floor_monkeypatch.setattr(gw, "data_home", lambda: "/data-home")
+    _floor_monkeypatch.setattr(gw, "_resolve_proxy", lambda: None)
 
 
 def _orch(**overrides: Any) -> Any:
@@ -119,6 +122,27 @@ class TestStart:
     async def test_disabled_builds_nothing(self) -> None:
         assert await _start(_orch(_weixin_enabled=False)) is None
         assert _Client.instances == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("resolved", "handed"),
+        [("http://proxy.invalid:8080", "http://proxy.invalid:8080"), (None, "")],
+    )
+    async def test_the_client_gets_the_proxy_resolved_off_the_loop(
+        self, monkeypatch: pytest.MonkeyPatch, resolved: str | None, handed: str
+    ) -> None:
+        loop_thread = threading.get_ident()
+        threads: list[int] = []
+
+        def resolve() -> str | None:
+            threads.append(threading.get_ident())
+            return resolved
+
+        monkeypatch.setattr(gw, "_resolve_proxy", resolve)
+        client = await _start(_orch())
+        # ``""`` tells the client "connect directly" so it does not resolve again
+        assert client.proxy == handed
+        assert threads and loop_thread not in threads
 
     @pytest.mark.asyncio
     async def test_defaults_for_the_base_url_and_data_home(self) -> None:

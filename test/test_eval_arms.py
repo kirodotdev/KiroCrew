@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew.eval import arms
 from kiro_crew.eval.arms import ARMS, Caps
+from kiro_crew.testing.wait import wait_until
 
 CAPS = Caps(
     timeout_s=1200, credits=30, usd=3
@@ -69,6 +70,43 @@ def test_claude_code_runs_dont_ask_with_only_the_case_tools_and_no_mcp(monkeypat
     assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
     assert _flag(argv, "--max-budget-usd") == "3"
     assert "bypassPermissions" not in argv and "--dangerously-skip-permissions" not in argv
+
+
+def test_claude_code_runs_on_the_pinned_model_at_the_batchs_effort():
+    import copy
+
+    arm = copy.copy(ARMS["claude-code"])
+    assert "--effort" not in arm.argv("fix it", "/repo", CAPS, "", TOOLS)
+    arm.effort = "xhigh"
+    argv = arm.argv("fix it", "/repo", CAPS, arms.CLAUDE_MODEL, TOOLS)
+    assert (_flag(argv, "--model"), _flag(argv, "--effort")) == ("claude-opus-5-5", "xhigh")
+    # A resumed round asks for the same model and effort.
+    stream = json.dumps({"type": "result", "session_id": "s-1"})
+    again = arm.followup_argv("more", stream, "/repo", CAPS, arms.CLAUDE_MODEL, TOOLS)
+    assert (_flag(again, "--model"), _flag(again, "--effort")) == ("claude-opus-5-5", "xhigh")
+
+
+@pytest.mark.parametrize(
+    ("pin", "served", "ok"),
+    [
+        ("claude-opus-5.5", ["claude-opus-5.5"], True),
+        ("claude-opus-5-5", ["global.anthropic.claude-opus-5-5"], True),
+        ("claude-opus-5-5", ["anthropic.claude-opus-5-5"], True),
+        ("claude-opus-5-5", ["global.anthropic.claude-opus-5-5[1m]"], True),
+        ("claude-opus-5-5[1m]", ["claude-opus-5-5[1m]"], True),
+        ("global.anthropic.claude-opus-5-5[1m]", ["global.anthropic.claude-opus-5-5[1m]"], True),
+        ("claude-opus-5-5[1m]", ["global.anthropic.claude-opus-5-5"], True),
+        ("auto", ["auto"], False),  # an alias is never a match, even for itself
+        ("claude-opus-5.5", ["auto"], False),
+        ("claude-opus-5.5", [""], False),
+        ("claude-opus-5.5", [], False),
+        ("claude-opus-5.5", ["claude-opus-5.5", "claude-sonnet-5.5"], False),
+        ("claude-opus-5-5", ["xanthropic.claude-opus-5-5"], False),
+        ("", [], True),  # no pin: nothing to hold the run to
+    ],
+)
+def test_a_run_must_serve_its_pinned_model_on_every_turn(pin, served, ok):
+    assert (arms.model_fault(pin, served) == "") is ok
 
 
 @pytest.mark.parametrize("name", ["kiro-cli-v3", "codex"])
@@ -280,7 +318,6 @@ def test_under_operator_credentials_a_claude_shim_is_kept_as_found(monkeypatch, 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX here")
 def test_a_probe_that_hangs_is_killed_with_everything_it_started(monkeypatch, tmp_path):
     import os
-    import time
 
     pid_file = tmp_path / "child.pid"
     wrapper = tmp_path / "claude"
@@ -305,7 +342,56 @@ def test_a_probe_that_hangs_is_killed_with_everything_it_started(monkeypatch, tm
         except OSError:
             return not os.path.isdir("/proc")  # no /proc (macOS): kill(0) is the answer
 
-    deadline = time.monotonic() + 5  # flake-ok: bounded wait for the kill to land
-    while running(child) and time.monotonic() < deadline:
-        time.sleep(0.05)  # flake-ok: polls a pid until it stops, bounded above
-    assert not running(child), "the forked child outlived the probe"
+    wait_until(lambda: not running(child), describe=lambda: "the forked child outlived the probe")
+
+
+# ---------- a case's later rounds ----------
+@pytest.mark.parametrize("name", ["crew-chat", "crew-conductor"])
+def test_a_crew_round_with_another_to_come_keeps_its_chat_open(name):
+    assert "--keep-open" in ARMS[name].argv("fix it", "/repo", CAPS, "", TOOLS, keep_open=True)
+    assert "--keep-open" not in ARMS[name].argv("fix it", "/repo", CAPS, "", TOOLS)
+
+
+@pytest.mark.parametrize("name", ["crew-chat", "crew-conductor"])
+def test_a_crew_followup_continues_the_chat_the_round_before_left_open(name):
+    arm = ARMS[name]
+    previous = "noise\n" + json.dumps({"status": "done", "slot": "chat-3-1800000003"}) + "\n"
+    left = Caps(
+        timeout_s=900, credits=12.5, usd=3
+    )  # flake-ok: a cap rendered into argv, never waited on
+    argv = arm.followup_argv("round two", previous, "/repo", left, "m1", TOOLS)
+    assert argv[argv.index("--headless") + 1 :][:2] == ["-m", "round two"]
+    assert _flag(argv, "--continue-slot") == "chat-3-1800000003"
+    assert (_flag(argv, "--timeout"), _flag(argv, "--budget")) == ("900", "12.5")
+    assert "--json" in argv and "--keep-open" not in argv
+    # The chat keeps the project, model and Trust its first round set.
+    assert not {"--cwd", "--approval-mode", "--model"} & set(argv)
+    assert ("--mode" in argv) == (name == "crew-conductor")
+    more = arm.followup_argv("r2", previous, "/repo", left, "", TOOLS, keep_open=True)
+    assert "--keep-open" in more
+    with pytest.raises(ValueError, match="no chat to continue"):
+        arm.followup_argv("round two", '{"status": "done"}', "/repo", left, "", TOOLS)
+
+
+def test_a_claude_followup_resumes_the_session_the_round_before_ran(monkeypatch, tmp_path):
+    claude = tmp_path / "claude"
+    claude.write_text("#!/bin/sh\n")
+    claude.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    previous = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init", "session_id": "s-1"}),
+            json.dumps({"type": "result", "subtype": "success", "session_id": "s-1"}),
+        ]
+    )
+    argv = ARMS["claude-code"].followup_argv("round two", previous, "/repo", CAPS, "", TOOLS)
+    assert _flag(argv, "-p") == "round two" and _flag(argv, "--resume") == "s-1"
+    assert _flag(argv, "--permission-mode") == "dontAsk"
+    assert ARMS["claude-code"].cumulative_cost and not ARMS["crew-chat"].cumulative_cost
+    with pytest.raises(ValueError, match="no Claude Code session"):
+        ARMS["claude-code"].followup_argv("r", '{"type": "result"}', "/repo", CAPS, "", TOOLS)
+
+
+def test_an_arm_not_built_cannot_continue():
+    with pytest.raises(ValueError, match="cannot continue"):
+        ARMS["codex"].followup_argv("r", "", "/repo", CAPS, "", TOOLS)

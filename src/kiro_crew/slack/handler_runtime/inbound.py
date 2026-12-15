@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         config_path,
         crew_bots,
         is_allowed_user,
+        is_owner,
         is_sensitive_path,
         is_shared_listed,
         is_shared_user,
@@ -1256,6 +1257,7 @@ async def _route_linked_thread(
     # text is sure to be appended: a held message carried nothing.
     from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (
         note_channel_sender,
+        others_wrote,
     )
 
     note_channel_sender(_linked_slot, user_id)
@@ -1267,7 +1269,44 @@ async def _route_linked_thread(
     from kiro_crew.slack.handler_runtime.access import slack_cfg
 
     _inbound = midturn.take_inbound()
-    if turn_context is None and interpret_commands and not crew_pause.holds_slot(_linked_slot):
+    # Who wrote this message, for the agent to read (``slack.sender_label``): stamped on
+    # the row and on a queued entry, so the turn that runs the text names its own
+    # sender. Built from the id this route authorized, never from a caller's meta.
+    from kiro_crew.slack.sender_label import SENDER_META_KEY, label_of, sender_label
+
+    _sender = sender_label(
+        user_id,
+        _inbound.sender_name if _inbound is not None and _inbound.sender_id == user_id else "",
+        owner=is_owner(user_id),
+    )
+    user_meta = {**(user_meta or {}), SENDER_META_KEY: _sender}
+    # A typed reply that names the bot nowhere, in a Conductor thread someone besides
+    # the owner has written in, may be people talking to each other. Its turn tells the
+    # agent to judge that first, mirrors only a reply (no placeholder, no step list) and
+    # may end quietly with nothing posted. A thread only the owner writes in is a
+    # conversation with the agent, so it keeps its steer and its step list.
+    from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of
+
+    _reply_optional = (
+        _inbound is not None
+        and _inbound.unaddressed
+        and _inbound.sender_id == user_id
+        and turn_context is None
+        and interpret_commands
+        and conductor_thread_of(_linked_slot) is not None
+        and others_wrote(_linked_slot)
+    )
+    # A steer carries no line of its own. It joins the running turn only when that
+    # turn's own message is this sender's or names nobody; into another person's
+    # turn it does not steer: it queues and runs as its own turn, under its own line.
+    # Nor does a reply that may go unanswered: steered, it would owe the turn a reply.
+    if (
+        turn_context is None
+        and interpret_commands
+        and not _reply_optional
+        and not crew_pause.holds_slot(_linked_slot)
+        and label_of(getattr(_linked_slot, "_turn_row", None)) in ("", _sender)
+    ):
         _steered = await midturn.steer_linked(
             _dashboard_state,
             _linked_slot,
@@ -1310,7 +1349,7 @@ async def _route_linked_thread(
     # broadcast_user=True: append delivers the ONE identity-carrying frame
     # (a frame without ``meta.mid`` lets a client receiving the row through a
     # second door render it a second time as a duplicate).
-    append_and_surface(
+    _linked_row = append_and_surface(
         _dashboard_state,  # type: ignore[arg-type]
         _linked_slot,
         "user",
@@ -1324,6 +1363,12 @@ async def _route_linked_thread(
     # behind a running turn, and Resume all (or its own Continue) runs it.
     _starts = not _linked_slot.running and not crew_pause.holds_slot(_linked_slot)
     _seated: dict[str, Any] | None = None
+    # Queues behind sign-in-held prompts unless a no-model command (with commands on).
+    from kiro_crew.dashboard.chat_utils_injected_rows import signout_gate
+
+    _behind_signout = _starts and signout_gate(_linked_slot, text if interpret_commands else "")
+    if _behind_signout:
+        _starts = False
     # A shared user's text marks the slot's session, whether it opens the turn or
     # waits for one; the owner's clears it only when their own typed words (not a
     # button's or card's answer) open the turn with nothing else queued or running
@@ -1371,6 +1416,8 @@ async def _route_linked_thread(
     if _starts:
         from kiro_crew.dashboard.chat import _run_chat
 
+        # Passed only when set, so every other message starts the turn it always did.
+        _reply_only: dict[str, Any] = {"_mirror_reply_only": True} if _reply_optional else {}
         _chat_task = asyncio.create_task(
             _run_chat(
                 _dashboard_state,  # type: ignore[arg-type]
@@ -1388,6 +1435,8 @@ async def _route_linked_thread(
                 _slack_voice=(
                     None if had_voice_input is None else (session_key, user_id, had_voice_input)
                 ),
+                _current_message=_linked_row,
+                **_reply_only,
             )
         )
         _linked_slot.task = _chat_task
@@ -1417,6 +1466,7 @@ async def _route_linked_thread(
         from kiro_crew.dashboard.chat_delivery import (
             COMMANDS_OFF_META_KEY,
             EXPANSIONS_OFF_META_KEY,
+            MIRROR_REPLY_ONLY_META_KEY,
         )
         from kiro_crew.dashboard.session_control import containment_meta
 
@@ -1425,7 +1475,7 @@ async def _route_linked_thread(
         # only a constraint that appears AFTER this enqueue drops the entry.
         # *user_meta* rides on the entry too: the drain writes the turn's own
         # user row from the entry's meta.
-        _linked_slot.queue_append(
+        _queue_id = _linked_slot.queue_append(
             _queued_text,
             meta={
                 **{k: dict(v) if isinstance(v, dict) else v for k, v in (user_meta or {}).items()},
@@ -1435,6 +1485,8 @@ async def _route_linked_thread(
                     if interpret_commands
                     else {COMMANDS_OFF_META_KEY: True, EXPANSIONS_OFF_META_KEY: True}
                 ),
+                # The drain reads it per entry: only a batch of such replies stays optional.
+                **({MIRROR_REPLY_ONLY_META_KEY: True} if _reply_optional else {}),
             },
             directive_user_origin=True,
             directive_channel_origin=True,
@@ -1442,6 +1494,19 @@ async def _route_linked_thread(
             # drained turn by. On the entry when it joins the queue.
             source_channels=(channel,),
         )
+        if _behind_signout:
+            import uuid
+
+            from kiro_crew.dashboard import responsive_chat
+            from kiro_crew.dashboard.chat_runner import _drain_parked_queues
+            from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
+
+            # The drain reuses the row already written, so it writes no second one.
+            for _waiting in _linked_slot._queue:
+                if _waiting.get("id") == _queue_id:
+                    _waiting[PUT_BACK_KEY] = uuid.uuid4().hex
+                    responsive_chat.remember_row(_linked_slot, _waiting, _linked_row)
+            await _drain_parked_queues(_dashboard_state, [_linked_slot.key], signout_drain=True)  # type: ignore[arg-type]
     _dashboard_state.push_slots_update()  # type: ignore[attr-defined]
     sel().log_tool_invocation(
         session_key=session_key,

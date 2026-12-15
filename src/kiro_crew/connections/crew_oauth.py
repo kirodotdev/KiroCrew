@@ -668,7 +668,16 @@ class TokenStore:
         self._vault = vault
 
     def read(self, slug: str) -> tuple[Tokens, str] | None:
-        held = self._vault.get_with_revision(token_entry_name(slug))
+        from cryptography.exceptions import InvalidTag
+
+        name = token_entry_name(slug)
+        try:
+            held = self._vault.get_with_revision(name)
+        except InvalidTag:
+            # This one entry does not open: nothing usable, like a pair that does not
+            # parse. A vault key that opens no entry at all raises here instead.
+            self._vault.get_items_readable([name])
+            return None
         if held is None:
             return None
         value, revision = held
@@ -888,7 +897,16 @@ class SignIn:
         site = web.TCPSite(self._runner, "127.0.0.1", port)
         try:
             await site.start()
-        except OSError:
+        except OSError as exc:
+            # errno 10013 (WSAEACCES) or 13 is a refused bind, as a Windows excluded
+            # port range gives, with no holder; the row reason stays "busy", so the log
+            # is where the two cases differ.
+            logger.warning(
+                "Crew OAuth loopback bind refused for %s: port %d, errno=%s",
+                self.slug,
+                port,
+                exc.errno,
+            )
             await self._runner.cleanup()
             self._runner = None
             raise CrewOAuthError("callback_port_busy") from None

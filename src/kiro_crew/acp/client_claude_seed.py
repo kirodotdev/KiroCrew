@@ -9,8 +9,9 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_excluded``,
 ``_claude_settings_authored``, ``_claude_settings_claim_unrevoked``,
-``_claude_settings_shared``, ``_claude_settings_written``, ``_claude_tools_withheld_reason``,
-``_permission_surface_share_validated``, ``claude_mode_pinned_notice``.
+``_claude_settings_dir_identity``, ``_claude_settings_shared``, ``_claude_settings_written``,
+``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
+``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
 ``_model``, ``_permission_mode``, ``_seed_owner``, ``_session_key``, ``_work_dir``.
@@ -23,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -36,7 +38,9 @@ from kiro_crew.acp.claude_settings_sources import (
 )
 from kiro_crew.acp.client_claude_file_asks import _prepare_claude_write_asks
 from kiro_crew.acp.client_claude_session import (
+    _CLAUDE_GATE_ASK_RULES,
     _CLAUDE_SCHEDULER_ASK_RULES,
+    _claude_carries_gate_asks,
     _prepare_claude_credential_asks,
 )
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
@@ -67,6 +71,84 @@ _CLAUDE_NO_SEED_LOSSES = (
     "or, on a claude-agent-acp too old to take Crew's session options, the ask rules "
     "for Claude's own cron and wake-up tools"
 )
+
+#: How many times the seed's create makes its folder again after the folder vanished
+#: between the folder step and the create (a sibling's teardown removed it as empty).
+_SEED_CREATE_ATTEMPTS = 3
+
+
+#: The ignore file the seed write puts in a ``.claude`` folder it created, and its bytes.
+#: Git then ignores the seed and the ignore file, so a seed written into a checkout
+#: leaves ``git status`` exactly as it was, while anything a person adds to the folder
+#: stays listed. The seed has to sit in the work dir: claude-agent-acp picks a session's
+#: starting permission mode and model from the settings files it reads there, and the
+#: ``settings`` option's flag tier is not among them.
+SEED_FOLDER_IGNORE_NAME = ".gitignore"
+SEED_FOLDER_IGNORE_BYTES = b"/settings.local.json\n/.gitignore\n"
+
+
+def _write_seed_folder_ignore(folder: Path) -> None:
+    """Put the ignore file in the ``.claude`` *folder* the seed write just created.
+
+    Created exclusively and never through a link, so nothing already at the name is
+    touched. Never raises: without the file the seed still governs the session, and git
+    merely lists it as untracked.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    # Binary on Windows too, so the bytes on disk are the ones teardown compares.
+    flags |= getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(folder / SEED_FOLDER_IGNORE_NAME, flags, 0o644)
+    except OSError:
+        logger.debug("left %s without an ignore file", folder, exc_info=True)
+        return
+    try:
+        os.write(fd, SEED_FOLDER_IGNORE_BYTES)
+    except OSError:
+        logger.debug("could not write the ignore file in %s", folder, exc_info=True)
+    finally:
+        os.close(fd)
+
+
+def _remove_seed_folder_ignore(folder: Path) -> bool:
+    """Remove the ignore file from *folder* when it is the folder's only entry.
+
+    Only a regular file holding exactly :data:`SEED_FOLDER_IGNORE_BYTES`: one a person
+    edited, or a folder holding anything else, stays as it is. Whether it was removed.
+    """
+    marker = folder / SEED_FOLDER_IGNORE_NAME
+    try:
+        if os.listdir(folder) != [SEED_FOLDER_IGNORE_NAME]:
+            return False
+        found = os.lstat(marker)
+        if not stat.S_ISREG(found.st_mode) or found.st_size != len(SEED_FOLDER_IGNORE_BYTES):
+            return False
+        if marker.read_bytes() != SEED_FOLDER_IGNORE_BYTES:
+            return False
+        os.unlink(marker)
+    except OSError:
+        return False
+    return True
+
+
+def _create_seed_folder(folder: Path) -> tuple[int, int] | None:
+    """Make *folder* when it is missing: its ``(st_dev, st_ino)`` when this call created it.
+
+    ``None`` when the folder was already there, so only the session that created it
+    removes it again (``_remove_folder_if_empty``). A folder made here also gets the
+    ignore file that keeps the seed out of ``git status`` (``_write_seed_folder_ignore``);
+    nothing but the seed is written into a folder that was already there. Raises as
+    ``mkdir`` does when something other than a folder holds the name.
+    """
+    try:
+        folder.mkdir(parents=True)
+    except FileExistsError:
+        if not folder.is_dir():
+            raise
+        return None
+    made = os.lstat(folder)
+    _write_seed_folder_ignore(folder)
+    return (made.st_dev, made.st_ino)
 
 
 def _claude_settings_usable(path: Path) -> bool:
@@ -336,6 +418,10 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # Every seed also makes Claude's own scheduler tools ask, after the toolsSettings
     # rules so those keep their order.
     ask_rules.extend(rule for rule in _CLAUDE_SCHEDULER_ASK_RULES if rule not in ask_rules)
+    # Then the shell, file-write and web-fetch asks, so an allow rule or a mode in the
+    # user's or the project's Claude settings cannot run those calls past Crew's gate.
+    if _claude_carries_gate_asks(self):
+        ask_rules.extend(rule for rule in _CLAUDE_GATE_ASK_RULES if rule not in ask_rules)
     # And the credential-path asks, built off the loop as the seed starts
     # (_seed_session_settings): a file-tool call on one of those paths then reaches
     # the sensitive-path floor at Crew's gate in every permission mode.
@@ -694,7 +780,11 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     # holds it for the ``except`` to restore if the write does not land.
     reseed_aside: tuple[Path, tuple[int, int]] | None = None
     try:
-        local_settings.parent.mkdir(parents=True, exist_ok=True)
+        # The teardown removes the folder this session created once it is empty,
+        # so a session leaves no ``.claude`` entry in a folder that had none.
+        created = _create_seed_folder(local_settings.parent)
+        if created is not None:
+            self._claude_settings_dir_identity = created
         # BYTES on both branches, never text mode: Python's text layer rewrites
         # "\n" to "\r\n" on Windows, which would make the file on disk LARGER than
         # the payload and different from the bytes this session records. The
@@ -866,7 +956,18 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
             # the name and so cannot arbitrate a create race at all.
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
             try:
-                fd = os.open(local_settings, flags, 0o600)
+                for attempt in range(1, _SEED_CREATE_ATTEMPTS + 1):
+                    try:
+                        fd = os.open(local_settings, flags, 0o600)
+                        break
+                    except FileNotFoundError:
+                        # A sibling's teardown removed the folder as empty after
+                        # the folder step above: make it again, as this session's.
+                        if attempt == _SEED_CREATE_ATTEMPTS:
+                            raise
+                        created = _create_seed_folder(local_settings.parent)
+                        if created is not None:
+                            self._claude_settings_dir_identity = created
             except FileExistsError:
                 # A sibling won the create race. When its just-written seed is
                 # already recorded and shareable with this payload, share it

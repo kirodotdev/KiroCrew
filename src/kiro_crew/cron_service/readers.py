@@ -18,11 +18,11 @@ from typing import Any, NamedTuple
 
 from kiro_crew.cron_service.identity import agent_sequence_dispatches
 from kiro_crew.cron_service.store import (
-    _CRONS_FILE,
     CronStoreUnreadable,
     _is_loadable_record,
     _read_job_records,
 )
+from kiro_crew.cron_service.store_location import store_path
 
 # ``$skill`` token pattern (mirrors skills._DOLLAR_SKILL_PATTERN; duplicated
 # here to avoid a cron<->skills import cycle).
@@ -43,7 +43,7 @@ def referenced_skill_names() -> set[str]:
 
     out: set[str] = set()
     try:
-        for j in _read_job_records(seams.config_dir() / _CRONS_FILE)[0]:
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
             msg = j.get("message")
             # One malformed record (the store keeps those) must not drop every job's skills.
             if not isinstance(msg, str):
@@ -89,7 +89,7 @@ def dispatched_agents_from_disk(*, loadable_only: bool) -> list[tuple[str, str, 
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    store = seams.config_dir() / _CRONS_FILE
+    store = store_path(seams.config_dir())
     records, loadable = _read_job_records(store)
     if not records and not loadable:
         # Present but unreadable (permissions, bytes, JSON, shape): the
@@ -171,7 +171,7 @@ def bound_script_runs_from_disk(member_id: str) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     try:
-        for j in _read_job_records(seams.config_dir() / _CRONS_FILE)[0]:
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
             if j.get("member_id") != member_id or not j.get("script"):
                 continue
             ran = j.get("last_run_ts")
@@ -201,7 +201,7 @@ def member_job_ids_from_disk(member_id: str) -> tuple[set[str], bool]:
 
     if not member_id:
         return set(), True
-    records, loadable = _read_job_records(seams.config_dir() / _CRONS_FILE)
+    records, loadable = _read_job_records(store_path(seams.config_dir()))
     ids = {
         j["id"]
         for j in records
@@ -233,7 +233,7 @@ def job_schedules_from_disk() -> dict[str, StoredSchedule]:
 
     out: dict[str, StoredSchedule] = {}
     try:
-        for j in _read_job_records(seams.config_dir() / _CRONS_FILE)[0]:
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
             if not _is_loadable_record(j):
                 continue
             out[j["id"]] = StoredSchedule(

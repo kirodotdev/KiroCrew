@@ -19,6 +19,7 @@ Instance fields read: ``_native_skill_projection``, ``_session_key``,
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import glob
 import logging
 import os
@@ -27,7 +28,7 @@ import signal
 import stat
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Mapping, NamedTuple
+from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple
 
 from kiro_crew import agent_scratch, platform_compat
 from kiro_crew.acp import launch as launch_mod
@@ -761,7 +762,12 @@ def apply_pod_bundle_spawn(
 
 
 def finish_suspended_spawn(
-    process: asyncio.subprocess.Process, pid: int, *, label: str, background: bool = False
+    process: asyncio.subprocess.Process,
+    pid: int,
+    *,
+    label: str,
+    background: bool = False,
+    before_resume: Callable[[], bool] | None = None,
 ) -> None:
     """Apply the Windows resource ceiling to a just-spawned child, then resume it.
 
@@ -817,6 +823,13 @@ def finish_suspended_spawn(
     *background* is the runtime's background role, handed to the ceiling so
     ``agent.windows_background_qos`` can mark the tree as background work while
     it is still suspended (``kiro_crew.windows_background_qos``).
+
+    *before_resume* (``launch_child_stop.admitted_until_resume``) is asked right
+    before the resume whether the shared scratch directory the child mounts is
+    still admitted. When it is not, the child is killed without ever running and
+    a transient :class:`AcpError` is raised, so the next spawn checks it again.
+    That kill goes through *process*, the handle this spawn created, so it can only
+    reach this child and needs no ownership check.
     """
     owned = not platform_compat.IS_WINDOWS or platform_compat.get_ppid(pid) == os.getpid()
     try:
@@ -831,6 +844,20 @@ def finish_suspended_spawn(
                 pid,
             )
     finally:
+        if platform_compat.IS_WINDOWS and before_resume is not None and not before_resume():
+            logger.warning(
+                "agent-scratch: the shared scratch directory of suspended %s (PID %d) was "
+                "refused before its resume; killing it unresumed",
+                label,
+                pid,
+            )
+            with contextlib.suppress(OSError, ProcessLookupError):
+                process.kill()
+            raise AcpError(
+                "the shared scratch directory was refused during the spawn; "
+                "the next spawn checks it again",
+                transient=True,
+            )
         if platform_compat.IS_WINDOWS and not platform_compat.resume_process_main_thread(pid):
             if owned and platform_compat.pid_exists(pid):
                 logger.error(

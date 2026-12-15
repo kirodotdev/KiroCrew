@@ -25,10 +25,8 @@ vi.mock('../api/client', async importOriginal => {
       kasLoginSources: vi.fn().mockResolvedValue({
         active: 'none',
         kiro_crew: { stored: false },
-        kiro_cli: { stored: false, usable: false },
+        kiro_cli: { stored: false },
         name_pending: false,
-        same_account: null,
-        can_use_kiro_cli: false,
       }),
       kasLoginLogout: vi.fn().mockResolvedValue({ ok: true }),
       kasLoginBeginDevice: vi.fn().mockResolvedValue({
@@ -471,7 +469,7 @@ describe('KiroSignInCard', () => {
       expect(note).toBeNull()
       expect(expiry).toBeNull()
     } else {
-      expect(note).toHaveTextContent('This sign-in has no refresh token')
+      expect(note).toHaveTextContent("This sign-in can't renew itself")
       expect(expiry).toHaveTextContent('Access token expires')
     }
   })

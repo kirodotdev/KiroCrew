@@ -109,9 +109,7 @@ def _family_sources() -> dict[str, str]:
     return {name: path.read_text(encoding="utf-8") for name, path in files.items()}
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -126,7 +124,7 @@ def _test_tree_files() -> list[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             out.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")
@@ -276,9 +274,7 @@ _SPELLING_CASES = {
 }
 
 
-# --------------------------------------------------------------------------- #
 # Reach
-# --------------------------------------------------------------------------- #
 
 
 def reach_problems(
@@ -352,9 +348,7 @@ def test_a_patch_of_every_scanned_function_reaches_every_holder_and_undoes(
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # The family
-# --------------------------------------------------------------------------- #
 
 
 def _relative_owner_imports(tree: ast.Module) -> set[str]:

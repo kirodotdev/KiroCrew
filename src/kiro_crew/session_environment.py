@@ -8,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -26,8 +26,17 @@ class SessionEnvironmentUnavailable(RuntimeError):
 #: Ordered start stages: sign-in and lookup, compute, guest worker, local engine.
 START_STAGES: tuple[str, ...] = ("checking", "provisioning", "connecting", "starting_agent")
 _START_PROGRESS_MAX = 256
-#: key -> (stage, entered at, began at, stages entered, reconnect)
-_start_progress: dict[str, tuple[str, float, float, tuple[str, ...], bool]] = {}
+
+
+class _StartProgress(NamedTuple):
+    stage: str
+    entered_at: float
+    began_at: float
+    stages: tuple[str, ...]
+    reconnect: bool
+
+
+_start_progress: dict[str, _StartProgress] = {}
 
 
 def report_start_stage(session_key: str | None, stage: str) -> None:
@@ -36,16 +45,18 @@ def report_start_stage(session_key: str | None, stage: str) -> None:
         return
     now = time.monotonic()
     previous = _start_progress.get(session_key)
-    began = previous[2] if previous is not None else now
-    entered = previous[3] if previous is not None else ()
+    began = previous.began_at if previous is not None else now
+    entered = previous.stages if previous is not None else ()
     if stage not in entered:
         entered = (*entered, stage)
     # Decided when the start begins: an already-attached session is reconnecting.
-    reconnect = previous[4] if previous is not None else session_key in _remote_workspaces
+    reconnect = previous.reconnect if previous is not None else session_key in _remote_workspaces
     if previous is None and len(_start_progress) >= _START_PROGRESS_MAX:
         # Bounded against leaks; the oldest goes first.
         _start_progress.pop(next(iter(_start_progress)))
-    _start_progress[session_key] = (stage, now, began, entered, reconnect)
+    _start_progress[session_key] = _StartProgress(
+        stage=stage, entered_at=now, began_at=began, stages=entered, reconnect=reconnect
+    )
 
 
 def clear_start_stage(session_key: str | None) -> None:
@@ -115,8 +126,15 @@ def forget_remote_workspace(session_key: str | None, *, owner: object = None) ->
 # In-memory, bounded, and refreshed in the background at most once a minute per
 # session, so building a turn's context never waits on a remote round trip.
 REMOTE_MEMORY_MAX_AGE_SECS = 60.0
-#: session key -> (available bytes, total bytes, monotonic time read)
-_remote_memory: dict[str, tuple[int, int, float]] = {}
+
+
+class _RemoteMemory(NamedTuple):
+    available_bytes: int
+    total_bytes: int
+    read_at: float  # monotonic
+
+
+_remote_memory: dict[str, _RemoteMemory] = {}
 _remote_memory_refreshing: set[str] = set()
 #: session key -> monotonic time the last background read was started.
 _refresh_attempted: dict[str, float] = {}
@@ -164,7 +182,9 @@ def remember_remote_memory(session_key: str | None, available: int, total: int) 
         return
     if session_key not in _remote_memory and len(_remote_memory) >= _REMOTE_WORKSPACES_MAX:
         _remote_memory.pop(next(iter(_remote_memory)))
-    _remote_memory[session_key] = (int(available), int(total), time.monotonic())
+    _remote_memory[session_key] = _RemoteMemory(
+        available_bytes=int(available), total_bytes=int(total), read_at=time.monotonic()
+    )
 
 
 def remote_memory_for(session_key: str | None) -> tuple[int, int, float] | None:
@@ -172,7 +192,7 @@ def remote_memory_for(session_key: str | None) -> tuple[int, int, float] | None:
     entry = _remote_memory.get(session_key or "")
     if entry is None:
         return None
-    return entry[0], entry[1], time.monotonic() - entry[2]
+    return entry.available_bytes, entry.total_bytes, time.monotonic() - entry.read_at
 
 
 def refresh_remote_memory_soon(session_key: str | None) -> None:

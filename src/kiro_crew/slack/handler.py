@@ -111,7 +111,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401 - read by the owners
     load_window_off_loop,
 )
 from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
-from kiro_crew.deny_notice import steer_refusal_notice
+from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -166,6 +166,7 @@ from kiro_crew.messaging.dispatch import (
     await_replay_gap,
     consume_reinjection,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     session_stop_generation,
     stop_reason_landed,
@@ -257,6 +258,7 @@ from kiro_crew.slack.channel_crew import (  # noqa: F401 - read by the owners
     bind_bot_memory,
     bot_label,
     bots_text,
+    chat_runs_bot,
     context_template,
     crew_bots,
     memory_binding_refusal,
@@ -758,6 +760,8 @@ class _VoiceConfig:
     sessions: set[str] = None  # type: ignore[assignment]  # threads with voice on
     global_enabled: bool = False
     auto_speak: bool = False
+    # Dashboard auto-speak reads aloud only the reply to a dictated message.
+    auto_speak_after_dictation: bool = False
     voices: dict[str, str] = None  # type: ignore[assignment]
     engines: dict[str, str] = None  # type: ignore[assignment]
     rates: dict[str, str] = None  # type: ignore[assignment]

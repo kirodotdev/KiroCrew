@@ -167,8 +167,9 @@ own PreToolUse gate before the harness is allowed to run it. See
 | `test/` | pytest suite |
 
 A skill that a shipped feature depends on must live in
-`src/kiro_crew/builtin_skills/`; only `src/` is packaged, so a required skill
-placed in top-level `skills/` never reaches an installed user.
+`src/kiro_crew/builtin_skills/` or `src/kiro_crew/deploy/skills/` (installed by
+`kiro_crew.deploy`); only `src/` is packaged, so a required skill placed in
+top-level `skills/` never reaches an installed user.
 
 ## Backend component map
 
@@ -545,6 +546,8 @@ a surface nobody owns. This is what makes the per-job-family overview tractable:
 a team swaps the whole overview, rather than five apps bidding for space inside
 one. The card-composition shape already exists as edition seam 7,
 `registerOverviewStatCards`, and it has no registrants in the stock build.
+A host region may also accept additive app controls under a host-enforced global cap,
+as session controls and the composer spot do; the host owns the region's layout.
 
 **The shipped set is a starting opinion.** Built-in apps are curated defaults, so
 users and field engineers pick which surfaces are central to their work. Because
@@ -556,7 +559,8 @@ becomes a way to decline a feature while appearing to accept it. Three gaps are
 open against that standard today:
 
 - Apps add, and cannot intervene. `backend.hooks` (`routes`, `on_startup`,
-  `on_shutdown`, and the `on_browser_media_ended` notice) and
+  `on_shutdown`, and the `on_browser_media_ended` and `on_session_title_ready`
+  notices) and
   `setup.onEnable` / `onDisable` are the in-gateway entry points, and none of
   them lets an app take a position in a flow the core owns.
   `HookManager` is built only from `config.json`'s `hooks` section
@@ -681,7 +685,7 @@ entries:
 ├── memory_stores/          # member/named stores (SQLite memory + lessons)
 ├── sessions/               # JSONL conversation logs (+ archive/)
 ├── lessons.jsonl           # Global V1 learned corrections
-├── crons.json              # scheduled jobs
+├── cron-store/             # crons.json: scheduled jobs (read-only in the sandbox)
 ├── crons/                  # cron script bodies
 ├── hooks.json              # webhook workflow context
 ├── instances.json          # remote instance registry
@@ -720,7 +724,6 @@ detail; this table is only an index.
 | Heartbeat (periodic background tasks) | `src/kiro_crew/heartbeat.py` | [heartbeat.md](../system-specs/modules/heartbeat.md) |
 | Conversation history (JSONL + consolidation) | `src/kiro_crew/history.py` | [history.md](../system-specs/modules/history.md) |
 | Instances (multi-instance over SSH) | `src/kiro_crew/instances/` | [instances.md](../system-specs/modules/instances.md) |
-| Issue Radar app | `src/kiro_crew/apps/builtins/issue_radar/` | [issue-radar.md](../system-specs/modules/issue-radar.md) |
 | Knowledge library (ingest + hybrid retrieval) | `src/kiro_crew/knowledge/` | [knowledge.md](../system-specs/modules/knowledge.md) |
 | Self-learning, cron, and dashboard API | `src/kiro_crew/learn.py`, `cron.py`, `cron_service/`, `dashboard/` | [learn-cron-dashboard.md](../system-specs/modules/learn-cron-dashboard.md) |
 | MCP Apps (interactive `ui://` rendering) | `src/kiro_crew/mcp_gateway/` | [mcp-apps.md](../system-specs/modules/mcp-apps.md) |

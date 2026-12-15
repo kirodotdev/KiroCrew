@@ -3,7 +3,10 @@
 kiro-cli runs a hook's command through ``$SHELL -c`` (``cmd /C`` or PowerShell on
 Windows), so on POSIX the path is written shell-quoted: a path made of the characters
 the hook-path class admits comes out byte for byte, and a path holding shell syntax
-would still run as the one script it names if the class ever admitted it.
+would still run as the one script it names if the class ever admitted it. On Windows a
+``.sh`` script is handed to Git for Windows' bash through ``cmd.exe /d /c call``, a
+path with a space is handed to ``cmd.exe /d /c`` double-quoted, and any other path is
+written as it is.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
@@ -64,7 +67,10 @@ def _script(path: Path, sentinel: Path) -> None:
     path.chmod(0o755)
 
 
-def test_a_path_the_class_admits_is_written_unchanged(tmp_path: Path) -> None:
+def test_a_path_the_class_admits_is_written_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(kiro_hooks, "_windows_bash_prefix", lambda: None)
     root = tmp_path.resolve()
     hook = root / "hooks" / "guard.sh"
     _script(hook, root / "ran")
@@ -103,23 +109,194 @@ def test_the_written_command_runs_only_the_hook_whatever_its_path_holds(
         assert not decoy_ran.exists(), shell
 
 
-def test_the_command_is_quoted_on_posix_and_left_for_cmd_or_powershell_on_windows(
+def test_the_command_is_quoted_on_posix_and_handed_to_cmd_quoted_on_windows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(kiro_hooks, "_SAFE_PATH_RE", re.compile(r"^[^\x00]+$"))
-    hook = tmp_path.resolve() / "a b" / "hook.sh"
-    _script(hook, tmp_path / "ran")
+    spaced = tmp_path.resolve() / "a b" / "hook.sh"
+    plain = r"C:\hooks\ab\hook.cmd"
+    _script(spaced, tmp_path / "ran")
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    assert _written(hook) == shlex.quote(str(hook))
+    assert _written(spaced) == shlex.quote(str(spaced))
+    assert kiro_hooks._spec_hook_script(_written(spaced)) == _written(spaced)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    assert _written(hook) == str(hook)
+    monkeypatch.setattr(kiro_hooks, "_windows_bash_prefix", lambda: None)
+    cmd = r"C:\Windows\system32\cmd.exe"
+    monkeypatch.setattr(platform_compat, "trusted_system_bin_quiet", {"cmd": cmd}.get)
+    assert _written(spaced) == f'{cmd} /d /c "{spaced}"'
+    assert kiro_hooks._spec_hook_command(plain) == plain
+    # Read back to the path a hook file or a Hooks-page hook names; any other
+    # spelling stays literal, as the recorded decision on a script that is both a
+    # saved hook and a spec hook says.
+    assert kiro_hooks._spec_hook_script(_written(spaced)) == str(spaced)
+    assert kiro_hooks._spec_hook_script(plain) == plain
+    assert kiro_hooks._spec_hook_script(f'"{spaced}"') == f'"{spaced}"'
+    assert (
+        kiro_hooks._spec_hook_script(f'{cmd} /d /c "type guide.txt"')
+        == f'{cmd} /d /c "type guide.txt"'
+    )
+    show = f'{cmd} /d /c "{tmp_path.resolve() / "show.cmd"} guide.txt"'
+    assert kiro_hooks._spec_hook_script(show) == show
+    # The writer never wraps a space-free path, so that spelling is not its form either.
+    assert kiro_hooks._spec_hook_script(f'{cmd} /d /c "{plain}"') == f'{cmd} /d /c "{plain}"'
+    # A share is never stat-ed to judge it: that stat would be an SMB probe of the host.
+    share = "//host/share/a b/x.cmd"
+    probed: list[str] = []
+    monkeypatch.setattr(kiro_hooks.os.path, "isfile", lambda p: probed.append(p) or True)
+    assert kiro_hooks._spec_hook_script(f'{cmd} /d /c "{share}"') == f'{cmd} /d /c "{share}"'
+    assert share not in probed
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd and PowerShell")
+def test_a_hook_in_a_folder_with_a_space_runs_alone_in_each_windows_hook_shell(
+    tmp_path: Path,
+) -> None:
+    """kiro-cli v3 (``cmd.exe /d /s /c``), kiro-cli v2 (PowerShell ``-Command``) and Kiro
+    Crew's own runner (``%ComSpec% /c``) each run the written command as the one hook,
+    never the program a split at the space names, nor a ``cmd`` planted in the cwd."""
+    root = tmp_path.resolve()
+    if " " in str(root):
+        pytest.skip(f"this run's temp root cannot hold the split decoy: {root}")
+    ran, decoy_ran = root / "ran", root / "decoy-ran"
+    hook = root / "a b" / "hook.cmd"
+    hook.parent.mkdir()
+    hook.write_text(f'@echo ran> "{ran}"\r\n')
+    for decoy in (root / "a.cmd", root / "cmd.bat", root / "cmd.cmd"):
+        decoy.write_text(f'@echo ran> "{decoy_ran}"\r\n')
+    command = _written(hook)
+    assert command != str(hook)
+    runs: list[tuple[str, str | list[str], bool]] = [
+        ("kiro-cli v3", f'cmd.exe /d /s /c "{command}"', False),
+        (
+            "kiro-cli v2",
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            False,
+        ),
+        ("Kiro Crew", command, True),
+    ]
+    if shutil.which("pwsh"):
+        runs.append(("pwsh", ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command], False))
+    for name, args, shell in runs:
+        ran.unlink(missing_ok=True)
+        subprocess.run(
+            args,
+            shell=shell,
+            cwd=root,
+            check=True,
+            timeout=default_timeout(),
+            stdin=subprocess.DEVNULL,
+        )
+        assert ran.exists(), name
+        assert not decoy_ran.exists(), name
+
+
+def test_on_windows_a_shell_script_is_handed_to_git_for_windows_bash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Git for Windows' bash comes from its fixed install roots only, after System32's
+    cmd.exe; without either one the script is written as before, with a warning."""
+    monkeypatch.setattr(kiro_hooks, "_SAFE_PATH_RE", re.compile(r"^[^\x00]+$"))
+    root = tmp_path.resolve()
+    plain, spaced, other = root / "hooks" / "guard.sh", root / "a b" / "guard.sh", root / "x.cmd"
+    for hook in (plain, spaced, other):
+        _script(hook, root / "ran")
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    cmd = r"C:\Windows\system32\cmd.exe"
+    monkeypatch.setattr(platform_compat, "trusted_system_bin_quiet", {"cmd": cmd}.get)
+    # Roots no host has, so the lookup finds exactly what ``installed`` holds.
+    roots = (r"C:\kc test\Git\cmd", r"C:\kc test (x86)\Git\cmd")
+    monkeypatch.setattr(platform_compat, "_WINDOWS_GIT_DIRS", roots)
+    installed: set[str] = set()
+    isfile, access = kiro_hooks.os.path.isfile, kiro_hooks.os.access
+    monkeypatch.setattr(kiro_hooks.os.path, "isfile", lambda p: p in installed or isfile(p))
+    monkeypatch.setattr(kiro_hooks.os, "access", lambda p, m: p in installed or access(p, m))
+
+    for bash in (r"C:\kc test (x86)\Git\bin\bash.exe", r"C:\kc test\Git\bin\bash.exe"):
+        installed.add(bash)
+        for hook in (plain, spaced):
+            command = _written(hook)
+            assert command == f'{cmd} /d /c call "{bash}" "{hook}"'
+            assert kiro_hooks._spec_hook_script(command) == str(hook)
+        assert _written(other) == str(other)
+        # Only a script the writer hands to bash reads back to its path.
+        assert kiro_hooks._spec_hook_script(f'{cmd} /d /c call "{bash}" "{other}"') == (
+            f'{cmd} /d /c call "{bash}" "{other}"'
+        )
+
+    monkeypatch.setattr(platform_compat, "trusted_system_bin_quiet", {}.get)
+    assert _written(plain) == str(plain)
+    monkeypatch.setattr(platform_compat, "trusted_system_bin_quiet", {"cmd": cmd}.get)
+    installed.clear()
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        assert _written(plain) == str(plain)
+        assert _written(spaced) == f'{cmd} /d /c "{spaced}"'
+        assert _written(other) == str(other)
+
+    def warned(hook: Path) -> int:
+        return sum(
+            r.name == kiro_hooks.agent_mod.logger.name
+            and "file association" in r.getMessage()
+            and repr(str(hook)) in r.getMessage()
+            for r in caplog.records
+        )
+
+    assert (warned(plain), warned(spaced), warned(other)) == (1, 1, 0)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd, PowerShell and Git for Windows")
+@pytest.mark.parametrize("code", [0, 2])
+def test_a_shell_script_hook_reads_its_event_and_returns_its_exit_code_in_each_windows_shell(
+    code: int, tmp_path: Path
+) -> None:
+    """Each Windows hook shell runs the written ``.sh`` command with the event on stdin;
+    kiro-cli v3 and Kiro Crew's own runner return the script's exit code."""
+    installs = [
+        PureWindowsPath(d).parent / "bin" / "bash.exe" for d in platform_compat._WINDOWS_GIT_DIRS
+    ]
+    if not any(Path(bash).is_file() for bash in installs):
+        pytest.skip("Git for Windows is not in its install folder on this host")
+    root = tmp_path.resolve()
+    event = '{"hook_event_name": "preToolUse", "tool_name": "execute_bash"}'
+    for folder in ("plain", "a b"):
+        marker = root / folder / "event.json"
+        hook = root / folder / "guard.sh"
+        hook.parent.mkdir()
+        hook.write_text(f"cat > '{marker.as_posix()}'\nexit {code}\n", newline="\n")
+        command = _written(hook)
+        runs: list[tuple[str, str | list[str], bool]] = [
+            ("kiro-cli v3", f'cmd.exe /d /s /c "{command}"', False),
+            (
+                "kiro-cli v2",
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                False,
+            ),
+            ("Kiro Crew", command, True),
+        ]
+        if shutil.which("pwsh"):
+            runs.append(
+                ("pwsh", ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command], False)
+            )
+        for name, args, shell in runs:
+            marker.unlink(missing_ok=True)
+            done = subprocess.run(
+                args,
+                shell=shell,
+                cwd=root,
+                input=event.encode(),
+                capture_output=True,
+                timeout=default_timeout(),
+            )
+            assert marker.read_text(encoding="utf-8") == event, (folder, name, done)
+            if name in ("kiro-cli v3", "Kiro Crew"):
+                assert done.returncode == code, (folder, name, done)
 
 
 #: Every function in the module that builds an entry with a ``command`` key, and why
 #: its value may be what it is. A new one must be added here, after deciding whether
 #: what it builds reaches a kiro-cli spec.
 _COMMAND_ENTRY_BUILDERS = {
-    "_merge_kiro_hooks": "the one writer of user hooks into the spec, shell-quoted on POSIX",
+    "_merge_kiro_hooks": "the one writer of user hooks into the spec, quoted by _spec_hook_command",
     "hook_documents_to_object_form": "a projection that _merge_kiro_hooks validates and writes",
     "_autoimport_kiro_hooks": "found scripts that _merge_kiro_hooks validates and writes",
     "unsent_kiro_hook_rows": "Hooks page rows, never written into a spec",

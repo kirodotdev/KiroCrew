@@ -314,6 +314,17 @@ describe('AboutPanelUpdateChanges', () => {
       .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/commits/lts-v0.3.0')
   })
 
+  it('links a build-numbered update to the release it ships, on either line', () => {
+    // A repackaged build adds a fourth number; the tags name the release alone.
+    render(<AboutPanelUpdateChanges notes="" version="0.14.1.1" />)
+    expect(screen.getByRole('link', { name: /Release notes/ }))
+      .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/releases/tag/v0.14.1')
+    cleanup()
+    render(<AboutPanelUpdateChanges notes="" version="0.3.0.2" />, { releases: [], edition: 'lts' })
+    expect(screen.getByRole('link', { name: /Release notes/ }))
+      .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/commits/lts-v0.3.0')
+  })
+
   it('links the release list for a version with no tag of its own', () => {
     render(<AboutPanelUpdateChanges notes="" version="0.13.0-nightly.20261120t010101" />)
     expect(screen.getByRole('link', { name: /Release notes/ }))

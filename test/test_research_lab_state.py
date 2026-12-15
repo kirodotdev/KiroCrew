@@ -75,9 +75,7 @@ def _beside(home: Path) -> list[str]:
     return sorted(p.name for p in root.iterdir() if p.name != "data")
 
 
-# --------------------------------------------------------------------------- #
 # The copy
-# --------------------------------------------------------------------------- #
 
 
 def test_nothing_to_move_seals_and_creates_nothing(home):
@@ -200,9 +198,7 @@ def test_the_row_runs_this_move_for_the_app():
     assert row.start_refusal() is None
 
 
-# --------------------------------------------------------------------------- #
 # Through APPLY: held without the move, adopted with it
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture

@@ -13,10 +13,11 @@ the patch surface callers and tests use. Logs under that module's logger.
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import Any
 
-from kiro_crew import mcp_cleanup
+from kiro_crew import mcp_cleanup, verdict_log
 from kiro_crew.acp import kas_engine_features as engine
 from kiro_crew.acp import kas_env_launch, session_label
 from kiro_crew.acp.kas_app_identity import gateway_bound_port
@@ -29,6 +30,12 @@ from kiro_crew.acp.kas_projection_reads import (
 from kiro_crew.acp.kas_tool_limits import (
     _KAS_CARRIED_ELSEWHERE,
     _KAS_DISCARDED_ENTRY_KEYS,
+)
+from kiro_crew.acp.mcp_session_report import (
+    WITHHELD_FEATURE_OFF,
+    WITHHELD_INSECURE_URL,
+    WITHHELD_REGISTRY,
+    WITHHELD_SWITCHED_OFF,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.mcp_cleanup import (
@@ -78,6 +85,61 @@ NOT_RUN_SCOPE_MUTED = "scope-muted"
 #: unknown field can fail a strict schema, and it means nothing to the backend.
 _WRAPPER_MARKERS = ("_kirocrew_mcp_gateway_wrapped", "_mc_mcp_gateway_wrapped")
 
+#: The :mod:`kiro_crew.verdict_log` key labels of one server's lines.
+_DECLARE_VERDICT = "not declaring"
+_CREDENTIAL_VERDICT = "credential fields"
+
+
+def _end_field_verdicts(agent_id: str, name: str) -> None:
+    """This pass skips *name*'s fields, so its credential-field and oauth lines end."""
+    verdict_log.end(logger, (_CREDENTIAL_VERDICT, agent_id, name))
+    verdict_log.end(logger, (engine.OAUTH_VERDICT, agent_id, name))
+
+
+def _say_not_declared(agent_id: str, name: str, message: str, *args: object) -> None:
+    """Say that *name* is not declared, which ends the lines about its fields."""
+    _end_field_verdicts(agent_id, name)
+    verdict_log.say(logger, (_DECLARE_VERDICT, agent_id, name), message, *args)
+
+
+def spec_withheld_codes(
+    spec: dict[str, Any], scope_muted: frozenset[str] | None = None
+) -> dict[str, str]:
+    """``{server: reason code}`` for the servers of *spec* that no KAS start delivers,
+    read from the spec alone, with no session, launch or log.
+
+    Only the decisions no delivery route undoes, made with the checks and in the
+    order of :func:`_project_mcp_servers`: a scope mute (the ``mcp.json`` stamp
+    leaves a muted name out of ``declared_servers``, so ``excluded_whole`` keeps it
+    out of the agent, and the gateway never wraps it as a stub) and a closed
+    ``spec_gate``. So a surface can say them before the worker's session exists
+    (``kas_spec_projection.spec_withheld``). The other codes depend on the route a
+    start takes and stay with that session's own report: a refused url (a start
+    bridges an ``http`` url that carries headers, ``kas_env_launch.relay_withheld_headers``)
+    and a registry drop (a marked ``mcp.json`` server KAS starts itself, or an engine
+    that takes registry pointers). ``test_worker_mcp_withhold_record`` pins this
+    against the projection's own *dropped_out*.
+    """
+    servers = spec.get("mcpServers")
+    if not isinstance(servers, dict):
+        return {}
+    gated_off = _gated_off_managed_servers()
+    if scope_muted is None:
+        scope_muted = mcp_cleanup.mcp_scope_muted_aliases()
+    out: dict[str, str] = {}
+    for name, entry in servers.items():
+        if not isinstance(name, str) or not name or not isinstance(entry, dict):
+            continue
+        if mcp_server_muted_in_any_store(name, entry, scope_muted=scope_muted):
+            # The projection records only the scope mute; a spec's own ``disabled``
+            # reaches the report from the host (``states.disabled``).
+            if entry.get("disabled", False) is False:
+                out[name] = WITHHELD_SWITCHED_OFF
+            continue
+        if name in gated_off:
+            out[name] = WITHHELD_FEATURE_OFF
+    return out
+
 
 def _project_mcp_servers(
     spec: dict[str, Any],
@@ -90,6 +152,7 @@ def _project_mcp_servers(
     forward_ssh_auth_sock: bool = False,
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The spec's ``mcpServers``, minus stubbed names and minus two field classes.
 
@@ -101,6 +164,12 @@ def _project_mcp_servers(
     pointers to an engine that announced it accepts them. *prereg_out*,
     when given and the engine announced ``mcpOAuthClientSecret``, gets each
     confidential client's secret by server name (``kas_engine_features.carry_oauth``).
+
+    *dropped_out*, when given, gets ``{server: reason code}`` for each server this
+    projection does not declare, or declares to a url KAS refuses
+    (``mcp_session_report.WITHHELD_REASONS``): the session's own decisions, never
+    the conditional registry case. A stubbed name is not one: the session-level
+    array declares it.
 
     *withheld_out*, when given, maps each declared server Crew did not author that
     lost something to the credential filter onto ``(env key names, fields, stdio)``. Names
@@ -216,6 +285,9 @@ def _project_mcp_servers(
     for name, entry in servers.items():
         if not isinstance(name, str) or not name or not isinstance(entry, dict):
             continue
+        # Every start projects the agent again: say a withhold once, again on a change.
+        verdict = (_DECLARE_VERDICT, agent_id, name)
+        say = functools.partial(_say_not_declared, agent_id, name)
         managed = name in MANAGED_MCP_SERVER_NAMES
         if mcp_server_muted_in_any_store(name, entry, scope_muted=scope_muted):
             # ``mcp_server_muted_in_any_store`` is ``mcp_entry_is_muted`` plus the config scopes
@@ -246,10 +318,14 @@ def _project_mcp_servers(
 
                 if withheld_out is not None and _named_in_tools({name: entry}, spec.get("tools")):
                     withheld_out[name] = ((), (NOT_RUN_SCOPE_MUTED,), bool(entry.get("command")))
-            logger.info("agent %r: not declaring MCP server %r — %s", agent_id, name, why)
+                if dropped_out is not None:
+                    dropped_out[name] = WITHHELD_SWITCHED_OFF
+            say("agent %r: not declaring MCP server %r — %s", agent_id, name, why)
             continue
         if name in gated_off:
-            logger.info(
+            if dropped_out is not None:
+                dropped_out[name] = WITHHELD_FEATURE_OFF
+            say(
                 "agent %r: not declaring MCP server %r: its spec_gate is closed, so a "
                 "fresh spec would not declare it, and its backend would advertise no "
                 "tools and hold the session's MCP readiness until it times out",
@@ -264,6 +340,8 @@ def _project_mcp_servers(
         ):
             # User servers only. Crew's own stay stdio so the session-level hoist
             # still stamps their session token; a pointer has no slot for it.
+            verdict_log.end(logger, verdict)
+            _end_field_verdicts(agent_id, name)
             out[name] = engine.registry_pointer(entry)
             continue
         if registry_mode and withheld_out is not None:
@@ -273,7 +351,11 @@ def _project_mcp_servers(
             reason = NOT_RUN_REGISTRY_IF_GOVERNED if managed else NOT_RUN_REGISTRY
             withheld_out[name] = ((), (reason,), bool(entry.get("command")))
         if registry_withheld(name, entry, registry_mode):
-            logger.info(
+            if dropped_out is not None and registry_mode:
+                # Only the registry policy's own withhold: a marked entry outside
+                # registry mode is one kiro-cli drops for the marker, not a policy.
+                dropped_out[name] = WITHHELD_REGISTRY
+            say(
                 "agent %r: withholding MCP server %r — %s",
                 agent_id,
                 name,
@@ -287,6 +369,7 @@ def _project_mcp_servers(
                 ),
             )
             continue
+        verdict_log.end(logger, verdict)
         if managed and registry_mode and not warned_about_the_marker:
             # Deliberately NOT conditional on the entry carrying the marker. A
             # spec materialized while the mode was off has unmarked managed
@@ -294,8 +377,11 @@ def _project_mcp_servers(
             # same way — requiring the stamp would keep the one case that cannot
             # self-diagnose silent.
             warned_about_the_marker = True
+            # only this warning reads them, so they stay off the module's import path
+            from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
             from kiro_crew.platform.governance import registry_mode_set_by_policy
 
+            by_policy = registry_mode_set_by_policy()
             logger.warning(
                 "agent %r: registry mode is on, and this backend's customAgents "
                 "wire schema has no slot for the %r marker Crew stamps on its own "
@@ -306,15 +392,16 @@ def _project_mcp_servers(
                 "this session starts with no Crew control plane: spawn_run, "
                 "cron_add, learn_add, artifacts, knowledge and monitoring are all "
                 "absent, with no error from the host. On an install whose profile "
-                "is not actually registry-governed, %s.",
+                "is not actually registry-governed, %s.%s",
                 agent_id,
                 MCP_REGISTRY_TYPE,
                 # A local write cannot turn off a mode the security policy sets.
                 (
                     "ask the administrator to change mcp_registry_mode in the security policy"
-                    if registry_mode_set_by_policy()
+                    if by_policy
                     else "run `kirocrew config set agent.mcp_registry_mode false`"
                 ),
+                "" if by_policy else f" {REGISTRY_GOVERNED_ANSWER}",
             )
         if name in stub_server_names:
             # LAST of the subtractions, deliberately. A stubbed name is declared by
@@ -325,6 +412,7 @@ def _project_mcp_servers(
             # first place; this ordering is what makes the answer here true on its
             # own rather than by trusting that. It is the order
             # :func:`kiro_crew.acp.session_mcp.session_mcp_servers` uses.
+            _end_field_verdicts(agent_id, name)
             continue
         projected = {k: v for k, v in entry.items() if k not in _WRAPPER_MARKERS}
         projected.pop("autoApprove", None)
@@ -345,6 +433,7 @@ def _project_mcp_servers(
             name=name,
             logger=logger,
             prereg_out=(prereg_out if engine.MCP_OAUTH_CLIENT_SECRET in engine_features else None),
+            features=engine_features,
         )
         discarded = [k for k in _KAS_DISCARDED_ENTRY_KEYS if projected.get(k)]
         if discarded:
@@ -415,18 +504,24 @@ def _project_mcp_servers(
             )
             if bridged:
                 withheld = [w for w in withheld if w != "headers"]
-        if (
-            withheld_out is not None
-            and projected.get("url")
+        # Still declared, but KAS refuses the url, so the server never runs.
+        refused_url = bool(
+            projected.get("url")
             and not projected.get("command")
             and not kas_env_launch.kas_accepts_url(projected["url"])
-        ):
+        )
+        if refused_url and dropped_out is not None:
+            dropped_out[name] = WITHHELD_INSECURE_URL
+        if withheld_out is not None and refused_url:
             withheld_out[name] = ((), (NOT_RUN_INSECURE_URL,), False)
         elif withheld_out is not None and withheld and not managed:
             fields = tuple(field.split(" ", 1)[0] for field in withheld)
             withheld_out[name] = (tuple(sorted(dropped_env)), fields, stdio)
+        fields_verdict = (_CREDENTIAL_VERDICT, agent_id, name)
         if withheld:
-            logger.info(
+            verdict_log.say(
+                logger,
+                fields_verdict,
                 "agent %r: not relaying %s for MCP server %r — the field can carry "
                 "a credential. The server is still declared; it may need its "
                 "credentials supplied another way.",
@@ -434,5 +529,7 @@ def _project_mcp_servers(
                 "/".join(withheld),
                 name,
             )
+        else:
+            verdict_log.end(logger, fields_verdict)
         out[name] = session_label.with_kas_label(projected, session_key if labelled else None)
     return out

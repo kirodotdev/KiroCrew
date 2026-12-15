@@ -17,7 +17,9 @@
  * the same clock with or without push. A poll that keeps
  * failing backs off to at most 30s, and once it has kept failing for
  * EMBED_STALL_MS (counted from its first failure) the page on screen is
- * flagged as stale instead of still reading as running.
+ * flagged as stale instead of still reading as running. A poll whose reads
+ * have answered 404 for that long in a row backs off on that 404 run, and
+ * stops once it reaches EMBED_MISSING_RECHECK_MS.
  *
  * The poll is BOUNDED (chat-core P5-e): it asks the slot-detail endpoint for
  * the newest `EMBED_PAGE_LIMIT` rows, and the transcript's "load earlier" bar
@@ -51,7 +53,7 @@
  */
 import { useRef, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient, focusManager } from '@tanstack/react-query'
-import { Info, Loader2, Paperclip } from 'lucide-react'
+import { Info, Loader2, Paperclip, X } from 'lucide-react'
 import ChatMessageList, { type VirtualTranscriptHandle } from './ChatMessageList'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from '../pages/chat/shared-crew/MessageByline'
@@ -77,6 +79,7 @@ import EmbedQuestionCard, { useEmbedPendingQuestion } from './EmbedQuestionCard'
 import ChatFooter from '../pages/chat/ChatFooter'
 import { deriveFollowUpOptions } from './protocol'
 import { useComposerDraft } from './useComposerDraft'
+import { useEmbedDraftPresence } from './draftReport'
 import { useStopPress, type StopPhase } from '../chat-core/stop/useStopPress'
 import { sendEmbedStop } from './embedStopTransport'
 import { StopControls } from '../components/chat-input/StopControls'
@@ -93,10 +96,13 @@ import { useTextareaListContinuation } from '../components/chat-input/listContin
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { EMBED_HIDDEN_COMMANDS, useEmbedPickers } from './useEmbedPickers'
 import { useEmbedSendRefocus } from './useEmbedSendRefocus'
+import { useAnsweredReadError, useEmbedStatus } from './useEmbedStatus'
+import type { ChatPanelStatus } from './ChatPanel'
+import { isMissingSlotError } from '../utils/thunkError'
 import { sendFailureCopy, deliveryUnconfirmedCopy } from '../chat-core/transport/receiptCopy'
 import { mergeRecoveredDraft } from '../utils/chatDrafts'
 import { drainEmbedRecovery, stashEmbedRecovery, subscribeEmbedRecovery, type PendingEmbedRecovery } from './embedSendRecovery'
-import { retireSendTail, sendTailProof, hostProofBaseline, calmLineHolds, isOwnUserRow, rowKey, type HostSendProof, type SendTail } from './embedSendTails'
+import { retireSendTail, sendTailProof, hostProofBaseline, calmLineHolds, isPendingAcked, rowKey, type HostSendProof, type SendTail } from './embedSendTails'
 import { readEmbedSendTails, writeEmbedSendTails } from './embedSendTailStore'
 import { embedReadPath, isEmbedCursor, mergeEmbedRead, type EmbedCursor } from './embedIncrementalRead'
 import { useSlotPush } from './slotPush'
@@ -107,6 +113,7 @@ import type { ChatEmbedHideKey } from './chatEmbedHide'
 import type { MessageRenderer } from './messageRenderers'
 import { ProseFencesContext, proseFenceSet } from '../components/codeBlockProse'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
+import { RowDisclosureProvider } from '../pages/chat/rowDisclosure'
 import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from '../components/QueueStack'
 import { hydrateQueuedBubbles, normalizeQueueEntries } from '../store/chatSlice'
 
@@ -243,6 +250,8 @@ export interface ChatEmbedProps {
    * `at`. A host uses it to hold a card until a read newer than the moment it opened.
    */
   onRead?: (read: ChatEmbedRead) => void
+  /** Called once the embed is on screen and again whenever what it shows changes (`ChatPanelStatus`). */
+  onStatus?: (status: ChatPanelStatus) => void
 }
 
 /** What `onRead` reports about one landed read. */
@@ -285,6 +294,8 @@ const EMBED_EDITOR_TYPO = 'px-3 py-2 mc-message-font-text border'
 interface ChatSlotData {
   messages?: ChatMessage[]
   running?: boolean
+  /** Shared Crew: the turn still waits in fair admission and has not started. */
+  admission_queued?: boolean
   /** A stop is in flight (the slot's `_stopping`). */
   stopping?: boolean
   /** The stop machine's phase; drives Stop's escalation. */
@@ -305,19 +316,15 @@ interface ChatSlotData {
   /** Present when this read carried only the rows after the echoed cursor. */
   delta?: { from: number; since: number }
   /** The session waits on something only the full chat shows or answers: a
-   *  change card, a guide offer or a browser ask (the slot list's flag). */
+   *  change card, a guide offer, a browser ask or an MCP question (the slot list's flag). */
   needs_full_chat?: boolean
+  /** Present and true when that wait is only an open MCP question. */
+  full_chat_question_only?: boolean
+  /** The running turn's reasoning so far; present only while it runs and has some. */
+  thinking?: string
   /** Messages waiting for the running turn: sent from this embed while busy,
    *  or from another surface. Rendered read-only above the composer. */
   queue?: unknown[]
-}
-
-/** Whether the raw slot queue holds the entry with this `queue_id` -- the id a
- *  `queued` receipt names. The wire form of a queue entry carries no
- *  `sendId`, so the receipt's id is how the embed recognises its own entry. */
-function queueHasEntry(raw: unknown, queueId: string | undefined): boolean {
-  if (!queueId || !Array.isArray(raw)) return false
-  return raw.some(q => typeof q === 'object' && q != null && (q as { id?: unknown }).id === queueId)
 }
 
 /** One optimistic send: shown at once and held until the poll shows the
@@ -358,24 +365,6 @@ interface EmbedSendVars {
   steer: boolean
 }
 
-/** Whether the poll shows THIS optimistic send. The default path stamps
- *  `sendId` on the wire, so identity is the proof. A host `onSend` posts on
- *  its own endpoint and gets the same id proof only if it forwards
- *  `meta.sendId` (#22061); otherwise its fallback is a user row
- *  with the same text, ignoring surrounding whitespace, that was not in the
- *  transcript when the send went out. */
-function isPendingAcked(
-  p: { sendId: string; queueId?: string; viaHost: boolean; text: string; before: ReadonlySet<string> },
-  messages: ChatMessage[],
-  queue: unknown,
-): boolean {
-  if (messages.some(m => isOwnUserRow(m, p.sendId)) || queueHasEntry(queue, p.queueId)) return true
-  // Compared trimmed: a host endpoint may strip the text it stores, and an
-  // expanded paste can end in whitespace the composer text never had.
-  const sent = p.text.trim()
-  return p.viaHost && messages.some(m => m.role === 'user' && m.content.trim() === sent && !p.before.has(rowKey(m)))
-}
-
 /** Rows per page of the bounded poll — the slot-detail handler's own default,
  *  so an embed asks for exactly what an unqualified read would have returned
  *  had it been bounded. Exported for tests. */
@@ -396,6 +385,14 @@ export const EMBED_STREAM_IDLE_MS = RUNNING_POLL_MS * 2 + 500
 export const EMBED_STALL_MS = 10_000
 /** Ceiling of the failing poll's back-off. Exported for tests. */
 export const EMBED_STALL_POLL_MAX_MS = 30_000
+/** How long reads may answer 404 in a row before the poll stops for good. A
+ *  restarted gateway answers 404 for an open tab until it restores it, one tab
+ *  at a time (about 10 s for 130 tabs, plus a pause of up to 10 s after a
+ *  crash), so the poll re-checks on its back-off through this window: about
+ *  five reads past the stall. shortcut: a restore slower than this still stops
+ *  the poll until a push read, Reconnect or a send; a loading answer from the
+ *  slot read would remove the window. Exported for tests. */
+export const EMBED_MISSING_RECHECK_MS = 120_000
 /** Backstop poll while the host's push channel is up and reads succeed: a
  *  change the channel failed to signal still shows within this long. Exported
  *  for tests. */
@@ -409,6 +406,7 @@ export const EMBED_PUSH_MIN_GAP_MS = 250
 interface PollState {
   status: string
   data?: { running?: boolean }
+  error?: unknown
   dataUpdatedAt: number
   errorUpdatedAt: number
 }
@@ -436,18 +434,57 @@ export function embedOutageMs(runs: FailureRuns, key: string, state: PollState):
   return state.errorUpdatedAt - run.since
 }
 
-/** Next poll delay. A healthy poll runs at the running/idle cadence, or at the
- *  backstop cadence while `pushed` (the host's push channel is up). A failing
- *  one ignores `pushed`: it keeps the running/idle cadence until the outage
- *  reaches EMBED_STALL_MS (so the stall is noticed on time), then waits as long
- *  as the outage has lasted, up to the ceiling, so a dead endpoint is not hit
- *  every second forever. Exported for tests. */
-export function embedPollInterval(state: PollState, outage: number, pushed = false): number {
+/** `embedOutageMs` for `onStatus` only, on its own runs: a retry of a key with no
+ *  data runs as `pending`, which keeps the run here and ends the poll's. Exported for tests. */
+export function embedStatusOutageMs(runs: FailureRuns, key: string, state: PollState): number {
+  const run = state.status === 'pending' ? runs.get(key) : undefined
+  return run ? state.errorUpdatedAt - run.since : embedOutageMs(runs, key, state)
+}
+
+/** How long the reads have answered 404 in a row, in ms: the poll's stop
+ *  clock. The run starts at the first 404, so an earlier outage of another
+ *  kind does not count toward it, ends on any other failure or a success, and
+ *  survives the `pending` of a retry of a key with no data. Exported for tests. */
+export function embedMissingOutageMs(runs: FailureRuns, key: string, state: PollState): number {
+  if (state.status === 'error' && !isMissingSlotError(state.error)) {
+    runs.delete(key)
+    return 0
+  }
+  return embedStatusOutageMs(runs, key, state)
+}
+
+/** The slot's reads have answered 404 for the stall window
+ *  (`embedMissingOutageMs`); with a page held, `gone` is reported by then.
+ *  From here the poll only re-checks it slowly (`embedPollInterval`); any
+ *  other read that succeeds ends the error state and the cadence with it. */
+function embedSlotMissing(state: PollState, outage: number): boolean {
+  return state.status === 'error' && outage >= EMBED_STALL_MS && isMissingSlotError(state.error)
+}
+
+/** Next poll delay, or `false` once the slot has stayed missing
+ *  (`embedSlotMissing`) for EMBED_MISSING_RECHECK_MS; until then a missing
+ *  slot backs off on its 404 run.
+ *  A healthy poll runs at the running/idle cadence, or at the backstop cadence
+ *  while `pushed` (the host's push channel is up). A failing one ignores
+ *  `pushed`: it keeps the running/idle cadence until the outage reaches
+ *  EMBED_STALL_MS (so the stall is noticed on time), then waits as long as the
+ *  outage has lasted, up to the ceiling, so a dead endpoint is not hit every
+ *  second forever. Exported for tests. */
+export function embedPollInterval(
+  state: PollState,
+  outage: number,
+  pushed = false,
+  missingOutage = outage,
+): number | false {
   const running = state.data?.running
   if (pushed && state.status !== 'error') {
     return running ? EMBED_PUSH_BACKSTOP_RUNNING_MS : EMBED_PUSH_BACKSTOP_IDLE_MS
   }
   const base = running ? RUNNING_POLL_MS : 5000
+  if (embedSlotMissing(state, missingOutage)) {
+    if (missingOutage >= EMBED_MISSING_RECHECK_MS) return false
+    return Math.min(EMBED_STALL_POLL_MAX_MS, Math.max(base, missingOutage))
+  }
   if (state.status !== 'error' || outage < EMBED_STALL_MS) return base
   return Math.min(EMBED_STALL_POLL_MAX_MS, Math.max(base, outage))
 }
@@ -467,6 +504,7 @@ function ChatEmbed({
   renderers,
   proseFences,
   onRead,
+  onStatus,
 }: ChatEmbedProps) {
   const api = useAppApi()
   const hidden = (key: ChatEmbedHideKey) => hide?.includes(key) === true
@@ -525,6 +563,10 @@ function ChatEmbed({
   // One failure-run record per query key, shared by the poll cadence and the
   // stall notice so both measure the same outage.
   const failureRunsRef = useRef<FailureRuns>(new Map())
+  // The stop clock's own runs (embedMissingOutageMs), so it never moves the cadence.
+  const missingRunsRef = useRef<FailureRuns>(new Map())
+  // The status's own runs (embedStatusOutageMs), so `onStatus` never moves the poll.
+  const statusRunsRef = useRef<FailureRuns>(new Map())
   const queryClient = useQueryClient()
   // The host's push channel (slotPush.ts). The poll cadence asks it at each
   // tick whether it signals THIS slot now, so a slot that changes hands, or is
@@ -550,11 +592,15 @@ function ChatEmbed({
     // under the new slot's header while its first read is in flight.
     placeholderData: (prev, prevQuery) =>
       prevQuery && (prevQuery.queryKey as unknown[])[1] === slotKey ? prev : undefined,
-    refetchInterval: (query) => embedPollInterval(
-      query.state,
-      embedOutageMs(failureRunsRef.current, `${String(query.queryKey[1])}:${String(query.queryKey[2])}`, query.state),
-      slotPush?.connected(slotKey) ?? false,
-    ),
+    refetchInterval: (query) => {
+      const key = `${String(query.queryKey[1])}:${String(query.queryKey[2])}`
+      return embedPollInterval(
+        query.state,
+        embedOutageMs(failureRunsRef.current, key, query.state),
+        slotPush?.connected(slotKey) ?? false,
+        embedMissingOutageMs(missingRunsRef.current, key, query.state),
+      )
+    },
   })
 
   // Push-triggered reads. A signal re-reads now; signals that arrive while a
@@ -584,13 +630,20 @@ function ChatEmbed({
     let pending = false
     let lastAt = 0
     let timer: ReturnType<typeof setTimeout> | undefined
-    const queryState = () => queryClient.getQueryState(['app-sdk-embed', slotKey, limitRef.current])
+    const queryState = () => queryClient.getQueryState<ChatSlotData>(['app-sdk-embed', slotKey, limitRef.current])
     const visible = () => hostActiveRef.current && focusManager.isFocused()
     // A failing read is the poll's to retry, on its backing-off cadence: a
     // push read would hit the failing endpoint every gap while frames keep
     // coming. The signal is dropped, not held: the poll's next good read
-    // already carries the change.
-    const failing = () => queryState()?.status === 'error'
+    // already carries the change. A missing slot's poll only re-checks it
+    // slowly, then stops, so its signals and reconnects still read: that is
+    // how a slot that answers again comes back at once.
+    const failing = () => {
+      const state = queryState()
+      if (state?.status !== 'error') return false
+      const outage = embedMissingOutageMs(missingRunsRef.current, `${slotKey}:${limitRef.current}`, state)
+      return !embedSlotMissing(state, outage)
+    }
     const run = () => {
       timer = undefined
       if (disposed) return
@@ -700,8 +753,11 @@ function ChatEmbed({
   }, [serverMessages, stalled])
   // A wait only Sessions can answer: the read's flag (nothing drawn here), or
   // an MCP server's question still open, drawn read-only, while its turn runs.
-  const fullChatWait = !stalled && shown?.needs_full_chat === true
+  // The flag counts that question too; when it is the only wait and it is drawn
+  // here, the question's own copy is kept.
   const questionWait = running && serverMessages.some(m => m.role === 'elicitation' && !m.meta?.resolved)
+  const fullChatWait = !stalled && shown?.needs_full_chat === true
+    && !(questionWait && shown?.full_chat_question_only === true)
   const title = shown?.title ?? ''
   // No page yet for this slot and no failure: the title is still unknown.
   const titlePending = shown == null && !isError
@@ -894,7 +950,10 @@ function ChatEmbed({
    *  as the first edit after a slot switch, which it would otherwise take for
    *  the parent restoring that slot's draft (`useUndoHistory`). */
   const draftFromUserRef = useRef(false)
-  const setDraftFromUser = useCallback((value: string) => { draftFromUserRef.current = true; setDraft(value) }, [setDraft])
+  // Only the person's own edits (this, the editor's `onEdit` and a recovered
+  // send) say they are drafting: a slot switch restores a draft too.
+  const [noteDraftEdit, draftHoldRefused] = useEmbedDraftPresence(slotKey, hostActive, draft)
+  const setDraftFromUser = useCallback((value: string) => { draftFromUserRef.current = true; noteDraftEdit(); setDraft(value) }, [setDraft, noteDraftEdit])
   const { pickers, onFileSelect: onPickedFile, removeFile: removeChip, anchorRef: pickerAnchorRef } = useEmbedPickers({
     api, appName, slotKey, agent, draft, setDraft: setDraftFromUser, textareaRef, stage: attachments.stage, removeFile,
   })
@@ -911,6 +970,22 @@ function ChatEmbed({
     () => shownTails.length === 0 ? messages : [...messages, ...shownTails.map(t => ({ role: t.role, content: t.content, cls: '' }))],
     [messages, shownTails],
   )
+  // The status follows the raw state's last answered read, so a retry still out
+  // (`pending`, or a widen's placeholder) is not opening.
+  const readKey = `${slotKey}:${limit}`
+  const readState = queryClient.getQueryState<ChatSlotData>(['app-sdk-embed', slotKey, limit])
+  const lastError = useAnsweredReadError(readKey, readState)
+  const statusLoadFailed = lastError != null && shown == null
+  const statusWidenFailed = lastError != null && limit > EMBED_PAGE_LIMIT && (slotData == null || isPlaceholderData) && settled != null
+  const statusOutage = onStatus && readState ? embedStatusOutageMs(statusRunsRef.current, readKey, readState) : 0
+  // A 404 with no page is gone at once. A held page is gone once its active
+  // query, including a failed widen, has answered 404 for the stall window.
+  const gone = (statusLoadFailed || stalled || (statusWidenFailed && statusOutage >= EMBED_STALL_MS)) && isMissingSlotError(lastError)
+  useEmbedStatus({
+    onStatus, hostActive, gone,
+    drawn: shown != null ? shownMessages : null,
+    failed: statusLoadFailed ? i18nT('components.chatPane.history_load_failed') : null,
+  })
   // Text for the transcript's one live region, the same decision ChatPage makes,
   // with one difference. The embed polls, and the server sends a `streaming`
   // row only while chunks are uncollapsed, so a reply that finishes between two
@@ -982,9 +1057,10 @@ function ChatEmbed({
       setSelection: (start, end = start, options) => { if (options?.focus) el.focus(); el.setSelectionRange(start, end) },
     }
   }, [textareaRef])
+  const setDraftFromUndo = useCallback((value: string) => { noteDraftEdit(); setDraft(value) }, [setDraft, noteDraftEdit])
   const undo = useUndoHistory({
     value: draft, pasteBlocks: pastes.blocks, autoFocusKey: slotKey, composerControl: embedControl, pasteBlocksRef,
-    valueFromUserRef: draftFromUserRef, optimizingRef: notOptimizingRef, onChange: setDraft, onPasteBlocksChange: pastes.set,
+    valueFromUserRef: draftFromUserRef, optimizingRef: notOptimizingRef, onChange: setDraftFromUndo, onPasteBlocksChange: pastes.set,
     inputRef: textareaRef as React.RefObject<HTMLTextAreaElement>, ime,
   })
   /** Markdown list continuation, the main composer's own: a new line on a
@@ -1125,8 +1201,9 @@ function ChatEmbed({
     // render that would refresh the ref has not happened yet.
     draftRef.current = after
     setDraft(after)
+    noteDraftEdit()
     return { text: carried ? carried.text : text, before, after }
-  }, [setDraft, carryPastes])
+  }, [setDraft, carryPastes, noteDraftEdit])
 
   /** Show a receipt's outcome on THIS embed: its own tail record appended
    *  (never replacing another send's), and the handed-back text merged into
@@ -1406,10 +1483,14 @@ function ChatEmbed({
     turnScoped: true, turnKey: serverTurn, serverStopDeclined: shown?.stop_declined === true,
   })
   // Staged files count as a draft, as in the main composer's
-  // `composerHasDraft`: Stop must not take the place of sending them.
+  // `composerHasDraft`: Stop must not take the place of sending them. A file
+  // still uploading counts too: it is staged only once it lands, and a press
+  // in that gap would stop the turn instead of sending it. The held Send
+  // stays disabled until the upload settles.
   // A hidden Stop leaves Send in place: an empty draft cannot send, and a
   // typed one steers or queues, exactly as it does beside a visible Stop.
-  const showStop = !hidden('stop') && running && !draft.trim() && attachments.files.length === 0
+  const showStop = !hidden('stop') && running && !draft.trim()
+    && attachments.files.length === 0 && !attachments.uploading
   // Says what Stop does now, not "again": the warning also shows to a reader
   // who opened or returned to the embed after someone else's press.
   const stopResetHint = (
@@ -1555,9 +1636,12 @@ function ChatEmbed({
           allowed to offer the tier (#5434). */}
       {/* A host's own prose fences wrap like the built-in ones (`proseFences`). */}
       <ProseFencesContext.Provider value={proseFenceTags}>
+        {/* A row's open state outlives its remount when a poll regroups the turn. */}
+        <RowDisclosureProvider resetKey={slotKey}>
         <ChatMessageList
           ref={listRef}
           messages={shownMessages}
+          liveThinking={running && !hidden('thinking') ? shown?.thinking : undefined}
           running={running}
           onApprove={approve}
           onApproveBatch={approveBatch}
@@ -1601,6 +1685,7 @@ function ChatEmbed({
             belowRows: (
               <ChatFooter
                 running={running}
+                admissionQueued={!!shown?.admission_queued}
                 stopping={shown?.stopping ?? false}
                 stopState={stopState}
                 state={running ? 'streaming' : ''}
@@ -1611,6 +1696,7 @@ function ChatEmbed({
             ),
           }}
         />
+        </RowDisclosureProvider>
       </ProseFencesContext.Provider>
       {/* The send-tail row is announced visually by the new-message scroll;
           a screen-reader user would otherwise only notice the button
@@ -1690,7 +1776,7 @@ function ChatEmbed({
           <FollowUpBar
             options={followUpOptions}
             picked={picked}
-            onSelect={toggleOption}
+            onSelect={option => { noteDraftEdit(); toggleOption(option) }}
             onSend={text => send(text)}
             sourceKey={followUpSourceKey}
             actionScope={slotKey}
@@ -1712,6 +1798,13 @@ function ChatEmbed({
           />
         </div>
       )}
+      {draftHoldRefused && (
+        <div className={`shrink-0 px-3 pt-2 ${frameless ? '' : 'border-t border-border bg-bg-accent'}`}>
+          {/* No hand-off: the composer draft and staged attachments live only in
+              the embed, so the hand-off's navigation would discard them. */}
+          <ErrorNotice impact="partial" testId="chat-embed-draft-hold-refused" message={i18nT('appSdk.chatEmbed.draft_hold_refused')} />
+        </div>
+      )}
       {attachments.files.length > 0 && (
         <div className="shrink-0">
           <FilePreviewStrip files={attachments.files} resizedInfo={attachments.resizedInfo} onRemove={removeChip} />
@@ -1722,13 +1815,27 @@ function ChatEmbed({
           like nothing happened. */}
       {attachments.uploadingNames.length > 0 && (
         <div
-          role="status"
           data-testid="chat-embed-uploading"
           className="shrink-0 flex items-center gap-2 px-3 pt-2 text-[12px] text-muted min-w-0"
         >
-          <Loader2 size={14} className="animate-spin shrink-0" aria-hidden="true" />
-          <span className="shrink-0">{i18nT('appSdk.chatEmbed.uploading_files')}</span>
-          <span className="truncate" title={fmtList(attachments.uploadingNames)}>{fmtList(attachments.uploadingNames)}</span>
+          <span role="status" className="flex items-center gap-2 min-w-0">
+            <Loader2 size={14} className="animate-spin shrink-0" aria-hidden="true" />
+            <span className="shrink-0">{i18nT('appSdk.chatEmbed.uploading_files')}</span>
+            <span className="truncate" title={fmtList(attachments.uploadingNames)}>{fmtList(attachments.uploadingNames)}</span>
+          </span>
+          {/* The line unmounts with this button once the aborts settle, so a
+              keyboard user's focus moves to the draft first, not to <body>. */}
+          <button
+            type="button"
+            className="shrink-0 grid place-items-center size-5 rounded hover:bg-bg-hover"
+            aria-label={i18nT('components.chatInput.cancel_uploading_name', { name: fmtList(attachments.uploadingNames) })}
+            onClick={e => {
+              if (document.activeElement === e.currentTarget) textareaRef.current?.focus()
+              attachments.cancelUploads()
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       )}
 
@@ -1803,7 +1910,7 @@ function ChatEmbed({
               aria-label={i18nT('appSdk.chatEmbed.chat_message')}
               aria-describedby={pasteEditor.pastePreviewPanelId ?? undefined}
               className={`relative block w-full min-h-[38px] resize-none overflow-y-auto [scrollbar-gutter:stable] ${EMBED_EDITOR_TYPO} bg-transparent border-border rounded-md text-text outline-hidden focus-visible:border-accent transition-colors`}
-              onEdit={(value, caret) => { draftFromUserRef.current = true; openPickersForText(value, value.slice(0, caret)) }}
+              onEdit={(value, caret) => { draftFromUserRef.current = true; noteDraftEdit(); openPickersForText(value, value.slice(0, caret)) }}
               onKeyDown={e => {
                 // Tells the list continuation which keydown made the next line
                 // break, so an IME's commit Enter does not start a list item.

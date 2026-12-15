@@ -46,12 +46,12 @@ from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, strip_control_comme
 from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
 from kiro_crew.messaging.approval import adoptable_reservation
 from kiro_crew.messaging.display_safety import redact_for_display
-from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE, is_after_text_notice
 from kiro_crew.messaging.outbound_files import (
     OutboundFile,
     Rejection,
-    hide_local_refs,
 )
+from kiro_crew.messaging.part_local_refs import hide_part_local_refs
 from kiro_crew.messaging.renderer import (
     THINKING,
     OutputEvent,
@@ -65,7 +65,12 @@ from kiro_crew.messaging.renderer import (
 from kiro_crew.messaging.split import repaired_for_delivery, split_markdown_safe
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.slack.approval_card import approval_detail_blocks, approval_header_text, bounded_scan
+from kiro_crew.slack.approval_card import (
+    approval_detail_blocks,
+    approval_header_text,
+    approval_notice_blocks,
+    bounded_scan,
+)
 from kiro_crew.slack.approval_tokens import (  # noqa: F401 -- re-exported
     _APPROVAL_TOKEN_SEP,
     _approval_registry_key,
@@ -168,11 +173,13 @@ def build_approval_blocks(
     purpose: str = "",
     tool_input: str = "",
     mcp_identity: tuple[str, str] = ("", ""),
+    notice: str = "",
 ) -> list[dict[str, Any]]:
     """Build Block Kit approve/deny buttons for a tool-permission request.
 
     Above them, the tool, the trusted *mcp_identity* server it runs on, its *purpose*
-    and *tool_input*, drawn by :mod:`kiro_crew.slack.approval_card` for the approver.
+    and *tool_input*, then the host's *notice* (a held irreversible cloud command's
+    high-risk line), drawn by :mod:`kiro_crew.slack.approval_card` for the approver.
 
     The ``action_id``s and ``value`` encode a session-namespaced approval token
     (``session_key:request_id``) so the interaction handler correlates a click
@@ -198,6 +205,7 @@ def build_approval_blocks(
     return [
         {"type": "section", "text": {"type": "mrkdwn", "text": approval_header_text(title)}},
         *approval_detail_blocks(purpose, tool_input, mcp_identity),
+        *approval_notice_blocks(notice),
         {
             "type": "actions",
             "elements": [
@@ -874,17 +882,17 @@ class SlackRenderer(
     async def _shown(self, raw: str) -> str:
         """Model text as a reader may see it outside the sealed reply.
 
-        Options markup, inline thinking, control tags and local image paths
-        removed, then redacted -- in that order, because removing a path rejoins
-        the text around it and the join can spell a credential neither half
-        did. Used for a step's narration and for the reply a dying turn was
-        holding; the sealed reply in ``on_done`` takes the same steps there.
+        Options markup, inline thinking, control tags and local image references
+        (``hide_part_local_refs``) removed, then redacted -- in that order, because
+        removing a path rejoins the text around it and the join can spell a
+        credential neither half did. Used for a step's narration and for the reply
+        a dying turn was holding; the sealed reply in ``on_done`` takes the same steps there.
         """
         text, _ = extract_options(raw)
         text, _ = strip_thinking_tags(text, strip_whitespace=False)
         text = strip_control_comments(text)
         # Off-loop: pure CPU over model-authored text on the gateway's one loop.
-        text = await asyncio.to_thread(hide_local_refs, text)
+        text = await asyncio.to_thread(hide_part_local_refs, text)
         return _display_safe(text)
 
     # -- outbound local-image uploads ---------------------------------------
@@ -1623,6 +1631,7 @@ class SlackRenderer(
                     purpose=purpose,
                     tool_input=detail,
                     mcp_identity=self.prompt_mcp_identity,
+                    notice=self.prompt_notice,
                 ),
                 "Tool approval requested",
                 self.thread_ts,
@@ -1674,9 +1683,11 @@ class SlackRenderer(
         self._cancel_tool_timer()
         self._narration_pending = None
         await self._flush_outcomes()
-        if self._last_segment.strip() and self._accumulated.strip() in ("", UNFINISHED_TURN_NOTICE):
+        if self._last_segment.strip() and (
+            not self._accumulated.strip() or is_after_text_notice(self._accumulated)
+        ):
             # The turn ended on a tool call, so no text followed the last step
-            # (or only the driver's cut-off notice did). Its last text is then
+            # (or only a driver's cut-off notice did). Its last text is then
             # the reply, as the dashboard shows it, with the notice after it.
             notice = self._accumulated.strip()
             self._accumulated = self._last_segment.lstrip("\n") + (
@@ -1685,6 +1696,10 @@ class SlackRenderer(
             # It is the reply now, so its images go with the reply's below.
             if self._narration_raw.endswith(self._last_segment):
                 self._narration_raw = self._narration_raw[: -len(self._last_segment)]
+        if not self._accumulated.strip() and self.empty_turn_notice:
+            # A turn that closed with no text: the driver's verdict is the reply,
+            # as on the other bridges, so the thread never ends on a bare footer.
+            self._accumulated = self.empty_turn_notice
         if self._accumulated.strip() and self._stream_ts is None:
             # Nothing has opened the reply yet (a turn with no tool call, or the
             # first text after a ``wait``): open it now, on the surface the

@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef, type HTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayPortal, useCloseWhenCrewHidden, useLocalCrewHidden } from '../../components/overlayRoot'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { useMotionValue } from 'framer-motion'
 import { AlertTriangle } from 'lucide-react'
 import { useAppSelector, useAppDispatch } from '../../store'
@@ -22,6 +22,7 @@ import { useFeedFocusOnDetailClose } from '../../components/notifications/feedFo
 import NotificationFeed from '../../components/notifications/NotificationFeed'
 import NotificationBanner from '../../components/notifications/NotificationBanner'
 import FileMenuResultToast from '../../components/notifications/FileMenuResultToast'
+import GuideLinkNotice from '../../guide/guideLinkNotice'
 import MilestoneNoticeToast from '../../components/milestones/MilestoneNoticeToast'
 import { recordEvent } from '../../rum'
 import { i18nT } from '../../i18n/t'
@@ -282,14 +283,18 @@ export function useNotificationSheet() {
     ? { inert: '', 'aria-hidden': true }
     : {}) as HTMLAttributes<HTMLDivElement>
 
-  // Close popover when navigating (e.g. detail panel's "Go to Chat" buttons)
+  // Close popover when the user goes to another page (e.g. the detail panel's
+  // "Go to Chat" buttons, or Back). A REPLACE is a page rewriting its own
+  // address, as the start page does when it lands on a session (`/chat` becomes
+  // `/chat/<slug>?sid=`), so it leaves the sheet open.
+  const navigationType = useNavigationType()
   const lastPathRef = useRef(location.pathname)
   useEffect(() => {
     if (location.pathname !== lastPathRef.current) {
       lastPathRef.current = location.pathname
-      if (open) closePanel()
+      if (open && navigationType !== 'REPLACE') closePanel()
     }
-  }, [location.pathname, open, closePanel])
+  }, [location.pathname, navigationType, open, closePanel])
 
   useEffect(() => {
     if (!open) return
@@ -559,7 +564,7 @@ export function NotificationSheet({ sheet }: { sheet: ReturnType<typeof useNotif
         bellRef={bellRef}
         popoverOpen={phase !== 'closed'}
         onOpenNote={openPanelOn}
-        after={<><FileMenuResultToast />{explore && <MilestoneNoticeToast />}</>}
+        after={<><FileMenuResultToast /><GuideLinkNotice />{explore && <MilestoneNoticeToast />}</>}
       />,
       document.body
     )}

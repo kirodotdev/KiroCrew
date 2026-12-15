@@ -12,6 +12,7 @@ import { OverrideMirrorBox } from './chat-input/OverrideScrollBox'
 import { ApprovalActions } from './chat-input/ApprovalActions'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 import { DenyOverrideWarning } from './DenyOverrideDropdown'
+import { SoftConfirmWarning } from './chat-input/SoftConfirmCard'
 import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBranding } from '../hooks/useBranding'
@@ -20,8 +21,7 @@ import { switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent } from '../lib/composeIntent'
 import { ToolDetails } from '../pages/chat/ToolDetails'
-import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { savePrefExplicitly } from '../lib/uiPrefs'
+import { safeSetItem } from '../utils/safeStorage'
 import { offlineProps } from '../utils/offline'
 import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { ProjectPendingBadge, useStagedProject } from './chat-input/stagedProject'
@@ -33,12 +33,14 @@ import { useComposerInlineMarkdown } from '../hooks/useComposerInlineMarkdown'
 import { useComposerArrowKeyHistory } from '../hooks/useComposerArrowKeyHistory'
 import { useComposerSendMode } from '../hooks/useComposerSendMode'
 import { useComposerSettings } from './chat-input/composerSettings'
+import { useStopTurnShortcut } from './chat-input/stopTurnShortcut'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { usePressActivation } from '../hooks/usePressActivation'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { focusComposerAfterPick as pickerFocusAfterPick } from './chat-input/pickerFocus'
 import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
 import PromptLengthNotice from './PromptLengthNotice'
 import RunInTerminalConfirm from './RunInTerminalConfirm'
 import { useTerminalCommand } from '../hooks/useTerminalCommand'
@@ -66,7 +68,7 @@ import { COMPOSER_RADIUS } from './composerRadius'
 import type { ChatInputProps } from './chat-input/props'
 import { LexicalComposerInput, ComposerLoadBoundary, useComposerEngine } from './chat-input/engine'
 import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/lazyChips'
-import { LIST_HINT_DISMISSED_KEY, useTextareaListContinuation } from './chat-input/listContinuation'
+import { useTextareaListContinuation } from './chat-input/listContinuation'
 import { useFollowUpGhost } from './chat-input/followUpGhost'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
@@ -85,6 +87,7 @@ import { PromptStashMenuItems } from './PromptStashBadge'
 import { ComposerMoreMenu } from './chat-input/ComposerMoreMenu'
 import { useComposerPromptStash, usePromptStashTrackedSends } from './chat-input/composerPromptStash'
 import { BusySendControls, CompactingIndicator, useComposerSend } from './chat-input/busySend'
+import { composerSendSlot } from './chat-input/stopControl'
 import { CollapsedComposerBar, collapseMenuRowElement, useComposerCollapse } from './chat-input/collapse'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useComposerFocus, useComposerKeyDown, useEditorInput } from './chat-input/keyboard'
@@ -120,21 +123,9 @@ import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 // an iPhone photo with no type, so the extension is what offers it. The upload
 // converts it to JPEG in the browser (utils/heicImage.ts).
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,image/heic,image/heif,.heic,.heif'
-// Video containers the server accepts (see `_ALLOWED_VIDEO_EXT`). MIME form, not
-// extensions, because this string is also what the MOBILE photo picker filters
-// the library by: iOS shows videos only when a video MIME type is listed, so an
-// extension-only hint is what made a phone able to attach photos and nothing else.
-// One MIME per accepted extension — `video/x-m4v` is NOT covered by `video/mp4`
-// in a picker's filter, so omitting it hides a file the server would accept.
-// test_accept_list_covers_every_accepted_extension pins this set against the
-// server's, from the Python side, since a vitest cannot read the Python constant.
-const VIDEO_ACCEPT = 'video/mp4,video/x-m4v,video/quicktime,video/webm'
-// Audio keeps the normal 50 MB cap while streaming through the server's media
-// gate. Extensions align the picker exactly with the verified server allowlist
-// instead of broadening the dialog to neighboring unsupported formats.
-const AUDIO_ACCEPT = '.mp3,.m4a,.wav,.ogg,.oga,.opus,.flac'
+// The general file picker sets no filter: the server accepts any file type.
+const FILE_ACCEPT = ''
 const NO_FOLLOW_UP_OPTIONS: readonly string[] = Object.freeze([])
-const FILE_ACCEPT = IMAGE_ACCEPT + ',' + VIDEO_ACCEPT + ',' + AUDIO_ACCEPT + ',.txt,.text,.xwiki,.md,.json,.jsonl,.excalidraw,.har,.yaml,.yml,.xml,.drawio,.csv,.tsv,.log,.rem,.ret,.eml,.msg,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.sh,.bash,.rb,.go,.rs,.java,.c,.cpp,.h,.hpp,.php,.sql,.kt,.swift,.cs,.vue,.toml,.pdf,.doc,.docx,.dotx,.xls,.xlsx,.xltx,.ppt,.pptx,.potx,.odt,.ods,.odp,.rtf,.zip,.tar,.gz,.tgz'
 
 import ApprovalModePicker, { APPROVAL_MODE_ADJUSTED_LS_KEY } from './ApprovalModePicker'
 // Effort vocabulary lives in lib/effort.ts (mirrors backend effort.py).
@@ -200,6 +191,7 @@ function ChatInput({
   onProjectClick,
   environmentSlot,
   sessionControls,
+  appSpots,
   composerActions,
   onSessionControlClick,
   contextPct,
@@ -216,6 +208,7 @@ function ChatInput({
   compacting = false,
   stopDeclined = false,
   onStop,
+  stopShortcut = false,
   continuable = false,
   continueIsRecovery = false,
   resumeAfterSignIn = false,
@@ -268,9 +261,7 @@ function ChatInput({
   followUpPendingOptions,
   followUpRefusedOptions,
   followUpError,
-  followUpAction,
-  onFollowUpAction,
-  followUpActionNeedsSecondClick, followUpNotes, onFollowUpNote,
+  followUpNotes, onFollowUpNote,
   pasteBlocks: pasteBlocksProp = [],
   onPasteBlocksChange: onPasteBlocksChangeProp,
   showFullPastes: showFullPastesProp,
@@ -381,7 +372,7 @@ function ChatInput({
     approvalModeAdjusted, approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
     approvalNotice, setApprovalNotice, approvalNoticeKind, showApprovalError, showApprovalStatus,
     approvalToolInput, approvalIsUnattended,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalSoftConfirm, approvalSoftConfirmWhy,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat,
   } = approval
   const GhostScrollBox = approvalDenyRule ? OverrideMirrorBox : 'div'
@@ -479,17 +470,6 @@ function ChatInput({
   const fileInputId = useId()
   const listIndentHintId = useId()
   const draftHasListLine = useMemo(() => hasListLine(value), [value])
-  // True while the textarea or the hint's own Dismiss button has focus, so a
-  // Tab from the textarea lands on Dismiss instead of hiding it mid-move.
-  const [textareaFocused, setTextareaFocused] = useState(false)
-  const listHintDismissRef = useRef<HTMLButtonElement>(null)
-  // Dismiss hides the visible line only; screen readers still get the hint
-  // through aria-describedby. Nothing is written until the user clicks, and the
-  // click goes through savePrefExplicitly so lib/uiPrefs.ts treats it as the
-  // user's choice: a host backup never overwrites it with another origin's value.
-  // Re-read the durable choice on focus so sibling composers pick it up.
-  const [listHintDismissed, setListHintDismissed] = useState(() => safeGetItem(LIST_HINT_DISMISSED_KEY) === '1')
-  const [listHintSaveError, setListHintSaveError] = useState<string | null>(null)
   const { shelfRef, shelfHeight, shelfCompact, shelfTiny } = useShelfMeasure()
   // Tooltip for the project chip. The chip itself shows the basename (plus the
   // branch when known); the tooltip carries the full path so nothing that was
@@ -572,22 +552,15 @@ function ChatInput({
   }, [onFollowUpSelect, fireFollowUp])
   const { botName } = useBranding()
   const isMobile = useIsMobile()
-  // Touch opens the file picker straight from "+" only where the row already
-  // carries an overflow for Sketch and the collapse (`collapsible`). Anywhere
-  // else (the Crewmates DM, a split pane, the side chat) "+" opens its menu on
-  // touch too, so Sketch is a row in it instead of a second pencil button.
+  // "+" is one menu on every host and device: on touch its upload
+  // tile opens the phone's own picker (photos, camera, files), and Sketch,
+  // the collapse, Optimize and the stash rows are rows in it.
   const touchInput = isMobile || isTouchDevice()
-  const directFilePicker = touchInput && collapsible
-  // Where the stash rows live: the ⋯ overflow only where "+" cannot hold
-  // them (a bare file picker on the collapsible touch host, or no "+" at
-  // all); everywhere else the "+" menu, touch included, so the row never
-  // gains a control (max-two-buttons-per-row). The touch copy names that menu.
-  const stashRowsInOverflow = directFilePicker || !onUploadFiles
+  // Where the stash rows live: the ⋯ overflow only where there is no "+" at
+  // all; everywhere else the "+" menu, so the row never gains a control
+  // (max-two-buttons-per-row). The touch copy names that menu.
+  const stashRowsInOverflow = !onUploadFiles
   const stashMenuGlyph = stashRowsInOverflow ? '⋯' : '+'
-  // The "+" menu is drawn for a mouse, and on touch for every host except the
-  // collapsible one, where the file picker opens directly. The guide's
-  // predicate stays keyed on the device: its locations sit on the main chat,
-  // which is that collapsible host.
   useGuidePredicate('mouse_input', !isTouchDevice())
   const [attachControlRow, controlRowEdges, remeasureControlRow] = useScrollEdges<HTMLDivElement>()
   // The control row's chips are prop-driven (the auto-nudge loop chip, the
@@ -736,10 +709,16 @@ function ChatInput({
     onDragLeave,
     onDrop: typingLocked ? undefined : onDrop,
   })
+  // A host with no upload route (the crew window, whose upload would land on
+  // this machine and not the crew's) still answers a pasted file: it says the
+  // file was not attached, for the session it was pasted into.
+  const [pasteRefusedSlot, setPasteRefusedSlot] = useState<string | null | undefined>(undefined)
+  const refusePastedFiles = useCallback(() => setPasteRefusedSlot(slotId), [slotId])
+  const pastedFilesTo = onUploadFiles ?? refusePastedFiles
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.
@@ -776,6 +755,7 @@ function ChatInput({
   useEscapeLayer(optimizing || lockedRichClosesPanel, e => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(optimizingRef.current || lockedRichClosesPanel)) return 'pass'
     const target = e.target as Element | null
+    if (target?.closest?.('[data-app-spot]')) return 'pass'
     const own = optimizingRef.current ? target : target?.closest?.('[data-lexical-composer]') ?? null
     const inside = !!own && !!wrapperRef.current?.contains(own)
     if (!inside && !(target === document.body && ownsFocusRef.current)) return 'pass'
@@ -899,14 +879,6 @@ function ChatInput({
     (promptStashEnabled && (!!promptStash.error || !!promptStash.notice || promptStash.count > 0))
   const inlineToolbar = inlineToolbarWhileFits && textFitsOneRow && !pendingFiles.length && !pendingDirs.length && !hasQuote && !hasSessionRefs && !inBoxStatusStrip && manualHeight === null &&
     !terminal.active && !voiceHoldMode && !showDictation && !lexicalLoadFailed
-  // The list-indent hint's row sits under the text and shows while the textarea has
-  // focus; blurred, it stays laid out but hidden, so focus never resizes the box. On
-  // the one-row shape it stays screen-reader only, as a row there would squeeze the text.
-  const listHintRow = draftHasListLine && !listHintDismissed && !(lexicalComposer && !lexicalLoadFailed) && !inlineToolbar && !(showDictation || voiceHoldMode)
-  const listHintShown = listHintRow && textareaFocused
-  useEffect(() => {
-    if (!listHintShown) setListHintSaveError(null)
-  }, [listHintShown])
   inlineRef.current = inlineToolbar
   const reduceMotion = useReducedMotion()
   // The box's height (`inlineToolbarWhileFits` only), measured off the inner
@@ -965,15 +937,16 @@ function ChatInput({
   // including a caller's own `placeholder`, which `resolvedPlaceholder` carries.
   const placeholderIsHint = !placeholder && activePlaceholder === resolvedPlaceholder
   const { handleInput } = useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, manualHeight, dragging, textareaParked, activePlaceholder, boxMounted: !showGhost && !composerCollapsed })
-  // The send slot's busy branch: a turn runs (or a stop is under way) and there
-  // is a stop or steer path. Read by the cluster below.
-  const busySendSlot = busyMode !== 'responsive' && (isRunning || stopState === 'soft_pending' || stopState === 'killing') && !!(onStop || (!terminal.active && canSteer && onSteer))
+  // The send slot's branch and its stop control, read by the cluster below and
+  // by the stop key, so the key presses only the Stop on screen.
+  const sendSlot = composerSendSlot({ busyMode, isRunning, stopState, compacting, composerHasDraft, uploadsRunning, isQueued, stopDeclinedArmed, killingEscaped, hasStop: !!onStop, canSteer: !!(canSteer && onSteer), terminalActive: terminal.active })
+  const stopKey = useStopTurnShortcut(stopShortcut, sendSlot.stop, stopWithTap)
   // Not under a typing lock: the draft is another person's until it ends.
   const optimizeOffered = promptOptimizer && !terminal.active && !typingLocked
   const optimizeBlocked = !value.trim() || optimizePending || !connected || disabled
   // "Optimize prompt" is a menu row, idle or mid-turn, in ONE place (#41795):
-  // the "+" menu where "+" is a menu, else the ⋯ overflow -- the same rule
-  // the stash rows follow, so a touch host keeps it one tap from the row. It
+  // the "+" menu, else (no "+" on the host) the ⋯ overflow -- the same rule
+  // the stash rows follow. It
   // rewrites the draft and never sends, so it is offered while a turn runs
   // too (#23572). Progress shows on the composer's own optimize overlay.
   const optimizeInOverflow = optimizeOffered && stashRowsInOverflow
@@ -1038,9 +1011,9 @@ function ChatInput({
       )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (followUpAction && onFollowUpAction) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
+      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
           <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
-            action={onFollowUpAction ? followUpAction : null} onAction={onFollowUpAction} actionNeedsSecondClick={followUpActionNeedsSecondClick} actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
+            actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
       )}
 
       {/* Tip / folder-suggestion band — LAST above the composer so it always
@@ -1191,11 +1164,12 @@ function ChatInput({
                   <ApprovalActions approval={approval} slotId={slotId} />
               </div>
               {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} />}
+              {approvalSoftConfirm && !approvalDenyRule && <SoftConfirmWarning why={approvalSoftConfirmWhy} />}
               {/* A1 hint: points at the footer mode picker. Withheld for unattended
                   sources (the picker governs THIS slot), the ghost state (picker
                   unmounted), an override card, the B2 nudge, and once the user has
                   found the picker (this link or a mode change). */}
-              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalModeAdjusted && !approvalNudgeActive && approvalMode && (
+              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalSoftConfirm && !approvalModeAdjusted && !approvalNudgeActive && approvalMode && (
                 <div className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
                   <span>{i18nT('components.chatInput.approval_hint_question')}</span>
                   <button
@@ -1229,6 +1203,15 @@ function ChatInput({
             testId="optimize-error"
             message={optimizeError}
             onDismiss={() => setOptimizeError('')}
+          />
+        </Glass>
+      )}
+      {!onUploadFiles && pasteRefusedSlot === slotId && (
+        <Glass variant="chip" thickness="thick" radius={8} className="m-1.5">
+          <StatusNotice
+            testId="paste-files-refused"
+            message={i18nT(sessionOnPeer ? 'components.chatInput.paste_files_refused_on_crew' : 'components.chatInput.paste_files_refused')}
+            onDismiss={() => setPasteRefusedSlot(undefined)}
           />
         </Glass>
       )}
@@ -1283,7 +1266,7 @@ function ChatInput({
         </Glass>
       )}
 
-      <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />
+      <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple className="sr-only" onFiles={onUploadFiles} />
       {onUploadFiles && (
         <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />
       )}
@@ -1536,7 +1519,7 @@ function ChatInput({
                 fencePastedCode={fencePastedCode}
                 onSend={sendOrOptimize}
                 onOptimizeChord={lexicalOptimizeChord}
-                onUploadFiles={onUploadFiles}
+                onUploadFiles={pastedFilesTo}
                 controlRef={lexicalControlRef}
                 onReady={markLexicalReady}
                 onSelectionChange={publishLexicalSelection}
@@ -1608,12 +1591,8 @@ function ChatInput({
           {...ime.bindComposition<HTMLTextAreaElement>({
             // The paste-hover preview dismisses on blur; the guard's latch reset rides
             // in the binding itself, so these handlers only carry what is local here.
-            onFocus: () => {
-              setTextareaFocused(true)
-              if (!listHintDismissed && safeGetItem(LIST_HINT_DISMISSED_KEY) === '1') setListHintDismissed(true)
-              prefetchSkills()
-            },
-            onBlur: e => { if (!listHintDismissRef.current || e.relatedTarget !== listHintDismissRef.current) setTextareaFocused(false); if (hoverRef.current) hoverRef.current.handleMouseLeave() },
+            onFocus: () => { prefetchSkills() },
+            onBlur: () => { if (hoverRef.current) hoverRef.current.handleMouseLeave() },
           })}
           onPaste={disabled || typingLocked ? e => e.preventDefault() : handlePaste}
           onCopy={handleCopy}
@@ -1629,42 +1608,12 @@ function ChatInput({
         {pasteBlocks.length > 0 && <PasteHoverLayer ref={hoverRef} value={value} blocks={pasteBlocks} mirrorRef={mirrorRef} onActivePanelChange={setPastePreviewPanelId} />}
         </>)}
         </motion.div>
-        {/* The Tab rule and its way out. Screen readers get both sentences
-            through the textarea's aria-describedby; sighted keyboard users see
-            the way out while the textarea has focus, except on the one-row shape. */}
+        {/* The Tab rule and its way out, for screen readers only, through the
+            textarea's aria-describedby. Nothing shows on screen. */}
         {draftHasListLine && !(lexicalComposer && !lexicalLoadFailed) && (
-          <div className={listHintRow ? `flex flex-wrap items-baseline gap-x-2 px-4 pt-1 text-[12px] text-muted${listHintShown ? '' : ' invisible'}` : 'sr-only'}>
-            <p id={listIndentHintId} data-testid="list-indent-hint" className={listHintRow ? 'min-w-0' : 'sr-only'}>
-              <span className="sr-only">{i18nT('components.chatInput.list_indent_keys')} </span>
-              {i18nT('components.chatInput.list_indent_hint')}
-            </p>
-            {listHintRow && (
-              <button
-                ref={listHintDismissRef}
-                type="button"
-                data-testid="list-indent-hint-dismiss"
-                className="shrink-0 underline underline-offset-2 hover:text-text focus-visible:text-text"
-                // Keep the textarea focused on a pointer press; its blur would
-                // hide this button before the click lands.
-                onMouseDown={e => e.preventDefault()}
-                onFocus={() => setTextareaFocused(true)}
-                onBlur={e => { if (e.relatedTarget !== inputRef.current) setTextareaFocused(false) }}
-                onClick={() => {
-                  if (!savePrefExplicitly(LIST_HINT_DISMISSED_KEY, '1')) {
-                    setListHintSaveError(i18nT('components.shortcutsModal.save_refused'))
-                    return
-                  }
-                  setListHintSaveError(null)
-                  setListHintDismissed(true)
-                  inputRef.current?.focus()
-                }}
-              >
-                {i18nT('app.dismiss')}
-              </button>
-            )}
-            {/* No agent hand-off: navigation could discard the unsent composer draft. */}
-            <ErrorNotice variant="inline" message={listHintSaveError} testId="list-indent-hint-save-error" className="basis-full" />
-          </div>
+          <p id={listIndentHintId} data-testid="list-indent-hint" className="sr-only">
+            {i18nT('components.chatInput.list_indent_keys')} {i18nT('components.chatInput.list_indent_hint')}
+          </p>
         )}
 
         {voiceHoldMode && (
@@ -1686,25 +1635,23 @@ function ChatInput({
         <div data-testid="composer-bottom-row" className={inlineToolbar ? 'contents' : `flex items-center justify-between px-2.5 pb-2 pt-0.5${terminal.active ? ' flex-wrap gap-y-1' : ''}`}>
           {typingLock && <TypingLockBanner lock={typingLock} />}
           <div ref={leftClusterRef} className={`flex items-center gap-0.5 min-w-0${inlineToolbar ? ' order-first pl-1.5 shrink-0 relative z-[1]' : ''}${typingLocked ? ' hidden' : ''}`}>
-            <AttachMenu plus={plus} onUploadFiles={onUploadFiles} directFilePicker={directFilePicker} fileInputId={fileInputId} openPicker={openPicker} isMac={isMac} touchInput={touchInput} onScreenshot={onScreenshot} collapseMenuRow={collapseMenuRow} typedCommandMenus={typedCommandMenus && !terminal.active} onFileSelect={terminal.active ? undefined : onFileSelect} optimizeRow={plusOptimizeRow} appActionRows={appActions.rows}
+            <AttachMenu plus={plus} onUploadFiles={onUploadFiles} uploading={uploading} openPicker={openPicker} isMac={isMac} touchInput={touchInput} onScreenshot={onScreenshot} collapseMenuRow={collapseMenuRow} typedCommandMenus={typedCommandMenus && !terminal.active} onFileSelect={terminal.active ? undefined : onFileSelect} optimizeRow={plusOptimizeRow} appActionRows={appActions.rows}
               stashMenuRows={stashTouchHost && !stashInOverflow ? (
                 /* Prompt stash actions live in this menu, not the bottom action row:
                    that row already holds its buttons (max-two-buttons-per-row). */
                 <PromptStashMenuItems stash={promptStash} chordLabel={promptStashChord} touch={isTouchDevice()} onPicked={() => plus.setPlusOpen(false)} />
               ) : null}
             />
-            {/* The ⋯ overflow hosts the collapse and Sketch on the collapsible
-                touch host (`directFilePicker`, where "+" is a bare file picker)
-                and, with a session, the stash rows wherever "+" cannot hold
-                them, including a host with no `onUploadFiles`: without it the
-                discard row, the only way out of a full stash, would be
-                unreachable. A touch host with a "+" menu keeps them there and
-                gains no control. Optimize joins it on the same hosts; there it
-                takes the place of the send-cluster button it replaced. */}
-            {((directFilePicker && collapsible) || stashInOverflow || optimizeInOverflow) && (
+            {/* The ⋯ overflow exists only on a host with no "+" (no
+                `onUploadFiles`). It holds, with a session, the stash rows:
+                without it the discard row, the only way out of a full stash,
+                would be unreachable. Optimize joins it there, and on a
+                collapsible touch host so does the collapse. Every host with
+                a "+" keeps all of them in "+" and gains no control. */}
+            {((touchInput && collapsible && !onUploadFiles) || stashInOverflow || optimizeInOverflow) && (
               <ComposerMoreMenu
-                directFilePicker={directFilePicker && collapsible} stashInOverflow={stashInOverflow} hasUpload={!!onUploadFiles} uploading={uploading}
-                moreMenuLayer={moreMenuLayer} setSketchOpen={setSketchOpen} collapseMenuRow={collapseMenuRow}
+                stashInOverflow={stashInOverflow}
+                moreMenuLayer={moreMenuLayer} collapseMenuRow={collapseMenuRow}
                 optimizeOffered={optimizeInOverflow} optimizeBlocked={optimizeBlocked} optimizeUnlessLocked={optimizeUnlessLocked}
                 optimizeRowLabel={optimizeRowLabel} optimizeRowTitle={optimizeRowTitle} promptStash={promptStash} promptStashChord={promptStashChord} touch={isTouchDevice()}
                 appActionItems={<ComposerActionMenuItems items={appActions.items} onPick={(item) => moreMenuLayer.openLayer(() => appActions.start(item))} />}
@@ -1756,7 +1703,7 @@ function ChatInput({
             {/* The busy branch is reachable with EITHER a stop affordance or a
                 steer path: a host without onStop still needs the split
                 steer/queue button while a turn runs. */}
-            {busyMode !== 'responsive' && compacting && !isRunning && !composerHasDraft && (!stopState || stopState === 'idle') ? (
+            {sendSlot.slot === 'compacting' ? (
               // An automatic compaction holds the session. It is NOT a turn
               // (`isRunning` is false), so without this branch the composer
               // read idle and the only affordance was Send. Yields to a LIVE
@@ -1767,19 +1714,19 @@ function ChatInput({
               // the idle Send queues the message behind the compaction, so a
               // user with something to say is never left without a send.
               <CompactingIndicator />
-            ) : busySendSlot ? (<>
+            ) : sendSlot.slot === 'busy' ? (<>
               {/* Optimize is a menu row (`plusOptimizeRow`), never a button here.
                   Steer and queue wait out an in-flight optimize, like the idle
                   Send: the draft is being rewritten under them. Enter already
                   waits (the keydown checks `optimizingRef`). Stop is not gated. */}
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={isQueued && !terminal.active} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
-            </>) : busyMode === 'responsive' && onStop && ((isRunning && !composerHasDraft && !uploadsRunning) || stopState === 'soft_pending' || stopState === 'killing') ? (
+              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} stopKey={stopKey} terminalActive={terminal.active} />
+            </>) : sendSlot.slot === 'responsive' ? (
               // Responsive (crewmate) mode keeps the Stop control: an empty
               // composer mid-turn is Stop, and a stop in progress keeps its
               // escalation states. Once the person types, the plain Send below
               // returns -- never the steer/queue split -- and the gateway
               // decides how that send reaches the running turn.
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={false} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
+              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} stopKey={stopKey} terminalActive={terminal.active} />
             ) : !terminal.active && !typingLocked && (<>
               {/* 'primary' is a stable theming hook (button.primary) — see website/docs/theming-contract.md */}
               {/*
@@ -1833,6 +1780,7 @@ function ChatInput({
               </button>
               )}
             </>)}
+            {appSpots?.({ empty: !composerHasDraft && !hasSessionRefs, canSend: !terminal.active && !typingLocked && sendSlot.slot !== 'compacting' })}
           </div>
         </div>
 

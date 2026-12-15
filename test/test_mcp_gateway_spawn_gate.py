@@ -99,7 +99,12 @@ class TestPermit:
         permit.release()
         permit.release()
         assert gate.in_flight == 0
-        assert gate.snapshot()["outcomes"] == {"success": 1, "failure": 0, "neutral": 0}
+        assert gate.snapshot()["outcomes"] == {
+            "success": 1,
+            "failure": 0,
+            "neutral": 0,
+            "refused": 0,
+        }
 
     @pytest.mark.asyncio
     async def test_release_without_settle_records_neutral(self) -> None:
@@ -184,7 +189,12 @@ class TestCancellation:
         assert gate.queued == 0
         held.release()
         assert gate.in_flight == 0
-        assert gate.snapshot()["outcomes"] == {"success": 0, "failure": 0, "neutral": 1}
+        assert gate.snapshot()["outcomes"] == {
+            "success": 0,
+            "failure": 0,
+            "neutral": 1,
+            "refused": 0,
+        }
         assert gate.snapshot()["cancelled"] == 1
 
     @pytest.mark.asyncio

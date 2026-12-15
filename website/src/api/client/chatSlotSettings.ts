@@ -107,6 +107,7 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         /** The KAS session's approve-for-me (KAS approves tool calls on its own);
          *  present only while the session offers it. */
         approve_for_me?: boolean
+        pin_row?: { pin: string; row: string }
       }>,
     /** The steering files this chat receives, read-only (`handlers/chat_steering.py`). */
     chatSlotSteering: (slot: string) =>

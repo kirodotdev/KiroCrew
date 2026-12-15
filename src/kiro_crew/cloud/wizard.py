@@ -339,8 +339,16 @@ def _verify_operational(
         ui.detail(f"Verification code: {prompt.code}")
     login.resume_login_daemon(instance_id, profile, region, target=target)
     try:
-        with ui.Spinner(f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"):
-            signed = login.wait_until_logged_in(instance_id, profile, region, target=target)
+        with ui.Spinner(
+            f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"
+        ) as spinner:
+            signed = login.wait_until_logged_in(
+                instance_id,
+                profile,
+                region,
+                target=target,
+                on_wait=lambda left: spinner.status(login.signin_wait_status(left)),
+            )
     finally:
         prompt.close()
     if signed:
@@ -766,8 +774,14 @@ def launch(
             try:
                 with ui.Spinner(
                     f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"
-                ):
-                    signed = login.wait_until_logged_in(instance_id, profile, region, target=target)
+                ) as spinner:
+                    signed = login.wait_until_logged_in(
+                        instance_id,
+                        profile,
+                        region,
+                        target=target,
+                        on_wait=lambda left: spinner.status(login.signin_wait_status(left)),
+                    )
             finally:
                 prompt.close()
             if signed:
@@ -910,10 +924,14 @@ def launch(
 def _ensure_session_manager_plugin(*, assume_yes: bool = False) -> bool:
     """Ensure the local Session Manager plugin needed for SSM tunnels exists."""
     if ssm.session_manager_plugin_installed():
-        ui.ok("session-manager-plugin found")
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
+        else:
+            ui.ok("session-manager-plugin found")
         return True
     if ssm.reinstall_cannot_clear_refusal():
-        # Refused inside AWS's install tree: a reinstall rewrites the same file.
+        # Refused inside AWS's install tree in a way a reinstall does not clear,
+        # or may not: the message names the step that does.
         ui.fail(ssm.session_manager_plugin_unavailable_message())
         return False
 

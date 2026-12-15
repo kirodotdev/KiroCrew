@@ -41,6 +41,7 @@ from kiro_crew.onboarding_scan import (
     _MAX_TEXT_CHARS,
     CATEGORY_IDS,
     _count_secret_fields,
+    _frontmatter,
     _is_file_safe,
     _Item,
     _read_json,
@@ -52,6 +53,7 @@ from kiro_crew.onboarding_scan import (
     _walk_files,
 )
 from kiro_crew.security import contains_injection, is_sensitive_path
+from kiro_crew.user_json import strip_utf8_bom
 
 _CATEGORY_LABELS = {
     "instructions": "Instructions",
@@ -377,7 +379,12 @@ def _sanitize_mcp_spec(
         scan.diagnostic("mcp_servers", "credential_bearing_server")
         return None
 
-    fields = set(spec)
+    # An empty `env`/`headers` (`claude mcp add` writes `"env": {}`) carries nothing to copy.
+    fields = {
+        key
+        for key, value in spec.items()
+        if not (key in ("env", "headers") and isinstance(value, (dict, list)) and not value)
+    }
     has_command = "command" in fields
     has_url = "url" in fields
     if has_command == has_url:
@@ -721,7 +728,14 @@ def _add_instruction_files(
             relative = str(path.relative_to(anchor))
         except ValueError:
             relative = path.name
-        if not _add_instruction_text(scan, content, relative):
+        # Front matter is metadata, not a directive. Claude Code applies a rule
+        # with ``paths:`` only to matching files, while a lesson is injected into
+        # every session, so such a rule is listed as not imported.
+        fields, body = _frontmatter(strip_utf8_bom(content))
+        if "paths" in fields:
+            scan.diagnostic("instructions", "path_scoped_rule_unsupported", unsupported=True)
+            continue
+        if not _add_instruction_text(scan, body, relative):
             return
 
 

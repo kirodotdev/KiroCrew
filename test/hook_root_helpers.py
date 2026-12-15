@@ -1,7 +1,7 @@
 """Hook tests plant their scripts under a directory the hook-path class admits.
 
-``kiro_hooks._validate_hook_command`` refuses a hook path that holds a space, ``(``, ``)``,
-``~`` or other shell syntax, by design: the command comes from an LLM-writable config and a
+``kiro_hooks._validate_hook_command`` refuses a hook path that holds ``(``, ``)``, ``~`` or other
+shell syntax, and on POSIX a space, by design: the command comes from an LLM-writable config and a
 shell runs it. pytest's ``tmp_path`` and the suite's isolated kiro home both live under
 ``$TMPDIR``, so under a ``TMPDIR`` holding one of those characters no hook planted there can
 load. A test that expects the hook loaded then fails, and one that expects it refused passes
@@ -25,7 +25,7 @@ they pin is this directory too. They need exactly that: the product scans a cust
 plants.
 
 When the directory made there is refused anyway (a Windows temp folder under a profile folder
-whose name holds a space, or a short root whose account segment holds a non-ASCII letter),
+whose name holds a ``(``, or a short root whose account segment holds a non-ASCII letter),
 the test fails and names the refused character. It is never skipped: a hook test that skips
 under an unusual temp root stops running without anyone seeing it.
 ``test/test_hook_root_plant_sites.py`` holds every module that plants a hook to the import.
@@ -84,3 +84,16 @@ def hook_plant_root_fixture(_floor_monkeypatch: pytest.MonkeyPatch) -> Iterator[
 def admitted_tmp_path_fixture(hook_plant_root: Path) -> Path:
     """The importing module's ``tmp_path``: this test's admitted hook plant root."""
     return hook_plant_root
+
+
+@pytest.fixture(autouse=True, name="no_git_bash")
+def no_git_bash_fixture(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Write each ``.sh`` hook as on a Windows machine without Git for Windows' bash.
+
+    On Windows the merge hands a ``.sh`` script to Git for Windows' bash when one is in its
+    install folder, so the command it writes depends on the machine. A module that pins
+    what the merge keeps, not that command, imports this fixture so its spec holds the same
+    command on every host; ``test_kiro_hooks_shell_command.py`` pins the command itself.
+    It changes nothing on macOS or Linux.
+    """
+    _floor_monkeypatch.setattr(kiro_hooks, "_windows_bash_prefix", lambda: None)

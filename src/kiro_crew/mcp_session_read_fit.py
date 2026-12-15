@@ -19,6 +19,9 @@ from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 #: for anything the tool layer adds after it.
 MAX_READ_REPLY_CHARS = MAX_RESPONSE_LEN - 10_000
 
+#: What ends a row cut short to fit, as the local read marks a capped row.
+_CUT_MARK = " …[truncated]"
+
 
 def fit_read_reply(
     head: str,
@@ -34,7 +37,7 @@ def fit_read_reply(
     a ``since`` read at row *n*. A reply that fits is returned exactly as joined.
     Otherwise a tail read leaves out its oldest rows, keeping its cursor, and a
     ``since`` read its newest, resuming at the first row left out. One row always
-    stays.
+    stays, cut short when it passes the cut by itself.
     """
     text = "\n".join([head, *rows, cursor_line(None)])
     if len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
@@ -61,7 +64,15 @@ def fit_read_reply(
             used -= sizes[lo]
             lo += 1
     last = indexes[hi - 1] if resumable else None
-    return "\n".join([head, *rows[lo:hi], cursor_line(last + 1 if last is not None else None)])
+    cursor = cursor_line(last + 1 if last is not None else None)
+    kept = rows[lo:hi]
+    room = MAX_READ_REPLY_CHARS - _sent_len(head) - _sent_len(cursor) - 2
+    if _sent_len(kept[0]) > room:
+        # The one row left passes the cut alone (a crew row has no length cap). It
+        # is cut as the sanitizer will send it, so a row sanitizing lengthens fits too.
+        sent = sanitize_string(f".{kept[0]}.")[1:-1]
+        kept = [sent[: max(room - len(_CUT_MARK), 0)] + _CUT_MARK]
+    return "\n".join([head, *kept, cursor])
 
 
 def _sent_len(line: str) -> int:

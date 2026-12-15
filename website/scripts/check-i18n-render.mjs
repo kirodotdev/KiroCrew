@@ -68,16 +68,18 @@
  * Exit codes: 0 clean · 1 regression · 2 cannot run (build missing, no browser,
  * pseudolocale not active).
  */
-import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { spawnSync, execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { serveDist } from './lib/serve-dist.mjs'
 import { stubDashboardApi, logPageProblems, json } from './lib/stub-dashboard-api.mjs'
-import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces } from './lib/i18n-surfaces.mjs'
+import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces, expandBaseUrls } from './lib/i18n-surfaces.mjs'
 import { browserBundle } from './lib/render-scan.mjs'
 import { treeUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
+import { exportBaseTree } from './lib/export-base-tree.mjs'
+import { makeRunDir } from './lib/run-dirs.mjs'
+import { registerTempDir, exitIfChildSignalled } from './lib/temp-dirs.mjs'
 import {
   SETTLE_POLL_MS,
   SETTLE_TIMEOUT_MS,
@@ -380,6 +382,32 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
     return done({ builtins: [], user_added: [], policy_pinned: [] })
   }
   if (path === '/api/security/posture') return done({ posture: {} })
+  // Kiro account is the first Settings tab, so every Settings address paints it
+  // for a frame before its own tab (or a moved page's forward) takes over, and
+  // its panel reads `sources.kiro_cli.email` with no guard. The `[]` fallback
+  // throws there whenever the read lands before the panel unmounts. This is the
+  // `KasLoginSources` shape (src/api/client/onboarding.ts) for nothing stored.
+  // Chat > Sessions holds the title instructions field, which reads this
+  // `TitlePrompt` shape (src/api/client/chat.ts); the `[]` fallback has no
+  // `default_instructions` and the field throws on it.
+  if (path === '/api/chat/title-prompt') {
+    return done({
+      default_instructions: '0003',
+      max_chars: 500,
+      prompts: [{ before: '0004', after: '0005' }],
+    })
+  }
+  if (path === '/api/kas-login/sources') {
+    return done({
+      active: 'none',
+      kiro_crew: { stored: false },
+      kiro_cli: { stored: false },
+      name_pending: false,
+      name_unreadable: false,
+      same_account: null,
+      can_use_kiro_cli: false,
+    })
+  }
   // The speech-to-text panel's model rows and its download line come from here.
   // The fallback `{}` renders neither, so the surface would be scanned without the
   // model names, the byte units and the availability sentence that are most of its
@@ -520,7 +548,8 @@ function runViteDevBuild(cwd, outDir, label, scratchDir) {
   )
   if (res.status !== 0) {
     out(`${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n').slice(-25).join('\n'))
-    die(`[${label}] vite build failed (exit ${res.status})`)
+    exitIfChildSignalled(res)
+    die(`[${label}] vite build failed (exit ${res.status ?? res.signal})`)
   }
   out(`[i18n-render] [${label}] built in ${((Date.now() - started) / 1000).toFixed(0)}s`)
 }
@@ -536,8 +565,8 @@ function runViteDevBuild(cwd, outDir, label, scratchDir) {
  * the same Windows ENOENT trap `check-source-strings.mjs` hit with `npx`.
  */
 function buildDevBundle(outDir) {
-  const scratch = mkdtempSync(join(tmpdir(), 'i18n-render-head-'))
-  TEMP_DIRS.push(scratch)
+  const scratch = makeRunDir('i18n-render-head')
+  registerTempDir(scratch)
   runViteDevBuild(fileURLToPath(new URL('..', import.meta.url)), outDir, 'HEAD', scratch)
 }
 
@@ -578,7 +607,14 @@ function resolveBaseScope() {
     }
   }
 
-  const git = args => execFileSync('git', args, { cwd: REPO, encoding: 'utf-8' }).trim()
+  const git = args => {
+    try {
+      return execFileSync('git', args, { cwd: REPO, encoding: 'utf-8' }).trim()
+    } catch (err) {
+      exitIfChildSignalled(err)
+      throw err
+    }
+  }
   try {
     git(['rev-parse', '--verify', `${baseRef}^{commit}`])
   } catch {
@@ -685,12 +721,9 @@ function resolveBaseScope() {
  * scripts/lib/base-node-modules.mjs).
  */
 function buildBaseBundle(sha) {
-  const dir = join(tmpdir(), `i18n-render-base-${sha.slice(0, 12)}`)
-  rmSync(dir, { recursive: true, force: true })
-  mkdirSync(dir, { recursive: true })
   out(`[i18n-render] [vs-base] exporting base tree ${sha.slice(0, 8)}`)
 
-  const tarball = join(dir, 'base.tar')
+  let dir
   try {
     // The WHOLE commit, not just `website`. The frontend's build graph is not
     // confined to `website/`: `src/pages/connections/registry.ts` imports
@@ -705,14 +738,13 @@ function buildBaseBundle(sha) {
     // added a cross-tree import in a PR that had no reason to know this script
     // exists. Archiving the commit costs a few seconds of tar next to two ~45s
     // vite builds and cannot rot.
-    const out = execFileSync('git', ['archive', '--format=tar', '-o', tarball, sha],
-      { cwd: REPO, stdio: 'pipe' })
-    void out
-    execFileSync('tar', ['-xf', tarball, '-C', dir], { stdio: 'pipe' })
-    rmSync(tarball, { force: true })
+    dir = exportBaseTree(REPO, sha)
   } catch (err) {
+    exitIfChildSignalled(err)
     die(`could not export base tree ${sha}: ${err.message}`)
   }
+  // Registered before anything below can die, so a failed base build is cleaned up too.
+  registerTempDir(dir)
 
   const baseWeb = join(dir, 'website')
   if (!existsSync(join(baseWeb, 'package.json'))) {
@@ -724,7 +756,6 @@ function buildBaseBundle(sha) {
   linkNodeModulesView(NODE_MODULES, join(baseWeb, 'node_modules'))
 
   runViteDevBuild(baseWeb, 'dist-dev', `base ${sha.slice(0, 8)}`, dir)
-  TEMP_DIRS.push(dir)
   return { dist: join(baseWeb, 'dist-dev'), baseWeb }
 }
 
@@ -751,7 +782,8 @@ function writeTreeUiAuto(web, scratchDir, label) {
   )
   if (res.status !== 0) {
     out(`${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n').slice(-25).join('\n'))
-    die(`[${label}] could not write the tree's own auto stamp manifest (exit ${res.status})`)
+    exitIfChildSignalled(res)
+    die(`[${label}] could not write the tree's own auto stamp manifest (exit ${res.status ?? res.signal})`)
   }
 }
 
@@ -785,14 +817,6 @@ function baseSurfaceIds(baseWeb) {
   }
   return ids
 }
-
-/** Exported base trees to delete on exit. Plain directories — no repo state involved. */
-const TEMP_DIRS = []
-process.on('exit', () => {
-  for (const dir of TEMP_DIRS) {
-    try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
-  }
-})
 
 async function main() {
   if (BUILD) buildDevBundle(opt('--dist', 'dist-dev'))
@@ -843,10 +867,29 @@ async function main() {
       // they come from this checkout, not from the base tree. Only the BUNDLE is
       // base's. If the base tree's own scanner were used instead, any change to the
       // detector would read as a product regression (or mask one).
+      // A surface with `baseUrls` is measured at the base pages it replaced, each
+      // under the surface's own id, so the tally and the added list compare the
+      // merged page against those pages (lib/i18n-surfaces.mjs header).
+      let basePages
+      try {
+        basePages = expandBaseUrls(basePlan.measurable)
+      } catch (err) {
+        die(`lib/i18n-surfaces.mjs: ${err.message}`)
+      }
       const baseSweep = await sweep(browser, baseDist, {
-        scanScript, dnt, surfaces: basePlan.measurable, locales, label: `base ${scope.sha.slice(0, 8)}`,
+        scanScript, dnt, surfaces: basePages, locales, label: `base ${scope.sha.slice(0, 8)}`,
       })
       baseAll = baseSweep.all
+      const merged = basePlan.measurable.filter(s => s.baseUrls)
+      const lost = merged.filter(s => baseSweep.unresolved.has(s.id)).map(s => s.id)
+      if (lost.length) {
+        die(`[vs-base] a baseUrls page of ${lost.join(', ')} redirected on the base, so it is not `
+          + 'a page the base had. List only real base pages, in the path form the base renders.')
+      }
+      if (merged.length) {
+        out(`[i18n-render] [vs-base] ${merged.length} surface(s) are measured on the base at the pages they replaced: `
+          + merged.map(s => `${s.id} <- ${s.baseUrls.join(' + ')}`).join('; '))
+      }
       // A surface is NEW — base 0 — only when the base bundle had no route for its
       // URL. Being absent from the base REGISTRY is not the same thing, and
       // conflating the two is a bug worth naming: adding 34 URL-reachable surfaces
@@ -886,7 +929,7 @@ async function main() {
   }
 
   const partial = !!(ONLY_SURFACE || ONLY_LOCALE)
-  process.exit(reconcile(head.all, baseAll, { partial, totalIsFallback, newSurfaces }))
+  process.exitCode = reconcile(head.all, baseAll, { partial, totalIsFallback, newSurfaces })
 }
 
 /**
@@ -952,37 +995,38 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
           localStorage.setItem('mc-import-onboarded', '1')
         }, locale.code)
 
-        const page = await context.newPage()
-        if (VERBOSE) logPageProblems(page)
-        // A crashed surface is the gate's most dangerous failure mode, because it
-        // does not look like a failure: React's error boundary replaces the panel
-        // with its own English message, the scan dutifully reports that message as
-        // untranslated copy, and the run charges a number that has nothing to do
-        // with the product. Treat any uncaught page error as INFRASTRUCTURE broken
-        // (exit 2) rather than as findings.
-        const pageErrors = []
-        page.on('pageerror', err => pageErrors.push(String(err.message || err)))
-        // Cumulative counters, deliberately never reset per surface. A request that
-        // outlives the surface that started it still settles, so the difference
-        // stays honest across the loop; resetting would strand those stragglers and
-        // leave the count permanently short. `open` names the requests still in
-        // flight so a timeout can say WHICH one it was waiting on, not just how
-        // many -- the diagnostic the quiet-wait failure needs to be actionable.
-        const open = createInflightUrls()
-        const net = {
-          started: 0, settled: 0, open,
-          get inflight() { return this.started - this.settled },
-        }
-        page.on('request', request => { net.started += 1; open.start(request) })
-        page.on('requestfinished', request => { net.settled += 1; open.finish(request) })
-        page.on('requestfailed', request => { net.settled += 1; open.finish(request) })
-        await stubDashboardApi(page, {
-          theme: 'dark',
-          extra: (path, route) => FIXTURE_OVERRIDES(locale.code, path, route),
-        })
-
+        // Reported once per path per viewport, not once per capture page.
+        const announced = new Set()
         for (const surface of surfaces) {
-          pageErrors.length = 0
+          // One page per capture. A document left while it is still fetching can
+          // start requests as it unloads that Playwright reports as started and
+          // never as finished or failed; a page shared across surfaces would count
+          // them against every later surface. A fresh page takes the previous
+          // document's requests with it, so each count covers one surface only.
+          const page = await context.newPage()
+          if (VERBOSE) logPageProblems(page)
+          // A crashed surface is the gate's most dangerous failure mode, because it
+          // does not look like a failure: React's error boundary replaces the panel
+          // with its own English message, the scan dutifully reports that message as
+          // untranslated copy, and the run charges a number that has nothing to do
+          // with the product. Treat any uncaught page error as INFRASTRUCTURE broken
+          // (exit 2) rather than as findings.
+          const pageErrors = []
+          page.on('pageerror', err => pageErrors.push(String(err.message || err)))
+          // `open` names the requests still in flight so a timeout can say WHICH one
+          // it was waiting on, not just how many -- the diagnostic the quiet-wait
+          // failure needs to be actionable.
+          const open = createInflightUrls()
+          const net = { open, get inflight() { return open.size } }
+          page.on('request', request => open.start(request))
+          page.on('requestfinished', request => open.finish(request))
+          page.on('requestfailed', request => open.finish(request))
+          await stubDashboardApi(page, {
+            theme: 'dark',
+            announced,
+            extra: (path, route) => FIXTURE_OVERRIDES(locale.code, path, route),
+          })
+
           await page.goto(base + surface.url, { waitUntil: 'domcontentloaded' })
           // Did this bundle actually HAVE this route? Both fallbacks in `App.tsx`
           // redirect — an unregistered builtin app hits
@@ -1032,10 +1076,10 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
           // FLOOR for that beat, but it is no longer the whole of it: a fixed sleep
           // made the wait a race whose loss was silent, so the surface now has to
           // actually go quiet before it is scanned (lib/render-settle.mjs has the
-          // two conditions and the `app-detail` regression that came from checking
-          // neither). The floor and the quiet window OVERLAP rather than stack, so a
-          // surface that was already settled during its old sleep waits no longer
-          // than it did before.
+          // conditions and the `app-detail` regression that came from checking
+          // none of them). The floor and the quiet window OVERLAP rather than
+          // stack, so a surface that was already settled during its old sleep
+          // waits no longer than it did before.
           await waitForSurfaceQuiet(page, net, surface, label)
           // Every width this gate reports is a text measurement, and text measures
           // differently while a face is still loading than once it has. The remote
@@ -1071,6 +1115,7 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
             if (locale.dntOnly && finding.kind !== 'dnt') continue
             all.push({ surface: surface.id, locale: locale.code, viewport: viewport.id, finding })
           }
+          await page.close()
         }
         await context.close()
       }
@@ -1116,6 +1161,10 @@ async function waitForSurfaceQuiet(page, net, surface, label) {
     const shot = await page.evaluate(() => ({
       chars: document.body.innerText.trim().length,
       nodes: document.querySelectorAll('*').length,
+      // A route chunk still loading leaves `<main>` empty, and a lazy panel shows
+      // its Suspense skeleton: neither is the surface, however still it holds.
+      loading: !document.getElementById('main-content')?.innerText.trim()
+        || [...document.querySelectorAll('[data-slot="skeleton"]')].some(el => el.checkVisibility()),
     }))
     const quiet = tracker.observe({ ...shot, inflight: net.inflight })
     if (quiet && Date.now() >= floor) return
@@ -1128,7 +1177,8 @@ async function waitForSurfaceQuiet(page, net, surface, label) {
     ? `\n    Still in flight: ${stuck.join(', ')}.`
     : ''
   die(`[${label}] ${surface.url} never went quiet in ${SETTLE_TIMEOUT_MS}ms `
-    + `(${net.inflight} request(s) in flight, ${seen.chars} chars, ${seen.nodes} nodes).`
+    + `(${net.inflight} request(s) in flight, ${seen.loading ? 'still loading, ' : ''}`
+    + `${seen.chars} chars, ${seen.nodes} nodes).`
     + stuckLine + ' '
     + 'A surface that keeps changing cannot be compared against a second sweep. Give it a '
     + 'deterministic fixture in FIXTURE_OVERRIDES, or drop it from lib/i18n-surfaces.mjs '

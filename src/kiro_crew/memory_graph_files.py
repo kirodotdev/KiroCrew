@@ -9,7 +9,6 @@ not beside the layout code, which imports numpy.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Sequence
 
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
@@ -21,30 +20,22 @@ BUILDING_SUFFIX = ".building"
 #: Suffix the build's status file adds to the build file's name.
 PROGRESS_SUFFIX = "-progress"
 
-#: What a graph route answers while the layout is current, and before the first
-#: build is in.
+#: What a graph route answers while the layout is current, before the first
+#: build is in, and when there is no layout because the last build failed and no
+#: new one runs.
 STATUS_READY = "ready"
 STATUS_BUILDING = "building"
+STATUS_FAILED = "failed"
 #: Most nodes one box request returns.
 PAGE_CAP = 2000
 #: Characters of a node's label: enough to recognise it on hover.
 LABEL_CHARS = 80
 
 
-def child_tied_to_gateway() -> bool:
-    """Whether this platform's layout build child is tied to the gateway that
-    started it (:mod:`kiro_crew.memory_graph_build_child`), and the gateway
-    builds layouts before their first open. False on Windows, which keeps the
-    plain child: it is not tied to the gateway, and a layout is built at its
-    first open. The one place that decides; the callers ask it."""
-    return sys.platform != "win32"
-
-
 def building_name(attempt: object) -> str:
-    """The work file one build *attempt* writes before it is adopted. Where the
-    child is tied to the gateway the service names each attempt by its pid and a
-    random part, so no two attempts, even of one pid across an in-place restart,
-    share a file; on Windows it names it by its pid alone."""
+    """The work file one build *attempt* writes before it is adopted. The service
+    names each attempt by its pid and a random part, so no two attempts, even of
+    one pid across an in-place restart, share a file."""
     return f".{GRAPH_LAYOUT_FILE}.{attempt}{BUILDING_SUFFIX}"
 
 

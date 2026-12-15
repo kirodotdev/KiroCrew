@@ -562,10 +562,10 @@ def test_revocation_generation_fences_a_cold_starting_projection(world, monkeypa
     Scenario:
     1. ``conductor_session_spec`` builds the spec (stamps _revoke_gen=0 into entries).
     2. ``revoke_app_generation`` bumps the generation to 1.
-    3. The harness calls ``filter_revoked_app_entries`` before ``record_mounted``.
+    3. The harness calls ``check_and_filter_projection`` before ``record_mounted``.
     4. The app's entries are discarded; ``_MOUNTED`` stays empty.
 
-    Remove the ``filter_revoked_app_entries`` call from the record path (or remove
+    Remove the ``check_and_filter_projection`` call from the record path (or remove
     the _revoke_gen stamp from ``conductor_session_spec``) and the entry survives
     revocation, so ``_MOUNTED`` contains the app server after the test."""
 

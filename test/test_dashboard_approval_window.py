@@ -471,7 +471,7 @@ def _steers(record: TurnRecord) -> list[str]:
 class _SteerNeverReturns(ScriptedProvider):
     """A provider whose steer write never completes (a backpressured stdin)."""
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.record("steer", message)
         await asyncio.Event().wait()
         return True
@@ -657,6 +657,35 @@ class TestTheRunnersApprovalWindow:
         )
         assert _cards(record) == [td.format_approval_no_budget_card()]
         assert _expiry_notes(record) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("answers", "reason"),
+        [
+            ({}, "(declined: the approval prompt went unanswered for 600s)"),
+            (
+                {"req-1": REJECTED},
+                "(cancelled — command 'touch' is not on the read-only allowlist)",
+            ),
+        ],
+        ids=["expired", "person-rejected"],
+    )
+    async def test_a_declined_shell_calls_row_names_why_it_did_not_run(
+        self, answers: dict[str, str], reason: str
+    ) -> None:
+        # An expired prompt is the host's decline: its row names the timeout, not
+        # the read-only allowlist, which only says why a card was shown at all.
+        shell = AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id="req-1",
+            title="Running: touch out.txt",
+            tool_kind="execute",
+            is_shell=True,
+            tool_input='{"command": "touch out.txt"}',
+        )
+        record = await run_turn(TurnScript(events=[shell, _AFTER, _DONE], answers=answers))
+        refused = [row["content"] for row in record.rows("tool") if "Refused" in row["content"]]
+        assert refused == [f"Refused: Running: touch out.txt {reason}"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

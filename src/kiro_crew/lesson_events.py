@@ -46,6 +46,18 @@ LESSON_SOURCE_USER = "user_explicit"
 LESSON_SOURCE_CONSOLIDATION = "consolidation"
 LESSON_CHANGE_SOURCES = frozenset({LESSON_SOURCE_USER, LESSON_SOURCE_CONSOLIDATION})
 
+
+def lesson_writer_is_automatic(source: object) -> bool:
+    """Whether a lesson row's stored writer lets a model verdict retire it.
+
+    Only a known writer other than a person (``user_explicit``) may; a missing,
+    empty or non-string writer is the protected side. The contradiction sweep and
+    history consolidation's delete both apply it, and each delete repeats it in
+    its own UPDATE with ``refuse_source=LESSON_SOURCE_USER``.
+    """
+    return isinstance(source, str) and bool(source) and source != LESSON_SOURCE_USER
+
+
 _HOOK: Callable[[dict], None] | None = None
 
 

@@ -646,7 +646,7 @@ class TestPendingInjectionIsSpared:
         """The seam is worthless unless its one owner fills it.
 
         Read from source rather than by building a gateway: the counter is
-        ``SlackGateway`` state and the install sits in the same constructor that
+        ``GatewayOrchestrator`` state and the install sits in the same constructor that
         mints the manager, so nothing short of that construction exercises it.
         """
         from pathlib import Path

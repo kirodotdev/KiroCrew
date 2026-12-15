@@ -166,6 +166,21 @@ def _join_continued(before: str, after: str) -> str:
     return f"{before}\n\n{after}" if before and after else before + after
 
 
+async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> None:
+    """Drop a prompt that failed before any output from the backend's history before
+    it is re-sent, as the dashboard's retry does, so the model does not read every
+    attempt as another request. Fail-soft: the re-send goes out either way. *who*
+    names the retrying turn in the log line.
+    """
+    try:
+        discarded = await provider.discard_unanswered_prompt() is True
+    except Exception:
+        logger.info("%s: could not drop the failed prompt", who, exc_info=True)
+        return
+    if discarded:
+        logger.info("%s: dropped the failed prompt before re-sending it", who)
+
+
 async def stream_and_collect(
     provider: LLMProvider,
     message: str,
@@ -187,6 +202,7 @@ async def stream_and_collect(
     unattended: bool = False,
     model_fallback: bool = False,
     fallback_models: Sequence[str] = (),
+    probe_restore: bool = True,
     allow_image: bool = True,
     undelivered_watch_key: str = "",
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
@@ -298,6 +314,12 @@ async def stream_and_collect(
             Every swap is logged at warning and published on the provider via
             :data:`TURN_FALLBACK_ATTR`; the swap is sticky for the session and
             a later call on the same provider probes one primary restore.
+        probe_restore: ``False`` skips that start-of-call restore probe. For a
+            call that continues the SAME turn on a session the caller has just
+            moved off a throttled primary (cron's post-token continue): probing
+            the primary there would send the continuation straight back to the
+            model that failed moments ago. ``True`` (the default) keeps the
+            probe for every call that starts a turn.
         allow_image: ``False`` sends every attempt text-only (see
             ``LLMProvider.stream``), for a prompt that is text ABOUT a session.
         undelivered_watch_key: The session key the caller authenticated for this
@@ -362,7 +384,7 @@ async def stream_and_collect(
     # provider fell back, try ONCE to move back to the primary before this
     # turn streams. Quiet on success (log only); a still-throttled primary
     # keeps the fallback for this turn.
-    if getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
+    if probe_restore and getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
         await probe_fallback_restore(provider, surface="stream_and_collect")
     # Accumulates across attempts, so it lives OUTSIDE the retry loop: a turn that
     # was billed and then retried must report the sum, not the last attempt.
@@ -388,6 +410,10 @@ async def stream_and_collect(
         nonlocal result_text, echo_held
         held, echo_held = echo_held, ""
         if held and not is_echo(held):
+            # A placeholder and the start of another that never ended: the start
+            # is the text.
+            cut = echo_prefix_len(held)
+            held = held[cut:].lstrip() if cut else held
             result_text += held
             if on_chunk:
                 on_chunk(held)
@@ -463,13 +489,23 @@ async def stream_and_collect(
                     text = event.text
                     if not result_text:
                         held = echo_held + text
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
                         if could_be_echo(held):
                             echo_held = held
                             continue
-                        echo_held = ""
                         # The placeholder, then the model's own words after it.
-                        cut = echo_prefix_len(held)
                         text = held[cut:].lstrip() if cut else held
+                        if cut and text and could_be_echo(text):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
                     result_text += text
                     if on_chunk:
                         on_chunk(text)
@@ -550,10 +586,14 @@ async def stream_and_collect(
                         tool_kind=event.tool_kind,
                         outcome="auto_approved",
                     )
+                    # The turn's own session names the caller, so a bot- or
+                    # folder-scoped hook is judged for this turn (a cron job's
+                    # turn gets no other PreToolUse fire).
                     await fire_tool_hooks(
                         get_global_hook_store(),
                         event.title,
                         event.tool_input,
+                        session_key=session_key or None,
                         raw_tool_params=getattr(event, "raw_tool_params", None),
                     )
                 elif event.kind == EVENT_STEER_CONSUMED:
@@ -682,6 +722,7 @@ async def stream_and_collect(
                     exc,
                 )
                 await asyncio.sleep(delay)
+                await _discard_failed_prompt(provider)
                 retrying = True
                 continue
 
@@ -726,6 +767,7 @@ async def stream_and_collect(
                         exc,
                     )
                     await asyncio.sleep(delay)
+                    await _discard_failed_prompt(provider)
                     retrying = True
                     continue
                 # Advance to the next usable candidate via the shared walk
@@ -736,6 +778,7 @@ async def stream_and_collect(
                 )
                 if _cand is not None:
                     await asyncio.sleep(transient_retry_delay(1))
+                    await _discard_failed_prompt(provider)
                     retrying = True
                     continue
                 _story = _fb_state.exhaustion_story()
@@ -866,10 +909,12 @@ async def stream_and_collect_json(
     allow_image: bool = True,
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
+    parse: Callable[[str], dict | None] | None = None,
 ) -> dict | None:
     """Stream a message and parse the response as JSON.
 
-    Combines ``stream_and_collect`` with ``parse_llm_json``.
+    Combines ``stream_and_collect`` with ``parse_llm_json``, or with *parse*
+    when the caller reads the reply itself.
     Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
     handed to ``stream_and_collect`` unchanged.
     """
@@ -884,4 +929,4 @@ async def stream_and_collect_json(
         on_event=on_event,
         spec_hooks=spec_hooks,
     )
-    return parse_llm_json(text)
+    return (parse or parse_llm_json)(text)

@@ -89,7 +89,7 @@ from kiro_crew.git_dubious_ownership import (
     GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
     GIT_DUBIOUS_OWNERSHIP_MESSAGE,
 )
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
+from kiro_crew.git_worktree_scope import git_path_output, worktree_probe_failure_is_empty_scope
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_via_context
 from kiro_crew.sandbox import LAUNCHER_EXEC_FAILURE_RE, run_limited, sandboxed_spawn_argv
@@ -137,6 +137,17 @@ def _git_no_repo_code() -> tuple[str, ...]:
     what would otherwise argue for OS-sandbox isolation on this spawn.
     """
     return ("-c", f"core.hooksPath={_HOOKS_SINK}", "-c", "core.fsmonitor=false")
+
+
+def _git_long_paths() -> tuple[str, ...]:
+    """``core.longpaths=true`` on Windows, nothing elsewhere.
+
+    Without it Git for Windows refuses a path past 260 characters ("Filename too
+    long"), so a worktree holding a deep tracked path could be neither made, read
+    nor removed, whatever the user's git config says. The key lifts a length limit,
+    nothing more.
+    """
+    return ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
 
 
 # Bound the derived directory suffix so a long branch name cannot push the
@@ -214,15 +225,22 @@ def _run_git(
     stdout_decoder: Callable[[bytes | str | None], str] = utf8_stdout,
     env: dict[str, str] | None = None,
     scan_git_stderr: bool = False,
+    stdin: bytes | None = None,
+    git: str = "git",
 ) -> subprocess.CompletedProcess[str]:
     """Run git with an argv list (never a shell) inside ``cwd``, OS-sandboxed.
 
     ``env`` is the environment the credential scrub starts from (default
-    ``os.environ``). The hook-config scan runs under it too, because its git can be
-    the one whose error the caller reads. A scan that fails reads as exit 128 with
+    ``os.environ``). ``stdin`` is written to git's standard input. ``git`` is the
+    program both the hook-config scan and the call run, by name (the default) or by
+    absolute path, so the scan lists the hooks of the git that runs. The hook-config
+    scan runs under ``env`` too, because its git can be the one whose error the caller
+    reads. A scan that fails reads as exit 128 with
     the scan's one-line error as stderr; ``scan_git_stderr`` asks instead for the
     scan git's own stderr when that git refused the listing, which is how a caller
-    that classifies git's reason gets git's whole line rather than a clipped one.
+    that classifies git's reason gets git's whole line rather than a clipped one. A
+    scan the sandbox launcher refused raises :exc:`SandboxUnavailable`, as the real
+    call's own launcher refusal does.
 
     Routed through the ``sandboxed_spawn_argv`` chokepoint, matching
     ``git_coord.py``'s treatment of agent-influenced git: the repository is
@@ -254,16 +272,23 @@ def _run_git(
     # cannot be listed safely git does not run, and the call reads as a git failure.
     try:
         hook_off = config_hook_disable_args_sandboxed(
-            cwd, spawn_argv=sandboxed_spawn_argv, mode=_SANDBOX_MODE, env=env
+            cwd, spawn_argv=sandboxed_spawn_argv, mode=_SANDBOX_MODE, env=env, git=git
         )
     except ConfigHookScanError as exc:
+        # The scan is the first sandboxed spawn, so a launcher that cannot confine git stops
+        # it before the real call: that is answered as the real call's own refusal is, below.
+        launcher_failure = _launcher_failure_line(exc.git_stderr or "")
+        if launcher_failure:
+            raise SandboxUnavailable(launcher_failure) from exc
         own = exc.git_stderr if scan_git_stderr else None
-        return subprocess.CompletedProcess(["git", *args], 128, "", own or f"fatal: {exc}")
+        return subprocess.CompletedProcess([git, *args], 128, "", own or f"fatal: {exc}")
     except RuntimeError as exc:  # no sandbox backend and no explicit opt-in (scan path)
         raise SandboxUnavailable(str(exc)) from exc
     try:
         argv, spawn_env, cleanup = sandboxed_spawn_argv(
-            ["git", *_git_no_repo_code(), *hook_off, *args], mode=_SANDBOX_MODE, env=env
+            [git, *_git_no_repo_code(), *_git_long_paths(), *hook_off, *args],
+            mode=_SANDBOX_MODE,
+            env=env,
         )
     except RuntimeError as exc:  # no sandbox backend and no explicit opt-in
         raise SandboxUnavailable(str(exc)) from exc
@@ -279,6 +304,7 @@ def _run_git(
             argv,
             cwd=cwd,
             env=spawn_env,
+            input=stdin,
             capture_output=True,
             timeout=_GIT_TIMEOUT,
             check=False,
@@ -382,7 +408,7 @@ def _toplevel_probe(repo: str) -> tuple[str | None, str]:
     """
     env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
     probe = _run_git(["rev-parse", "--show-toplevel"], repo, env=env, scan_git_stderr=True)
-    top = probe.stdout.strip() if probe.returncode == 0 else ""
+    top = git_path_output(probe.stdout) if probe.returncode == 0 else ""
     if not top:
         return None, probe.stderr or probe.stdout or ""
     return os.path.realpath(top), ""
@@ -456,14 +482,13 @@ def _not_a_repo_refusal(stderr: str) -> tuple[str, str, str]:
 def _git_error(proc: subprocess.CompletedProcess[str]) -> str:
     """Condense git's stderr into a single-line message for the UI."""
     text = (proc.stderr or proc.stdout or "").strip()
-    if not text:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
         return "git failed"
-    # Keep the first meaningful line; git prefixes most failures with "fatal:".
-    for line in text.splitlines():
-        line = line.strip()
-        if line:
-            return line[:300]
-    return "git failed"
+    # git names the cause on its first "error:" or "fatal:" line, which a progress line
+    # such as `worktree add`'s "Preparing worktree (...)" can precede.
+    causes = [line for line in lines if line.startswith(("error:", "fatal:"))]
+    return (causes or lines)[0][:300]
 
 
 def _norm_path(path: str) -> str:
@@ -748,12 +773,12 @@ def _c_locale_env() -> dict[str, str]:
     return {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
 
 
-def _lock_reason(root: str, dest: str) -> str | None:
+def _lock_reason(root: str, dest: str, unread: str | None = None) -> str | None:
     """The lock reason git records for the worktree at ``dest``, "" when locked
-    without one, None when it is not locked, not listed, or the listing failed."""
+    without one, None when it is not locked or not listed, ``unread`` when the listing failed."""
     records = _worktree_records(root)
     if isinstance(records, str):
-        return None
+        return unread
     for record in records:
         if _norm_path(record[0][len("worktree ") :]) != _norm_path(dest):
             continue
@@ -894,6 +919,43 @@ def _touched_refusal(dest: str, branch: str) -> tuple[dict, int]:
                 "it, delete the folder, and try again."
             ),
             "code": _TOUCHED_CODE,
+        },
+        409,
+    )
+
+
+#: The 409 ``code`` for a tree git still locks ``initializing``: the Slack bind settles on it.
+_UNFINISHED_CODE = "worktree_unfinished"
+
+
+def _unfinished_refusal(root: str, dest: str, branch: str) -> tuple[dict, int]:
+    """The 409 for a registered tree whose ``git worktree add`` never finished.
+
+    A create never takes a branch it did not claim, so the add's branch goes with the tree: while
+    the base a create claims from holds its tip, first, by one ref transaction git refuses unless
+    the base is still at the commit read here (and locks meanwhile); else last, by ``branch -d``,
+    refused while it holds commits not in its upstream (HEAD when it has none)."""
+    git, ref, base = f"git -C {shlex.quote(root)}", f"refs/heads/{branch}", _resolve_base_ref(root)
+    tip, at, note = _resolve_commit(root, ref), _resolve_commit(root, base), ""
+    steps = [f"`{git} worktree {v} {shlex.quote(dest)}`" for v in ("unlock", "remove --force")]
+    if tip and at and _run_git(["merge-base", "--is-ancestor", tip, at], root).returncode == 0:
+        edits = f"'verify %s %s\\ndelete %s %s\\n' {base} {at} {shlex.quote(ref)} {tip}"
+        steps.insert(0, f"`printf {edits} | {git} update-ref --stdin`")
+        note = (
+            f" The first deletes the branch only while {base} is at the commit read here, so after"
+            " any move, even forward, it deletes nothing (trying again prints it anew), as it does"
+            " outside a POSIX shell (no printf, or Windows PowerShell 5.1's CRLF line ends)."
+        )
+    else:
+        steps.append(f"`{git} branch -d {shlex.quote(branch)}`")
+    return (
+        {
+            "error": (
+                f"The worktree for {branch} at {dest} is left over from a `git worktree add` "
+                f"that did not finish. If nothing in it is yours, run {steps[0]}, {steps[1]} "
+                f"and {steps[2]} in that order, stopping at any that fails, then try again.{note}"
+            ),
+            "code": _UNFINISHED_CODE,
         },
         409,
     )
@@ -1168,7 +1230,9 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
     # in the tree or by hand, and sends the tree to the ordinary reuse judgement
     # instead; a tree that is not as the failed create left it is refused by
     # `_reclaim` itself ("touched"), never judged for reuse, since a half-built
-    # tree is not a worktree to hand anyone.
+    # tree is not a worktree to hand anyone. A registered tree no receipt vouches for that git
+    # still locks `initializing` is an add a SIGKILL stopped: it is refused as unfinished before
+    # the reuse judgement and nothing is removed, as an agent's sandbox can write that `.git` lock.
     if os.path.lexists(dest):
         reclaimed = False
         if (
@@ -1188,6 +1252,8 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
             # branch's); the registered tree is judged as any other below.
         if not reclaimed:
             if registered.get(_norm_path(dest)) == branch:
+                if _lock_reason(root, dest) == _GIT_ADD_LOCK_REASON:
+                    return _unfinished_refusal(root, dest, branch)
                 in_use = _worktree_in_use(root, dest, branch)
                 if in_use:
                     return _in_use_refusal(dest, branch, in_use)
@@ -1277,8 +1343,10 @@ def _allowed_repo_roots(state: object) -> list[str]:
     roots: list[str] = []
     slots = getattr(state, "_slots", None) or {}
     for slot in list(getattr(slots, "values", list)()):
-        project = str(getattr(slot, "project", "") or "").strip()
-        if not project:
+        project = str(getattr(slot, "project", "") or "")
+        # Only blank text is skipped, never trimmed: Windows resolves "   " to the
+        # gateway's working directory, which would then pass as an allowed root.
+        if not project.strip():
             continue
         resolved = os.path.realpath(project)
         if os.path.isdir(resolved) and resolved not in roots:
@@ -1346,8 +1414,9 @@ async def api_worktree_create(request: web.Request) -> web.Response:
     branch = body.get("branch")
     if not isinstance(repo, str) or not isinstance(branch, str):
         return web.json_response({"error": "repo and branch must be strings"}, status=400)
-    repo, branch = repo.strip(), branch.strip()
-    if not repo or not branch:
+    # *repo* is a chat's stored project, kept as sent: a folder name can end in a space.
+    branch = branch.strip()
+    if not repo.strip() or not branch:
         return web.json_response({"error": "repo and branch are required"}, status=400)
     if len(branch) > MAX_FOLLOWUP_BRANCH or not is_valid_followup_branch(branch):
         sel().log_api_access(

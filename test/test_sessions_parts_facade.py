@@ -91,6 +91,7 @@ def _test_tree_files() -> list[Path]:
     root = source_corpus.repo_root()
     test_root = root / "test"
     builtins_root = root / "src" / "kiro_crew" / "apps" / "builtins"
+    crew_image_root = root / "src" / "kiro_crew" / "crew_image"
     found = []
     for path in source_corpus.repo_files_named(".py"):
         if path == root / "conftest.py" or path.is_relative_to(test_root):
@@ -99,6 +100,10 @@ def _test_tree_files() -> list[Path]:
             "tests" in path.relative_to(builtins_root).parts[:-1]
             or path.name.startswith("test_")
             or path.name == "conftest.py"
+        ):
+            found.append(path)
+        elif path.is_relative_to(crew_image_root) and (
+            path.name.startswith("test_") or path.name == "conftest.py"
         ):
             found.append(path)
     return found

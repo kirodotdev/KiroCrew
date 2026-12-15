@@ -88,6 +88,19 @@ async def test_sets_attachment_disposition_and_nosniff(tmp_path, mock_sel):
 
 
 @pytest.mark.asyncio
+async def test_reports_the_file_size_in_a_header_a_tunnel_keeps(tmp_path, mock_sel):
+    """X-File-Size carries the byte count that an HTTP/2 tunnel strips from Content-Length."""
+    f = tmp_path / "doc.docx"
+    f.write_bytes(_DOCX_LIKE_BYTES)
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get("/api/file-download", params={"path": str(f)})
+            assert resp.status == 200
+            assert resp.headers.get("X-File-Size") == str(len(_DOCX_LIKE_BYTES))
+            assert resp.headers.get("Content-Length") == str(len(_DOCX_LIKE_BYTES))
+
+
+@pytest.mark.asyncio
 async def test_content_type_for_known_extensions(tmp_path, mock_sel):
     cases = {
         "doc.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -192,6 +205,65 @@ async def test_sensitive_path_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not os.path.isfile("/proc/self/environ"), reason="needs a Linux procfs")
+@pytest.mark.parametrize("leaf", ["environ", "cmdline"])
+async def test_the_gateway_process_pseudo_files_are_refused(leaf):
+    """``/proc/self/environ`` holds the gateway's environment; it is never served.
+
+    The real validator runs here: the defect was that it passed the path, and
+    the sensitive-path floor names no procfs row, so the bytes went out 200.
+    """
+    with patch("kiro_crew.sel.sel") as m:
+        m.return_value = MagicMock()
+        async with TestClient(TestServer(_make_app())) as client:
+            for path in (f"/proc/self/{leaf}", f"/proc/{os.getpid()}/{leaf}"):
+                resp = await client.get("/api/file-download", params={"path": path})
+                assert resp.status == 400, path
+                assert "error" in await resp.json()
+
+
+@pytest.mark.asyncio
+@requires_symlinks
+@pytest.mark.skipif(not os.path.isfile("/proc/self/environ"), reason="needs a Linux procfs")
+async def test_a_dotdot_through_a_symlink_loop_cannot_reach_procfs(tmp_path):
+    """``loop/../d/environ`` with ``loop -> loop`` and ``d -> /proc/self`` is refused.
+
+    Strict ``realpath`` raises on the loop, the lenient result leaves ``d``
+    unfollowed, and the later ``O_NOFOLLOW`` open still follows ``d``. The
+    validator must judge the fully resolved spelling too.
+    """
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "loop").symlink_to("loop")
+    (ws / "d").symlink_to("/proc/self")
+    with patch("kiro_crew.sel.sel") as m:
+        m.return_value = MagicMock()
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/file-download", params={"path": f"{ws}/loop/../d/environ"}
+            )
+            assert resp.status == 400
+            assert "error" in await resp.json()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX root-level path")
+@pytest.mark.parametrize("path", ["/proc", "/proc/self/environ", "/proc/thread-self/environ"])
+def test_the_dashboard_validator_refuses_procfs(path):
+    """Every dashboard file route shares this validator, so one refusal covers them all."""
+    from kiro_crew.dashboard.handlers import _validate_dashboard_path
+
+    assert _validate_dashboard_path(path) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX root-level path")
+def test_the_dashboard_validator_still_passes_a_name_that_only_starts_like_proc():
+    """The match is on the ``/proc`` directory, not on the four letters."""
+    from kiro_crew.dashboard.handlers import _validate_dashboard_path
+
+    assert _validate_dashboard_path("/procedure/notes.txt") == "/procedure/notes.txt"
+
+
+@pytest.mark.asyncio
 async def test_missing_file_404(tmp_path, mock_sel):
     missing = tmp_path / "nope.docx"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(missing)):
@@ -261,6 +333,7 @@ async def test_a_large_file_streams_whole_with_no_confirmation(
     assert status == 200
     assert body == raw
     assert headers["Content-Length"] == "2048"
+    assert headers.get("X-File-Size") == "2048"
     assert headers["Content-Disposition"].startswith("attachment;")
     assert headers["X-Content-Type-Options"] == "nosniff"
     binary.assert_not_called()

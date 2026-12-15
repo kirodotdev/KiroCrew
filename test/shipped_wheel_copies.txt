@@ -9,6 +9,4 @@
 auto-improvement
 aws-control
 dev-fleet
-issue-radar
-ops-mission-control
 workflows

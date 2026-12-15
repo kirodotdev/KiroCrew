@@ -3,7 +3,7 @@
  * and backend-error surfacing.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import McpCustomServerModal, { parseCustomJson } from '../components/McpCustomServerModal'
@@ -260,5 +260,44 @@ describe('edit mode', () => {
     mockedApi.mcpCustomGet.mockRejectedValue(new ApiError(404, "server 'ghost' not found"))
     renderModal({ editName: 'ghost' })
     expect(await screen.findByRole('alert')).toHaveTextContent(/not found/)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Accidental-dismiss guard
+// ---------------------------------------------------------------------------
+
+describe('McpCustomServerModal accidental dismiss', () => {
+  it('add mode: Escape keeps a typed spec open', async () => {
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+    renderModal({ onClose })
+    await user.click(screen.getByLabelText('Servers JSON'))
+    await user.paste('{"mcpServers":{}}')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('add mode: Escape closes an empty form', () => {
+    const onClose = vi.fn()
+    renderModal({ onClose })
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('edit mode: Escape closes an untouched form, keeps an edited one', async () => {
+    mockedApi.mcpCustomGet.mockResolvedValue({ name: 'weather', spec: STDIO, enabled: false })
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+    renderModal({ editName: 'weather', onClose })
+    const textarea = await screen.findByLabelText('Server spec JSON')
+    await waitFor(() => expect(textarea).toHaveValue(JSON.stringify(STDIO, null, 2)))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    onClose.mockClear()
+    await user.type(textarea, ' ')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
   })
 })

@@ -26,6 +26,8 @@ function wrap(children: ReactNode) {
 }
 
 beforeEach(() => {
+  // Nothing else clears these mocks, so calls and answers from an earlier test would carry in.
+  vi.resetAllMocks()
   api.members.mockResolvedValue({
     members: [
       { name: 'code-reviewer', slug: 'code-reviewer', display_name: 'Reviewer' },
@@ -41,6 +43,15 @@ describe('AppDetailBotGrants', () => {
     const { container } = render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} />))
     expect(container.textContent).toBe('')
     expect(api.getAppBotGrants).not.toHaveBeenCalled()
+  })
+
+  it('shows the Bot list for an app whose Crew API scopes use Bots, and none for other scopes', async () => {
+    const { unmount } = render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={['responses:write']} />))
+    expect(api.getAppBotGrants).not.toHaveBeenCalled()
+    unmount()
+    render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={['responses:write', 'bots:chat']} />))
+    expect(await screen.findByRole('checkbox', { name: 'writer' })).toBeInTheDocument()
+    expect(screen.getByTestId('bots-scope-crew-api')).toHaveTextContent(i18nT('pages.appDetailPage.bots_scope_crew_api'))
   })
 
   it('shows the ticked list, marks an unapproved scope, and saves the new ticks', async () => {

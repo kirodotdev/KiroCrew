@@ -57,9 +57,7 @@ def _staging_paths(out: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     )
 
 
-# ---------------------------------------------------------------------------
 # D1: a transient OSError in each post-marker/pre-transaction probe
-# ---------------------------------------------------------------------------
 #: One row per probe class the setup runs after the marker exists. ``predicate`` names the
 #: ``pathlib.Path`` method to make raise, and ``match`` selects the exact path so nothing else
 #: in the build is disturbed. Together these cover all four probes named in the defect: the
@@ -310,9 +308,7 @@ def test_the_boundary_does_not_swallow_a_deliberate_refusal(tmp_path: pathlib.Pa
     assert "filesystem fault" not in str(caught.value)
 
 
-# ---------------------------------------------------------------------------
 # D2: a symlink loop reaching _open_dir_nofollow_pinned
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_open_dir_nofollow_pinned_converts_a_symlink_loop_to_oserror(
     tmp_path: pathlib.Path,

@@ -113,9 +113,12 @@ class TestTheSetting:
 
 
 class _FakeProvider:
-    def __init__(self, running: bool = True, state: str = "connected") -> None:
+    def __init__(
+        self, running: bool = True, state: str = "connected", *, personal_default: bool = False
+    ) -> None:
         self.is_running = running
         self.state = state
+        self.settings = SimpleNamespace(personal_default=personal_default)
 
     async def ensure_available(self, *, install: bool = True) -> str:
         return self.state if self.is_running else "disabled"
@@ -124,7 +127,10 @@ class _FakeProvider:
         """The client's own state; ``starting`` maps to ``reconnecting`` unless named."""
         if not self.is_running:
             return None
-        return {"state": getattr(self, "client_state", self.state)}
+        return {
+            "state": getattr(self, "client_state", self.state),
+            "cannot_host_yet": getattr(self, "cannot_host_yet", False),
+        }
 
 
 class _FakeManager:
@@ -440,7 +446,10 @@ class TestTheTerminalCommand:
         from kiro_crew.remote_control.cli import run
 
         run(_cli("on"))
-        assert "connects after Kiro Crew restarts" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "connects after Kiro Crew restarts" in out
+        # The exact command, not only "restart".
+        assert out.rstrip().endswith("To restart it now: kirocrew restart")
         assert _stored(config_file) is True
         run(_cli("off"))
         assert _stored(config_file) is False
@@ -582,6 +591,8 @@ class TestTheRoute:
             "locked": False,
             "running": False,
             "connecting": False,
+            # No relay client in this gateway: only a restart connects it.
+            "restart_needed": True,
             "relayed": False,
         }
 
@@ -599,6 +610,7 @@ class TestTheRoute:
             "locked": True,
             "running": False,
             "connecting": False,
+            "restart_needed": False,
             "relayed": False,
         }
 
@@ -675,6 +687,248 @@ class TestTheRoute:
         guard.subscribe()
         body = await (await client.get("/api/remote-control")).json()
         assert body["connecting"] is False
+
+    @pytest.mark.parametrize(
+        ("client_running", "no_tunnel", "start_error", "needed"),
+        [
+            (False, False, "", True),
+            (True, False, "", False),
+            (False, True, "", False),
+            (False, False, "the relay cannot reach this gateway's bind address", False),
+        ],
+    )
+    async def test_get_says_when_only_a_restart_connects(
+        self, client, config_file, monkeypatch, client_running, no_tunnel, start_error, needed
+    ) -> None:
+        # Turned off, then on: the guard stopped the relay and never starts it, so only a
+        # restart connects. A client still reconnecting waits on something a restart
+        # does not fix, no restart lifts --no-tunnel, and a start the relay refused
+        # meets the same refusal after a restart.
+        from kiro_crew.dashboard.handlers import remote_control as handler
+
+        config_file.write_text(json.dumps({"tunnel": {"relay_enabled": True}}), encoding="utf-8")
+        provider = _FakeProvider(running=client_running, state="starting")
+        provider.client_state = "reconnecting"
+        if start_error:
+            # What RelayTunnelProvider reports with no client after a refused start.
+            monkeypatch.setattr(
+                provider, "status_snapshot", lambda: {"state": "stopped", "error": start_error}
+            )
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        guard.subscribe()
+        monkeypatch.setattr(handler, "publish_disabled", lambda: no_tunnel)
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["running"] is False and body["connecting"] is False
+        assert body["restart_needed"] is needed
+
+    async def test_a_lease_refusal_shows_why_and_a_fixed_setting_offers_the_restart(
+        self, client, config_file, monkeypatch
+    ) -> None:
+        # A Shared Crew host that left the token type empty: the lease refusal stopped
+        # the relay, and the card shows the Tunnel tile's reason. The fix is a
+        # restart-marked setting, so once it is saved only a restart connects.
+        from kiro_crew.config import loader
+        from kiro_crew.relay_client.provider import RelaySettings
+
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        tunnel = {"relay_enabled": True, "relay_lease_credential": "secret://crew-key"}
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        why = "the lease service refused the Crew's credential: set tunnel.relay_lease_token_type"
+        provider = _FakeProvider(state="unavailable")
+        provider.settings = RelaySettings.from_config(KiroCrewConfig.load())
+        monkeypatch.setattr(provider, "status_snapshot", lambda: {"state": "error", "error": why})
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        # What the live config watcher hands the guard at boot, then after the edit.
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body.get("stop_reason") == why
+        assert body["running"] is False and body["restart_needed"] is False
+
+        # A saved value the relay's own check refuses gets no offer: a restart meets it.
+        tunnel["relay_lease_token_type"] = "API-KEY"
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["restart_needed"] is False
+        assert body.get("stop_reason") == why
+
+        tunnel["relay_lease_token_type"] = "API_KEY"
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        # Same length as API-KEY, so the stat-keyed cache could serve the old file.
+        loader._invalidate_config_cache()
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["restart_needed"] is True
+        assert body.get("stop_reason") == why
+
+        # A connected relay is offered no restart, though its lease settings moved.
+        provider.state = "connected"
+        monkeypatch.setattr(provider, "status_snapshot", lambda: {"state": "connected"})
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["running"] is True and body["restart_needed"] is False
+        assert "stop_reason" not in body
+
+    async def test_a_refused_start_keeps_its_reason_when_a_lease_setting_changes(
+        self, client, config_file, monkeypatch
+    ) -> None:
+        # The relay refused to start (a bind it cannot reach), so no client exists and a
+        # restart meets the same refusal. A lease setting saved since then must not turn
+        # its reason into a restart offer.
+        from kiro_crew.relay_client.provider import RelaySettings
+
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        tunnel = {"relay_enabled": True, "relay_lease_credential": "secret://crew-key"}
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        why = "the relay cannot reach this gateway's bind address"
+        provider = _FakeProvider(running=False)
+        provider.settings = RelaySettings.from_config(KiroCrewConfig.load())
+        # What RelayTunnelProvider reports with no client after a refused start.
+        monkeypatch.setattr(provider, "status_snapshot", lambda: {"state": "error", "error": why})
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        # What the live config watcher hands the guard at boot, then after the edit.
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        tunnel["relay_lease_token_type"] = "API_KEY"
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["restart_needed"] is False and body["connecting"] is False
+        assert body.get("stop_reason") == why
+
+    @pytest.mark.parametrize(
+        ("key", "refused", "still_refused", "fixed"),
+        [
+            ("relay_lease_token_type", "API-KEY", "API-KEYS", "API_KEY"),
+            ("relay_lease_credential", "crew-key", "crew-key-2", "secret://crew-key"),
+        ],
+    )
+    async def test_a_start_refused_on_a_lease_setting_offers_the_restart_once_it_is_fixed(
+        self, client, config_file, monkeypatch, key, refused, still_refused, fixed
+    ) -> None:
+        # The relay refused to start on a lease setting it cannot use, so no client
+        # exists. A restart gets past that refusal only on a saved value that passes:
+        # one still refused keeps the reason, and a fixed one gets the offer.
+        from kiro_crew.relay_client.provider import RelaySettings, RelaySettingsError
+
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        tunnel = {
+            "relay_enabled": True,
+            "relay_lease_credential": "secret://crew-key",
+            "relay_lease_token_type": "API_KEY",
+            key: refused,
+        }
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        provider = _FakeProvider(running=False)
+        provider.settings = RelaySettings.from_config(KiroCrewConfig.load())
+        with pytest.raises(RelaySettingsError) as refusal:
+            provider.settings.validate()
+        why = str(refusal.value)
+        # What RelayTunnelProvider reports with no client after a refused start.
+        monkeypatch.setattr(provider, "status_snapshot", lambda: {"state": "error", "error": why})
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        # What the live config watcher hands the guard at boot, then after each edit.
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body.get("stop_reason") == why
+        assert body["restart_needed"] is False
+
+        # Still refused: a restart would meet a refusal again.
+        tunnel[key] = still_refused
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["restart_needed"] is False
+        assert body.get("stop_reason") == why
+
+        tunnel[key] = fixed
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["restart_needed"] is True and body["connecting"] is False
+
+    async def test_a_relay_still_starting_on_a_changed_lease_setting_offers_the_restart(
+        self, client, config_file, monkeypatch
+    ) -> None:
+        # A lease answer with no host token keeps the client starting. A lease setting
+        # saved since then waits for a restart, so the card must offer the restart and
+        # not say the relay connects on its own.
+        from kiro_crew.relay_client.provider import RelaySettings
+
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        tunnel = {"relay_enabled": True, "relay_lease_credential": "secret://crew-key"}
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        provider = _FakeProvider(state="starting")
+        provider.settings = RelaySettings.from_config(KiroCrewConfig.load())
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        # Nothing moved yet: the starting relay connects on its own.
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["connecting"] is True and body["restart_needed"] is False
+
+        tunnel["relay_lease_token_type"] = "API_KEY"
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        guard.on_config(SimpleNamespace(new=KiroCrewConfig.load()))
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["running"] is False and body["restart_needed"] is True
+        assert body["connecting"] is False
+
+    @pytest.mark.parametrize(
+        ("tunnel", "held", "client_state", "personal_default", "marked"),
+        [
+            # Nobody chose, and the relay waits on this Crew's own sign-in.
+            ({}, True, "reconnecting", True, True),
+            # Nobody chose, and the wait is a fault on the way.
+            ({}, False, "reconnecting", True, False),
+            # Nobody chose, and the bind is one the relay cannot reach: no sign-in helps.
+            ({}, True, "stopped", True, False),
+            # Current config asks for explicit on or a team key: no personal-default hint.
+            ({"relay_enabled": True}, True, "reconnecting", True, False),
+            (
+                {"relay_lease_credential": "/k", "relay_lease_token_type": "API_KEY"},
+                True,
+                "reconnecting",
+                True,
+                False,
+            ),
+            # Config asks for personal sign-in, but the running relay still uses a team key.
+            ({}, True, "reconnecting", False, False),
+        ],
+        ids=[
+            "default-held",
+            "default-fault",
+            "default-bind",
+            "turned-on",
+            "team-key",
+            "running-team-config-personal",
+        ],
+    )
+    async def test_get_marks_only_a_default_personal_crew_that_cannot_host_yet(
+        self,
+        client,
+        config_file,
+        monkeypatch,
+        tunnel: dict,
+        held: bool,
+        client_state,
+        personal_default: bool,
+        marked,
+    ) -> None:
+        # The card shows one plain line for it instead of "on but not connected".
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        provider = _FakeProvider(state="starting", personal_default=personal_default)
+        provider.client_state = client_state
+        provider.cannot_host_yet = held
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        guard.subscribe()
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["requested"] is True and body["running"] is False
+        assert body.get("cannot_host_yet", False) is marked
 
     async def test_put_off_writes_false_and_stops_the_relay(
         self, client, config_file, monkeypatch

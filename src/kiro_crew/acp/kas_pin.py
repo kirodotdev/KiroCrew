@@ -67,11 +67,14 @@ __all__ = [
 #: :data:`KAS_PIN_AL2_VERSION`). A ``-node<N>`` suffix names a republish of the
 #: same engine build with a different bundled Node runtime; the engine release is
 #: the part before it.
-#: Engine releases from 0.66.135 apply an organization's sandbox rule by default
-#: and then refuse every tool server the engine would start itself, Crew's own
-#: included. Keep this pin at or below 0.66.134 until Kiro Crew is known to work
-#: with the organization sandbox rule in force.
-KAS_PIN_VERSION = "0.66.117-node22.23.4"
+#: Engine releases from 0.66.135 apply an organization's sandbox rule by default.
+#: It matters only to an organization that requires the sandbox, on a host where
+#: the engine's sandbox cannot start (Linux without ``bwrap``): the engine then
+#: refuses every stdio tool server it would start and every shell command. Crew's
+#: own servers come back as loopback web entries (``kas_registry_loopback``);
+#: the operator's stdio servers and shell commands stay refused until the
+#: engine's sandbox can start.
+KAS_PIN_VERSION = "0.66.157-node22.23.4"
 
 #: The engine release both pins run: :data:`KAS_PIN_VERSION` without its
 #: ``-node<N>`` suffix. This is the version the engine reports about itself, so
@@ -79,7 +82,7 @@ KAS_PIN_VERSION = "0.66.117-node22.23.4"
 KAS_PIN_ENGINE_RELEASE = KAS_PIN_VERSION.split("-node", 1)[0]
 
 #: sha256 of ``<base>/kas/<KAS_PIN_VERSION>/manifest.json`` as published.
-KAS_PIN_MANIFEST_SHA256 = "58600c49bdd758709982051b11043f0f91194b9fe0dfa1cfd34d086ea341d95e"
+KAS_PIN_MANIFEST_SHA256 = "573b66d71de451faec5838fc8887a38ce7e70a970f04a04d4405865e9f8cdd58"
 
 #: The pin a Linux host below the nodejs.org glibc floor (2.28; Amazon Linux 2
 #: ships 2.26) runs instead, on each architecture it records a lower floor for in
@@ -93,7 +96,7 @@ KAS_PIN_MANIFEST_SHA256 = "58600c49bdd758709982051b11043f0f91194b9fe0dfa1cfd34d0
 KAS_PIN_AL2_VERSION = f"{KAS_PIN_VERSION}-al2.2"
 
 #: sha256 of ``<base>/kas/<KAS_PIN_AL2_VERSION>/manifest.json`` as published.
-KAS_PIN_AL2_MANIFEST_SHA256 = "9f0ec18595994e7ec7a9620f0f1d4c46ffe5a5f55dc09f2039dfffc3307a8dd8"
+KAS_PIN_AL2_MANIFEST_SHA256 = "d43857ed5cb29e1763521e77b81a506079fea525e512a4cdc62ce34ca9954d32"
 
 #: The engine and Node build keys the pinned manifest publishes, the matrix
 #: ``scripts/kas_bundle_publish.py`` builds. Read without the network, so a host
@@ -131,10 +134,11 @@ KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 33)
 
 #: First engine release that, for a client declaring ``checksAutoApprovals``, sends
 #: a call it would approve as ``session/request_permission`` with
-#: ``_meta.kiro.autoApproval`` instead of running it. ``None`` while no release
-#: carries it: approve-for-me is then offered on no engine. Set it to that release
-#: when the pin moves to one, after measuring it.
-KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION: tuple[int, int, int] | None = None
+#: ``_meta.kiro.autoApproval`` instead of running it. An older engine ignores the
+#: flag and runs those calls itself, so approve-for-me is offered only at or above
+#: this release. ``None`` would offer it on no engine. The pin test keeps it at or
+#: below ``KAS_PIN_VERSION`` so the stock install offers it.
+KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION: tuple[int, int, int] | None = (0, 66, 127)
 
 
 def engine_checks_auto_approvals(version: str | None) -> bool:

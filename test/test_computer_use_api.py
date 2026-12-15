@@ -797,7 +797,8 @@ class TestConfigSection:
         # Exhaustive on purpose: a new field here has to be a deliberate edit, so
         # nobody can add a security-relevant one to the agent-writable file by
         # accident. ``cursor_motion`` is purely visual (a drawn overlay), which is
-        # why it is allowed to live here rather than on the keystone.
+        # why it is allowed to live here rather than on the keystone. ``refresh_diff``
+        # only shapes the reply: the same actions are allowed with it on or off.
         assert names == {
             "max_tree_nodes",
             "max_tree_depth",
@@ -806,6 +807,7 @@ class TestConfigSection:
             "screenshot_max_px",
             "screenshot_jpeg_quality",
             "cursor_motion",
+            "refresh_diff",
         }
 
     def test_section_is_known_and_round_trips(self, home):
@@ -1074,3 +1076,59 @@ class TestPolicyLock:
         async with _client() as client:
             body = await (await client.get("/api/computer-use/config")).json()
         assert body["locked_by_policy"] is False
+        assert body["keep_screen_awake_locked_by_policy"] is False
+
+
+class TestKeepScreenAwakePolicyLock:
+    """A policy pinning ``capabilities.keep_screen_awake`` off while Computer Use stays allowed."""
+
+    @pytest.fixture
+    def pinned_off(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from kiro_crew.platform import context as pc
+        from kiro_crew.platform import governance_profiles
+        from kiro_crew.platform.governance import parse_policy
+
+        doc = {
+            "version": 1,
+            "boot": {},
+            "capabilities": {
+                "computer_use": {"enabled": True},
+                "keep_screen_awake": {"enabled": False},
+            },
+        }
+        ctx = SimpleNamespace(governance=parse_policy(doc))
+        monkeypatch.setattr(pc, "current_context", lambda: ctx)
+        monkeypatch.setattr(pc, "installed_context", lambda: ctx)
+        monkeypatch.setattr(governance_profiles, "resolve_active_scope", lambda *a, **k: None)
+
+    @pytest.mark.asyncio
+    async def test_get_reports_the_setting_locked_and_off(self, state_file: Path, pinned_off):
+        state_file.write_text(
+            json.dumps({STATE_KEY_ENABLED: True, "keep_screen_awake": True}), encoding="utf-8"
+        )
+        async with _client() as client:
+            body = await (await client.get("/api/computer-use/config")).json()
+        assert body["keep_screen_awake_locked_by_policy"] is True
+        assert body["keep_screen_awake"] is False
+        assert body["locked_by_policy"] is False
+        assert body["enabled"] is True
+
+    @pytest.mark.asyncio
+    async def test_turning_it_on_is_refused_and_writes_nothing(
+        self, state_file: Path, mock_sel, pinned_off
+    ):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": True})
+            body = await resp.json()
+        assert resp.status == 409
+        assert body["code"] == "locked_by_policy"
+        assert not state_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_turning_it_off_is_still_allowed(self, state_file: Path, mock_sel, pinned_off):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": False})
+        assert resp.status == 200
+        assert json.loads(state_file.read_text(encoding="utf-8"))["keep_screen_awake"] is False

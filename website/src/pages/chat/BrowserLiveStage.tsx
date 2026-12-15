@@ -16,7 +16,7 @@ import type { FrameSize } from '../../hooks/useBrowserLive.input'
 import { activeEvent, currentStep, frameAt, frameForAction, prevOffset, useRecording, useRecordingList, type RecordingSummary } from '../../hooks/useBrowserLive.replay'
 import { browserStageStore, type BrowserStage } from '../../hooks/useBrowserLive.stage'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
-import { browserLabel, hostOf } from './BrowserLiveCardViews'
+import { browserLabel, hostOf, openTarget } from './BrowserLiveCardViews'
 import { PictureBox, ReplayCanvas, ReplayOverlay } from './BrowserLiveReplayStage'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
 import { BrowserLiveLoopLine } from './BrowserLiveLoop'
@@ -86,9 +86,12 @@ export interface BrowserLiveStageProps {
   stage: BrowserStage
   /** The view is on screen (its tab is the selected one, its panel open). */
   active: boolean
+  /** The session's title, named in the header when the view shows a session
+   *  other than its host's own (a Bot's page showing one of its workers). */
+  sessionTitle?: string
 }
 
-export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserLiveStageProps) {
+export default function BrowserLiveStage({ sessionKey, stage, active, sessionTitle }: BrowserLiveStageProps) {
   const reduce = useReducedMotion()
   const instanceId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
@@ -245,6 +248,11 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
             {i18nT('pages.chat.browserLiveStage.replay')}
           </span>
         )}
+        {sessionTitle && (
+          <span className="min-w-0 max-w-[40%] truncate text-[12px] font-semibold text-text-strong" title={sessionTitle} data-testid="browser-live-stage-session">
+            {sessionTitle}
+          </span>
+        )}
         <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-bg-elevated px-2.5 py-1 text-[13px]">
           {url.startsWith('https:') ? <Lock size={13} aria-hidden="true" className="text-muted shrink-0" /> : <Globe size={13} aria-hidden="true" className="text-muted shrink-0" />}
           {/* The host is what the person reads first, so it keeps its width; the
@@ -337,7 +345,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
           {mode === 'live' && (!inControl || quick.scoped) && quick.askSlot}
           <VaultUnsavedNotice sessionKey={sessionKey} />
           {inControl && !quick.scoped && mode === 'live' && turn && (
-            <BrowserLiveHandbackBar key={turn.turnId} offered={turn.handbackOptions} onHandBack={release} draft={browserLiveStore.handBackDraft(sessionKey, turn.turnId)} className="shrink-0" />
+            <BrowserLiveHandbackBar key={turn.turnId} sessionKey={sessionKey} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={release} className="shrink-0" />
           )}
           {mode === 'live' && !inControl && turn?.loop && (
             <BrowserLiveLoopLine loop={turn.loop} className="px-3 py-2 border-t border-border shrink-0" />
@@ -385,7 +393,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
               </DropdownMenu>
             )}
             <span className="flex-1" />
-            {turn && (turn.browser === 'user_chrome' || turn.browser === 'edge' || (turn.browser === 'kiro_chromium' && !turn.headless)) && mode === 'live' && (
+            {turn && openTarget(turn) && mode === 'live' && (
               <Btn onClick={openInBrowser} className="text-[12px] border-transparent">
                 <ExternalLink size={13} aria-hidden="true" />
                 {i18nT('pages.chat.browserLiveStage.open_real_window')}

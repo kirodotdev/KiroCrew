@@ -88,6 +88,12 @@ describe('<RestartRequiredBadge>', () => {
     expect(el.getAttribute('title')).toBeTruthy()
   })
 
+  it('says when the setting applies, not that a change is waiting', () => {
+    // The pill shows whenever the field is boot-only, saved change or not.
+    const { getByTestId } = render(<RestartRequiredBadge />)
+    expect(getByTestId('restart-required-badge').textContent?.trim()).toBe('takes effect after a restart')
+  })
+
   it('surfaces a failed schema fetch as an ErrorNotice instead of a silent nothing', () => {
     // A fetch failure is not "hot": the badge cannot answer, and swallowing that
     // into null would strip every boot-only field of its hint with no signal.

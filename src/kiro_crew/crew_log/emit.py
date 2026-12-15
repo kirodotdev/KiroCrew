@@ -129,6 +129,7 @@ from kiro_crew.crew_log.emit_runtime import (  # noqa: F401
     _commit_appends,
     _drain_writer_and_relay,
     _ensure_shutdown_hook,
+    _forget_session,
     _hand_over,
     _handle,
     _late_handle,
@@ -138,6 +139,7 @@ from kiro_crew.crew_log.emit_runtime import (  # noqa: F401
     _queue_tail_repair,
     _reap_child_origin,
     _relay_feed,
+    _release_landed_handle,
     _remember,
     _repair_superseded,
     _report,
@@ -157,6 +159,7 @@ from kiro_crew.crew_log.emit_runtime import (  # noqa: F401
     buffered_writes,
     child_origin,
     child_origin_attempt,
+    child_pinned_to,
     dispatch_origin,
     drain_for_shutdown,
     dropped_writes,
@@ -167,22 +170,43 @@ from kiro_crew.crew_log.emit_runtime import (  # noqa: F401
     on_session_closed,
     open_child_origin,
     overflow_writes,
+    owe_child_closer,
     peak_buffered_writes,
     remember_child_origin,
     reset_caches,
     set_child_liveness,
 )
 from kiro_crew.crew_log.emit_session import (  # noqa: F401
+    _CARRY_REFOLDS,
     _DEFAULT_AGENT,
+    _TREE_RECORD_TYPES,
+    _close_superseded,
+    _deleted_since_the_fold,
+    _fold_carry,
+    _fold_held,
+    _holds_tree_record,
+    _joins_another_conversation,
     _latch_class,
+    _note_carried_order,
     _note_class_change,
+    _older_turn_runs,
+    _queue_slot_carry,
     _seed_attempts,
+    _session_key_holds,
+    _start_carry_fold,
+    _still_slots_newest,
+    _submit_carry_fold,
+    _tail_moved,
+    _uncarried_holders,
+    _unit_tail,
+    _write_carries,
     on_class_observed,
     on_open_tab_unrestored,
     on_session_adopted,
     on_session_opened,
     on_session_released,
     on_session_spawned,
+    set_session_key_probe,
 )
 from kiro_crew.crew_log.emit_state import (  # noqa: F401
     _KIND,
@@ -190,6 +214,7 @@ from kiro_crew.crew_log.emit_state import (  # noqa: F401
     _SRC_ACP,
     _SRC_GATEWAY,
     _WORK_TYPE,
+    _child_closers_owed,
     _child_origin,
     _creation_failed,
     _crew_log,
@@ -201,6 +226,7 @@ from kiro_crew.crew_log.emit_state import (  # noqa: F401
     _note_eager,
     _open,
     _repair_walked,
+    _session_key_probe,
     enabled,
     logger,
     session_id_of,
@@ -210,6 +236,8 @@ from kiro_crew.crew_log.emit_surfaces import (  # noqa: F401
     _CARD_TEXT_MAX,
     _append_dashboard,
     _card_id,
+    _Landing,
+    _record_on_slot_lane,
     app_entry_fits,
     dashboard_entry_fits,
     ledger_entry_fits,
@@ -229,11 +257,9 @@ from kiro_crew.crew_log.emit_surfaces import (  # noqa: F401
     on_ledger_recorded,
     on_object_observed,
     on_panel_published,
-    on_radar_recorded,
     on_waiting_changed,
     on_work_recorded,
     panel_entry_fits,
-    radar_entry_fits,
     work_entry_fits,
 )
 from kiro_crew.crew_log.emit_text import (  # noqa: F401
@@ -324,7 +350,7 @@ from kiro_crew.crew_log.emit_turn import (  # noqa: F401
 #   ``emit_turn`` -- a turn's start and end, messages, request, context, steps, tools,
 #       approvals, plan, model, compaction, and background model calls
 #   ``emit_children`` -- subagent entries on the dispatching session's log
-#   ``emit_surfaces`` -- ledger, object, radar, work, panel, dashboard, card and guide
+#   ``emit_surfaces`` -- ledger, object, work, panel, dashboard, card and guide
 #       entries, and an app's own guest entries
 #   ``emit_crew`` -- the crew kind's dispatch and report entries
 

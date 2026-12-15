@@ -9,7 +9,7 @@ import type { FileKind } from '../FilePickerMenu'
 import type { PromptHistoryItem } from '../composerPromptHistory'
 import type { ApprovalModeRemote } from '../ApprovalModePicker'
 import type { MemorySource } from '../../lib/agentMemorySource'
-import type { OfferedAction } from '../../app-sdk/protocol/optionActionTag'
+import type { ComposerSpotDraftState } from './AppComposerSpots'
 
 /* The composer's public prop contract. `components/ChatInput.tsx` takes it
    and re-exports `ComposerBusyMode`; the owners under this directory take the
@@ -289,6 +289,10 @@ export interface ChatInputProps {
    *  rows in the "+" menu whose app offers text the composer inserts as visible
    *  text, refused when it holds anything the composer would resolve. */
   composerActions?: readonly ComposerActionItem[]
+  /** The region startup apps draw in beside send (`useComposerSpots`), drawn at the
+   *  end of the right-hand cluster with the draft and send-slot state it reports.
+   *  Only the main chat page's dock passes one. */
+  appSpots?: (state: ComposerSpotDraftState) => React.ReactNode
   /** App-contributed session controls (contributes.sessionControls in app.json). */
   sessionControls?: {
     key: string
@@ -333,6 +337,9 @@ export interface ChatInputProps {
    *  preparation lock): the chip shows a spinner and announces it (#20351). */
   projectSwitching?: boolean
   onStop?: () => void
+  /** This box answers the user's stop-reply chord (`stop-turn` in Settings →
+   *  Shortcuts) and names it in the Stop tooltip. Only the main chat sets it. */
+  stopShortcut?: boolean
   /**
    * True when an EMPTY composer can hand the thread back to the agent, so the
    * dead send button becomes a Continue control instead. Offered on any idle
@@ -522,13 +529,6 @@ export interface ChatInputProps {
   followUpRefusedOptions?: ReadonlySet<string> | null
   /** Detail of the last failed chip dispatch, or null when none failed. */
   followUpError?: string | null
-  /** The zero-turn action the newest reply offers (`<!-- option-action:… -->`), or null. */
-  followUpAction?: OfferedAction | null
-  /** Runs the action. `armInstead`, passed on a click that did not arm, arms the chip
-   *  instead: call it in place of running when the action would run with nothing asked. */
-  onFollowUpAction?: (action: OfferedAction, armInstead?: () => void) => void
-  /** Asked on the first click: true when that click only arms the chip, so a second click runs it. */
-  followUpActionNeedsSecondClick?: () => boolean
   /** The labels the newest reply's `<!-- option-action:note=… -->` tags offer. */
   followUpNotes?: readonly string[]
   /** Writes a note chip's label into the session as the person's note. Without it no note

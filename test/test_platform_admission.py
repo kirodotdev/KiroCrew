@@ -24,11 +24,10 @@ from kiro_crew.platform.discovery import PluginAdmissionError, discover_companio
 def _patch_admission_paths(monkeypatch, adm, tmp_path, policy_path=None):
     """Point admission's lazy path accessors at a temp tree.
 
-    The module now resolves ``_POLICY_DEFAULT_PATH`` / ``_SEED_MARKER`` /
-    ``_CHECKSUM_PATH`` through the ``_policy_default_path()`` / ``_seed_marker_path()``
-    / ``_checksum_path()`` accessors (so importing the trust-root module never
-    triggers ``config_dir()``/migration). Patch the accessors, not captured
-    constants.
+    The module resolves the policy, seed-marker and checksum paths through the
+    ``_policy_default_path()`` / ``_seed_marker_path()`` / ``_checksum_path()``
+    accessors (so importing the trust-root module never triggers
+    ``config_dir()``/migration). Patch the accessors, not captured constants.
     """
     pol = policy_path if policy_path is not None else tmp_path / "admission_policy.json"
     seed = tmp_path / ".migrations" / "seeded"

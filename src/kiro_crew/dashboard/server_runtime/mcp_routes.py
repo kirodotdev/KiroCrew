@@ -184,6 +184,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/lessons", handlers.api_lessons_create)
     app.router.add_delete("/api/lessons", handlers.api_lessons_delete)
     app.router.add_patch("/api/lessons", handlers.api_lessons_update)
+    app.router.add_put("/api/lessons/trigger", handlers.api_lessons_trigger)
     # MCP resource subscriptions (rfc-mcp-resource-subscriptions §4.9.3): feature-
     # flagged, so the handlers module loads on first request, never at boot.
     app.router.add_get(
@@ -235,6 +236,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
+    # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
+    # attested session only.
+    app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -256,6 +260,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/crew-board/action",
         _deferred("work_ledger_board", "api_work_ledger_board_action"),
+    )
+    # The conductor chat's worker guidance chip (``conductor_worker_guidance``
+    # preview). Cookie-authed and owner-only like the board, for the same reason.
+    app.router.add_get(
+        "/api/crew-board/guidance",
+        _deferred("worker_guidance_chip", "api_worker_guidance_get"),
     )
     # The write half of the agent panel surface -- MCP-only, like the ledger
     # above. The READ, "/api/members/{slug}/panel", is registered here too and
@@ -356,8 +366,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/guide/refuse", "api_guide_refuse"),
         ("POST", "/api/guide/replan", "api_guide_replan"),
         ("POST", "/api/guide/observe", "api_guide_observe"),
+        ("POST", "/api/guide/open", "api_guide_open"),
     ):
         app.router.add_route(_method, _path, _deferred("guide", _name))
+    # A guide link opened as an address (``guide_link.go_page``): the shell for
+    # the person's own navigation, a plain redirect for any other load.
+    app.router.add_get("/go/{kind}/{target}", _deferred("guide_link", "go_page"))
     # A crewmate's own record (``kirocrew-mate``). Same split again: the agent
     # half (update_self, the card-backed asks) is MCP-only under the strict
     # "/api/member/self" prefix; the undo is the user's click, owner-only cookie
@@ -482,6 +496,11 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/cards/agent/request-server", "api_cards_agent_request_server"),
     ):
         app.router.add_route(_method, _path, _deferred("template_server_request", _name))
+    # ``propose_hook`` (kirocrew-core): any chat or bot asks for a hook, same prefix.
+    for _method, _path, _name in (
+        ("POST", "/api/cards/agent/request-hook", "api_cards_agent_request_hook"),
+    ):
+        app.router.add_route(_method, _path, _deferred("request_hook", _name))
     # Its ``template.mcp_server`` card's step and Undo: owner-only cookie auth
     # (deliberately off the strict prefix), card-hooked.
     app.router.add_post(
@@ -831,6 +850,7 @@ def _register_mcp_routes(app: web.Application) -> None:
         api_workflow_definition_update,
         api_workflow_definitions,
         api_workflow_definitions_create,
+        api_workflow_engine,
         api_workflow_run,
         api_workflow_run_cancel,
         api_workflow_run_get,
@@ -858,6 +878,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_delete(
         "/api/workflows/definitions/{workflow_ref}", api_workflow_definition_remove
     )
+    app.router.add_get("/api/workflows/engine", api_workflow_engine)
     app.router.add_get("/api/workflows/runs", api_workflow_runs)
     app.router.add_get("/api/workflows/runs/{run_id}", api_workflow_run_get)
     app.router.add_get(
@@ -872,6 +893,81 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_post("/api/workflows/runs/{run_id}/cancel", api_workflow_run_cancel)
     app.router.add_post("/api/workflows/runs/{run_id}/rerun", api_workflow_run_rerun)
+
+    # KAS's own workflow engine, served only while Kiro Agent is the backend and
+    # ``agent.kas_workflows`` is on. Deferred, so registering the routes imports no
+    # handler: a gateway start loads the module on a worker thread after the bind
+    # (``workflow_startup._install_kas_workflow_hooks``), else the first request does.
+    #
+    # ``/recipes/detail`` is a distinct path from ``/recipes``; register the
+    # static detail GET before the bare recipes GET for clarity. Create (POST)
+    # and delete (DELETE) share the ``/recipes`` path by method.
+    app.router.add_get(
+        "/api/workflows/kas/recipes/detail", _deferred("kas_workflows", "api_kas_recipe_detail")
+    )
+    app.router.add_get("/api/workflows/kas/recipes", _deferred("kas_workflows", "api_kas_recipes"))
+    app.router.add_post(
+        "/api/workflows/kas/recipes", _deferred("kas_workflows", "api_kas_recipe_create")
+    )
+    app.router.add_delete(
+        "/api/workflows/kas/recipes", _deferred("kas_workflows", "api_kas_recipe_delete")
+    )
+    app.router.add_get("/api/workflows/kas/state", _deferred("kas_workflows", "api_kas_state"))
+    app.router.add_get("/api/workflows/kas/runs", _deferred("kas_workflows", "api_kas_runs"))
+    app.router.add_post("/api/workflows/kas/runs", _deferred("kas_workflows", "api_kas_run_start"))
+    app.router.add_get(
+        "/api/workflows/kas/runs/{workflow_id}", _deferred("kas_workflows", "api_kas_run_get")
+    )
+    app.router.add_get(
+        "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/transcript",
+        _deferred("kas_workflows", "api_kas_step_transcript"),
+    )
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/reply",
+        _deferred("kas_workflows", "api_kas_step_reply"),
+    )
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/model",
+        _deferred("kas_workflows", "api_kas_step_model"),
+    )
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/grant",
+        _deferred("kas_workflows", "api_kas_step_grant"),
+    )
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/complete",
+        _deferred("kas_workflows", "api_kas_step_complete"),
+    )
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/cancel",
+        _deferred("kas_workflows", "api_kas_step_cancel"),
+    )
+    # Before the {action} catch-all, which would otherwise take these names.
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/retry",
+        _deferred("kas_workflows", "api_kas_run_retry"),
+    )
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/restart",
+        _deferred("kas_workflows", "api_kas_run_restart"),
+    )
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/{action}",
+        _deferred("kas_workflows", "api_kas_run_control"),
+    )
+    app.router.add_post(
+        "/api/workflows/kas/approvals/{key}", _deferred("kas_workflows", "api_kas_approval_answer")
+    )
+    app.router.add_post(
+        "/api/workflows/kas/questions/{key}", _deferred("kas_workflows", "api_kas_question_answer")
+    )
+    app.router.add_post(
+        "/api/workflows/kas/slots/{slot}/reconnect",
+        _deferred("kas_workflows", "api_kas_slot_reconnect"),
+    )
+    app.router.add_get(
+        "/api/workflows/kas/slots/{slot}/runs", _deferred("kas_workflows", "api_kas_slot_runs")
+    )
 
     # Artifacts — persistent, versioned LLM-generated UI
     app.router.add_get("/api/artifacts", api_artifacts_list)
@@ -897,6 +993,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get("/api/artifacts/{slug}", api_artifact_detail)
     app.router.add_get("/api/artifacts/{slug}/asset", api_artifact_asset)
     app.router.add_get("/api/artifacts/{slug}/docx", api_artifact_docx)
+    from kiro_crew.dashboard.handlers.artifacts import (
+        api_canvas_asset_read,
+        api_canvas_asset_upload,
+    )
+
+    app.router.add_post("/api/artifacts/{slug}/assets", api_canvas_asset_upload)
+    app.router.add_get("/api/artifacts/{slug}/assets/{name}", api_canvas_asset_read)
     app.router.add_patch("/api/artifacts/{slug}", api_artifact_update)
     app.router.add_delete("/api/artifacts/{slug}", api_artifact_delete)
     app.router.add_post("/api/artifacts/{slug}/settle", api_artifact_settle_blank)

@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /**
  * Which artifacts currently have an unsaved edit buffer open.
  *
@@ -35,3 +37,4 @@ export function isArtifactEditing(slug: string): boolean {
 export function __resetArtifactEditing(): void {
   editing.clear()
 }
+registerModuleStateReset(__resetArtifactEditing)

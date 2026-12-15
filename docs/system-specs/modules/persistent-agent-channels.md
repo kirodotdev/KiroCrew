@@ -4,7 +4,7 @@
 
 `src/kiro_crew/channel.py`, `src/kiro_crew/dashboard/handlers_channel.py`, and `website/src/pages/ChannelPage.tsx` implement persistent multi-agent workspaces where an orchestrator coordinates specialist agents through channel messages, threads, and @mentions.
 
-The UI is a core page at `/channels` on macOS, Linux, and Windows, behind the opt-in setting `dashboard.channels_enabled` (default off). It was the hidden, manifest-only built-in app `channels` (`defaultEnabled: false`), whose enabled state was the only thing it kept; that app folded into core ([app-kit-platform](app-kit-platform.md#folding-a-built-in-into-core)), and the boot cleanup carries an on record into the setting before it retires the record. Turn it on with `kirocrew app enable channels` (which writes the setting) or `kirocrew config set dashboard.channels_enabled true`. The setting decides only whether the page has a sidebar row and a Search Everywhere result: the dashboard server always initializes the core `ChannelManager` and registers `/api/channels`, and the `/channels` route always opens the page. Its Settings row (Display > View, `ChannelsSetting.tsx`) is drawn, and offered by a settings search, only while the setting is on.
+The UI is a core page at `/channels` on macOS, Linux, and Windows, behind the opt-in setting `dashboard.channels_enabled` (default off). It was the hidden, manifest-only built-in app `channels` (`defaultEnabled: false`), whose enabled state was the only thing it kept; that app folded into core ([app-kit-platform](app-kit-platform.md#folding-a-built-in-into-core)), and the boot cleanup carries an on record into the setting before it retires the record. Turn it on with `kirocrew app enable channels` (which writes the setting) or `kirocrew config set dashboard.channels_enabled true`. The setting decides only whether the page has a sidebar row and a Search Everywhere result: the dashboard server always initializes the core `ChannelManager` and registers `/api/channels`, and the `/channels` route always opens the page. Its Settings row (Display > Sidebar, `ChannelsSetting.tsx`) is drawn, and offered by a settings search, only while the setting is on.
 
 ## Problem
 
@@ -40,7 +40,7 @@ ChannelAgent
   └── inbox: asyncio.Queue[ChannelMessage]
 ```
 
-`Channel.add_agent` makes the first member an orchestrator when the request supplies none and forces an orchestrator to listen to all messages; this guarantees that an unmentioned human request has a coordinator. `test/test_channel.py::TestChannelRouting::test_human_no_mention_reaches_orchestrator_only` pins the routing invariant.
+`Channel.add_agent` makes the first member an orchestrator when the request supplies none and forces an orchestrator to listen to all messages; this guarantees that an unmentioned human request has a coordinator. `test/test_channel.py::TestChannelRouting::test_human_no_mention_reaches_orchestrator_only` pins the routing invariant. A room has at most one orchestrator seat, because routing hands every top-level human post to each flagged seat: `Channel._make_sole_orchestrator` sets the flag on the promoted seat, clears it on every other seat and moves `orchestrator_id`. So `api_channel_add_agent` with `is_orchestrator` replaces the current orchestrator, and when `api_channel_create` gets several marked agents the last one wins. Dismissing the orchestrator (`Channel.remove_agent`) hands the seat to the earliest-joined remaining member that has not finished or failed (the earliest-joined member when every one has) and sets it to listen to all messages; dismissing the last member clears `orchestrator_id`, so the next member to join becomes the orchestrator. `test/test_channel_single_orchestrator.py` pins the add route, the dismiss route and the restore path.
 
 `ChannelManager.create` and `Channel.add_agent` enforce configured channel and member capacities, and `test/test_channel.py::TestChannelManager::test_create_capacity` plus `TestChannel::test_add_agent_capacity` pin those boundaries. `agent.max_channels` defaults to 1 and is clamped to 1–5; `agent.max_channel_agents` defaults to 3 and is clamped to 1–10. Both update live and gate only new channels or members, so lowering a cap does not evict existing work. `api_channel_create` and `api_channel_add_agent` return HTTP 409 Conflict with a remediation message and the codes `channel_limit_reached` and `channel_agent_limit_reached`, because each cap clears only when the user closes a channel or dismisses an agent; `test/test_channel_capacity_status.py` pins both.
 
@@ -101,7 +101,7 @@ A channel agent is prompted to coordinate through channel posts and not to call 
 
 `Channel.serialize` writes member metadata, message history, exchange counts, the channel-wide trust grant, and routing metadata. `ChannelManager._save_channel` uses `atomic_write`, which protects a channel file from concurrent partial replacement; `ChannelManager._load_all` restores valid channel records at startup.
 
-`Channel.deserialize` restores role, agent name, task, session key, orchestrator flag, and listen mode, but resets every member to terminal `done` and resets its `approval_policy` to the default `writes`. Dashboard startup then marks each restored member `pending` and launches `run_channel_agent` with a fresh session. Runtime-only exact/base command grants are not serialized; channel-wide `Channel.trusted` deliberately is. `test/test_channel.py::TestChannelPersistence::test_serialize_deserialize` pins only the terminal-state and orchestrator parts of this contract.
+`Channel.deserialize` restores role, agent name, task, session key, orchestrator flag, and listen mode, keeping the flag on one seat only (the seat `orchestrator_id` names when it is flagged, else the first flagged seat, and the first seat when none is flagged), but resets every member to terminal `done` and resets its `approval_policy` to the default `writes`. Dashboard startup then marks each restored member `pending` and launches `run_channel_agent` with a fresh session. Runtime-only exact/base command grants are not serialized; channel-wide `Channel.trusted` deliberately is. `test/test_channel.py::TestChannelPersistence::test_serialize_deserialize` pins only the terminal-state and orchestrator parts of this contract.
 
 Closing a channel cancels live agent tasks, broadcasts the close, and removes its persisted record through `ChannelManager.close`.
 
@@ -129,13 +129,13 @@ No lock guards any of this. What makes the pair decidable against the index the 
 
 ## Frontend
 
-`ChannelPage.tsx` loads channel summaries and full active-channel detail, then applies `kirocrew-channel` WebSocket events. It deduplicates a create response and its matching `channel_created` event by ID, so one newly created channel is not listed twice.
+`ChannelPage.tsx` loads channel summaries and full active-channel detail, then applies `kirocrew-channel` WebSocket events. It deduplicates a create response and its matching `channel_created` event by ID, so one newly created channel is not listed twice. The server broadcasts only `channel_agent_left` when a dismissed orchestrator hands its seat on, so a departure of the agent the page holds as orchestrator re-reads that channel, and the successor's orchestrator flag and listen mode come from the server.
 
 The page renders pending, working, listening, done, failed, and tool-running states; supports thread replies and @mention completion; exposes per-agent listen-mode updates, dismiss, context reset, and channel close; and displays approval cards for channel approval messages. URL path parameters pass through `encodeURIComponent` in the channel endpoints, `website/src/api/client/agentChannels.ts`, which `website/src/api/client.ts` exposes on the `api` object.
 
 ## API Endpoints
 
-Every route asks the owner gate first (`require_owner_for_dashboard_caller`): the owner and an admitted Shared Crew teammate pass, any other dashboard session gets 403 `owner_only`, and an app token keeps its own controls.
+Every route asks the owner gate first (`require_owner_for_dashboard_caller`): the owner and an admitted Shared Crew teammate pass, any other dashboard session gets 403 `owner_only`, and an app token keeps its own controls. While the dashboard is still booting (its listener binds before the channel manager exists) a route answers 503 with `Retry-After: 2`, and the Channels page retries its list read.
 
 | Method | Path | Description |
 |---|---|---|

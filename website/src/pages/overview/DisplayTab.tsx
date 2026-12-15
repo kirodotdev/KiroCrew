@@ -72,7 +72,7 @@ export default function DisplayTab() {
           {family === 'custom' && (
             <button
               className={BTN + ' ' + active(true)}
-              onClick={() => navigate('/settings/display/zoom')}
+              onClick={() => navigate('/settings/display/appearance')}
               title={i18nT('pages.overview.displayTab.custom_font_configure_in_settings')}
             >
               <Pencil className="lucide-inline" /> {i18nT(FONT_FAMILY_LABEL_KEY.custom)}
@@ -95,7 +95,9 @@ export default function DisplayTab() {
         <div className="flex flex-wrap items-center gap-2">
           {allThemes.map(t => (
             <div key={t.value} className="relative group">
-              <button className={BTN + ' ' + active(colorTheme === t.value)} onClick={() => setColorTheme(t.value)}>
+              <button className={BTN + ' ' + active(colorTheme === t.value)} onClick={() => setColorTheme(t.value)}
+                translate={t.translated ? undefined : 'no'}
+                data-i18n-opaque={t.translated ? undefined : ''}>
                 {t.label}
               </button>
               {t.custom && (

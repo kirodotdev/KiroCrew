@@ -74,7 +74,7 @@ class TestCancelDeviceLogin:
             assert path.startswith("$KC_LOGIN_DIR/"), path
 
     def test_the_pattern_matches_every_login_the_box_may_run(self):
-        """`_run_login` runs `kiro-cli login --use-device-flow` for Pro/IdC and a
+        """The box runs `kiro-cli login --use-device-flow` for Pro/IdC and a
         plain `kiro-cli login` for the social flow. A pattern pinned to the device
         flag left the social login polling after a cancel, so it must match the
         common prefix and nothing else the box runs."""

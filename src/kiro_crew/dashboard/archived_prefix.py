@@ -12,12 +12,15 @@ grows with the archive.
 bounded readers then compose the page in live-chain positions and :func:`settle`
 moves it up by the count. Each function answers "the full reader" (``None``, or
 true from :func:`reaches`) whenever the page needs archived rows themselves or
-the count is not known to be right.
+the count is not known to be right. :func:`live_offset` hands the same count to
+the resume route, whose first page is counted in live rows, and reads the full
+corpus when the count cannot place that page.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +30,8 @@ from kiro_crew.history_archive_text import rotated_row_count
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
+
+logger = logging.getLogger(__name__)
 
 #: ``_bounded_slot_page``'s result: rows, total, has_more, first row's position, prompt scan plan.
 Page = tuple[list[dict], int, bool, int, Any]
@@ -47,6 +52,80 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     counts = (rotated_row_count(conv_log._dir, k, conv_log._path(k)) for k in keys)
     first = next(counts)
     return None if any(later != 0 for later in counts) else first
+
+
+async def live_offset(
+    conv_log: ConversationLog | None,
+    slot: Any,
+    key: str,
+    live_total: int,
+    page: list[dict],
+    *,
+    window_may_predate_rotation: bool,
+) -> int:
+    """How far a resume page's cursor, counted in *slot*'s live rows, sits short of the corpus.
+
+    The resume route builds its first page from the slot's window, while the
+    client sends its cursor back to slot detail, which pages the corpus. Adding
+    this to that page's ``next_before`` and ``total`` makes them the corpus
+    positions slot detail serves. *live_total* is the page's own row total in
+    live positions (``_disk_older_count`` plus the window), and *page* the rows
+    it returns.
+
+    :func:`count` answers it while its record vouches and the window was loaded
+    after the newest rotation. A window that may predate one
+    (*window_may_predate_rotation*: an open slot keeps the ``_disk_older_count``
+    it loaded with) or a count the record does not vouch for is placed in the
+    corpus slot detail's full reader serves. 0 for a chat that never rotated,
+    for a chain whose later member rotated (:func:`_corpus_offset`), and when
+    the archive cannot be read: a resume does not fail for a derived count.
+    """
+    try:
+        archived = await asyncio.to_thread(count, conv_log, key)
+        if archived == 0 or (archived is not None and not window_may_predate_rotation):
+            return archived
+        return await _corpus_offset(conv_log, slot, key, live_total, page)
+    except Exception:
+        logger.warning("rotated-archive count failed for %s", key, exc_info=True)
+        return 0
+
+
+async def _corpus_offset(
+    conv_log: ConversationLog | None, slot: Any, key: str, live_total: int, page: list[dict]
+) -> int:
+    """Rows of slot detail's full-reader corpus ahead of the window's live positions.
+
+    The window is the corpus's newest rows, so *page*'s first row sits at the
+    corpus length less the page rows the corpus holds; the read is the one slot
+    detail's full reader makes, unflushed rows included and collapsed the same
+    way. A ``done``/``queued`` row or an answered permission card is in the
+    window but not in that corpus, so a page row of that kind moves the page's
+    first row one place older than its live position says.
+    """
+    # shortcut: a chain member after the first that rotated puts its archive
+    # between live rows, so the window's live rows are not one block of the
+    # corpus and no flat offset places them; that chain keeps the live-row
+    # cursor. Upgrade by building such a resume page from the corpus itself.
+    if conv_log is None or await asyncio.to_thread(conv_log.chain_mid_rotation, key):
+        return 0
+    from kiro_crew.dashboard.chat_handlers import (
+        _UNOWED_WINDOW_ROLES,
+        _append_unflushed_tail,
+        _collapse_wire_rows,
+        _is_answered_permission,
+        _snapshot_slot_window,
+    )
+
+    corpus = await asyncio.to_thread(conv_log.read_messages_chained_full, key)
+    snapshot = _snapshot_slot_window(slot)
+    corpus = await asyncio.to_thread(_append_unflushed_tail, slot, corpus, snapshot=snapshot)
+    unowed = sum(
+        1
+        for row in page
+        if row.get("role", "assistant") in _UNOWED_WINDOW_ROLES or _is_answered_permission(row)
+    )
+    corpus_rows = len(await asyncio.to_thread(_collapse_wire_rows, corpus))
+    return max(0, corpus_rows - live_total + unowed)
 
 
 def reaches(archived: int | None, before: int | None, limit: int) -> bool:

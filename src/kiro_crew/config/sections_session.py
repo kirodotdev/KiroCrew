@@ -325,8 +325,8 @@ class SessionConfig:
             "Watchdog RSS Limit (MiB)",
             "Recycle a session when its process tree resident memory exceeds "
             "this many MiB (default 4096). 0 disables; the internal background "
-            "runtime recycles at 1536 MiB, or at this value when it is lower. Busy sessions (turn in "
-            "flight) are never recycled. A process above the limit when the watchdog "
+            "runtime recycles once it grows past 1536 MiB, or past this value when it is lower. "
+            "Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog "
             "takes its size, at its second reading of it, is left running and recycled "
             "only once it doubles: so with many MCP servers or a long first turn. Not so "
             "for a process read under the limit more than about twelve minutes before, or for a "
@@ -461,8 +461,10 @@ class KiroCrewAgentConfig:
             "worker sessions and the sessions they open, on any template or as "
             "the Bot, at any depth (not the Bot's own chat, a person's chats or "
             "sub-agent runs). A session_create, session_revive or session_fork "
-            "past it is refused with bot_worker_cap_reached until one of them is "
-            "closed. Set by the owner on the Bot's settings page; "
+            "past it is refused with bot_worker_cap_reached until enough of them "
+            "are closed: one at the limit, more when more are already open than it "
+            "allows (the refusal says how many). Set by the owner on the Bot's "
+            "settings page; "
             "the Bot cannot change it. 0 (the default) sets no limit while Workers "
             "can conduct is off; while it is on, 0 means at most 4. Otherwise 1 "
             "to 32, used as set.",
@@ -477,17 +479,6 @@ class KiroCrewAgentConfig:
             "inherits agent.member_acp_backend. A harness this gateway cannot start "
             "refuses the session with the reason instead of running another one. "
             "The model and worker_model pins are judged against this harness.",
-        ),
-    )
-    dynamic_capabilities: bool = field(
-        default=False,
-        metadata=_meta(
-            "Dynamic capabilities",
-            "Preview, per Bot: this Bot can find "
-            "new skills or tools for its worker and ask for them on a card in its "
-            "chat. Off (the default): only you add them, in this Bot's "
-            "advanced settings, and it tells you when its worker lacks one. "
-            "Read per request, so a change reaches the Bot's next session.",
         ),
     )
     worker_conducts: bool = field(
@@ -580,17 +571,18 @@ class KiroCrewAgentConfig:
             "open approval or question.",
         ),
     )
-    # On by default: the sessions this Bot's thread opens are listed in its side
-    # panel and in the person's own session list too. Off leaves them out of the
-    # person's list (``crew_mode.list_view`` and the dashboard's ``crewModeView``).
-    # While ``dashboard.show_bot_sessions_in_list`` is on, every Bot's are listed
-    # and this switch does not apply.
+    # Off by default: the sessions this Bot's thread opens are listed in its side
+    # panel only. On lists them in the person's own session list too
+    # (``crew_mode.list_view`` and the dashboard's ``crewModeView``). While
+    # ``dashboard.show_bot_sessions_in_list`` is on, every Bot's are listed and this
+    # switch does not apply.
     show_sessions_in_list: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
-            "Show in my Sessions list",
-            "List the sessions this bot opens in your Sessions list. Show all "
-            "bots in my Sessions lists every bot's, whatever this says.",
+            "Show this bot's sessions in Sessions",
+            "Sessions this bot opens for its work also show on the Sessions page, "
+            "in its folder. While Show every bot's sessions in Sessions is on in "
+            "Settings, every bot's show there, whatever this says.",
         ),
     )
     starters: list[str] = field(
@@ -810,17 +802,6 @@ class SessionEnvironmentsConfig:
             "credential is stored.",
         ),
     )
-    kiro_cloud_profiles: list[dict[str, Any]] = field(
-        default_factory=list,
-        metadata=_meta(
-            "Kiro Cloud Sessions Profiles",
-            "Named Kiro Cloud Sessions profiles (at most 20), each {id, name, "
-            "repositories}. The session runs in a Kiro Cloud Sessions sandbox through "
-            "Kiro Agent, without Kiro Crew's tools, MCP servers or governance gate; the "
-            "gateway's Kiro sign-in authenticates.",
-        ),
-    )
-
     default_profile: str = field(
         default="",
         metadata=_meta(
@@ -849,7 +830,6 @@ class SessionEnvironmentsConfig:
         from kiro_crew.config.session_environments import (
             load_boxd_profiles,
             load_default_profile,
-            load_kiro_cloud_profiles,
             load_session_environments,
             load_sprites_profiles,
             load_stop_on_shutdown,
@@ -863,7 +843,6 @@ class SessionEnvironmentsConfig:
             profiles=[SessionEnvironmentProfileConfig(**p) for p in profiles],
             sprites_profiles=load_sprites_profiles(section),
             boxd_profiles=load_boxd_profiles(section),
-            kiro_cloud_profiles=load_kiro_cloud_profiles(section),
             default_profile=load_default_profile(section),
             stop_on_shutdown=load_stop_on_shutdown(section),
         )

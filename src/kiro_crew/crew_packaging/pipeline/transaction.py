@@ -142,9 +142,11 @@ def build_bundle(
             )
         # It IS ours, so the older content rules still apply: they catch a staging directory
         # this build made and something else then wrote into.
+        # ``any_name``: this tree is about to be deleted, not read into a bundle, so a member
+        # whose name is not valid UTF-8 is sorted here like any other and purged below.
         residue = sorted(
             p.relative_to(staging).as_posix()
-            for p in _pinned._walk_no_reparse(staging)
+            for p in _pinned._walk_no_reparse(staging, any_name=True)
             if p.relative_to(staging).parts[0] not in _STAGING_OWNED_TOP_LEVEL
             or _staging._is_shape_this_build_never_writes(p)
         )
@@ -203,6 +205,15 @@ def build_bundle(
             f"the staging path {staging} was claimed by another build in progress. "
             f"One build owns a given --out at a time; re-run once the other finishes."
         )
+    except OSError as exc:
+        # Any other failure of the create (a parent this user cannot write to, a read-only
+        # mount, a full disk) leaves no staging tree either: the staging path was never made.
+        raise ExportRefused(
+            f"cannot create the staging path {staging} ({exc.strerror or exc}). It is derived "
+            f"from --out by appending '.staging', so the directory holding --out must accept "
+            f"a new entry. No staging tree was created. Make that directory writable, or "
+            f"point --out elsewhere."
+        ) from exc
     # Retain a no-follow descriptor on the staging tree THIS build just created. Every write
     # into staging below resolves its leaf relative to this descriptor rather than by
     # re-walking ``staging`` from its path string, so a swap of ``staging`` for another
@@ -489,7 +500,7 @@ def build_bundle(
             #
             # And it protects nothing, because nothing reads it. The container consumes four
             # entries -- manifest.json, agent.json, mcp.json, skills/ (``BUNDLE_ENTRIES``) --
-            # and ``crew/runtime/**`` contains no reference to the plan filename at all. What
+            # and ``crew_image/runtime/**`` contains no reference to the plan filename at all. What
             # ships was decided at build time and is covered by the digest; the plan beside it
             # is a record for the humans, living in that directory for convenience.
             #

@@ -31,6 +31,7 @@ from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp.claude_settings_sources import (
     a_source_decides_prompt_cache_ttl,
     a_source_decides_thinking,
+    a_source_keeps_commands_in_its_sandbox,
 )
 from kiro_crew.acp.harness import pi_node
 from kiro_crew.acp.harness._common import MembershipHarness
@@ -104,8 +105,10 @@ CLAUDE_CODE_BIN = "claude"
 #: start with that beside a ``--settings`` flag, so a launcher that
 #: ``CLAUDE_CODE_EXECUTABLE`` names and that adds its own ``--settings`` fails every
 #: session at startup. The adapter spreads the client's options over its own choice
-#: (v1 and v2 agents), so this value wins there. The SDK that 0.107.x ships reads no
-#: such option and uses the flag, so there the key changes nothing.
+#: (v1 and v2 agents), so this value wins there. 0.113.0 chooses that request only for
+#: the CLI it ships and the flag for one ``CLAUDE_CODE_EXECUTABLE`` names. The SDK that
+#: 0.107.x ships reads no such option and uses the flag, so there the key changes
+#: nothing.
 CLAUDE_SETTINGS_DELIVERY = "argv"
 # npm package that provides the claude-agent-acp binary.  Install it publicly
 # with ``npm i -g @agentclientprotocol/claude-agent-acp`` (or add it as a
@@ -250,6 +253,101 @@ def _sdk_bundles_native_binary(resolved: object) -> bool:
     return False
 
 
+#: The npm package of the SDK claude-agent-acp runs Claude Code through.
+_CLAUDE_AGENT_SDK_PKG = "@anthropic-ai/claude-agent-sdk"
+
+
+def _read_manifest(path: Path) -> dict[str, Any]:
+    """The npm manifest at *path* as a dict, or ``{}`` when it cannot be read."""
+    import json
+
+    try:
+        if path.stat().st_size > 1 << 20:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _sdk_platform_packages() -> tuple[str, ...]:
+    """The SDK's native package names for this host, in the order the adapter tries them.
+
+    claude-agent-acp 0.113.0 (``installedClaudeCliPath`` in ``dist/claude-cli.js``)
+    tries the glibc package before the musl one on a glibc Linux and the other way
+    round on musl. ``()`` on an architecture the SDK ships no binary for.
+    """
+    import platform
+    import sys
+
+    arch = _SDK_NATIVE_ARCH.get(platform.machine().lower())
+    if not arch:
+        return ()
+    base = f"claude-agent-sdk-{sys.platform}-{arch}"
+    if sys.platform != "linux":
+        return (base,)
+    glibc = platform.libc_ver()[0] == "glibc"
+    return (base, f"{base}-musl") if glibc else (f"{base}-musl", base)
+
+
+def required_run_claude_code(resolved: object) -> str | None:
+    """The Claude Code build the claude-agent-acp adapter ships, for a required run, or ``None``.
+
+    *resolved* is the adapter resolution (``(argv, search_path)``). A required run
+    (``required_harness``) runs this build and no other: the ``tools`` and
+    ``strictMcpConfig`` limits its claim rests on are enforced by Claude Code, and
+    this is the build the captures ran. The adapter pins its SDK to one exact
+    version, and the SDK's native package carries that same version, so the
+    adapter's version fixes the engine's.
+
+    Found from the adapter's entry script, walking up its real path: the adapter's
+    own package (its manifest names the SDK version), then the first
+    ``node_modules/@anthropic-ai/<platform package>`` that holds the ``claude`` file
+    and whose manifest names that version. ``None`` when the adapter does not
+    resolve to a file, its manifest names no exact SDK version, or no such build is
+    installed (an ``npm i --omit=optional``, a wrapper script, an override naming
+    another file, a Windows shim). Blocking: it stats and reads small files.
+    """
+    argv = resolved[0] if isinstance(resolved, tuple) and resolved else None
+    packages = _sdk_platform_packages()
+    if not isinstance(argv, list) or not argv or not packages:
+        return None
+    try:
+        entry = Path(os.path.realpath(str(argv[-1])))
+    except (OSError, ValueError):
+        return None
+    if not entry.is_file():
+        return None
+    adapter_dir = next(
+        (
+            d
+            for d in list(entry.parents)[:4]
+            if _read_manifest(d / "package.json").get("name") == CLAUDE_ACP_NPM_PKG
+        ),
+        None,
+    )
+    if adapter_dir is None:
+        return None
+    deps = _read_manifest(adapter_dir / "package.json").get("dependencies")
+    sdk_version = deps.get(_CLAUDE_AGENT_SDK_PKG) if isinstance(deps, dict) else None
+    if not isinstance(sdk_version, str) or not all(
+        p.isdigit() for p in sdk_version.strip().split(".")
+    ):
+        return None
+    name = "claude.exe" if platform_compat.IS_WINDOWS else "claude"
+    for directory in (adapter_dir, *adapter_dir.parents):
+        scope = directory / "node_modules" / "@anthropic-ai"
+        for package in packages:
+            binary = scope / package / name
+            if not binary.is_file():
+                continue
+            if _read_manifest(scope / package / "package.json").get("version") == sdk_version:
+                return str(binary)
+            # The first build Node would find is the wrong version: no fallback.
+            return None
+    return None
+
+
 def _resolve_claude_code_executable() -> str | None:
     """Find the Claude backend CLI binary for CLAUDE_CODE_EXECUTABLE.
 
@@ -261,7 +359,8 @@ def _resolve_claude_code_executable() -> str | None:
     host has the ``claude`` binary installed.
 
     Resolution order:
-      1. ``CLAUDE_CODE_EXECUTABLE`` env var (explicit override; honoured as-is).
+      1. ``CLAUDE_CODE_EXECUTABLE`` env var (explicit override; honoured as-is,
+         except on a required run, whose launch names the adapter's own build).
       2. ``mise which claude`` (respects MISE_DATA_DIR and all mise config).
       3. Augmented PATH (``env.augmented_path`` — includes mise/nvm/fnm/volta
          shims and the npm global bin), so a non-login launchd/systemd gateway
@@ -359,6 +458,7 @@ class ClaudeProcessSession(ProcessSession, Protocol):
 
     _claude_adapter_argv: tuple[str, ...]
     _claude_adapter_disk_version: str
+    _claude_keeps_commands_in_own_sandbox: bool
 
     async def _seed_session_settings(self) -> None:
         """Seed the session's own settings file, best-effort."""
@@ -423,6 +523,34 @@ async def prepare_claude_session(session: ClaudeProcessSession, argv: list[str])
     session._refuse_claude_session_below_floor_before_spawn(installed)
 
 
+def _pin_required_run(session: Any, argv: list[str]) -> str | None:
+    """A required run's Claude Code build, recorded on *session*; ``None`` for any other.
+
+    Only a session ``required_harness.note_session_pick`` marked is pinned. Its
+    build is the one the adapter ships (:func:`required_run_claude_code`), named as
+    ``CLAUDE_CODE_EXECUTABLE`` at spawn, and recorded as
+    ``session._claude_code_pinned`` so the session-start check can see it. When the
+    adapter ships none, raises :class:`AcpToolGateUnroutable` leading with
+    ``no_enforcing_harness`` before any process starts: a respawn reads the same
+    files. Blocking (small file reads).
+    """
+    from kiro_crew import required_harness
+    from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
+
+    if required_harness.session_pick(getattr(session, "_session_key", "") or "") is None:
+        return None
+    pinned = required_run_claude_code((argv, ""))
+    if not pinned:
+        refusal = required_harness.RequiredHarnessUnavailable(
+            required_harness.NO_ENFORCING_HARNESS,
+            "the adapter ships no Claude Code build of its pinned SDK version",
+            {"default": "bundled Claude Code build missing"},
+        )
+        raise AcpToolGateUnroutable(str(refusal))
+    session._claude_code_pinned = pinned
+    return pinned
+
+
 class ClaudeLaunch(ProcessAdapter):
     """claude-agent-acp: a Node adapter, seeded before it starts."""
 
@@ -437,6 +565,12 @@ class ClaudeLaunch(ProcessAdapter):
     #: ``None`` when it names none Crew knows; set by :meth:`apply_spawn_env` and read
     #: by idle compaction (``session_idle_compaction.provider_prompt_cache_lifetime``).
     prompt_cache_lifetime_secs: float | None = None
+    #: A required run's Claude Code build (:func:`_pin_required_run`), set by
+    #: :meth:`resolve_spawn`; ``None`` for every other session.
+    _pinned_claude_code: str | None = None
+    #: The session this launch serves, set by :meth:`resolve_spawn`; :meth:`apply_spawn_env`
+    #: records on it what the settings decide about Claude Code's own sandbox.
+    _session: ClaudeProcessSession | None = None
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Resolve the adapter, read its version, then seed the session it will serve.
@@ -451,6 +585,7 @@ class ClaudeLaunch(ProcessAdapter):
         """
         session = ctx.session
         assert session is not None, "claude-agent-acp is launched for one session"
+        self._session = cast(ClaudeProcessSession, session)
         self._work_dir = Path(ctx.work_dir) if ctx.work_dir is not None else None
         self._serves_chat = _serves_a_chat(getattr(session, "_session_key", None))
         session._model = model_registry.resolve_wire_model_id(
@@ -458,6 +593,7 @@ class ClaudeLaunch(ProcessAdapter):
         )
         argv = await _resolve_claude_argv()
         await _refuse_claude_without_node(argv, session._extra_env)
+        self._pinned_claude_code = await asyncio.to_thread(_pin_required_run, session, argv)
         await prepare_claude_session(cast(ClaudeProcessSession, session), argv)
         # Bound here rather than in AcpClient.__init__ for the same reason: the
         # constructor is shared with kiro-cli.
@@ -479,13 +615,25 @@ class ClaudeLaunch(ProcessAdapter):
 
         The SDK needs a native Claude binary Crew does not vendor and does NOT search
         PATH for ``claude`` itself, so it is named explicitly. Only set when unset, so
-        an operator override always wins.
+        an operator override wins on every launch that is not a required run.
 
-        Also sets the launch's environment defaults (:func:`_apply_claude_env_defaults`).
+        A required run's launch names the adapter's own Claude Code build instead,
+        whatever the environment holds (:func:`_pin_required_run`).
+
+        Also sets the launch's environment defaults (:func:`_apply_claude_env_defaults`),
+        and records on the session whether a settings file keeps its commands in
+        Claude Code's own sandbox (:func:`_settings_keep_commands_in_own_sandbox`):
+        Crew's sandbox wrap is already decided when this runs.
         """
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
-        _point_at_claude_code(env)
+        _point_at_claude_code(env, self._pinned_claude_code)
+        if self._session is not None:
+            self._session._claude_keeps_commands_in_own_sandbox = (
+                _settings_keep_commands_in_own_sandbox(
+                    self._session, self._work_dir, env.get("CLAUDE_CONFIG_DIR")
+                )
+            )
 
 
 async def _resolve_claude_argv() -> list[str]:
@@ -554,6 +702,27 @@ def _claude_node_missing_message(entry: str, search_path: str) -> str:
         f"Node.js v{floor} or newer (24 LTS recommended) from https://nodejs.org, then "
         f"start a new chat. ({CLAUDE_ACP_BIN} at {entry} is a Node.js program; no 'node' "
         f"was found, {describe_search_path(search_path)}.)"
+    )
+
+
+def _settings_keep_commands_in_own_sandbox(
+    host: Any, work_dir: Path | None, config_dir: str | None
+) -> bool:
+    """Whether Claude Code's own sandbox stays as the settings leave it, for *host*.
+
+    Claude Code's own Bash sandbox cannot start inside Crew's Linux launcher, whose
+    seccomp filter refuses the mounts it needs, so the session's envelope turns it
+    off there (``_claude_session_meta``) unless this is True. False only when
+    *host*'s child runs inside that launcher (``launch._launcher_enters_exec_cwd``)
+    and no Claude Code settings file the child reads sets
+    ``sandbox.allowUnsandboxedCommands: false``
+    (:func:`a_source_keeps_commands_in_its_sandbox`, with the user file read from the
+    child's own *config_dir*). Blocking: it reads those files.
+    """
+    if not launch_mod._launcher_enters_exec_cwd(host):
+        return True
+    return a_source_keeps_commands_in_its_sandbox(
+        work_dir, config_dir=Path(config_dir) if config_dir else None
     )
 
 
@@ -682,8 +851,15 @@ def _apply_claude_env_defaults(
         env[CLAUDE_THINKING_DISPLAY_ENV] = CLAUDE_THINKING_DISPLAY_DEFAULT
 
 
-def _point_at_claude_code(env: dict[str, str]) -> None:
-    """Name a native ``claude`` binary for the adapter's SDK, unless one is named."""
+def _point_at_claude_code(env: dict[str, str], pinned: str | None = None) -> None:
+    """Name a native ``claude`` binary for the adapter's SDK, unless one is named.
+
+    *pinned* is a required run's build (:func:`required_run_claude_code`): it is
+    named whatever the environment, mise or PATH would have named.
+    """
+    if pinned:
+        env["CLAUDE_CODE_EXECUTABLE"] = pinned
+        return
     if env.get("CLAUDE_CODE_EXECUTABLE"):
         return
     claude_exe = _resolve_claude_code_executable()
@@ -732,6 +908,9 @@ class ClaudeHarness(MembershipHarness):
     _work_dir: Path | None = None
     #: As :attr:`ClaudeLaunch.prompt_cache_lifetime_secs`, for the shared process.
     prompt_cache_lifetime_secs: float | None = None
+    #: The ``CLAUDE_CONFIG_DIR`` the process is launched with, recorded by
+    #: :meth:`apply_spawn_env` for the settings read in :meth:`adopt_session_spec`.
+    _child_config_dir: str | None = None
 
     #: What an ended session's raw SDK state keeps for the next session of the
     #: same id (``raw_sdk_tasks.forget_tasks``): a reload after an MCP change ends
@@ -790,6 +969,7 @@ class ClaudeHarness(MembershipHarness):
         # The shared runtime serves only chats (ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS).
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=True)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
+        self._child_config_dir = env.get("CLAUDE_CONFIG_DIR")
         _point_at_claude_code(env)
 
     @property
@@ -1104,12 +1284,27 @@ class ClaudeHarness(MembershipHarness):
             )
         return True
 
-    async def adopt_session_spec(self, state: Any, spec: dict[str, Any] | None) -> None:
+    async def adopt_session_spec(
+        self, state: Any, spec: dict[str, Any] | None, *, crew_wrapped: bool = False
+    ) -> None:
         """Read the spec's shell and write allowlists from the spec the projection read
         (``ClaudeSharedSession.adopt_allowlist_spec``), for the envelope's ask rules
-        and the handle's stamps alike."""
-        if state is not None:
-            await state.adopt_allowlist_spec(spec)
+        and the handle's stamps alike.
+
+        Also hands the session the process's sandbox wrap (*crew_wrapped*) and what
+        the settings in its own folder decide about Claude Code's own sandbox, read
+        off the loop (:func:`_settings_keep_commands_in_own_sandbox`), as the
+        per-session launch records them at spawn."""
+        if state is None:
+            return
+        await state.adopt_allowlist_spec(spec)
+        state._sandbox_wrapped_by_crew = crew_wrapped
+        state._claude_keeps_commands_in_own_sandbox = await asyncio.to_thread(
+            _settings_keep_commands_in_own_sandbox,
+            state,
+            state._work_dir,
+            self._child_config_dir,
+        )
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:
         """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle.
@@ -1150,7 +1345,7 @@ class ClaudeHarness(MembershipHarness):
     def teardown(self) -> TeardownPolicy:
         """``session/close``, awaited: it ends one session and keeps its record.
 
-        Recorded on claude-agent-acp 0.107.0
+        Recorded on claude-agent-acp 0.113.0
         (``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``): after
         close the session answers ``Resource not found``, and a later ``session/load``
         restores it. ``session/delete`` would remove the record, so it is not used.

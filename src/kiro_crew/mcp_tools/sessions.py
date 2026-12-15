@@ -28,10 +28,13 @@ from kiro_crew.context_assembly.replay import RECALL_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
+    _searchable,
     search_coverage_note,
     semantic_coverage_note,
     split_title_scope,
 )
+from kiro_crew.mcp_page_fit import fit_page_reply
+from kiro_crew.mcp_session_read_fit import MAX_READ_REPLY_CHARS
 from kiro_crew.mcp_tools.catalog.sessions import (  # noqa: F401
     TOOL_CALL_OUTPUT_MAX_CHARS,
     schemas,
@@ -39,7 +42,9 @@ from kiro_crew.mcp_tools.catalog.sessions import (  # noqa: F401
 from kiro_crew.validation import (
     GET_CHAT_SESSION_SCHEMA,
     LIST_SESSIONS_SCHEMA,
+    MAX_RESPONSE_LEN,
     SEARCH_CHAT_HISTORY_SCHEMA,
+    sanitize_string,
     validate_tool_args,
 )
 
@@ -190,6 +195,24 @@ def _crew_search_history(crew: str, query: str, limit: int, session_key: str) ->
     return mcp_core._redact_history_output("\n".join(lines))
 
 
+def _transcript_size(size_bytes: object) -> str | None:
+    """A listing row's transcript size, as ``transcript 15.6 MB``, or None.
+
+    Printed as a size, not a message count: a row's size depends on the tool calls
+    and output it holds, so no divisor turns bytes into messages.
+    """
+    if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes < 0:
+        return None
+    if size_bytes < 1000:
+        return f"transcript {size_bytes} B"
+    if size_bytes < 1000 * 1000:
+        return f"transcript {size_bytes / 1000:.1f} KB"
+    try:
+        return f"transcript {size_bytes / (1000 * 1000):.1f} MB"
+    except OverflowError:
+        return None
+
+
 def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
     qs = _crew_qs({"crew": crew, "limit": str(limit)})
     resp = mcp_core._get(f"/api/crew-sessions/list?{qs}", session_key)
@@ -205,8 +228,9 @@ def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
         meta_bits = []
         if r.get("agent"):
             meta_bits.append(f"agent={r['agent']}")
-        if r.get("messages") is not None:
-            meta_bits.append(f"~{r['messages']} msgs")
+        size = _transcript_size(r.get("size_bytes"))
+        if size:
+            meta_bits.append(size)
         if r.get("created"):
             meta_bits.append(f"created {str(r['created'])[:16]}")
         lines.append("\n---")
@@ -228,12 +252,7 @@ def _crew_get_session(crew: str, key: str, max_messages: int, session_key: str) 
         return mcp_core._redact_history_output(
             f"No readable messages for `{key}` on crew '{crew}'."
         )
-    lines = [f"\U0001f4dc Conversation `{key}` on crew '{crew}':", ""]
-    for m in msgs:
-        role = str(m.get("role", "?")).title()
-        lines.append(f"**{role}:** {m.get('content') or ''}")
-        lines.append("")
-    return mcp_core._redact_history_output("\n".join(lines))
+    return _transcript_reply(f"\U0001f4dc Conversation `{key}` on crew '{crew}':", msgs)
 
 
 #: How each hit says it matched, when the meaning leg answered (RFC session
@@ -291,6 +310,27 @@ class _ScanListedLog(ConversationLog):
 
     def list_sessions_indexed(self) -> list[dict]:
         return _listing_log().list_sessions()
+
+
+def _release_search_log(cl: ConversationLog) -> None:
+    """Free what one ``search_chat_history`` call left on the log it drops.
+
+    A log is a reference cycle (log, projections, cache coordinator), so dropping
+    it does not free it: only a generation-2 collection does, and in the shared
+    core server that can be many searches away. Until then the ranking's fold and
+    snippet memos and the excerpts' parsed rows hold the searched transcripts'
+    text, and each store the ranking opened holds a SQLite connection. The search
+    runs on the calling thread, so closing here releases that thread's
+    connection. Only stores already opened are closed: reading the projection's
+    properties would open one just to close it.
+    """
+    cl._folded_cache.clear()
+    cl._snippet_cache.clear()
+    cl._msg_cache.clear()
+    projection = cl._catalog_projection
+    for store in (projection._index, projection._vectors):
+        if store is not None:
+            store.close()
 
 
 def search_chat_history(name: str, args: dict[str, Any]) -> str:
@@ -351,63 +391,66 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
 
     # The excerpt is built below for the rows kept, so the ranking reads none. The
     # meaning leg caps its rows, so it fills that cap from in-scope sessions only.
-    ranked: list[dict] = cl.search_sessions(
-        query,
-        limit=mcp_core._search_history_scan(query),
-        snippets=False,
-        meaning_accept=in_scope,
-    )
-    # Said in the reply, empty or not: a session older than the scan window was
-    # never searched, and "no matches" must not read as "not in history".
-    coverage_note = search_coverage_note(ranked)
-    # While the meaning index is still being built, a missing hit may still arrive.
-    semantic_note = semantic_coverage_note(ranked)
-    # A leading ``title:`` term only picks which titles qualify; the transcript
-    # was searched for the text after it, so the excerpt looks for that text too.
-    scope = split_title_scope(query)
-    snippet_query = query if scope is None else scope.rest
-
-    results: list[dict] = []
-    for meta in ranked:
-        key = meta.get("key", "")
-        if not key:
-            continue
-        # TOCTOU: the file may be unlinked (clear-sessions, rotation, concurrent
-        # process) between the ranked snapshot and this read. has_log is the
-        # existence gate so we never emit a ghost row for a session the read
-        # tool cannot retrieve. Do NOT additionally require non-empty
-        # metadata: a legacy session whose file predates the metadata line
-        # returns {} here yet get_chat_session serves it fine, so rejecting {}
-        # would hide those sessions from search while they remain readable.
-        if not cl.has_log(key):
-            continue
-        if not in_scope(meta, cl.get_metadata(key)):
-            continue
-
-        # Through the derivation seam: the line checked above is a snapshot, and
-        # a writer can tighten it before the rows are read; the seam validates
-        # the line with the rows under one lock and refuses them together.
-        try:
-            rows_for_snippet = cl.derive_messages(key)
-        except TranscriptWithheld:
-            continue
-        if meta.get("match") == "meaning":
-            # The matched chunk, read by the ranking under the same seam: the
-            # keyword excerpt would centre on a word the chunk need not hold.
-            snippet = meta.get("snippet") or ""
-        else:
-            snippet = mcp_core._extract_history_snippet(rows_for_snippet, snippet_query)
-        results.append(
-            {
-                "session_key": key,
-                "title": meta.get("title") or key,
-                "date": meta.get("created") or "",
-                "snippet": snippet,
-                "match": meta.get("match"),
-            }
+    try:
+        ranked: list[dict] = cl.search_sessions(
+            query,
+            limit=mcp_core._search_history_scan(query),
+            snippets=False,
+            meaning_accept=in_scope,
         )
-        if len(results) >= limit:
-            break
+        # Said in the reply, empty or not: a session older than the scan window was
+        # never searched, and "no matches" must not read as "not in history".
+        coverage_note = search_coverage_note(ranked)
+        # While the meaning index is still being built, a missing hit may still arrive.
+        semantic_note = semantic_coverage_note(ranked)
+        # A leading ``title:`` term only picks which titles qualify; the transcript
+        # was searched for the text after it, so the excerpt looks for that text too.
+        scope = split_title_scope(query)
+        snippet_query = query if scope is None else scope.rest
+
+        results: list[dict] = []
+        for meta in ranked:
+            key = meta.get("key", "")
+            if not key:
+                continue
+            # TOCTOU: the file may be unlinked (clear-sessions, rotation, concurrent
+            # process) between the ranked snapshot and this read. has_log is the
+            # existence gate so we never emit a ghost row for a session the read
+            # tool cannot retrieve. Do NOT additionally require non-empty
+            # metadata: a legacy session whose file predates the metadata line
+            # returns {} here yet get_chat_session serves it fine, so rejecting {}
+            # would hide those sessions from search while they remain readable.
+            if not cl.has_log(key):
+                continue
+            if not in_scope(meta, cl.get_metadata(key)):
+                continue
+
+            # Through the derivation seam: the line checked above is a snapshot, and
+            # a writer can tighten it before the rows are read; the seam validates
+            # the line with the rows under one lock and refuses them together.
+            try:
+                rows_for_snippet = cl.derive_messages(key)
+            except TranscriptWithheld:
+                continue
+            if meta.get("match") == "meaning":
+                # The matched chunk, read by the ranking under the same seam: the
+                # keyword excerpt would centre on a word the chunk need not hold.
+                snippet = meta.get("snippet") or ""
+            else:
+                snippet = mcp_core._extract_history_snippet(rows_for_snippet, snippet_query)
+            results.append(
+                {
+                    "session_key": key,
+                    "title": meta.get("title") or key,
+                    "date": meta.get("created") or "",
+                    "snippet": snippet,
+                    "match": meta.get("match"),
+                }
+            )
+            if len(results) >= limit:
+                break
+    finally:
+        _release_search_log(cl)
 
     if not results:
         mcp_core.sel().log_tool_invocation(
@@ -581,13 +624,7 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         return mcp_core._redact_history_output(f"Conversation `{key}` has no readable messages.")
 
     title = meta.get("title") or key
-    lines = [f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", ""]
-    for m in messages:
-        role = str(m.get("role", "?")).title()
-        lines.append(f"**{role}:** {m.get('content') or ''}")
-        lines.append("")
-
-    output = mcp_core._redact_history_output("\n".join(lines))
+    output = _transcript_reply(f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", messages)
     mcp_core.sel().log_tool_invocation(
         session_key=session_key,
         source="mcp",
@@ -596,6 +633,64 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         metadata={"message_count": len(messages)},
     )
     return output
+
+
+def _transcript_reply(header: str, messages: list[dict]) -> str:
+    """*messages* under *header*, redacted, fitted to the tool-reply cut.
+
+    The cut keeps the first ``MAX_RESPONSE_LEN`` characters of the sanitized reply,
+    so a long read would stop inside a message, with its only sign at the end. A
+    reply that fits, or holds one message, is the plain rendering. Otherwise the
+    reply keeps the oldest messages, sized by raw length to ``MAX_READ_REPLY_CHARS``
+    (at least one) and checked against the cut by ``fit_page_reply``, and a line under
+    the title names the newer ones left out and the ``max_messages`` that reads them.
+    The oldest are kept because ``max_messages`` counts back from the newest: that
+    call reaches every message left out while the conversation does not grow.
+
+    shortcut: a message added between the two reads moves the window, so the second
+    read skips that many; the note says so, and a race-free resume needs an offset
+    argument the tool does not have.
+    """
+    rows = [f"**{str(m.get('role', '?')).title()}:** {m.get('content') or ''}" for m in messages]
+
+    def note(shown: int) -> str:
+        newer = len(rows) - shown
+        return (
+            f"Only the first {shown} of these {len(rows)} messages are shown, to fit one "
+            f"tool reply. Call get_chat_session again with the same arguments and "
+            f"max_messages={newer} to read the last {newer}; a message added since this "
+            "read moves that window."
+        )
+
+    def render(page: dict[str, Any]) -> str:
+        lines = [header, ""]
+        if page["next_offset"] < len(rows):
+            lines += [note(page["next_offset"]), ""]
+        for row in page["entries"]:
+            lines += [row, ""]
+        return mcp_core._redact_history_output("\n".join(lines))
+
+    text = render({"entries": rows, "next_offset": len(rows)})
+    # One message has no boundary to cut at, so it goes out whole for the tool layer to cut.
+    if len(rows) == 1 or len(text) * 3 <= MAX_RESPONSE_LEN:
+        return text
+    if len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
+        return text
+    # Sized by raw length, so the render below is usually the only one: fit_page_reply
+    # returns it when it fits, and leaves more out when sanitizing lengthens it.
+    # shortcut: text sanitizing shrinks (hidden characters) keeps fewer messages than
+    # would fit; size by the sanitized rows if such chats turn up.
+    room = MAX_READ_REPLY_CHARS - len(render({"entries": [], "next_offset": 0}))
+    shown = 0
+    while shown < len(rows) and room >= len(rows[shown]) + 2:
+        room -= len(rows[shown]) + 2
+        shown += 1
+    if not shown:
+        # The oldest message passes the budget alone: it goes first, under the note,
+        # and the tool layer cuts it.
+        return render({"entries": rows[:1], "next_offset": 1})
+    page = {"entries": rows[:shown], "has_more": True, "next_offset": shown}
+    return fit_page_reply(page, 0, render)
 
 
 def _get_tool_call_output(cl: ConversationLog, key: str, call_id: str, session_key: str) -> str:
@@ -714,7 +809,9 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
     rows: list[dict] = []
     # The scan, not the listing index: this process writes no transcript, so the
     # index would see each gateway append only after its background reconcile.
-    for meta in cl.list_sessions():
+    # Conversations only: one fire of a stateless cron job is not one, and
+    # ``_searchable`` is the rule session search already applies.
+    for meta in _searchable(cl.list_sessions()):
         key = meta.get("key", "")
         if not key:
             continue
@@ -759,13 +856,14 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
         key = r["key"]
         title = r.get("title") or key
         agent = r.get("agent")
-        msgs = r.get("messages", 0)
+        size = _transcript_size(r.get("size_bytes"))
         created = r.get("created", "")
         last_active = r.get("modified")
         meta_bits = []
         if agent:
             meta_bits.append(f"agent={agent}")
-        meta_bits.append(f"~{msgs} msgs")
+        if size:
+            meta_bits.append(size)
         if isinstance(last_active, int | float) and last_active > 0:
             last_active_utc = datetime.fromtimestamp(last_active, UTC)
             meta_bits.append(f"last active {last_active_utc:%Y-%m-%dT%H:%M} UTC")

@@ -692,21 +692,24 @@ describe('RemoteCrewPanel', () => {
     // The CLI failure renders through ErrorNotice with the agent hand-off.
     const notice = screen.getByText(/^Give sso-cred-helper its full path/).closest('[role="alert"]') as HTMLElement
     expect(notice).not.toBeNull()
-    expect(notice).toHaveTextContent(/No such file or directory: 'sso-cred-helper'/)
     expect(within(notice).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
-    // The sentence leads; the CLI's own error sits on its own smaller,
-    // monospace line under it instead of running on in the same red paragraph.
+    // The sentence leads; the CLI's own error folds behind Details under it
+    // (#32095) instead of running on in the same red paragraph.
     const lead = screen.getByText(/^Give sso-cred-helper its full path/)
     expect(lead).not.toHaveTextContent(/No such file or directory/)
-    const raw = within(notice).getByText("aws: [ERROR]: [Errno 2] No such file or directory: 'sso-cred-helper'")
-    expect(raw).not.toBe(lead)
-    expect(raw.className).toMatch(/\bfont-mono\b/)
-    // The row's error circle is the only failure mark: it blocks Launch.
     const row = notice.closest('li') as HTMLElement
+    const RAW = "aws: [ERROR]: [Errno 2] No such file or directory: 'sso-cred-helper'"
+    expect(within(row).queryByText(RAW)).toBeNull()
+    await u.click(within(row).getByRole('button', { name: 'Details' }))
+    expect(notice.contains(within(row).getByText(RAW))).toBe(false)
+    // The row's error circle is the only failure mark: it blocks Launch.
     expect(row.querySelectorAll('.lucide-x')).toHaveLength(1)
     expect(notice.querySelector('.lucide-x, .lucide-triangle-alert')).toBeNull()
     // The plugin's install link belongs to the plugin row only.
     expect(within(row).queryByRole('link', { name: /install page/ })).toBeNull()
+    // Folded on screen, not dropped: the hand-off carries the CLI's own words.
+    await u.click(within(notice).getByRole('button', { name: /Ask the agent/i }))
+    expect(consumeChatHandoff() ?? '').toContain(RAW)
   })
 
   it('remembers the AWS profile across a remount and probes THAT account, not the default', async () => {
@@ -850,6 +853,10 @@ describe('RemoteCrewPanel', () => {
     await u.click(await screen.findByRole('button', { name: /^Stop Kiro Crew Cloud/i }))
     // While in flight the clicked button reports progress rather than still saying "Stop".
     await waitFor(() => expect(screen.getByRole('button', { name: /^Stop Kiro Crew Cloud/i })).toHaveTextContent('…'))
+    // The row's status says the stop too, not the tunnel's Connected.
+    const row = document.querySelector('[data-crew-id="kc1"]') as HTMLElement
+    expect(within(row).queryByText('Connected')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Stopping…')).toHaveLength(2)
     release({ ok: true })
   })
 
@@ -870,6 +877,10 @@ describe('RemoteCrewPanel', () => {
     // The row now reflects the in-flight teardown and cannot be re-triggered.
     const deleting = await screen.findByRole('button', { name: /Deleting…/i })
     expect(deleting).toBeDisabled()
+    // Its status no longer reads Connected beside "Deleting…".
+    const row = deleting.closest('[data-crew-id]') as HTMLElement
+    expect(within(row).queryByText('Connected')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Deleting…')).toHaveLength(2)
   })
 
   it('shows the enable CTA when the feature is disabled (403)', async () => {

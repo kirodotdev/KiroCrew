@@ -963,7 +963,13 @@ async def test_the_stand_down_frame_is_wired_into_the_serving_daemon(
     sock = short_sock_dir / "gw.sock"
     stop = asyncio.Event()
     daemon = asyncio.create_task(
-        gw.run_gatewayd(socket_path=sock, max_backends=1, idle_timeout_secs=60, stop_event=stop)
+        gw.run_gatewayd(
+            socket_path=sock,
+            max_backends=1,
+            idle_timeout_secs=60,
+            stop_event=stop,
+            owner_pid=os.getpid(),
+        )
     )
     try:
         await _await_endpoint(sock)

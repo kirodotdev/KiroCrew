@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
+import { api } from '../api/client'
 import { act, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
@@ -103,6 +105,11 @@ async function sendToCronTopic(jobs: CronJob[], names: string[], beforePick?: (r
   fireEvent.click(topic.closest('[role="menuitem"]')!)
   return api
 }
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('batchTargets', () => {
   const running = new Set<string>()

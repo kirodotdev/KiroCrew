@@ -32,6 +32,53 @@ def _no_full_chat_lapse_timers():
 
 
 @per_test_guard
+def _forget_open_mcp_questions():
+    """Clear ``full_chat_waits._OPEN_QUESTIONS`` before and after each test.
+
+    It holds each slot's open MCP-question futures, so one test's unresolved ask
+    would set a later test's ``needs_full_chat`` on a slot it reached again.
+    """
+
+    def clear():
+        waits = sys.modules.get("kiro_crew.dashboard.full_chat_waits")
+        held = getattr(waits, "_OPEN_QUESTIONS", None)
+        if held is not None:
+            held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_chat_turn_event_writes():
+    """Start and end each test with no chat-turn completion write or held end (``crew_api_chat_turn_events``).
+
+    A turn that reaches ``_end_turn_tail`` leaves its write task in these module sets
+    until it finishes. A task an earlier test left belongs to that test's closed loop, so
+    a later test's ``drain_chat_turn_writes`` would wait on it. Only dropped, never
+    cancelled: cancelling a task of a closed loop raises.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_turn_events")
+        if module is not None:
+            module._PENDING_WRITES.clear()
+            module._OPEN_TASKS.clear()
+            module._NEWEST.clear()
+            module._DETACHED_ENDS.clear()
+            module._GRANTS_MISSED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_creator_titles():
     """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
 
@@ -85,6 +132,29 @@ def _forget_seen_notifications_file(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_seen_file", None, raising=False)
 
 
+@per_test_guard
+def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
+    """Start every test with no Kiro Workflows boot recovery, trigger install or death listener.
+
+    ``handlers.kas_workflows._BOOT_RECOVERY`` holds the one boot-recovery task a process
+    starts, so a task one test started, bound to that test's loop, would make every later
+    ``start_kas_boot_recovery`` on the worker return without starting one.
+    ``kas_workflow_triggers._UNSUBSCRIBE`` holds what an install undoes, so a later
+    install would call into an earlier test's dashboard state. ``runtime_death._listeners``
+    holds the crash listener that install subscribes, so a death a later test announces
+    would schedule a reconnect for an earlier test's chats. Each module is only reset when
+    it is loaded, so the floor imports nothing.
+    """
+    for name, attr in (
+        ("kiro_crew.dashboard.handlers.kas_workflows", "_BOOT_RECOVERY"),
+        ("kiro_crew.dashboard.kas_workflow_triggers", "_UNSUBSCRIBE"),
+        ("kiro_crew.runtime_death", "_listeners"),
+    ):
+        module = sys.modules.get(name)
+        if module is not None:
+            _floor_monkeypatch.setattr(module, attr, [])
+
+
 _DASH = "kiro_crew.dashboard."
 
 #: Module -> the dicts and ordered maps production code only fills in place. Each is a memo
@@ -93,9 +163,12 @@ _CLEARED_IN_PLACE = {
     _DASH + "handlers.link_meta": ("_CACHE",),
     _DASH + "handlers.usage_outcome": ("_memo",),
     _DASH + "handlers.artifacts_parts.remote_artifacts": ("_remote_comment_cache",),
+    _DASH + "handlers.knowledge_sync": ("_LIVE_SYNC_CLAIMS",),
     _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
     _DASH + "terminal_commands": ("_cache",),
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
+    # Each test sees its own first scoped-hook miss logged.
+    "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
@@ -120,6 +193,10 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
     _DASH + "handlers.codex_usage": {"_last_reading": None},
+    # The last crews answer logged: left set, a test's first answer would log at DEBUG.
+    _DASH + "handlers.relay_viewer": {"_last_crews_outcome": None},
+    # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
+    "kiro_crew.hook_scope": {"_project_resolver": None, "_root_resolver": None},
 }
 
 
@@ -152,3 +229,17 @@ def _forget_dashboard_plain_caches():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_crew_workers_cache():
+    """Give every test an EMPTY Crew worker list cache (``handlers.crew_workers``).
+
+    The list read keeps closed workers, titles and ledger facts per root, process-wide,
+    and tests reuse root keys with other data. Read from ``sys.modules``, so it never
+    loads the module for a test.
+    """
+    mod = sys.modules.get("kiro_crew.dashboard.handlers.crew_workers")
+    if mod is not None:
+        mod._reset_for_tests()
+    yield

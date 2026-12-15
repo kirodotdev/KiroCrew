@@ -42,10 +42,12 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_repeat_loop_notice
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _TOOL_GROUP_ROLES,
         _cleared_segment_text,
         _flush_segment,
+        _reset_segment_text,
     )
     from kiro_crew.dashboard.chat_turn.turn_admission import (
         _current_binding,
@@ -65,7 +67,6 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
     _compaction_completed = turn._compaction_completed
     _compaction_dropped_leak = turn._compaction_dropped_leak
     _compaction_started = turn._compaction_started
-    _deferred_cut_text = turn._deferred_cut_text
     _turn_flushed_visible_text = turn._turn_flushed_visible_text
     _wsred = turn._wsred
     saw_compaction = turn.saw_compaction
@@ -116,7 +117,7 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         not event.synthesized
         and event.text in ("completed", "failed")
         and turn.assistant_text.strip()
-        and turn.assistant_text.startswith(_deferred_cut_text)
+        and turn.assistant_text.startswith(turn._deferred_cut_text)
     ):
         _compaction_dropped_leak = _compaction_dropped_leak or has_leaked_tool_call(
             turn.assistant_text
@@ -125,8 +126,7 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         _flush_text_stream(turn)
         _flush_segment(state, slot, turn.assistant_text, broadcast=False)
         turn.assistant_text = ""
-        _deferred_cut_text = ""
-        turn._deferred_cut_text = _deferred_cut_text
+        turn._deferred_cut_text = ""
         _turn_flushed_visible_text = True
         turn._turn_flushed_visible_text = _turn_flushed_visible_text
         _wsred.reset()
@@ -137,6 +137,10 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
             _compaction_completed = True
             turn._compaction_completed = _compaction_completed
             _restore_skills_context_after_compaction(turn)
+            # The rest of this turn runs on the summary: send the session's
+            # pinned memory now, not only on the next prompt. Scheduled, so this
+            # phase stays free of suspension points.
+            _schedule_pinned_memory(turn, event)
         turn._produced_visible_output = True
         if not event.synthesized:
             # A REAL mid-turn terminal IS a segment boundary: text
@@ -168,6 +172,52 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
             turn._compaction_dropped_leak = _compaction_dropped_leak
             _drop_wire_tail(turn)
             turn.assistant_text = _cleared_segment_text(slot)
+            # Text that did not start with the deferred segment is dropped
+            # here, so that deferral ends here too (see _cut_segment).
+            turn._deferred_cut_text = ""
+
+
+def _schedule_pinned_memory(turn: _ChatTurn, event) -> bool:
+    """Start :func:`_steer_pinned_memory` after a real ``completed`` compaction terminal.
+
+    A synthesized terminal is made once the turn has ended, so there is no running
+    turn to steer into. The task is held by the gateway's task set.
+    """
+    if event.text != "completed" or event.synthesized:
+        return False
+    task = asyncio.create_task(_steer_pinned_memory(turn))
+    tasks = getattr(turn.state, "_background_tasks", None)
+    if isinstance(tasks, set):
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+    return True
+
+
+async def _steer_pinned_memory(turn: _ChatTurn) -> bool:
+    """Steer the session's pinned memory into the turn a backend compacted mid-turn.
+
+    The host-notice path (``_steer_repeat_loop_notice``, which holds the capability
+    gate): ``client.steer`` with the automation origin, bounded by
+    ``STEER_NOTICE_BOUND_SECS``, and only where the client says it can steer a
+    running turn (``supports_refusal_steer``). Never ``steer_into_running_turn``,
+    which changes the turn's owner flags and writes a ``nudge`` row. Best effort:
+    the next prompt re-sends them either way.
+    """
+    from kiro_crew import pinned_memory
+
+    client = turn.client
+    if not turn.session_key:
+        return False
+    # A temporary session reads nothing; an incognito one reads its set like the
+    # next prompt does, so only the read block withholds it here.
+    if getattr(turn.slot, "blocks_reads", False):
+        return False
+    try:
+        text = await asyncio.to_thread(pinned_memory.midturn_text, turn.session_key)
+    except Exception:
+        logger.debug("pinned memory could not be read", exc_info=True)
+        return False
+    return await _steer_repeat_loop_notice(client, text)
 
 
 def _foreign_shared_clear(turn: _ChatTurn, event) -> bool:
@@ -274,7 +324,7 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     slot._disk_older_count += foreign
     slot._disk_older_durable_count += foreign
     _drop_wire_tail(turn)
-    turn.assistant_text = _cleared_segment_text(slot)
+    _reset_segment_text(turn)
     turn._produced_visible_output = True
     # slot_clear FIRST: it wipes the client's message list, so the
     # confirmation row must be delivered after it on every path
@@ -515,7 +565,7 @@ async def _on_agent_switched(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | N
         selected_binding = _rebased[:1] + selected_binding[1:2] + _rebased[2:]
         turn.selected_binding = selected_binding
         _drop_wire_tail(turn)
-        turn.assistant_text = _cleared_segment_text(slot)
+        _reset_segment_text(turn)
         turn._produced_visible_output = True
         slot.append(
             "assistant",
@@ -592,7 +642,7 @@ def _on_model_fallback(turn: _ChatTurn, event) -> None:
             slot.segment_shown_sha,
             slot.segment_removed,
         )
-    turn.assistant_text = _cleared_segment_text(slot)
+    _reset_segment_text(turn)
 
 
 def _restore_refused_text(turn: _ChatTurn) -> None:

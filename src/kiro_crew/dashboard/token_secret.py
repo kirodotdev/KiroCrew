@@ -398,13 +398,17 @@ def _create_key_in_place(key_path: Path) -> bytes | None:
     return key
 
 
-def _load_or_create_secret(outcome: "list[str] | None" = None) -> bytes:
+def _load_or_create_secret(
+    outcome: "list[str] | None" = None, key_path: Path | None = None
+) -> bytes:
     """Return the HMAC signing secret, persisted across restarts.
 
     *outcome*, when given, receives ``"ephemeral"`` whenever the secret is an
     ephemeral fallback rather than a persisted key, and also ``"short"`` if the key
     file was still truncated at the moment of falling back;
     :func:`load_boot_secret` reads it. Every other caller passes nothing.
+    *key_path* is the key file to load or create, the live data home's when not
+    given; a pod's pre-spawn pass gives its host data home's.
 
     See module docstring for the persistence rationale. Falls back to an
     ephemeral secret if the key file is unwritable — tokens still work within
@@ -447,7 +451,8 @@ def _load_or_create_secret(outcome: "list[str] | None" = None) -> bytes:
     from kiro_crew.config.loader import config_dir
 
     try:
-        key_path = config_dir() / _SECRET_KEY_FILE
+        if key_path is None:
+            key_path = config_dir() / _SECRET_KEY_FILE
         key_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Set only by a link failure that says this filesystem HAS no hard

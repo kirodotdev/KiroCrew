@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import ntpath
 import os
 
 import pytest
@@ -29,23 +30,49 @@ from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import _client, _seed, _settings
 
 from kiro_crew import model_registry as mr
-from kiro_crew import security
+from kiro_crew import project_mcp_files, security
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import client_claude_seed, client_claude_session
+from kiro_crew.acp.client_claude_file_asks import (
+    _GITIGNORE_PATTERN_CHARS,
+    _claude_write_ask_rules,
+)
+from kiro_crew.agent_sdk import native_allow_stores
 
 _SCHEDULER_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_TOOLS, *_GATE_ASKS]
 _CREDENTIAL_ASKS = [
     "Read(//fake-home/.aws)",
     "Read(//fake-home/.aws/**)",
     "Edit(//fake-home/.aws)",
     "Edit(//fake-home/.aws/**)",
 ]
-_WRITE_ASKS = [
+_HOME_WRITE_ASKS = [
     "Edit(//fake-home/.kiro/agents)",
     "Edit(//fake-home/.kiro/agents/**)",
     "Edit(//fake-home/.codex/config.toml)",
     "Edit(//fake-home/.codex/config.toml/**)",
 ]
+#: A project's own harness config and MCP files, by name under any folder from the root.
+_PROJECT_WRITE_ASKS = [
+    "Edit(//**/.claude/settings.json)",
+    "Edit(//**/.claude/settings.local.json)",
+    "Edit(//**/opencode.json)",
+    "Edit(//**/opencode.jsonc)",
+    "Edit(//**/.opencode/**)",
+    "Edit(//**/.pi/settings.json)",
+    "Edit(//**/.pi/mcp.json)",
+    "Edit(//**/.pi/extensions/**)",
+    "Edit(//**/mimocode.json)",
+    "Edit(//**/mimocode.jsonc)",
+    "Edit(//**/.mimocode/**)",
+    "Edit(//**/.kiro/settings/mcp.json)",
+    "Edit(//**/.mcp.json)",
+]
+_WRITE_ASKS = [*_HOME_WRITE_ASKS, *_PROJECT_WRITE_ASKS]
 _CREDENTIAL_BUILD_WARNING = "credential-path ask rules of a claude session could not be built"
 _WRITE_BUILD_WARNING = "write-protected ask rules of a claude session could not be built"
 _CREDENTIAL_BUDGET_WARNING = "the credential-path ask rules would make"
@@ -131,20 +158,21 @@ class TestWriteProtectedAskRules:
     def test_every_seed_carries_them_after_the_credential_asks(self, tmp_path, mode):
         client = _client(tmp_path, permission_mode=mode)
         _seeded(client)
+        crew_asks = _SCHEDULER_TOOLS if mode == "auto" else _CREW_ASKS
 
         assert _seed(tmp_path)["permissions"]["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *crew_asks,
             *_CREDENTIAL_ASKS,
             *_WRITE_ASKS,
         ]
-        assert _envelope_ask(client) == _SCHEDULER_TOOLS
+        assert _envelope_ask(client) == crew_asks
 
     def test_an_ungoverned_session_carries_them_in_its_envelope(self, tmp_path):
         client = _declined(tmp_path)
         _seeded(client)
 
         assert client._claude_settings_authored is False
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_WRITE_ASKS]
+        assert _envelope_ask(client) == [*_CREW_ASKS, *_CREDENTIAL_ASKS, *_WRITE_ASKS]
 
     def test_the_exclusion_path_carries_them_inline(self, tmp_path):
         client = _excluded(tmp_path)
@@ -152,7 +180,7 @@ class TestWriteProtectedAskRules:
 
         assert client._claude_local_settings_excluded is True
         assert _envelope_ask(client) == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             *_CREDENTIAL_ASKS,
             *_WRITE_ASKS,
             "Bash(git push:*)",
@@ -163,15 +191,15 @@ class TestWriteProtectedAskRules:
     ):
         _budget_between(
             monkeypatch,
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS],
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_WRITE_ASKS],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS, *_WRITE_ASKS],
         )
         client = _declined(tmp_path)
         with caplog.at_level(logging.WARNING):
             _seeded(client)
             ask = _envelope_ask(client)
 
-        assert ask == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert ask == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
         assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
         assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
 
@@ -180,15 +208,15 @@ class TestWriteProtectedAskRules:
     ):
         _budget_between(
             monkeypatch,
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, "Bash(git push:*)"],
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_WRITE_ASKS, "Bash(git push:*)"],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS, "Bash(git push:*)"],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS, *_WRITE_ASKS, "Bash(git push:*)"],
         )
         client = _excluded(tmp_path)
         with caplog.at_level(logging.WARNING):
             _seeded(client)
 
         assert client._claude_local_settings_excluded is True
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, "Bash(git push:*)"]
+        assert _envelope_ask(client) == [*_CREW_ASKS, *_CREDENTIAL_ASKS, "Bash(git push:*)"]
         assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
         assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
 
@@ -200,8 +228,8 @@ class TestWriteProtectedAskRules:
             _seeded(declined)
             _seeded(excluded)
 
-        assert _envelope_ask(declined) == _SCHEDULER_TOOLS
-        assert _envelope_ask(excluded) == [*_SCHEDULER_TOOLS, "Bash(git push:*)"]
+        assert _envelope_ask(declined) == _CREW_ASKS
+        assert _envelope_ask(excluded) == [*_CREW_ASKS, "Bash(git push:*)"]
         # One warning per session: the credential-path one.
         assert len(_logged(caplog, _CREDENTIAL_BUDGET_WARNING)) == 2
         assert not _logged(caplog, _WRITE_BUDGET_WARNING)
@@ -218,7 +246,7 @@ class TestWriteProtectedAskRules:
             _seeded(client)
 
         assert client._claude_write_asks == ()
-        assert _seed(tmp_path)["permissions"]["ask"] == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _seed(tmp_path)["permissions"]["ask"] == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
         assert len(_logged(caplog, _WRITE_BUILD_WARNING)) == 1
         assert not _logged(caplog, _CREDENTIAL_BUILD_WARNING)
 
@@ -235,7 +263,7 @@ class TestWriteProtectedAskRules:
             ask = _envelope_ask(client)
 
         assert client._claude_credential_asks == ()
-        assert ask == [*_SCHEDULER_TOOLS, *_WRITE_ASKS]
+        assert ask == [*_CREW_ASKS, *_WRITE_ASKS]
         assert len(_logged(caplog, _CREDENTIAL_BUILD_WARNING)) == 1
         assert not _logged(caplog, _WRITE_BUILD_WARNING)
 
@@ -249,7 +277,7 @@ class TestWriteProtectedAskRules:
 
         # The same seed as a sibling session's, so the two can share one file.
         assert _seed(tmp_path / "side")["permissions"]["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             *_CREDENTIAL_ASKS,
             *_WRITE_ASKS,
         ]
@@ -272,14 +300,14 @@ class TestWriteProtectedAskRules:
         owner = _client(tmp_path, permission_mode="default")
         _seeded(owner)
         assert _seed(tmp_path)["permissions"]["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             *_CREDENTIAL_ASKS,
             *_WRITE_ASKS,
         ]
         _budget_between(
             monkeypatch,
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS],
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_WRITE_ASKS],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS, *_WRITE_ASKS],
         )
         sibling = _client(tmp_path, permission_mode="auto")
         sibling._claude_adapter_disk_version = "0.84.0"
@@ -288,7 +316,9 @@ class TestWriteProtectedAskRules:
             ask = _envelope_ask(sibling)
 
         assert sibling._claude_local_settings_excluded is True
-        assert ask == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        # The requested-auto sibling carries no gate asks of its own; the owner's
+        # seed it leaves out does, so they ride inline as that file's rules.
+        assert ask == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_GATE_ASKS]
         assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
         # The pre-prompt re-read reads the sibling's seed the same way, so it does
         # not stop the session for the rules the budget left out.
@@ -374,3 +404,98 @@ class TestWriteProtectedTargets:
 
         assert not any(t.endswith(os.sep + "keys") for t in excluded)
         assert str(roots["KIRO_HOME"] / "keys") in security.sandbox_credential_targets()
+
+
+def _rule_name(rule: str) -> str:
+    """The name a project rule fences, as a ``/``-separated relative path."""
+    assert rule.startswith("Edit(//**/") and rule.endswith(")"), rule
+    return rule[len("Edit(//**/") : -1].removesuffix("**")
+
+
+class TestProjectConfigAskRules:
+    """A project's own harness config and MCP files ask in any folder, by name."""
+
+    def test_one_rule_per_entry_after_the_home_rules(self):
+        rules = list(_claude_write_ask_rules())
+
+        assert rules == _WRITE_ASKS
+        entries = (*native_allow_stores.PROJECT_ALLOW_STORES, *project_mcp_files.PROJECT_MCP_FILES)
+        assert len(_PROJECT_WRITE_ASKS) == len(entries)
+        assert not any(rule.startswith("Read(") for rule in rules)
+
+    def test_every_entry_of_both_tuples_has_a_rule(self, monkeypatch):
+        monkeypatch.setattr(
+            native_allow_stores, "PROJECT_ALLOW_STORES", ("kc-store.json", ".kc-store/")
+        )
+        monkeypatch.setattr(project_mcp_files, "PROJECT_MCP_FILES", ("kc/mcp.json",))
+
+        assert list(_claude_write_ask_rules()) == [
+            *_HOME_WRITE_ASKS,
+            "Edit(//**/kc-store.json)",
+            "Edit(//**/.kc-store/**)",
+            "Edit(//**/kc/mcp.json)",
+        ]
+
+    def test_a_windows_separator_becomes_a_slash(self, monkeypatch):
+        # On Windows the kiro-cli project MCP file is joined with ``\\``, a gitignore escape.
+        windows = ntpath.join(".kiro", "settings", "mcp.json")
+        monkeypatch.setattr(project_mcp_files, "PROJECT_MCP_FILES", (windows, ".mcp.json"))
+
+        rules = _claude_write_ask_rules()
+
+        assert "\\" in windows
+        assert rules[-2:] == ("Edit(//**/.kiro/settings/mcp.json)", "Edit(//**/.mcp.json)")
+        assert not any("\\" in rule for rule in rules)
+
+    def test_the_names_carry_no_pattern_character(self):
+        names = [_rule_name(rule) for rule in _claude_write_ask_rules() if "//**/" in rule]
+
+        assert len(names) == len(_PROJECT_WRITE_ASKS)
+        for name in names:
+            assert not _GITIGNORE_PATTERN_CHARS.search(name), name
+
+    def test_the_seed_carries_them(self, tmp_path):
+        client = _client(tmp_path, permission_mode="auto")
+        _seeded(client)
+
+        ask = _seed(tmp_path)["permissions"]["ask"]
+        assert ask[-len(_PROJECT_WRITE_ASKS) :] == _PROJECT_WRITE_ASKS
+
+
+class TestProjectConfigRulesMatchTheFloor:
+    """Each project rule's name, wherever it sits, is a write the floor refuses."""
+
+    @pytest.fixture
+    def home(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / "proj").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        for env in ("CLAUDE_HOME", "KIROCREW_OS_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+            monkeypatch.delenv(env, raising=False)
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+        monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro"))
+        return home.resolve()
+
+    @pytest.mark.parametrize(
+        "folder", ["proj", "proj/a/b", "other", "."], ids=["work", "deeper", "beside", "above"]
+    )
+    def test_each_rule_name_is_refused_in_any_folder(self, home, folder):
+        names = [_rule_name(rule) for rule in _claude_write_ask_rules() if "//**/" in rule]
+
+        assert names
+        for name in names:
+            target = home.joinpath(
+                folder, *name.split("/"), "kc-probe" if name.endswith("/") else ""
+            )
+            refusal = security.sensitive_write_path_refusal(str(target), str(home / "proj"))
+            assert refusal is not None, target
+
+    def test_every_floor_entry_has_a_rule(self, home):
+        names = {_rule_name(rule) for rule in _claude_write_ask_rules() if "//**/" in rule}
+
+        for entry in (
+            *native_allow_stores.PROJECT_ALLOW_STORES,
+            *project_mcp_files.PROJECT_MCP_FILES,
+        ):
+            assert entry.replace("\\", "/") in names, entry

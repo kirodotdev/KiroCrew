@@ -425,6 +425,13 @@ def _write_tombstone_file(
                 carried["outcome"] = prior["outcome"]
             if "died" not in extra and _finite_time(prior.get("died")):
                 carried["died"] = prior["died"]
+            # The run's terminal usage is carried too, so a restart replacing a
+            # cleared ending keeps the runtime the panel and ``spawn_status`` show.
+            # Only from the same run: a row claimed again starts a new one.
+            if prior.get("started") == state.get("started"):
+                for usage in ("elapsed", "credits"):
+                    if usage not in extra and _finite_time(prior.get(usage)):
+                        carried[usage] = prior[usage]
             # A process the kill left standing is still standing after a later
             # bookkeeping write (a delivery acknowledgement), so the record of
             # it is carried the same way rather than erased by that write.

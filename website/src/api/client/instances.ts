@@ -175,7 +175,7 @@ export interface RelayViewerAccount {
   startUrl?: string
 }
 
-export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, sessionKeyHeader: _sk }: ClientTransport) {
+export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, sessionKeyHeader: _sk }: ClientTransport) {
   const registryAndTransfer = {
     // Instances (multi-instance management) — owner-only, gated by instances.enabled.
     // listInstances throws ApiError(403) when the feature is disabled; callers
@@ -190,7 +190,7 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // gateway's own `instances_disabled` code, not to the status, so this
     // endpoint's other 403s (a non-owner caller, a Slack-origin request) still
     // journal — they are real authorization failures and a reader needs them.
-    listInstances: () => get('/api/instances').then(jInstancesDisabled) as Promise<{ active: boolean; instances: InstanceView[]; warm_set_cap: number; default_destination?: string; sso: SsoStatus }>,
+    listInstances: () => get('/api/instances').then(jInstancesDisabled) as Promise<{ active: boolean; instances: InstanceView[]; warm_set_cap: number; default_destination?: string; pane_relay?: boolean; sso: SsoStatus }>,
     // Remote Crews reachable through the Kiro relay. Its routine refusals (signed out,
     // remote access off, a build that keeps it off) throw but are not journaled.
     // `offDomain`: how many listed Crews the dev relay domain setting alone left out.
@@ -218,6 +218,25 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
       post('/api/instances/' + encodeURIComponent(id) + '/refresh-token').then(j) as Promise<
         InstanceTunnelStatus & { token?: string }
       >,
+    /** Mint a short-lived pane-relay capability for one crew's pane (RFC
+     *  rfc-remote-crew-pane-relay). Owner-only; refused while instances.pane_relay
+     *  is off and unless the forward is up. The capability is a bearer secret in a
+     *  URL; it is the first path segment the pane loads under `/instance-pane/`. An
+     *  optional `paneSlot` binds it to the pane's slot. */
+    mintPaneRelayCapability: (id: string, paneSlot?: string) =>
+      post('/api/instances/' + encodeURIComponent(id) + '/pane-relay'
+        + (paneSlot ? '?pane_slot=' + encodeURIComponent(paneSlot) : '')).then(j) as Promise<
+        { capability: string; expires_in_secs: number; hard_expires_in_secs: number; forward_generation?: number }
+      >,
+    /** Renew a LIVE pane-relay capability, carrying its ORIGINAL one-hour hard
+     *  deadline forward (so renewing cannot extend relay authority past it). The
+     *  current capability is sent in the body, never the URL. Returns the fresh
+     *  capability and the REMAINING hard lifetime; the old one is revoked. A
+     *  capability past its hard deadline is refused, and the pane then re-mints. */
+    renewPaneRelayCapability: (id: string, capability: string) =>
+      post('/api/instances/' + encodeURIComponent(id) + '/pane-relay/renew', { capability }).then(
+        j,
+      ) as Promise<{ capability: string; expires_in_secs: number; hard_expires_in_secs: number; forward_generation?: number }>,
     /** A token for the crew's pane naming `embedParentPort`, the port THIS page is
      *  served on, with the gateway's forward it pairs with. Stores nothing on the
      *  gateway; `own_page` says the page is the gateway's own (lib/paneCredential). */
@@ -378,8 +397,10 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // A remote instance's OLDER sessions are deliberately absent: they live under the
     // peer's /api/sessions, and the prefix row that would admit them would also admit
     // clear-all, session-restart, a memory read and a token-spending summarize.
+    // Only the sidebar poll calls it, so it skips the journal for the same two
+    // routine answers as the folder poll below (`jInstanceChatSlots`).
     instanceChatSlots: (id: string) =>
-      fetch('/api/instances/' + encodeURIComponent(id) + '/chat-slots').then(j),
+      fetch('/api/instances/' + encodeURIComponent(id) + '/chat-slots').then(jInstanceChatSlots),
     // The crew chat window's wire: a call on a CONNECTED peer's own chat API,
     // through the owner-only proxy. `path` is the peer path (`api/chat/...`,
     // query included); the hub refuses anything outside `api/chat` and
@@ -387,9 +408,10 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     crewPeerGet: (instanceId: string, path: string) =>
       get(crewPeerUrl(instanceId, path)).then(j),
     // The sidebar's folder poll: a connected crew's folder tree, over the same
-    // wire as `crewPeerGet`. A crew that answers `proxy_peer_not_connected` is
-    // shown offline in its own group, not journaled as a dashboard-wide error
-    // (`jCrewPeerFolders`); every other refusal journals as `crewPeerGet`'s do.
+    // wire as `crewPeerGet`. A crew that answers `proxy_peer_not_connected` or
+    // `proxy_peer_restarting` is shown offline in its own group, not journaled as
+    // a dashboard-wide error (`jCrewPeerFolders`); every other refusal journals as
+    // `crewPeerGet`'s do.
     // `unknown` on purpose: the hook validates the tree it renders.
     crewPeerFolders: (instanceId: string): Promise<unknown> =>
       get(crewPeerUrl(instanceId, 'api/chat/folders')).then(jCrewPeerFolders),

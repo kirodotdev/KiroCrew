@@ -42,11 +42,13 @@ GRILL_AGENTS: Final[frozenset[str]] = frozenset(
 #: The paragraph a conductor's dashboard turn carries while the preview is on.
 GUIDANCE: Final[str] = (
     "\n\n(Worker grill preview is on: it replaces the goal-conductor skill's unasked "
-    "debate offer. When a choice has two or more plausible paths "
+    "debate offer. When a reply already asks the owner one of (a)-(e), the choice "
+    "has two or more plausible paths "
     "AND a wrong pick is costly -- it crosses a security, data, approval or trust "
     "boundary, changes a contract others depend on, or follows a failed attempt or a "
     "reviewer's design block -- add \"Let workers grill it first\" to that reply's "
-    "[OPTIONS:]. Never for a small clear fix, CI or rebase work, wording, an "
+    "[OPTIONS:]. Never on an offer, a status or a report, nor for a small clear fix, "
+    "CI or rebase work, wording, an "
     "emergency, or a choice the owner already made. When the owner picks it, reply "
     "with one line, on its own and before any [OPTIONS:] line: "
     '[GRILL: {"q":"<question>","must":"<must achieve>","skip":"<out of scope>",'

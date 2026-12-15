@@ -42,9 +42,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew import _ssl_compat
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.browser_harness import libcups
 
 logger = logging.getLogger(__name__)
+
+#: How long the final rename of an install waits out a Windows sharing violation:
+#: a scanner or an indexer can hold a file just extracted for a second or two.
+_SWAP_IN_RENAME_BUDGET_S = 2.0
 
 #: The Chrome for Testing version Kiro Crew downloads. The same build Playwright
 #: 1.64's ``chromium-1244`` ships, so hosts that proved it already ran it.
@@ -373,6 +378,9 @@ def _swap_in(staging: Path, target: Path, root: Path) -> Path | None:
     refused while the browser runs from it (its executable and libraries are open),
     and then nothing has been touched. A failed final rename puts the old copy back;
     if even that fails, the old copy is left where it is and the error names it.
+    The final rename goes through ``rename_with_retry`` with a two-second budget, so
+    a short Windows sharing violation (a scanner or an indexer holding a file just
+    extracted) is waited out. This runs in a worker thread (``install_sync``).
     """
     aside: Path | None = None
     if target.exists():
@@ -390,7 +398,7 @@ def _swap_in(staging: Path, target: Path, root: Path) -> Path | None:
                 f"could not move the installed browser aside: {exc}"
             ) from exc
     try:
-        staging.rename(target)
+        rename_with_retry(staging, target, budget_s=_SWAP_IN_RENAME_BUDGET_S)
     except OSError as exc:
         if aside is not None and not target.exists():
             try:

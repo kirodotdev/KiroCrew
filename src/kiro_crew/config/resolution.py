@@ -69,6 +69,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "default_memory_store",
         "apps",
         "templates",
+        "app_updates",
         "stt",
         "computer_use",
         "aws",
@@ -81,6 +82,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "power",
         "resource_limits",
         "messaging",
+        "cron",
         "cron_history",
         "decisions",
         "browser",
@@ -94,6 +96,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "snapshot_dir",
         "timezone",
         "auto_update",
+        "overnight_update",
         "registries",
         "market_registries",
         "connections_ui",
@@ -771,7 +774,10 @@ def _coerced_section(data: dict, key: str, degraded: set[str]) -> dict:
         return value
     degraded.add(key)
     _OBSERVED_DEGRADED_SECTIONS.add(key)
-    logger.warning(
+    # Once per disk read of the config files: ``load()`` runs this on every call.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
         "config: '%s' section is not a JSON object (got %s) — using defaults; "
         "any setting it carried is NOT in effect",
         key,

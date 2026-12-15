@@ -11,6 +11,7 @@ have.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -30,6 +31,7 @@ from kiro_crew.agent_files import (
 from kiro_crew.agent_files import HEARTBEAT_AGENT_FILENAME as _HEARTBEAT_FILENAME
 from kiro_crew.agent_files import WORKER_AGENT_FILENAME as _WORKER_AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
+from kiro_crew.agent_spec_creds_agent import with_creds_agent_binary
 from kiro_crew.agent_spec_format import parse_markdown_spec, without_volatile_mcp_env
 from kiro_crew.context_assembly.output_contract import ASK_CORE, WORKER_ASK_TAIL
 from kiro_crew.platform import safe_context_call
@@ -936,6 +938,10 @@ class DerivedSpecSnapshot(NamedTuple):
     """The derived agent this snapshot verified. It selects the default-spec surface the
     post-load check fingerprints, so the two halves of the bracket hash the same thing."""
 
+    same_binary: str | None = None
+    """:func:`_same_binary_fingerprint` of the same bytes, for the post-load check alone.
+    ``None`` when the default's ``creds-agent`` command named no file at the gate."""
+
 
 class DerivedSpecStale(RuntimeError):
     """A derived agent spec does not match the default spec and cannot be repaired.
@@ -1037,9 +1043,29 @@ def _surface_fingerprint(spec: dict[str, Any] | None, agent: str) -> str | None:
     # alone also skips the mirror re-derive. That is safe: the launcher writes every
     # agent spec it manages, the worker's own included, each with its own per-launch
     # value, so the mirror never needs the default's copy.
-    mirrored = without_volatile_mcp_env(_mirrored_surface(spec, agent))
-    payload = json.dumps(mirrored, sort_keys=True, separators=(",", ":"), default=str)
+    return _surface_digest(without_volatile_mcp_env(_mirrored_surface(spec, agent)))
+
+
+def _surface_digest(surface: dict[str, Any]) -> str:
+    payload = json.dumps(surface, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _same_binary_fingerprint(spec: dict[str, Any] | None, agent: str) -> str | None:
+    """:func:`_surface_fingerprint` with the ``creds-agent`` command read as its file.
+
+    For the post-load bracket alone, and only as a second way to match: two writers
+    spell that launcher as a bare name and as a full path, and a flip between two
+    spellings of one real file during a load is no change. ``None`` when the command
+    names no file (``with_creds_agent_binary``), so an unresolved spelling matches
+    only as written. The mirror-freshness check never reads this: the mirror follows
+    the default's spelling exactly, so a default pinned to a full path never leaves a
+    worker on a bare name that a later ``PATH`` could answer differently.
+    """
+    if spec is None:
+        return None
+    resolved = with_creds_agent_binary(without_volatile_mcp_env(_mirrored_surface(spec, agent)))
+    return None if resolved is None else _surface_digest(resolved)
 
 
 def default_spec_identity() -> str | None:
@@ -1187,7 +1213,13 @@ def require_fresh_derived_spec(
             and _file_identity(worker_path) == worker_identity
             and (default_spec_identity() == identity)
         ):
-            return DerivedSpecSnapshot(identity, fingerprint, worker_spec, agent)
+            return DerivedSpecSnapshot(
+                identity,
+                fingerprint,
+                worker_spec,
+                agent,
+                _same_binary_fingerprint(default_spec, agent),
+            )
     # Fails CLOSED on a file that will not hold still. A snapshot taken anyway would be
     # the torn pair above, and the bracket built on it would either accept a stale spec
     # or kill a valid session -- neither is better than refusing a spawn that is
@@ -1226,7 +1258,9 @@ def require_unchanged_derived_spec(
     current_identity = default_spec_identity()
     if current_identity is not None and current_identity == snapshot.identity:
         return
-    current_fingerprint = _default_surface_fingerprint(snapshot.agent)
+    # One read for both hashes, so the two describe the same bytes.
+    current_spec = _installed_default_spec()
+    current_fingerprint = _surface_fingerprint(current_spec, snapshot.agent)
     loaded = "heartbeat" if snapshot.agent == _HEARTBEAT_AGENT else "worker"
     if current_fingerprint is None:
         raise DerivedSpecStale(
@@ -1234,7 +1268,10 @@ def require_unchanged_derived_spec(
             "being loaded, so the generation the session started on cannot be confirmed; "
             f"ending the session (verified {snapshot.fingerprint[:12]})"
         )
-    if current_fingerprint != snapshot.fingerprint:
+    if current_fingerprint != snapshot.fingerprint and (
+        snapshot.same_binary is None
+        or _same_binary_fingerprint(current_spec, snapshot.agent) != snapshot.same_binary
+    ):
         raise DerivedSpecStale(
             f"the default agent spec changed during {loaded} load, so this session may "
             "have started on a spec nobody verified; ending it "
@@ -1256,7 +1293,8 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
     disk was built from the default as it stood. That is what makes a missing or
     unwritable SIDECAR recoverable -- the bookkeeping is how freshness is proven
     cheaply next time, not what makes the spec correct -- while an unreadable DEFAULT
-    is not, because there is nothing to derive from.
+    is not, because there is nothing to derive from. A rebuilt missing mirror whose
+    sidecar CAN be written must also show its derive recorded the current default.
     """
     agent = Path(_WORKER_AGENT_FILENAME).stem
     shadow = agent_mod._project_shadow_of(agent, work_dir)
@@ -1297,8 +1335,17 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
     # reaching the spawn through it would arrive as "could not be re-derived", which
     # sends an operator looking for the wrong fault.
     mirror_path = agents_dir / _WORKER_AGENT_FILENAME
-    _refuse_foreign_worker_spec(mirror_path, agent_mod._read_spec_capped(mirror_path))
-    if not _derived_spec_matches_default(agent):
+    mirror_spec = agent_mod._read_spec_capped(mirror_path)
+    _refuse_foreign_worker_spec(mirror_path, mirror_spec)
+    fresh = mirror_spec is not None and _derived_spec_matches_default(agent)
+    if mirror_spec is None and _default_surface_fingerprint(agent) is None:
+        raise DerivedSpecStale(
+            f"{mirror_path} is missing or not readable as a spec, and {default_path} cannot "
+            "be read to rebuild it; refusing to start the worker on an unknown generation"
+        )
+    older = f"mirrors an older generation of {default_path}"
+    stale = older if mirror_spec is not None else "is missing or not readable as a spec"
+    if mirror_spec is None or not fresh:
         # Attributed for the same reason as the foreign-spec refusal above, and
         # ahead of the re-derive rather than after it: where this data home does
         # not own the agents directory the write is refused, and because
@@ -1307,20 +1354,38 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
         # generation mismatch, with nothing naming the directory or the remedy.
         if agent_mod._declined_foreign_spec_write(mirror_path):
             raise DerivedSpecStale(
-                f"{mirror_path} mirrors an older generation of {default_path}, and this "
-                f"instance's data home does not own {agents_dir}, so the mirror cannot be "
-                "re-derived; refusing to start the worker rather than run grants absent "
-                "from the default agent. To let this instance own its specs, remove the "
-                "stale kirocrew*.json specs from that directory and restart"
+                f"{mirror_path} {stale}, and this instance's data home does not own "
+                f"{agents_dir}, so the mirror cannot be re-derived; refusing to start the "
+                "worker rather than run grants absent from the default agent. To let this "
+                "instance own its specs, remove the stale kirocrew*.json specs from that "
+                "directory and restart"
             )
-        agent_mod.logger.info(
-            "Worker spec predates the default agent spec; re-deriving before spawn"
-        )
-        if not rederive_worker_agent("a stale mirror observed on the spawn path"):
+        agent_mod.logger.info("Worker spec %s %s; re-deriving before spawn", mirror_path, stale)
+        # A rebuilt MISSING mirror is re-checked; cleared first, only a real derive records it.
+        try:
+            if mirror_spec is None:
+                agent_state.set_mirrored_stat(agent, None)
+                agent_state.set_mirrored_from(agent, None)
+        except Exception:  # noqa: BLE001 — no writable sidecar: a re-derive alone suffices
+            mirror_spec = {}
+        for _ in range(_DEFAULT_SPEC_OBSERVATION_ATTEMPTS):
+            if not rederive_worker_agent("a stale mirror observed on the spawn path"):
+                raise DerivedSpecStale(
+                    f"{mirror_path} {stale} and could not be re-derived; refusing to start "
+                    "the worker rather than run grants absent from the default agent"
+                )
+            if mirror_spec is not None or (
+                (expected := _default_surface_fingerprint(agent)) is not None
+                and agent_mod._read_spec_capped(mirror_path) is not None
+                and agent_state.get_mirrored_from(agent) == expected
+            ):
+                break
+        else:
+            with contextlib.suppress(Exception):
+                agent_state.set_mirrored_stat(agent, None)
             raise DerivedSpecStale(
-                f"{agents_dir / _WORKER_AGENT_FILENAME} mirrors an older generation of "
-                f"{default_path} and could not be re-derived; refusing to start the "
-                "worker rather than run grants absent from the default agent"
+                f"{mirror_path} was re-derived but its derive did not record the current "
+                f"{default_path}; refusing to start the worker"
             )
 
 
@@ -1352,8 +1417,8 @@ def rederive_worker_agent(reason: str) -> bool:
     does so after its own MCP transaction has committed and released.
 
     Returns whether the re-derive ran. Best-effort and never raises: a failed
-    re-derive leaves the previous worker spec in place, which is stale rather than
-    broken, and must not fail the app operation that triggered it.
+    re-derive leaves the previous worker spec, if any, in place, which is stale rather
+    than broken, and must not fail the app operation that triggered it.
     """
     try:
         _install_worker_agent()

@@ -13,6 +13,7 @@ from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_a
 from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
+from kiro_crew.dashboard.turn_end_event import announce_turn_end
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
         effective_session_key,
         generate_session_summary,
         logger,
+        signout_hold_active,
         spawn_guarded_turn,
         synthesis_fire_verdict,
         teardown_hold_active,
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
         _mark_turn_end,
+        _next_queued_is_recovery_continuation,
         _start_next_queued_turn,
         idle_slot_admits_drain,
     )
@@ -52,7 +55,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _turn_full_reply_text
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _turn_full_reply_text,
+        _turn_reply_segments,
+    )
     from kiro_crew.dashboard.chat_turn.turn_stats import _merge_cards_reached_the_model
 
 
@@ -384,7 +390,7 @@ async def _finish_queue_cycle(
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)
-        if not will_synthesize and drain and slot._queue and not slot._last_turn_auth_required:
+        if not will_synthesize and drain and slot._queue and not signout_hold_active(slot):
             # A message the user sent while the fire gate read the store found
             # the turn still running and was queued behind it. Drain it as a
             # normal turn end does (`_start_next_queued_turn` keeps its own hold
@@ -403,9 +409,14 @@ async def _finish_queue_cycle(
     # the next turn, so flushing after that turn started would let the note shape
     # a turn its visible line appears below. Synthesis is withheld from, since a
     # note is owed to the next USER turn; the cycle after synthesis flushes it.
-    if not will_synthesize:
+    # A marker is exempt from that withhold: a note is a MESSAGE owed to the next
+    # user turn, but a marker is a BOUNDARY that must not move.
+    # A queued recovery (one held behind an auth-required failure) CONTINUES this
+    # turn, so a marker waits for its end; the notes still go now, as on base.
+    recovery_next = _next_queued_is_recovery_continuation(slot)
+    if not (will_synthesize and recovery_next):
         try:
-            slot.flush_deferred_notes()
+            slot.flush_deferred_notes(markers_only=will_synthesize, hold_markers=recovery_next)
         except Exception:
             # Below this are the two ways a cycle ends: the synthesis dispatch and
             # the terminal append("done") / slot.task = None / chat_done. A raise
@@ -466,7 +477,7 @@ async def _finish_queue_cycle(
         and state._slots.get(slot.key) is slot
         and effective_session_key(slot) == stop_session_key
         and not slot.is_closing
-        and not slot._last_turn_auth_required
+        and not signout_hold_active(slot)
     ):
         from kiro_crew.dashboard import responsive_chat
 
@@ -549,7 +560,26 @@ async def _send_chat_done(
     if payload is None:
         payload = await chat_done_payload(state, slot, continuing=continuing, ends_turn=ends_turn)
     _report_run_seconds(slot, payload)
+    _report_run_automation(slot, payload)
     state.broadcast_ws("chat_done", payload)
+
+
+def _report_run_automation(slot: _ChatSlot, payload: dict[str, Any]) -> None:
+    """Report sound provenance only on the frame that reports ``run_seconds``.
+
+    The run boundary is :func:`_report_run_seconds`'s. ``automation_started`` is
+    true only when every turn and steer was positively established as automation.
+    Missing or unknown provenance therefore fails toward the chime. The flag
+    resets at every terminal run boundary, including one with no duration field,
+    so the next run cannot inherit the prior verdict.
+    """
+    if "turn" not in payload or (payload.get("continuing") and not payload.get("needs_input")):
+        return
+    # A slot no turn or steer folded a verdict into has none to report: it chimes.
+    automation_started = getattr(slot, "_run_automation_started", False)
+    slot._run_automation_started = True
+    if "run_seconds" in payload:
+        payload["automation_started"] = automation_started
 
 
 def _report_run_seconds(slot: _ChatSlot, payload: dict[str, Any]) -> None:
@@ -698,6 +728,20 @@ class _TurnOutcome(NamedTuple):
     nudge_facts: dict[str, Any]
     # An applied ``nothing_to_do`` ended a turn that wrote no reply text.
     quiet_end: bool
+    # The turn's newest reply row that holds text once steering acks and control
+    # tags are stripped: what a crewmate's worker reports when a tool call after
+    # its text left the segment since the last tool call empty.
+    last_answer: str = ""
+
+
+def _mate_report_text(outcome: "_TurnOutcome | None") -> str | None:
+    """The reply a crewmate's worker turn reports; ``None`` for a turn that never ran."""
+    if outcome is None:
+        return None
+    reply = outcome.nudge_facts["reply_text"]
+    if strip_steering_markers(reply or "").strip():
+        return reply
+    return outcome.last_answer or reply
 
 
 class _TurnExit:
@@ -714,14 +758,19 @@ class _TurnExit:
     __slots__ = (
         "actor",
         "depth",
+        "ended",
+        "failed",
         "handed_off",
+        "landed",
         "local_command",
+        "monitor_wake",
         "outcome",
         "reached_provider",
         "responsive_owner",
         "runner",
         "stop_reason",
         "turn_id",
+        "turn_no",
     )
 
     def __init__(self) -> None:
@@ -730,13 +779,26 @@ class _TurnExit:
         self.actor = ""
         self.turn_id = ""
         self.depth = 0
+        # How the turn ended (``turn_end_event.RESULTS``), for its
+        # ``chat.turn.completed`` frame; None while it recorded none.
+        self.ended: str | None = None
+        # An exception escaped the turn; a missing result must not imply cancellation.
+        self.failed = False
         self.handed_off = False
+        # The turn landed, so its transcript save ran even inside a shutdown.
+        self.landed = False
         self.local_command = ""
+        # A structured monitor's wake: depth 1 only to keep recovery inside the
+        # watch's one turn, yet the outermost frame on its slot.
+        self.monitor_wake = False
         self.outcome: _TurnOutcome | None = None
         self.reached_provider = False
         self.responsive_owner: Any = None
         # The terminal event's stop reason; None while the turn reached none.
         self.stop_reason: str | None = None
+        # The turn's crew-log turn number, set as its crew-log turn opens: the
+        # ``turn`` of the Crew API's ``chat.turn.completed``. None while none opened.
+        self.turn_no: int | None = None
         # The task running the exit guard, the one a Stop cancels
         # (``turn_stop._cancel_preparing_runner``). Not always ``slot.task``: a
         # bounded turn runs the guard in an inner task under ``asyncio.shield``.
@@ -834,20 +896,18 @@ async def _end_turn_tail(
         # with the turn; the next turn's provenance is its own opener's.
         # Outermost frame only: the depth-1 re-entry's exit is not the turn's end.
         slot._turn_channel_narrowed = False
+        slot._turn_run_from_channel = False
+        slot._turn_foreign_steered = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
         slot._turn_row = None
-        # The live browser card's turn ends with the agent's: the screencast
-        # stops, the input lock opens and the card folds to its done line. The
-        # turn was opened by the first ``browser`` op (``handlers/browser_ops``),
-        # so a turn that never browsed has no session here and this is a no-op.
-        _end_browser_live_turn(slot)
     # The owner mark is cleared on EVERY exit, the handed-off depth-1 exit
     # included: a `/prompts get` hand-off ends the turn from the nested frame
     # (the outermost frame runs no tail), and a mark that survived it would be
     # authority left lying on the slot. Clearing at a nested exit that was not
     # the turn's end costs only a refusal, the direction that cannot be wrong.
     slot._turn_owner_sent = False
+    slot._turn_mode_opener = False
     # A healthy `wait` clears its own state with a final keepalive ping, but
     # that ping is best-effort and cannot run at all if the MCP subprocess died
     # mid-sleep (hard stop, crash, gateway abort). Clearing at turn end is the
@@ -872,13 +932,24 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
-    if turn_exit.depth == 0:
+    # The live browser card's turn ends with the agent's: the screencast stops,
+    # the input lock opens and the card folds to its done line. The turn was
+    # opened by the first ``browser`` op (``handlers/browser_ops``), so a turn
+    # that never browsed has no session here and this is a no-op. Whatever the
+    # depth, the frame that runs this tail is the turn's end (a ``/prompts get``
+    # re-entry runs it for its outer frame), except a monitor wake its gates
+    # refused: it ran nothing, so it ended no turn.
+    if not turn_exit.monitor_wake or turn_exit.reached_provider or turn_exit.depth == 0:
+        _end_browser_live_turn(slot)
+    # A monitor wake ends its turn too, once it reached the provider: a wake its
+    # gates refused ran nothing and must not replace a report already pending.
+    if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
         slot._turn_wrote_text = False
         # A crewmate's worker reports back to the crewmate's thread on its own.
         _note_mate_wakes(
             state,
             slot,
-            outcome.nudge_facts["reply_text"] if outcome else None,
+            _mate_report_text(outcome),
             quiet_end=outcome.quiet_end if outcome else False,
         )
         # A crewmate session owed a reload onto an updated spec while it was busy.
@@ -907,10 +978,20 @@ async def _end_turn_tail(
     if slot._responsive is not None and slot._responsive.owner is turn_exit.responsive_owner:
         slot._responsive.owner = None
         slot._responsive.cancel_grace()
+    # The turn's rows are in the slot and its successor has not started, so a read
+    # made on this frame returns the reply and turn N's frame precedes turn N+1's.
+    result = announce_turn_end(state, slot, turn_exit)
+    if result is not None and turn_exit.turn_no is not None:
+        # Queued here, in turn order, and written off the loop: turn N's event is
+        # on the Crew API's streams before turn N+1's, and nothing here can stop
+        # the hand-off below.
+        from kiro_crew.dashboard import crew_api_chat_turn_events
+
+        crew_api_chat_turn_events.publish_chat_turn_end(state, slot, turn_exit.turn_no, result)
     await _hand_off_queue(
         state,
         slot,
-        drain=memory_admitted and not slot._last_turn_auth_required and not setup_failed,
+        drain=memory_admitted and not signout_hold_active(slot) and not setup_failed,
         allow_automatic_successor=memory_admitted and not setup_failed,
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
@@ -977,7 +1058,7 @@ async def _end_unstarted_cycle(state: DashboardState, slot: _ChatSlot) -> None:
         await _hand_off_queue(
             state,
             slot,
-            drain=memory_admitted and not slot._last_turn_auth_required,
+            drain=memory_admitted and not signout_hold_active(slot),
             allow_automatic_successor=memory_admitted,
         )
     except Exception:
@@ -1111,6 +1192,7 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
         },
         quiet_end=turn._terminal_directive_applied
         and not strip_steering_markers(_turn_full_reply_text(turn)[0]).strip(),
+        last_answer=next((s for s in reversed(_turn_reply_segments(turn)) if s.strip()), ""),
     )
     # Every turn end rewrites this, so it describes the newest turn: one that
     # took the arming result and ended successfully on reply text written

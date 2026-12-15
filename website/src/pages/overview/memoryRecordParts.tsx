@@ -125,8 +125,10 @@ export function RecallEvidence({ data }: { data: RecallResult }) {
 
 export function RecordHistory({ store, row, onProposal, onKeepCurrent, onRestore }: { store: string; row: MemoryRecord; onProposal: (proposal: MemoryRecord, operation: 'set' | 'forget') => void; onKeepCurrent: () => void; onRestore: (revisionId: number) => void }) {
   const { t } = useTranslation()
+  // Under ['memory-records', store], so every re-read of this store's records (the
+  // page's re-read, a memory card applied, an edit here) re-reads this history with it.
   const history = useInfiniteQuery({
-    queryKey: ['memory-record-history', store, row.kind, row.id], initialPageParam: 0,
+    queryKey: ['memory-records', store, 'history', row.kind, row.id], initialPageParam: 0,
     queryFn: ({ pageParam }) => api.memoryRecordHistory(store, row, 25, pageParam),
     getNextPageParam: (last, pages) => last.has_more ? pages.reduce((count, page) => count + page.entries.length, 0) : undefined,
     retry: memoryQueryRetry,

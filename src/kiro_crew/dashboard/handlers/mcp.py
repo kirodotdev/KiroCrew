@@ -486,8 +486,7 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
                     # to gate -- but the entry is still ours, and marking it now is
                     # what lets a later slice re-sync it without guessing.
                     gservers[s.name] = stamp(entry) if s.name in _managed else entry
-            _global_mcp_json().parent.mkdir(parents=True, exist_ok=True)
-            _write_mcp_json(gdata)
+            await _offload_config_write(_write_mcp_json, gdata)
 
             # The registry write, the spec sync and the rollback all under the
             # SAME mcp lock. The rollback rewrites the WHOLE registry file, so
@@ -663,7 +662,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
                 spec["disabled"] = True
 
             try:
-                _write_mcp_json(data)
+                await _offload_config_write(_write_mcp_json, data)
             except Exception:
                 return _mcp_write_failed("mcp toggle")
             if lift_store:
@@ -700,7 +699,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
 async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle-tool — enable or disable a specific tool in an MCP server.
 
-    Updates ``disabledTools`` in ``~/.kiro/settings/mcp.json``.
+    Updates ``disabledTools`` in ``~/.kiro/settings/mcp.json``. A data home that does
+    not own the shared agent specs is refused with 409 ``agent_home_not_owned``.
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -729,6 +729,11 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
             {"error": "server and tool are required", "code": "server_and_tool_required"},
             status=400,
         )
+
+    # Ownership BEFORE the write, as /toggle does: the owning home's sessions read this list.
+    not_owned = await asyncio.to_thread(_agent_home_not_owned, server)
+    if not_owned is not None:
+        return not_owned
 
     async with _get_mcp_lock():
         try:
@@ -789,7 +794,7 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
             spec.pop("disabledTools", None)
 
         try:
-            _write_mcp_json(data)
+            await _offload_config_write(_write_mcp_json, data)
         except Exception:
             return _mcp_write_failed("mcp toggle-tool")
     _mark_live_sessions(request)
@@ -847,7 +852,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             toggled.append(name)
 
         try:
-            _write_mcp_json(data)
+            await _offload_config_write(_write_mcp_json, data)
         except Exception:
             return _mcp_write_failed("mcp toggle-all")
 
@@ -909,7 +914,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
     if not_owned is not None:
         return not_owned
 
-    logger.info("MCP remove: %s", name)
+    logger.info("MCP remove: %r", name)
 
     # Optional capability-manager uninstall (best-effort). The edition's
     # capability manager owns the actual uninstall; only attempt when the seam
@@ -942,7 +947,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
                 "MCP uninstall via capability manager: ok=%s msg=%s", res.ok, res.message[:100]
             )
         except Exception as exc:
-            logger.warning("capability-manager mcp uninstall failed for %s: %s", name, exc)
+            logger.warning("capability-manager mcp uninstall failed for %r: %s", name, exc)
 
     # Remove from both the Kiro global (~/.kiro/settings/mcp.json) and the
     # Kiro Crew store (<data home>/mcp.json). The Add Custom path writes a
@@ -958,15 +963,15 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
             return _mcp_config_busy("mcp remove")
         removed_global = data.get("mcpServers", {}).pop(name, None) is not None
         if removed_global:
-            _write_mcp_json(data)
-            logger.info("MCP remove: removed %s from global mcp.json", name)
+            await _offload_config_write(_write_mcp_json, data)
+            logger.info("MCP remove: removed %r from global mcp.json", name)
         else:
-            logger.warning("MCP remove: %s not found in global mcp.json", name)
+            logger.warning("MCP remove: %r not found in global mcp.json", name)
 
         store_result = await asyncio.to_thread(_remove_kirocrew_entry, name)
         removed_store = store_result == "removed"
         if removed_store:
-            logger.info("MCP remove: removed %s from Kiro Crew store", name)
+            logger.info("MCP remove: removed %r from Kiro Crew store", name)
         removed = removed_global or removed_store
 
         # Sync kirocrew.json
@@ -1099,7 +1104,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
                 return _mcp_config_corrupt()
             removed = data.get("mcpServers", {}).pop(name, None) is not None
             if removed:
-                _write_mcp_json(data)
+                await _offload_config_write(_write_mcp_json, data)
 
             # Order matches the toggle paths: mcp lock outside, config lock in.
             # Hold the config lock across the offloaded read-modify-write: the
@@ -1196,8 +1201,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         if isinstance(data, web.Response):
             return data
         data.setdefault("mcpServers", {})[name] = entry
-        _global_mcp_json().parent.mkdir(parents=True, exist_ok=True)
-        _write_mcp_json(data)
+        await _offload_config_write(_write_mcp_json, data)
 
         # Order matches the toggle paths: mcp lock outside, config lock in.
         # Config lock across the offloaded write -- see the DELETE branch
@@ -1213,7 +1217,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
                 return _mcp_write_failed("mcp server register", "kirocrew.json")
 
     _mark_live_sessions(request)
-    logger.info("MCP register via REST: %s command=%s", name, command)
+    logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:
         # The name only: the warning text is built from the body, which can carry env secrets.
         logger.warning("MCP register via REST: %s saved with a wrongly shaped field", name)
@@ -1316,6 +1320,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MCP_PROBE_CACHE_SECS,
         _agent_mcp_server_names,
         _annotate_agent_drops,
+        _annotate_crew_sign_in_card,
         _annotate_harness_sign_in,
         _annotate_kas_chat_sign_in,
         _annotate_owner_sign_in,
@@ -1344,6 +1349,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_global_mcps,
         _recheck_routed,
         _record_probe_verdicts,
+        _rows_for_config_key,
         _run_mcp_probe,
         _sign_in_rows,
         _stamp_config_state,
@@ -1357,6 +1363,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_mcp_quarantine_clear,
         api_mcp_servers,
     )
+    from kiro_crew.mcp_error_hint import hint_for  # noqa: F401
     from kiro_crew.mcp_gateway import folder_use  # noqa: F401
     from kiro_crew.mcp_gateway.launch_approval_heal import forget_trust  # noqa: F401
 

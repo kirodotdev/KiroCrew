@@ -2,26 +2,19 @@
 
 Owns the DTOs and defaults for ``mcp`` and ``mcp_gateway`` (including the MCP stub
 roster readers the gateway seed shares), ``instances``, ``tunnel``, ``publish``,
-``computer_use``, ``aws``, the external app ``registries`` and the per-app user
-settings ``apps``. The computer-use and
-instance bounds come from ``computer_use.types`` and ``instances.constants``.
-``config.sections`` re-exports every name; this module never imports it, the
-loader, schema or validation.
+``aws``, the external app ``registries`` and the per-app user settings ``apps``. The
+instance bounds come from ``instances.constants``. ``config.sections`` re-exports
+every name; this module never imports it, the loader, schema or validation.
+
+``ComputerUseConfig`` is defined in ``config.sections_computer_use``. It is imported
+here so ``config.integration_sections.ComputerUseConfig`` stays the same class for
+any caller that imports it by this path.
 """
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
-from kiro_crew.computer_use.types import DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
-from kiro_crew.computer_use.types import (
-    DEFAULT_SCREENSHOT_JPEG_QUALITY as _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-)
-from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
-from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
 from kiro_crew.config.fields import (
     _meta,
     _safe_bool,
@@ -29,6 +22,7 @@ from kiro_crew.config.fields import (
     _safe_list,
     field_default,
 )
+from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -44,8 +38,6 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.constants import WARM_SET_CAP_AUTO as _WARM_SET_CAP_AUTO
 from kiro_crew.remote_control.defaults import REMOTE_CONTROL_ON_BY_DEFAULT
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 
 def _resolve_stub_roster(mcp_gateway_data: dict) -> list[str]:
@@ -316,6 +308,14 @@ class PublishConfig:
     )
 
 
+#: ``app_updates.mode`` values. ``off`` keeps the one bell note per new version
+#: and ``on`` applies the update.
+APP_UPDATE_MODES = ("off", "on")
+
+#: ``apps.<name>.auto_update`` values: follow the global mode, always, never.
+APP_AUTO_UPDATE_OVERRIDES = ("", "always", "never")
+
+
 @dataclass
 class AppSettingsConfig:
     """The user's own settings for one installed app, ``apps.<name>``."""
@@ -342,6 +342,33 @@ class AppSettingsConfig:
             "unread, and the notes those sessions post arrive silenced. A tool "
             "approval, a question for you and a failed turn still reach you. "
             "Your own sessions are unaffected.",
+        ),
+    )
+    auto_update: str = field(
+        default="",
+        metadata=_meta(
+            "Update automatically",
+            "Overrides 'Update apps automatically' for this app. Empty follows the "
+            "global setting, 'always' updates this app automatically whatever the "
+            "global setting says, and 'never' keeps it at its installed version.",
+            enum=list(APP_AUTO_UPDATE_OVERRIDES),
+        ),
+    )
+
+
+@dataclass
+class AppUpdatesConfig:
+    """How installed apps are kept current, ``app_updates``."""
+
+    mode: str = field(
+        default="off",
+        metadata=_meta(
+            "Update apps automatically",
+            "'off' tells you once when a new version of an installed app is "
+            "published. 'on' checks every 6 hours and installs it once the app is "
+            "idle, through the same steps as the Update button. An update that asks "
+            "for new permissions always waits for you.",
+            enum=list(APP_UPDATE_MODES),
         ),
     )
 
@@ -428,73 +455,6 @@ class ExternalRegistryConfig:
             "row whose repository you granted in Settings > Security (stored in the "
             "keystone registry_trust.json). A value other than 'index' on a "
             "configured registry is read as 'index'.",
-        ),
-    )
-
-
-@dataclass
-class ComputerUseConfig:
-    """Computer-use DISPLAY and LIMIT knobs — deliberately no ``enabled`` field.
-
-    The primary enable is NOT here. It lives on the keystone
-    ``computer_use.json`` (see :func:`computer_use_state_path`) because turning
-    computer use on grants full desktop observation plus input synthesis, which
-    is a security ceiling rather than a preference: ``config.json`` is writable
-    by an auto-approved agent shell (``is_sensitive_bash_command`` does NOT block
-    ``echo … > config.json``), so an enable stored here could be flipped by
-    prompt injection. Adding an ``enabled`` field to this dataclass would
-    silently re-open that hole — do not.
-
-    Everything modelled here is safe for the agent to read and, at worst,
-    annoying for it to change: how many accessibility nodes one walk returns, how
-    deep it goes, how much text per node, and the screenshot's size/quality. The
-    ceilings (``*_LIMIT`` in ``computer_use.types``) are enforced independently by
-    the MCP tool schemas, so a hand-edited config cannot ask for an unbounded
-    walk.
-    """
-
-    max_tree_nodes: int = field(
-        default=_CU_DEFAULT_MAX_TREE_NODES,
-        metadata=_meta(
-            "Max Tree Nodes",
-            "Accessibility nodes one window walk may return before truncating.",
-        ),
-    )
-    max_tree_depth: int = field(
-        default=_CU_DEFAULT_MAX_TREE_DEPTH,
-        metadata=_meta("Max Tree Depth", "How deep one accessibility walk descends."),
-    )
-    text_limit: int = field(
-        default=_CU_DEFAULT_TEXT_LIMIT,
-        metadata=_meta("Text Limit", "Characters kept per element title/value."),
-    )
-    attach_screenshot: bool = field(
-        default=_CU_DEFAULT_ATTACH_SCREENSHOT,
-        metadata=_meta(
-            "Attach Screenshots",
-            "Capture the target window and relay the image path alongside the tree. "
-            "The accessibility tree is always the primary channel.",
-        ),
-    )
-    screenshot_max_px: int = field(
-        default=_CU_DEFAULT_SCREENSHOT_MAX_PX,
-        metadata=_meta(
-            "Screenshot Width",
-            "Longest edge of the downscaled screenshot, in pixels.",
-        ),
-    )
-    screenshot_jpeg_quality: int = field(
-        default=_CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-        metadata=_meta("Screenshot Quality", "JPEG quality 1-100 for the screenshot."),
-    )
-    cursor_motion: bool = field(
-        default=False,
-        metadata=_meta(
-            "Cursor Motion",
-            "Draw a visible cursor gliding to each target before a real-pointer "
-            "click, so the operator can see what the agent is doing. macOS only; "
-            "purely visual and never a permit — the drawn cursor is not the pointer, "
-            "and turning this on grants no new capability.",
         ),
     )
 
@@ -728,7 +688,8 @@ class McpGatewayConfig:
             "Ceiling on MCP backend processes the broker is answerable for on this "
             "host -- pooled, private and the per-session exec a stub runs when the "
             "broker cannot serve it, charged identically. 0 (default) derives it "
-            "from available memory at broker start, never below max_backends.",
+            "from this machine's memory (total RAM, or a container's memory limit "
+            "when lower) at about 150 MB per backend, never below max_backends.",
             restart=True,
         ),
     )
@@ -902,7 +863,8 @@ class McpGatewayConfig:
             "that keeps its sign-in only in memory, this makes it sign in once per "
             "run instead of again after each idle drain. Applies only to a server "
             "that is stubbed (stub_servers) and shared (enabled); a server not "
-            "named here keeps the idle drain. The max_backends cap and a "
+            "named here keeps the idle drain, except an enabled app's server, which "
+            "every chat mounts and is kept without being named. The max_backends cap and a "
             "credential-file change can still restart it. Empty by default.",
             restart=True,
         ),
@@ -1053,6 +1015,18 @@ class InstancesConfig:
             "is a separate opt-in on top of Enabled. Read per call; no restart.",
         ),
     )
+    pane_relay: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Pane Relay",
+            "Open remote crew panes from a dashboard reached over an HTTPS tunnel "
+            "or Tailscale Serve. On such a dashboard the pane cannot load from the "
+            "crew's loopback forward port, so with this on the hub serves the pane "
+            "through its own origin instead, forwarding only the routes a pane needs "
+            "and never a credential-minting one. A dashboard opened on this machine "
+            "(localhost) is unchanged either way. Default off.",
+        ),
+    )
     warm_set_cap: int = field(
         default=_DEFAULT_WARM_SET_CAP,
         metadata=_meta(
@@ -1083,6 +1057,8 @@ class InstancesConfig:
             "First local loopback port used for an SSH -L forward. The allocator "
             "increments from here, skipping ports already in use.",
             restart=True,
+            min=1,
+            max=65535,
         ),
     )
     ssh_compression: bool = field(
@@ -1111,6 +1087,7 @@ class InstancesConfig:
             "An explicit value applies to both transports. A value below 1 is "
             "discarded (the transport default is used, with a warning); a value "
             "above 120 is clamped to 120.",
+            min=1.0,
         ),
     )
     mint_timeout_secs: float | None = field(
@@ -1126,6 +1103,7 @@ class InstancesConfig:
             "you use. A value below 10, or one that is not a number, is "
             "discarded with a warning and the transport default is used; a "
             "value above 120 is clamped to 120.",
+            min=_MINT_TIMEOUT_FLOOR,
         ),
     )
     max_recovery_attempts: int = field(
@@ -1140,6 +1118,7 @@ class InstancesConfig:
             "attempt (probe_failure_threshold x probe_interval), so handoff to "
             "diagnosis takes roughly attempts x (30s + backoff) ~= 6 min at the "
             "default 8. Size this against the longer window.",
+            min=1,
         ),
     )
     recover_backoff_max_secs: float = field(
@@ -1157,6 +1136,7 @@ class InstancesConfig:
             "Probe Failure Threshold",
             "Consecutive health-probe failures before a connected-but-not-forwarding "
             "(zombie) tunnel is torn down to trigger self-heal.",
+            min=1,
         ),
     )
     # The managed-environment lane (``kiro_crew.managed_env``), read only while the
@@ -1262,26 +1242,30 @@ class InstancesConfig:
     )
 
     def __post_init__(self) -> None:
+        # Once per disk read of the config files, since ``load()`` builds this on every
+        # call. Imported here, so this owner's module-scope imports stay downward.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
         if self.warm_set_cap < 0:
             # 0 is meaningful here (automatic), so
             # only a negative value is a misconfiguration, and it falls back to
             # automatic rather than to 1: a caller who wrote a nonsense number
             # wanted "enough", not the tightest possible cap.
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.warm_set_cap %d < 0, using 0 (automatic)",
                 self.warm_set_cap,
             )
             object.__setattr__(self, "warm_set_cap", _WARM_SET_CAP_AUTO)
         if not (1 <= self.tunnel_base_port <= 65535):
             port = field_default(InstancesConfig, "tunnel_base_port")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.tunnel_base_port %d out of range [1, 65535], using %d",
                 self.tunnel_base_port,
                 port,
             )
             object.__setattr__(self, "tunnel_base_port", port)
         if self.connect_timeout_secs is not None and self.connect_timeout_secs < 1.0:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s < 1, using the transport default",
                 self.connect_timeout_secs,
             )
@@ -1292,7 +1276,7 @@ class InstancesConfig:
             self.connect_timeout_secs is not None
             and self.connect_timeout_secs > _CONNECT_TIMEOUT_CEILING
         ):
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s > %s, clamping to %s",
                 self.connect_timeout_secs,
                 _CONNECT_TIMEOUT_CEILING,
@@ -1300,7 +1284,7 @@ class InstancesConfig:
             )
             object.__setattr__(self, "connect_timeout_secs", _CONNECT_TIMEOUT_CEILING)
         if self.mint_timeout_secs is not None and self.mint_timeout_secs < _MINT_TIMEOUT_FLOOR:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s < %s, using the transport default",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_FLOOR,
@@ -1309,7 +1293,7 @@ class InstancesConfig:
                 self, "mint_timeout_secs", field_default(InstancesConfig, "mint_timeout_secs")
             )
         elif self.mint_timeout_secs is not None and self.mint_timeout_secs > _MINT_TIMEOUT_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s > %s, clamping to %s",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_CEILING,
@@ -1318,14 +1302,14 @@ class InstancesConfig:
             object.__setattr__(self, "mint_timeout_secs", _MINT_TIMEOUT_CEILING)
         if self.max_recovery_attempts < 1:
             attempts = field_default(InstancesConfig, "max_recovery_attempts")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d < 1, using %d",
                 self.max_recovery_attempts,
                 attempts,
             )
             object.__setattr__(self, "max_recovery_attempts", attempts)
         elif self.max_recovery_attempts > _MAX_RECOVERY_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d > %d, clamping to %d "
                 "(guards against a near-infinite self-heal loop on a dead connection)",
                 self.max_recovery_attempts,
@@ -1335,14 +1319,14 @@ class InstancesConfig:
             object.__setattr__(self, "max_recovery_attempts", _MAX_RECOVERY_CEILING)
         if self.recover_backoff_max_secs <= 0:
             backoff = field_default(InstancesConfig, "recover_backoff_max_secs")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s <= 0, using %s",
                 self.recover_backoff_max_secs,
                 backoff,
             )
             object.__setattr__(self, "recover_backoff_max_secs", backoff)
         elif self.recover_backoff_max_secs > _RECOVER_BACKOFF_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s > %s, clamping to %s "
                 "(guards against a multi-day self-heal window on a dead connection)",
                 self.recover_backoff_max_secs,
@@ -1352,7 +1336,7 @@ class InstancesConfig:
             object.__setattr__(self, "recover_backoff_max_secs", _RECOVER_BACKOFF_CEILING)
         if self.probe_failure_threshold < 1:
             threshold = field_default(InstancesConfig, "probe_failure_threshold")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.probe_failure_threshold %d < 1, using %d",
                 self.probe_failure_threshold,
                 threshold,

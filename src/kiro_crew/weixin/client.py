@@ -27,6 +27,7 @@ from urllib.parse import quote
 import aiohttp
 
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +246,11 @@ def protocol_error_code(resp: Dict[str, Any]) -> Any:
     return None
 
 
+def _resolve_proxy() -> str | None:
+    """Resolve an outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()
+
+
 class WeixinClient:
     """Thin async wrapper over the iLink Bot HTTP API.
 
@@ -254,10 +260,22 @@ class WeixinClient:
     ``-2`` (rate limited).
     """
 
-    def __init__(self, *, token: str, base_url: str = ILINK_BASE_URL, account_id: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        token: str,
+        base_url: str = ILINK_BASE_URL,
+        account_id: str = "",
+        proxy: str | None = None,
+    ) -> None:
         self.token = token
         self.base_url = base_url.rstrip("/")
         self.account_id = account_id
+        # The forward proxy for every iLink request, resolved once. aiohttp does
+        # not read it by itself, and each request still checks its own host
+        # against NO_PROXY. ``""`` is a proxy the caller resolved off the loop as
+        # "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: Any = None  # aiohttp.ClientSession, created in connect()
         self._handler_tasks: set[asyncio.Task[Any]] = set()
         # The transport's long-poll task. This client is the gateway's channel
@@ -275,7 +293,7 @@ class WeixinClient:
             if task is not None and task is not asyncio.current_task():
                 task.cancel()
                 # Shielded: a caller's bound on close() must not cancel the poll a
-                # second time while its inline turn is still releasing the session.
+                # second time while the turns it started are still releasing the session.
                 await asyncio.shield(asyncio.gather(task, return_exceptions=True))
         finally:
             if self._session is not None and not self._session.closed:
@@ -287,7 +305,12 @@ class WeixinClient:
         url = f"{self.base_url}/{endpoint}"
 
         async def _do() -> Dict[str, Any]:
-            async with self._session.post(url, data=body, headers=_headers(self.token, body)) as resp:
+            async with self._session.post(
+                url,
+                data=body,
+                headers=_headers(self.token, body),
+                proxy=proxy_for_url(self._proxy, url),
+            ) as resp:
                 raw = await resp.text()
                 if not resp.ok:
                     raise RuntimeError(f"iLink POST {endpoint} HTTP {resp.status}: {raw[:200]}")
@@ -303,7 +326,9 @@ class WeixinClient:
         }
 
         async def _do() -> Dict[str, Any]:
-            async with self._session.get(url, headers=headers) as resp:
+            async with self._session.get(
+                url, headers=headers, proxy=proxy_for_url(self._proxy, url)
+            ) as resp:
                 raw = await resp.text()
                 if not resp.ok:
                     raise RuntimeError(f"iLink GET {endpoint} HTTP {resp.status}: {raw[:200]}")

@@ -68,6 +68,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
         "redaction_seams.py",
+        # Pinned memory redacts a pinned record's text before it goes into the
+        # agent's prompt, as recalled memory is; the module emits nothing off the
+        # host.
+        "pinned_memory.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text
@@ -92,6 +96,19 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Gate-side log line: `_log_rule` redacts a lesson rule only for the store's
         # own INFO lines. The stored rule is unchanged and nothing else is emitted.
         "learn.py",
+        # Log-only: `redact_capability_in_path` is defined here (beside the relay
+        # prefix) and masks the pane-relay capability in a path before it reaches the
+        # SEL audit STORE (`_log_auth`'s `resources=`), which the log_redaction record
+        # factory does not cover. It emits nothing to agent-output egress.
+        "dashboard/token_auth_paths.py",
+        # Log-only: `_audit_denied` masks the pane-relay capability out of the SEL
+        # operation/resources fields of a pre-handler denial (the SEL audit STORE,
+        # not a logging handler). It redacts an audit record, not agent-output egress.
+        "dashboard/server_runtime/security_middleware.py",
+        # Pure helper: `value_row` redacts a held env value's JSON before it builds
+        # the NAME=value pairs of the Claude settings row. It emits nothing; the
+        # notice row it feeds (`append_and_surface`) is the egress.
+        "dashboard/claude_settings_words.py",
         # The Claude child tool title on the parent session, redacted as the event is
         # built, like acp/session_handle_dispatch.py above. The event reaches the
         # browser through the runner's native cards, which are registered sinks.
@@ -99,6 +116,16 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The no-tools notice row's agent name, redacted before the row is handed to
         # `append_and_surface`; the transcript broadcast is the registered sink.
         "dashboard/agent_no_tools_notice.py",
+        # The held opencode / MiMo Code project-config row's text and command rows,
+        # redacted before the row is handed to `append_and_surface`; the transcript
+        # broadcast is the registered sink.
+        "dashboard/harness_project_config_notice.py",
+        # The held Claude settings row's text and command rows, redacted before the row
+        # is handed to `append_and_surface`; the transcript broadcast is the registered sink.
+        "dashboard/claude_project_settings_notice.py",
+        # `kirocrew project-settings status`: values and hook commands, redacted before
+        # they are printed to the owner's own terminal.
+        "project_settings_cli.py",
         # Pure derivation: `shape_snapshot` runs the page's `page_safe_for` on each
         # bound field value before a widget block reads it, `redact_via_context` on
         # each string before the sanitizer seam, and `page_safe_for` again on the
@@ -106,6 +133,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # that serve the snapshot are the egress.
         "dashboard/widget_snapshot.py",
         "dashboard_verify.py",  # redacts before cutting; the sink is member_dashboard_fields.py
+        # Pure helper: `_page_safe` returns a masked, redacted copy of a fold value and
+        # emits nothing. `dashboard/handlers/member_dashboard.py`, the registered sink,
+        # re-exports it and puts that copy on the page.
+        "dashboard/handlers/member_dashboard_page_safe.py",
         # Pure helper: `redact_note` returns a redacted copy and emits nothing. Its
         # only caller is `notifications/bridge.py`, the registered sink that hands
         # the copy to a transport.
@@ -212,6 +243,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Gate-side the same way: a change card's reason and parameters are refused
         # when the redactor WOULD change them, and nothing it returns is redacted.
         "dashboard/change_cards_records.py",
+        # Pure helper: `_scrubbed_reasons` runs each memory.send row's reason through
+        # the memory scrubber as the gateway fills the card's params; it emits nothing.
+        # The reason is shown only as a row label of the card preview, built by
+        # `change_card_catalog_plans.py`, the registered sink.
+        "dashboard/memory_send_caller.py",
         # Inbound / gate-side: redacts what comes IN or what a gate logs, not what
         # goes out to a human.
         "context.py",
@@ -334,6 +370,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # surfaces that SHOW the report are the registered sinks (the dashboard
         # slot snapshot and the live stream).
         "acp/mcp_session_report.py",
+        # Capture-side too: scrubs a restored deferred row as it comes back OFF
+        # DISK, before the label cap; the slot append that ships it is the sink.
+        "dashboard/slot_buffers.py",
         # Same shape: the workflow previewer scrubs the script-authored strings it
         # RETAINS (an agent label, a prompt fallback label, a phase title) inside
         # `_bounded`, before its own 120-char title cap. Redacting first is the
@@ -378,6 +417,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # may commit beside their evals. No transport and no audience: the file is
         # on the operator's own disk and the command prints only counts and the path.
         "eval/capture.py",
+        # Capture-side the same way: `kirocrew eval run --keep-run-logs` scrubs each
+        # kiro-cli log and session file, usage row and gateway log of a run as it
+        # WRITES the owner-only copy under the operator's own --out. No transport
+        # and no audience: the files stay on the operator's disk, and the flag is off
+        # unless they pass it.
+        "eval/tasks.py",
         # Internal coordinator partitions behind the single registered subagent
         # output boundary, ``subagent_parts/run_output.py``.  They redact lifecycle
         # payloads before handing them to facade-owned event/completion callbacks,
@@ -393,6 +438,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The refined call title a Crew subagent's card shows, redacted before
         # ``run_turn`` fires it through the same subagent output boundary.
         "subagent_manager/card_tool_titles.py",
+        # The partial a limit stop keeps, redacted before ``run_turn`` reports it
+        # through the same subagent output boundary.
+        "subagent_manager/limit_bail.py",
         "subagent_manager/run_yields.py",
         "subagent_manager/stop_hooks.py",
         "subagent_manager/terminal.py",
@@ -469,10 +517,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # baseline pass and finishes the text through `redact_via_context`, so a
         # loaded companion's patterns still apply to whatever the app publishes.
         "apps/scrub_sdk.py",
-        # The backend SDK's spellings of that pass and of the local-path pass
-        # (`scrub_outbound`, `redact_local_paths`): each returns the redacted text to
-        # the spawned app's own code and emits nothing, so, as for
-        # `apps/scrub_sdk.py`, the app's own write is the boundary.
+        # The backend SDK's spellings of that pass, of the local-path pass and of the
+        # gateway's log-line pass (`scrub_outbound`, `redact_local_paths`, `redact_log_line`):
+        # each returns the redacted text to the spawned app's own code and emits nothing,
+        # so, as for `apps/scrub_sdk.py`, the app's own write is the boundary.
         "apps/backend_sdk/redaction.py",
         # Pure helper: `redacted_for_app` returns a redacted copy and emits nothing; the
         # seams that hand it to the app (the gh output, a turn's reply) are the sinks.
@@ -523,12 +571,18 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Partitions of the "App lifecycle output" sink beside the registered
         # apps/routes_uninstall.py.
         "apps/routes_enable.py",
+        "apps/routes_install.py",
         "apps/routes_lifecycle.py",
         "apps/routes_listing.py",
         "apps/routes_registry.py",
         # Same partition: scrubs the skipped built-in's reason that
         # apps/routes_listing.py returns on GET /api/apps.
         "apps/builtin_unavailable.py",
+        # Redacts an automatic update's error text before it becomes a bell note,
+        # the same scrub routes_registry applies to a manual registry install's
+        # error. The note then goes through the notification coordinator, which
+        # is the registered sink and redacts every note again.
+        "apps/auto_update.py",
         # Same shape: hosts _redact_memory_field, the shared recursive scrubber
         # for memory fields. It owns no output of its own — the handler modules
         # that call it (memory.py and the cron.py owners) are the covered surfaces.
@@ -705,6 +759,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # task-end or retry notice carries (``acp/raw_sdk_tasks.py``).
         "acp/raw_sdk_tasks.py",
         "acp/transport_errors.py",
+        # claude's failure text, redacted as it moves off the reply onto the turn's
+        # error; the dashboard row and the channel post of that error are the sinks.
+        "acp/failure_text_hold.py",
         # Split out of transport_errors to keep that file under the line cap; its
         # redact_text call scrubs a compaction-failure reason for the SAME
         # compaction notice, whose display sink is already registered, so it is
@@ -793,18 +850,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/profiles/github_repo/profile.py",
         "apps/builtins/auto_improvement/spine/driver_publish.py",
         "apps/builtins/auto_improvement/spine/gate.py",
-        # Inbound: the crew worker's slot title is derived from an issue title,
-        # which is untrusted text anyone who can open an issue wrote. It is
-        # scrubbed before it becomes a slot title (and fails CLOSED to the slot
-        # key if the redactors are unavailable), so this is inbound sanitisation
-        # rather than an egress boundary — the slot title's user-visible surface
-        # is already covered by the registered dashboard sinks.
-        "apps/builtins/issue_radar/backend/crew_runtime_session.py",
-        # Inbound: the app's agent tools scrub the LLM prose a call carries (findings,
-        # crew notes, the public progress line) before the store persists it; their
-        # answer reaches the agent through ``mcp_tools/app_tools.py``, which redacts
-        # it again, so this is inbound sanitisation rather than an egress boundary.
-        "apps/builtins/issue_radar/backend/agent_tools.py",
         # Log/audit hygiene, not an egress boundary: strips ``user:password@`` from
         # an external registry's clone URL before it reaches the SEL credential-grant
         # record and the warning logs. The URL is index-supplied, so it can carry a
@@ -872,6 +917,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/elicitation_prompt.py",
         "dashboard/chat_turn/file_changes.py",
+        # A grant's Allow once on an override offer: the rule key in its SEL row,
+        # redacted as the permission card's own row redacts it.
+        "dashboard/chat_turn/grant_override.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/model_fallback.py",
@@ -1062,6 +1110,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/memory_embeddings.py",
         "dashboard/handlers/memory_graph.py",
         "dashboard/handlers/memory_graph_layout_api.py",
+        # ``memory_recall``'s ``open`` answer: redacted here, then returned to and
+        # sent by memory_member.api_memory_recall, the registered recall sink.
+        "dashboard/handlers/memory_recall_open_route.py",
         "dashboard/handlers/optimizer.py",
         "dashboard/handlers/prompts_authoring.py",
         "dashboard/handlers/prompts_reading.py",
@@ -1343,6 +1394,14 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "computer_use/policy.py",
         "computer_use/render.py",
         "computer_use/tools.py",
+        # The same pass on a dialog's desktop-supplied title, in the note naming that
+        # dialog that `tools.py` adds to a `computer_get_state` reply: the same way
+        # into the model's context, shown on the same transcript.
+        "computer_use/window_change.py",
+        # The desktop check runs the same pass on an app's desktop-supplied name and the
+        # driver's sentence as it builds the check's detail, which setup stores in its
+        # record and the setup document shows the owner; it writes and sends nothing.
+        "computer_use/desktop_check.py",
         # redact_via_context helpers: the CredentialPolicy seam and its callers.
         # Each redacts a value bound for an audit record or a log tail, and the
         # user-facing surfaces that consume them are registered sinks in security_posture_sinks_*.py.
@@ -1385,7 +1444,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # `release_worktree` redacts git's stderr, the worktree paths and the text
         # of a failed git or filesystem call in the refusals it returns, which reach
         # the route's JSON reply and its SEL record through `gateway_routes`.
+        # `service_manager` redacts a relayed pod call's error text and a pod's
+        # journal tail in the answer the pod relay route returns to the backend.
         "apps/builtins/dev_fleet/runtime.py",
+        "apps/builtins/dev_fleet/service_manager.py",
         "apps/builtins/dev_fleet/http_api.py",
         "apps/builtins/dev_fleet/gateway_routes.py",
         "apps/builtins/dev_fleet/release_worktree.py",
@@ -1409,11 +1471,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # did. The egress is `mcp_tools/app_tools.py`, which redacts the answer
         # again before it reaches the model.
         "apps/builtins/dev_fleet/agent_tools.py",
-        # Capture-side, not egress: the GitHub Issues provider scrubs `gh`'s
-        # stderr as it captures a failed poll or action, before the bounded tail
-        # becomes the error text. The surfaces that SHOW that text (the app's
-        # routes and dispatch) are the registered sinks.
-        "apps/builtins/ops_mission_control/backend/providers/github_issues.py",
         # Gate-side log hygiene, same shape as update_provider: the tailnet
         # probe and mise activation redact a failed CLI's stderr before its
         # bounded tail is written to the gateway debug log; an auth-key or
@@ -1424,12 +1481,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # electron-builder's stderr (a registry URL can carry a token) before
         # the bounded tail is printed. Same classification as the cli_commands_* rows above.
         "cli_setup.py",
-        # Issue Radar's route layer: its AI routes redact the model's own output
-        # (summaries, label reasons, recommendation text) before caching or
-        # returning it. These three modules hold those calls.
-        "apps/builtins/issue_radar/backend/http_routes/ai.py",
-        "apps/builtins/issue_radar/backend/http_routes/recommendations.py",
-        "apps/builtins/issue_radar/backend/http_routes/tagging.py",
         "apps/builtins/workflows/server.py",
         # Bundled dev-skill scripts: print CI/review findings to a developer
         # terminal (pr_status.py also to the PR Readiness job log), not an
@@ -1452,16 +1503,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # not published in the film. Also not a path this product carries agent
         # output over -- the gateway neither imports nor runs it.
         "apps/builtins/dev_fleet/skills/feature-demo-recording/references/compose.py",
-        # Ops Mission Control provider-token redactor. ``secrets.py`` DEFINES
-        # ``redact_tokens`` (the PagerDuty/Datadog token shapes) rather than
-        # crossing a boundary with it — the same self-referential case as
-        # ``security.py`` itself. ``providers/http.py`` applies it to an
-        # ``HttpError`` message so a 401 body echoing a token cannot reach a log;
-        # that is a log/diagnostic scrub, not agent output on its way to a user.
-        # The real egress choke for this app is ``gather_evidence`` in
-        # ``.../backend/registry.py``, a registered sink in security_posture_sinks_delivery.py.
-        "apps/builtins/ops_mission_control/backend/secrets.py",
-        "apps/builtins/ops_mission_control/backend/providers/http.py",
         # Log-level defensive scrubbing: strips vault secrets and Bearer tokens
         # from log output before it reaches the log ring. Not an egress boundary
         # itself — the log ring reader (/api/logs) is the registered sink.

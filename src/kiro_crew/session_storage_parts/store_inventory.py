@@ -297,7 +297,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
                 except OSError:
                     continue
                 sid = entry.name.rsplit(".", 1)[0]
-                if not _UNIT_ID_RE.match(sid):
+                if not _UNIT_ID_RE.fullmatch(sid):
                     continue
                 sids[sid] = sid
                 stems.setdefault(sid, [])
@@ -325,7 +325,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
                 except OSError:
                     continue
                 stem = entry.name[: -len(_TRANSCRIPT_SUFFIX)]
-                if not _UNIT_ID_RE.match(stem):
+                if not _UNIT_ID_RE.fullmatch(stem):
                     continue
                 uid = attribute(stem)
                 add_stem(uid, stem)
@@ -349,7 +349,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
         adirs = []
     for name in adirs:
         stem = name[: -len(ATTACHMENTS_DIR_SUFFIX)]
-        if not _UNIT_ID_RE.match(stem):
+        if not _UNIT_ID_RE.fullmatch(stem):
             continue
         try:
             files = _attachment_files(_crew_sessions_dir() / name)
@@ -414,7 +414,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
     scan_now = time.time()
     for name, sidecar_st in thread_entries:
         stem = name[: -len(THREADS_SIDECAR_SUFFIX)]
-        if not _UNIT_ID_RE.match(stem):
+        if not _UNIT_ID_RE.fullmatch(stem):
             continue
         uid = attribute(stem)
         if uid not in sizes and uid not in stems:
@@ -514,18 +514,43 @@ def _crew_log_owner(
     """The session a crew-log unit belongs to, or ``""`` when it cannot be named.
 
     The header's slot is the conversation: a dashboard slot's transcript is
-    ``dashboard_<slot>`` and a channel slot's IS its stem, so every unit a reset left
-    behind joins the transcript it wrote beside. Without a matching transcript the
-    unit joins the replay log that shares its id, and otherwise it is a row of its own.
+    ``dashboard_<slot>`` and a channel slot's IS its stem. The restore paths' slot-name
+    rule resolves the name to a transcript too: a cron job's ``cron-<job_id>`` tab writes
+    ``cron_<job_id>``, a sequence step's ``cron-<job_id>-<agent>`` writes
+    ``cron_<job_id>_<agent>``, and a Slack thread headed ``slack_<ts>`` logs under
+    ``slack_<ts>`` or, when older, its bare ``<ts>``. The rule reads only a name, and a
+    person can name a dashboard tab ``cron-<job_id>`` too, so when the rule's transcript
+    is another one, it is taken only on the unit's own word: when the session key the
+    unit's opening recorded names it. A cron job's, a sequence step's and a Slack thread's
+    unit records that key, so it joins the transcript it wrote beside, even when a reset
+    left it behind. An opening that records no key (an older build's, such as a unit
+    headed with a raw ``slack:<ts>``), names another conversation, or cannot be read
+    leaves the unit with the header's own transcript. Without one the unit joins the
+    replay log that shares its id, and otherwise it is a row of its own.
     """
     if slot:
-        for stem in (slot, f"dashboard_{slot}"):
-            owner = stem_owner.get(stem)
-            if owner:
-                return owner
+        # Function-local, the way the ledger's ``canonical_slot`` reads the dashboard: at
+        # module level the dashboard's slot-name rule would load the dashboard for every
+        # importer of this package.
+        from kiro_crew.dashboard.chat_utils import slot_transcript_key
+        from kiro_crew.history import transcript_lock_stems
+
+        named = next(filter(None, map(stem_owner.get, (slot, f"dashboard_{slot}"))), "")
+        # The symmetric set, because a Slack thread's transcript has either spelling.
+        stems = transcript_lock_stems(slot_transcript_key(slot))
+        resolved = next(filter(None, map(stem_owner.get, stems)), "")
+        if resolved and resolved != named:
+            from kiro_crew.crew_log import store as crew_store
+            from kiro_crew.crew_log.schema import KIND_SESSION
+
+            key = crew_store.unit_opened_session_key(KIND_SESSION, unit_id)
+            if key and resolved in map(stem_owner.get, transcript_lock_stems(key)):
+                return resolved
+        if named:
+            return named
     if unit_id in units:
         return unit_id
-    return unit_id if _UNIT_ID_RE.match(unit_id) else ""
+    return unit_id if _UNIT_ID_RE.fullmatch(unit_id) else ""
 
 
 def _cli_index() -> dict[str, list[Path]]:
@@ -538,9 +563,17 @@ def _cli_index() -> dict[str, list[Path]]:
     be left behind, which is exactly the partial-session removal this module
     exists to prevent.
 
+    A file goes under its name minus the last suffix, except the dashboard image
+    repair's copy of the original replay log, ``<sid>.jsonl.pre-image-repair.bak``
+    (``session_image_repair.apply_repair``), which goes under the ``<sid>`` its name
+    was made from: with that session while it exists, never with another, even one
+    whose own id is ``<sid>.jsonl.pre-image-repair``, and with no session while its
+    own is gone.
+
     Built once per operation: globbing per session would be quadratic across a
     store that reaches six figures of files.
     """
+    backup = ".jsonl.pre-image-repair.bak"
     index: dict[str, list[Path]] = {}
     try:
         with os.scandir(kiro_sessions_dir()) as it:
@@ -551,7 +584,9 @@ def _cli_index() -> dict[str, list[Path]]:
                 except OSError:
                     continue
                 sid = entry.name.rsplit(".", 1)[0]
-                if not _UNIT_ID_RE.match(sid):
+                if entry.name.endswith(backup):
+                    sid = entry.name.removesuffix(backup)
+                if not _UNIT_ID_RE.fullmatch(sid):
                     continue
                 index.setdefault(sid, []).append(Path(entry.path))
     except OSError:
@@ -989,7 +1024,7 @@ def cotenant_sids(*, cached: bool = False) -> tuple[frozenset[str], tuple[tuple[
             # exists for — a co-tenant old enough to predate the pod store split
             # is also old enough to have been written in that format.
             if isinstance(entry, str):
-                if entry and _UNIT_ID_RE.match(entry):
+                if entry and _UNIT_ID_RE.fullmatch(entry):
                     claimed.add(entry)
                 continue
             if not isinstance(entry, dict):
@@ -1000,7 +1035,7 @@ def cotenant_sids(*, cached: bool = False) -> tuple[frozenset[str], tuple[tuple[
             # instance's behalf.
             for field_name in ("sid", "discarded_sid"):
                 value = entry.get(field_name)
-                if isinstance(value, str) and value and _UNIT_ID_RE.match(value):
+                if isinstance(value, str) and value and _UNIT_ID_RE.fullmatch(value):
                     claimed.add(value)
 
         protected |= claimed

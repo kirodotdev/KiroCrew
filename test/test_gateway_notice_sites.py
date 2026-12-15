@@ -123,24 +123,6 @@ def test_close_interruption_row_carries_its_token() -> None:
     assert row["meta"]["kind"] == tm._CLOSE_INTERRUPTION_KIND
 
 
-def test_crew_no_permit_card_carries_its_token() -> None:
-    # The card text is a module constant; assert the token rides with it.
-    from kiro_crew.apps.builtins.issue_radar.backend import crew_runtime_session as crs
-
-    slot = _Slot()
-    slot.append(
-        "error",
-        crs.NO_PERMIT_CARD,
-        "msg msg-err",
-        meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CREW_TURN_NO_PERMIT),
-    )
-    # The site writes exactly this; the real path is exercised by the parity
-    # test's literal-site scan. Here we pin the token/text pairing.
-    (row,) = slot.appended
-    assert _notice(row) == gn.GATEWAY_NOTICE_CREW_TURN_NO_PERMIT
-    assert row["content"] == crs.NO_PERMIT_CARD
-
-
 def test_meta_shape_for_composed_rows() -> None:
     # The composed families interpolate values; each rides under notice_args.
     dropped = gn.gateway_notice_meta(

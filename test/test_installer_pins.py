@@ -3,8 +3,8 @@
 ``install.sh``, ``setup.sh`` and ``minimal_install.sh`` put the optional
 claude-agent-acp backend on PATH with a global npm install. That install runs
 the package's code as the user, so it takes the exact version recorded in
-``packaging/acp-adapters/package.json`` (which Dependabot bumps after a 7-day
-cooldown) and skips the install when the pin cannot be read, instead of
+``packaging/acp-adapters/package.json`` (which the claude upgrade pull request
+moves) and skips the install when the pin cannot be read, instead of
 falling back to an unpinned name. That pin must stay inside Crew's tested range
 for the adapter (``CLAUDE_ACP_TESTED_RANGE``), or every new claude chat on a
 default install would warn that its adapter is untested.

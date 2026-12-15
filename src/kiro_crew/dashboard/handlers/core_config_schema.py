@@ -9,6 +9,9 @@ import and patch; this module never imports it."""
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 import kiro_crew.config.session_environments as _session_environments
 from kiro_crew.acp_backends import (
     CHAT_RUNTIME_SHARING_HARNESSES,
@@ -19,6 +22,7 @@ from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
 from kiro_crew.computer_use.types import MAX_TREE_NODES_LIMIT as _CU_MAX_TREE_NODES_LIMIT
 from kiro_crew.computer_use.types import MIN_SCREENSHOT_MAX_PX as _CU_MIN_SCREENSHOT_MAX_PX
+from kiro_crew.config.integration_sections import APP_AUTO_UPDATE_OVERRIDES, APP_UPDATE_MODES
 from kiro_crew.config.loader import (
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,
@@ -45,9 +49,11 @@ from kiro_crew.config.loader import (
     _clamp_compact_wait_secs,
     _safe_float,
 )
+from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
 from kiro_crew.config.sections import (
     BROWSER_CHOICES,
     BROWSER_ISOLATIONS,
+    BROWSER_LOCAL_ORIGIN_MAX_LEN,
     BROWSER_LOCAL_ORIGIN_PATTERN,
     BROWSER_LOCAL_ORIGINS_MAX,
     COMPACT_WAIT_SECS_MAX,
@@ -67,11 +73,13 @@ from kiro_crew.config.sections import (
     LIVE_QUALITIES,
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
+    OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
     REMOTE_EDITOR_HOST_PATTERN,
     REMOTE_EDITOR_IDS,
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
+    TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
@@ -81,6 +89,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.config.service_sections import ON_BATTERY_MODES
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
 from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
+from kiro_crew.decision_model_id import MODEL_ID_RE as _DECISION_MODEL_ID_RE
 from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.instances.crew_ref import MAX_CREW_REF_LEN
 from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
@@ -186,7 +195,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
-    # Task Runner's switch (Settings > Display > View). Every start reads it, so no restart.
+    # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a
     # fixed list: the real vocabulary is whatever the live kiro-cli advertises
@@ -256,6 +265,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.
+    "agent.optimizer_instructions": {"type": "str", "max_len": OPTIMIZER_INSTRUCTIONS_MAX_CHARS},
     "agent.approval_mode": {"type": "enum", "values": ["auto", "interactive"]},
     # How long an AD-HOC auto-approve grant lasts. Editable from Settings because
     # every value here still ends: the timed ones are capped at the SafetyOverride
@@ -360,6 +371,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # monitor tool descriptions name as the default.
     "monitoring.prefer_structured_arming": {"type": "bool"},
     "auto_update": {"type": "bool"},
+    "overnight_update": {"type": "bool"},
+    "app_updates.mode": {"type": "enum", "values": list(APP_UPDATE_MODES)},
     "dashboard.mcp_probe_timeout_secs": {
         "type": "int",
         "min": MCP_PROBE_TIMEOUT_MIN,
@@ -388,6 +401,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "min": 0,
         "max": TITLE_REFRESH_EVERY_TURNS_MAX,
     },
+    # The auto-title naming style (Settings -> Chat -> Sessions). Free text; ""
+    # keeps the built-in style. The gate refuses what the loader would cut.
+    "dashboard.title_instructions": {"type": "str", "max_len": TITLE_INSTRUCTIONS_MAX_CHARS},
+    "dashboard.title_refresh_enabled": {"type": "bool"},
     # The sidebar's folder sort mode. A view preference the sidebar menu writes and
     # the kirocrew-dashboard MCP server reads back, so the two draw the tree in
     # the same order; the enum is the loader's own list, spelled once.
@@ -424,6 +441,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
             },
         },
     },
+    # Whether the dashboard and the desktop app remind about updates (the popup,
+    # the system notification, the top-bar pill). Settings → About writes it; a
+    # required update is shown either way.
+    "dashboard.update_reminders": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH
@@ -447,14 +468,14 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # next click with no restart. Only a literal `true` turns it on — a
     # hand-edited non-boolean stays off.
     "dashboard.terminal.reuse_current": {"type": "bool"},
-    # The per-row unread dot on sidebar session cards (Settings → Display →
-    # Sidebar). Default on; only a literal `false` hides it.
+    # The per-row unread dot on sidebar session cards (Settings → Chat →
+    # Sessions). Default on; only a literal `false` hides it.
     "dashboard.show_unread_dot": {"type": "bool"},
     # Session cards start with their linked pull requests and issues open
-    # (Settings → Display, Session Cards). Default off; only a literal `true` opens it.
+    # (Settings → Chat → Sessions). Default off; only a literal `true` opens it.
     "dashboard.expand_linked_items": {"type": "bool"},
     # The quick-search shortcut opens the Command Bar launcher (Settings ->
-    # Display -> View). Default on; only a literal `false` opens the search
+    # General -> Controls). Default on; only a literal `false` opens the search
     # palette instead.
     "dashboard.command_bar_enabled": {"type": "bool"},
     # Channels' sidebar row and Search Everywhere result (the former `channels`
@@ -610,6 +631,16 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Memory → Repeated failures: the opt-in weekly bell note
     # (dashboard/repeated_failures_notice.py). Default OFF in MemoryConfig.
     "memory.repeated_failures_notice": {"type": "bool"},
+    # Pinned memory (``pinned_memory.py``): curated so a setting.change card can
+    # turn it on or off, as the Settings -> Memory switch already can (the
+    # Advanced row links to that switch). ``resettable`` keeps the reset it had as
+    # a schema-derived key (``unset``): it carries no guard a removal could step
+    # around.
+    "memory.pinned_memory": {
+        "type": "enum",
+        "values": list(PINNED_MEMORY_MODES),
+        "resettable": True,
+    },
     # Seconds, or "auto" (600 on a machine with 16 GiB or less, 3600 elsewhere). The
     # field is ``int | str``, which the schema-derived rule cannot edit, so the row
     # keeps its number box here and also takes the one word.
@@ -646,6 +677,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
     },
     "knowledge.extraction_effort": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # The extraction pool's own harness, in ``agent.acp_backend``'s stored vocabulary
+    # and allowlist; the pool judges a pick as it judges that key, and the schema
+    # endpoint offers only the harnesses it can run now (``extraction_backend.choices``).
+    "knowledge.extraction_backend": {"type": "enum", "values_fn": _acp_backend_patch_values},
     "knowledge.extraction_pool_size": {
         "type": "int",
         "min": EXTRACTION_POOL_SIZE_MIN,
@@ -705,6 +740,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "browser.live.quality": {"type": "enum", "values": list(LIVE_QUALITIES)},
     "browser.live.max_fps": {"type": "enum", "values": list(LIVE_MAX_FPS_CHOICES)},
     "browser.live.mask_passwords": {"type": "bool"},
+    # On (the default), Kiro's Chromium grants every page the `local-network`
+    # permission at its next start; loopback is never granted. Its switch is
+    # Settings -> Security -> Browser.
+    "browser.local_network_access": {"type": "bool"},
     # Sign-in for Kiro's Chromium (the edition's browser-credential provider). The
     # switch decides whether the provider's cookies go into Kiro's own Chromium;
     # the domains narrow which of the provider's domains may be used. Only the
@@ -719,7 +758,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "item_pattern": CREDENTIAL_DOMAIN_PATTERN,
     },
     # The Preview tab's allowlist (Settings -> Browser -> Local preview). A list
-    # of `host:port` loopback origins; `item_pattern` refuses any other shape at
+    # of `host:port` loopback origins, or owner-typed dev names (`myapp.test:80`)
+    # for the agent's browser only; `item_pattern` refuses any other shape at
     # the write so the editor can say so, and the loader's
     # `coerce_browser_local_origins` drops anything that still slips in (a
     # hand-edited file). Bounded like the other `str_list` entries. TWO readers:
@@ -731,7 +771,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "dashboard.browser_local_origins": {
         "type": "str_list",
         "max_items": BROWSER_LOCAL_ORIGINS_MAX,
-        "max_item_len": 64,
+        "max_item_len": BROWSER_LOCAL_ORIGIN_MAX_LEN,
         "item_pattern": BROWSER_LOCAL_ORIGIN_PATTERN,
     },
     # Session Environments holds credential-free profiles only, so the masked GET
@@ -753,10 +793,6 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "session_environments.boxd_profiles": {
         "type": "normalized",
         "normalize": _session_environments.validate_boxd_profiles,
-    },
-    "session_environments.kiro_cloud_profiles": {
-        "type": "normalized",
-        "normalize": _session_environments.validate_kiro_cloud_profiles,
     },
     "session_environments.default_profile": {
         "type": "normalized",
@@ -827,9 +863,10 @@ _EDITABLE_CONFIG.update(
 # ``agent.role_models.*`` pins and the ``decisions.model_route`` tiers, because the
 # vocabulary is identically unknowable up front: the id must be one the provider
 # advertises to this account, and ``JUDGE_MODEL_DEFAULT`` INHERITS (the judge keeps
-# the model its agent already resolves). Its grammar stays the bare id, NOT
-# ``_MODEL_PIN_PATTERN``: the decision gate scrubs any model that fails
-# ``decisions.types.is_model_id`` (no ``/``), so a saved ``provider/model`` pin
+# the model its agent already resolves). Its grammar is the gate's own
+# ``MODEL_ID_RE`` plus the empty INHERIT value, NOT ``_MODEL_PIN_PATTERN``: the
+# decision gate scrubs any model that fails ``decisions.types.is_model_id`` (no
+# ``/``, no ``[1m]`` window suffix, no leading ``.`` or ``-``), so such a saved pin
 # would never reach the judge.
 _EDITABLE_CONFIG["decisions.nudge_wake.provider"] = {
     "type": "enum",
@@ -840,9 +877,35 @@ _EDITABLE_CONFIG["decisions.nudge_wake.provider"] = {
 _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"] = {
     "type": "str",
     "max_len": 64,
-    "pattern": r"^[A-Za-z0-9._\-\[\]]*$",
+    "pattern": rf"(?:{_DECISION_MODEL_ID_RE.pattern})?",
     "validate_fn": _validate_role_model,
 }
+
+
+def judge_pin_takes(model_id: object) -> bool:
+    """Whether Settings saves *model_id* as the ``decisions.nudge_wake.llm_model`` pin.
+
+    The PATCH route's own type, length bound and pattern for that key, read from its
+    spec above, so the model list marks exactly the ids that save refuses
+    (:func:`mark_judge_pin_refusals`). The entitlement check (``validate_fn``) is not
+    asked here.
+    """
+    spec = _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"]
+    return (
+        isinstance(model_id, str)
+        and len(model_id) <= spec["max_len"]
+        and re.fullmatch(spec["pattern"], model_id) is not None
+    )
+
+
+def mark_judge_pin_refusals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* for ``GET /api/models``, a row whose ``model_name`` :func:`judge_pin_takes`
+    refuses copied with ``"judge_pinnable": false``. The Decisions card's judge picker
+    leaves such a row out; every other picker lists it as before."""
+    return [
+        row if judge_pin_takes(row.get("model_name")) else {**row, "judge_pinnable": False}
+        for row in rows
+    ]
 
 
 # ``apps.<name>.model``, the model each app's row in Settings → Apps writes. Apps
@@ -863,6 +926,9 @@ _APP_MODEL_SPEC: dict = {
 # Notifications → Sources writes: mute the sessions that app opens.
 _APP_MUTE_SESSIONS_SPEC: dict = {"type": "bool"}
 
+#: ``apps.<name>.auto_update``: follow the global mode (``""``), always, or never.
+_APP_AUTO_UPDATE_SPEC: dict = {"type": "enum", "values": list(APP_AUTO_UPDATE_OVERRIDES)}
+
 
 def _editable_config_spec(path_key: object) -> dict | None:
     """The PATCH spec for *path_key*: a listed field, a per-app setting path, or the
@@ -879,6 +945,8 @@ def _editable_config_spec(path_key: object) -> dict | None:
                 return _APP_MODEL_SPEC
             if parts[2] == "mute_sessions":
                 return _APP_MUTE_SESSIONS_SPEC
+            if parts[2] == "auto_update":
+                return _APP_AUTO_UPDATE_SPEC
         # The Advanced page's schema-derived rule, for a key with no curated one.
         from kiro_crew.dashboard.handlers.config_all_settings import generic_spec
 

@@ -557,6 +557,7 @@ class AdmissionService:
         estimate: ResourceEstimate | None = None,
         allow_queue: bool = True,
         park: bool = False,
+        wait_while: Callable[[], bool] | None = None,
     ) -> Admission:
         """Admit, queue or refuse one root execution charged to *budget_key*.
 
@@ -564,6 +565,7 @@ class AdmissionService:
         than on capacity (a message sent to a busy session): it is bounded by
         the same queue depths and request size and counts as queued, but it is
         not dispatched until that session's drain calls :meth:`start_parked`.
+        *wait_while* keeps a person's message from an open chat past its expiry (``Ticket.waits``).
         """
         if not self.enabled:
             if self._limits.hard_limits:
@@ -624,6 +626,7 @@ class AdmissionService:
                 slots=request.estimate.slots,
                 weight=request.estimate.weight,
                 expires_at=expires_at,
+                wait_while=wait_while,
             )
             if park:
                 result = self._scheduler.park(ticket)
@@ -916,7 +919,7 @@ class AdmissionService:
         if live.work.state is not S.QUEUED:
             live.admitted.set()
             return
-        if self._clock() >= live.ticket.expires_at:
+        if self._clock() >= live.ticket.expires_at and not live.ticket.waits():
             await self._end(live, S.EXPIRED, reason=ReasonCode.QUEUE_EXPIRED)
             return
         try:
@@ -1594,11 +1597,8 @@ class AdmissionService:
         assert self._store is not None
         prior_cancel = live.work.reason is ReasonCode.CANCELLED_BY_USER
         target = S.CANCELLED if prior_cancel else S.UNKNOWN_OUTCOME
-        try:
-            # The terminal write clears the payload, so it is read first.
-            payload = await self._store.tasks.run(self._store.payload_sync, live.work.work_id)
-        except Exception:  # noqa: BLE001 -- the note then carries no prompt
-            payload = None
+        # The terminal write clears the payload, so it is read first.
+        payload = await _settle.reconcile_payload(self._store, live.work.work_id)
         try:
             live.work = await self._store.advance(
                 live.work,
@@ -1764,11 +1764,14 @@ def _load_limits() -> EffectiveLimits:
 
 
 def _open_default_store() -> WorkStore | None:
+    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.paths import data_home
-    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, start_writer
+    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, gateway_network_fs, start_writer
 
+    path = TaskStore.default_path(data_home())
+    mode = gateway_network_fs(KiroCrewConfig.load().agent.task_store_journal_mode, path)
     try:
-        tasks = start_writer(TaskStore(TaskStore.default_path(data_home())).open())
+        tasks = start_writer(TaskStore(path, network_fs=mode).open())
     except TaskStoreUnavailable:
         logger.warning("shared crew: the durable work store is unavailable", exc_info=True)
         return None

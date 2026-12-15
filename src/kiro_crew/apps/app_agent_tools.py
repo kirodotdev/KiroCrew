@@ -128,14 +128,18 @@ def _first_party_apps() -> frozenset[str]:
         return frozenset()
 
 
-def _adopted_first_party_apps(installed: Iterable[str], builtin: frozenset[str]) -> frozenset[str]:
-    """The installed former built-ins adopted from their pin: see the module docstring's Trust.
+def adopted_first_party_apps(
+    names: Iterable[str], builtin: frozenset[str] = frozenset()
+) -> frozenset[str]:
+    """Those of *names* that are former built-ins adopted from their pin, *builtin* aside.
 
-    Only a name the wheel copy declares tools for (or, once deleted, its pin row's frozen
-    block, :func:`shipped_tools`) is asked, so a host with no such adopted record reads
-    no config here.
+    See the module docstring's Trust. Only a name the wheel copy declares tools for (or,
+    once deleted, its pin row's frozen block, :func:`shipped_tools`) is asked, so a host
+    with no such adopted record reads no config here. The tool gate's agent-to-app map
+    keeps the agents of the same apps (``builtin_adoption_gate._publish``), so the gate
+    knows an adopted app's own agents exactly when this set names the app.
     """
-    candidates = {t.app for t in shipped_tools()}.intersection(installed) - builtin
+    candidates = {t.app for t in shipped_tools()}.intersection(names) - builtin
     if not candidates:
         return frozenset()
     from kiro_crew.apps.builtin_adoption_gate import adopted_under_pin_trust
@@ -295,7 +299,7 @@ def declared_tools() -> tuple[DeclaredTool, ...]:
     rows = _fingerprint(str(apps_dir()))
     trusted = _first_party_apps() if rows else frozenset()
     adopted = (
-        _adopted_first_party_apps((row[0] for row in rows[1:]), trusted) if rows else frozenset()
+        adopted_first_party_apps((row[0] for row in rows[1:]), trusted) if rows else frozenset()
     )
     key = (rows, trusted, adopted)
     with _cache_lock:

@@ -54,7 +54,6 @@ logger = logging.getLogger(__name__)
 #: Bound on one view's call, inside the frame's own HTTP budget.
 KAS_CALL_TIMEOUT_SECS = 40.0
 
-#: What the app is told when its chat's agent is not running.
 AGENT_NOT_RUNNING_MESSAGE = (
     "This chat's agent isn't running. Send a message in the chat to resume it, then try again."
 )
@@ -304,7 +303,8 @@ async def kas_app_call(
         error = kas_mcp_apps.rpc_error_of(exc)
         if error is None:
             # No JSON-RPC answer: the process died or the write failed.
-            logger.info("mcp-apps: KAS app call for %s/%s failed: %s", server, tool, exc)
+            # %r: the tool name is the app iframe's choice and may carry a newline.
+            logger.info("mcp-apps: KAS app call for %r/%r failed: %r", server, tool, exc)
             return _refused(409, "agent_not_running", AGENT_NOT_RUNNING_MESSAGE, denied)
         gate = error.get("data", {}).get("gate") if isinstance(error.get("data"), dict) else None
         _audit(

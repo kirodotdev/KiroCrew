@@ -14,12 +14,15 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_confirmed_capability_session``, ``_consult_future``, ``_copilot_mcp_config_path``,
 ``_crew_bridge_snapshots``, ``_fork_request``, ``_kill_sent``, ``_last_activity``,
 ``_last_stop_reason``, ``_liveness_oracle``, ``_loaded_capability_template``,
-``_mcp_json_names``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_report_frame_floor``,
-``_mcp_spec_dropped``, ``_member_stub_allowlist``, ``_mimocode_governed_stop``,
+``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_ref_spec``, ``_mcp_report``,
+``_mcp_report_frame_floor``,
+``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
+``_mimocode_governed_stop``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
-``_pi_mcp_server_names``, ``_pi_worker_stub_names``, ``_pid``,
+``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
-``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_sandbox_cleanup``,
+``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_retryable_stderr_line``,
+``_sandbox_cleanup``,
 ``_scope_unit``, ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_id``,
 ``_session_key``,
 ``_session_mcp_cache``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
@@ -44,7 +47,7 @@ import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew import platform_compat, process_identity
-from kiro_crew.acp import raw_sdk_tasks, runtime_process_tree
+from kiro_crew.acp import raw_sdk_tasks, runtime_process_tree, transport_errors
 from kiro_crew.acp._dispatch import BackgroundLaunchRecord
 from kiro_crew.acp.client_spawn_env import KIRO_CLI_BIN
 from kiro_crew.acp.client_timeouts import (
@@ -351,6 +354,8 @@ async def _drain_stderr(
             continue
         if self.memory_mode == "persistent":
             self._stderr_lines.append(text)
+            if transport_errors.classify_provider_error(text).retryable:
+                self._retryable_stderr_line = (now, text)
             redacted, _ = redact_exfiltration_urls(text)
             redacted, _ = redact_credentials(redacted)
             logger.warning("%s stderr: %s", label, redacted)
@@ -704,6 +709,7 @@ def _reset_state(self: AcpClient) -> None:
     handoff_path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
+    self._pi_mcp_refused = ()
     if handoff_path:
         try:
             os.remove(handoff_path)
@@ -747,6 +753,9 @@ def _reset_state(self: AcpClient) -> None:
     self._mcp_ref_spec = None
     self._mcp_json_names = ()
     self._mcp_spec_dropped = ()
+    self._mcp_withheld = ()
+    self._mcp_lag_dropped = ()
+    self._mcp_stub_lost = ()
     self._spec_denied_tools = frozenset()
     self._spec_shell_allowlist = None
     self._spec_write_allowlist = None
@@ -797,6 +806,7 @@ def _reset_state(self: AcpClient) -> None:
     # The replacement process cannot send an abandoned compaction's terminal.
     clear_stale_compaction_state(self)
     self._stderr_lines.clear()
+    self._retryable_stderr_line = None
     # A fresh process opens a fresh registration window: cleared WITH the
     # ring, so the latch and the evidence it gates always describe the same
     # child.
@@ -968,14 +978,20 @@ async def _sandbox_init_failure(self: AcpClient) -> AcpSandboxInitFailed | None:
         return None
     # The WHOLE tail, not its last line: the launcher's own refusal line is
     # what corroboration keys on, and a burst can end on the child's generic
-    # "failed to spawn" instead.
-    detail, _ = redact_exfiltration_urls(haystack)
+    # "failed to spawn" instead. It classifies the tail redacted as one text;
+    # the error shows it with a key the child wrapped across two lines masked.
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped
+
+    detail, _ = redact_exfiltration_urls(join_redacting_wrapped(self._stderr_lines))
     detail, _ = redact_credentials(detail)
+    classified, _ = redact_exfiltration_urls(haystack)
+    classified, _ = redact_credentials(classified)
     return await sandbox_init_failure(
         detail,
         crew_wrap=self._sandbox_wrapped_by_crew,
         mode=self._sandbox_mode,
         extra_hidden_dirs=self._sandbox_hidden_dirs,
+        corroboration_output=classified,
     )
 
 
@@ -1028,9 +1044,15 @@ async def _registration_throttle_line(self: AcpClient) -> str | None:
     await self._settle_stderr()
     if not self._stderr_lines:
         return None
-    line = registration_throttle_line("\n".join(self._stderr_lines))
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
+
+    tail = "\n".join(self._stderr_lines)
+    line = registration_throttle_line(tail)
     if line is None:
         return None
+    # Redacted alone below, the line could keep half of a key the child wrapped
+    # across two lines, so it is quoted from the tail with that key masked.
+    line = shown_line(tail, join_redacting_wrapped(self._stderr_lines), line)
     line, _ = redact_exfiltration_urls(line)
     line, _ = redact_credentials(line)
     return line

@@ -109,6 +109,24 @@ class TestScalarHelpers:
         assert onboarding_scan._count_secret_fields(spec) == 3
 
     @pytest.mark.parametrize(
+        "spec, expected",
+        [
+            ({"command": "x", "env": {}}, 0),
+            ({"command": "x", "env": []}, 0),
+            ({"url": "https://example.test/mcp", "headers": {}}, 0),
+            ({"command": "x", "env": {"A": "1"}}, 1),
+            ({"url": "https://example.test/mcp", "headers": {"X-Trace": "1"}}, 1),
+            ({"command": "x", "env": {"A": {}}}, 1),
+            ({"command": "x", "env": None}, 1),
+        ],
+        ids=["env-map", "env-list", "headers-map", "env-key", "headers-key", "env-nested", "null"],
+    )
+    def test_an_empty_secret_container_counts_no_field(
+        self, spec: dict[str, object], expected: int
+    ) -> None:
+        assert onboarding_scan._count_secret_fields(spec) == expected
+
+    @pytest.mark.parametrize(
         "url, unsafe",
         [
             ("https://example.com", False),

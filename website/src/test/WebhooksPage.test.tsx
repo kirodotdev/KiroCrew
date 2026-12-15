@@ -180,6 +180,16 @@ describe('Webhooks source rail', () => {
   })
 })
 
+describe('page landmarks', () => {
+  it('leaves the main landmark to the app shell', async () => {
+    // The shell's own <main> already wraps every routed page, so a second one inside it
+    // is a nested main landmark (axe landmark-main-is-top-level, landmark-no-duplicate-main).
+    const { container } = mount(POPULATED)
+    await screen.findByTestId('webhook-row-token-wht_review')
+    expect(container.querySelector('main')).toBeNull()
+  })
+})
+
 describe('selected source detail', () => {
   it('shows routing, shared connection, and collapsed advanced sections', async () => {
     mount(POPULATED)

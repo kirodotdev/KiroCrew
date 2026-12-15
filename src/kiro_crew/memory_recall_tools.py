@@ -57,6 +57,9 @@ from typing import Any, NamedTuple
 from kiro_crew import (
     _sqlite_compat,
     memory_edit,
+)
+from kiro_crew import memory_recall_notebook as notebook_mod
+from kiro_crew import (
     memory_record_facets,
     memory_record_meaning,
 )
@@ -65,13 +68,14 @@ from kiro_crew import (
     memory_v2,
 )
 from kiro_crew.memory_recall_filters import _stored_instant, as_of_now
+from kiro_crew.sentence_marks import SPACED_SENTENCE_ENDS, SPACELESS_SENTENCE_ENDS
 
 logger = logging.getLogger(__name__)
 
 MODES = ("auto", "words", "meaning", "exact", "latest", "browse")
 #: Rows one reply lists.
 ROW_LIMIT = 8
-#: A listed row's text is kept whole up to this many characters, then cut at a sentence end.
+#: A listed row's text is kept whole up to this many characters, then cut (:func:`cut_text`).
 ROW_CHARS = 1_200
 #: What every line of a listed row's text starts with; only a row's head line does not.
 BODY_INDENT = "  "
@@ -96,6 +100,13 @@ NOTE_CLOSEST = "These rows hold the most of its words, most first; the first hol
 NOTE_ABSENT_WORDS = "Words no stored memory holds: {}"
 NOTE_ABSENT_WORDS_HIDDEN = "Some words of the query that no stored memory holds are not shown here."
 NOTE_NO_MEANING = "No stored memory is close in meaning to the query."
+#: Lines for a session whose memory is database rows and a notebook.
+NOTE_NO_ROW_WORDS = "No stored database row holds every word of the query."
+NOTE_NO_ROW_MEANING = "No stored database row is close in meaning to the query."
+NOTE_NOTEBOOK_NO_VECTORS = "The notebook has no meaning vectors and was not compared."
+NOTE_NOTEBOOK_NO_KEYS = "The notebook has no keys, so only database rows were listed."
+NOTE_NOTEBOOK_BLOCK = "Notebook entries, not database rows:"
+NOTE_MORE_NOTEBOOK = "More notebook entries match; ask a narrower question to see others."
 NOTE_UNSCORED = "{} stored memories have no meaning vector yet and were not compared."
 NOTE_NOT_MENTIONED = "No stored memory mentions {}"
 NOTE_NOT_MENTIONED_HIDDEN = (
@@ -372,8 +383,9 @@ class Identifier:
     """An identifier read from the query, and the patterns that find it in a row.
 
     ``pattern`` decides whether a row holds the identifier at all. ``spelled``, where
-    the identifier has one, finds it written out as what it is; it only orders rows.
-    Both read a row's folded search text, so ``needle`` is folded the same way.
+    the identifier has one, finds it written out as what it is: it orders ``exact``'s
+    rows, and it is what names a PR or issue number the query wrote as one
+    (:func:`_naming`). Both read a row's folded search text, so ``needle`` is folded the same way.
     ``plain`` marks a number the query wrote bare, with nothing saying what it is.
     """
 
@@ -397,6 +409,8 @@ _FORMS: tuple[tuple[str, int, str, str], ...] = (
     # issue comes before one that holds the same digits as a count or part of a date.
     (_NUMBER_LEAD + r"(\d{1,9})\b", _I, r"(?<!\d)", r"(?!\d)"),
     (r"\b(chat-\d{1,9}-\d{6,12})\b", _I, _LEFT, r"(?![0-9A-Za-z]|-\d)"),
+    # A uuid, an experience's id: one identifier, not two hex ids and a number.
+    (r"\b([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b", _I, _LEFT, _RIGHT),
     (r"\b(it_[0-9a-f]{6,32})\b", _I, _LEFT, _RIGHT),
     (r"\b(P\d{6,12})\b", 0, _LEFT, _RIGHT),
     (r"\b(i-[0-9a-f]{8,17})\b", _I, _LEFT, _RIGHT),
@@ -499,29 +513,74 @@ def _newest_first(row: dict) -> tuple[bool, int, str, str]:
     return (instant is None, age, row["kind"], str(row["id"]))
 
 
-def _holding_words(rows: Iterable[dict], query: str) -> Iterator[tuple[float, dict]]:
-    """Each row holding every word of *query*, with the Memory page's match score."""
-    tokens = memory_edit._normalized(query).split()
-    for row in rows:
-        folded = memory_edit.folded_search_text(row)
-        if all(token in folded for token in tokens):
-            key = memory_edit._normalized(row["key"] or "")
-            yield memory_record_facets.match_score(tokens, key, folded), row
+def _query_words(query: str) -> list[str]:
+    """The words ``words`` and ``latest`` look for: the query folded and split on
+    whitespace, each CJK run as its pairs, since Chinese is written without spaces.
+    A word with no letter or digit (a spaced ``-`` or ``?``) is no word: as a
+    substring it would match almost every row."""
+    words = memory_v2.split_cjk(memory_edit._normalized(query).split())
+    # A query of punctuation alone is still looked for as written.
+    return [word for word in words if any(char.isalnum() for char in word)] or words
 
 
-def _mentions(folded: str, identifiers: Iterable[Identifier]) -> list[Identifier]:
-    """The identifiers that a row's folded search text names as the query wrote them.
+def _word_needles(query: str) -> list[re.Pattern[str]]:
+    """The words of *query* (:func:`_query_words`) as patterns over folded text."""
+    return [re.compile(re.escape(word)) for word in dict.fromkeys(_query_words(query))]
+
+
+class LatestResult(NamedTuple):
+    """What :func:`latest_rows` found: the rows, whether more were found, and how many
+    of the query's ``wanted`` distinct words the first row holds."""
+
+    rows: list[dict]
+    more: bool
+    held: int
+    wanted: int
+
+
+def latest_rows(rows: Iterable[dict], query: str) -> LatestResult:
+    """Rows holding every word of *query*, newest first by :func:`recorded`'s date.
+
+    When no row holds every word, the rows holding the most of them instead, most
+    first and newest first among rows holding as many.
+    """
+    wanted = list(dict.fromkeys(_query_words(query)))
+
+    def candidates() -> Iterator[tuple[tuple[Any, ...], dict]]:
+        for row in rows:
+            folded = memory_edit.folded_search_text(row)
+            held = sum(token in folded for token in wanted)
+            if held:
+                yield (-held, *_newest_first(row)), row
+
+    best = heapq.nsmallest(ROW_LIMIT + 1, candidates(), key=lambda pair: pair[0])
+    if best and -best[0][0][0] == len(wanted):
+        best = [pair for pair in best if -pair[0][0] == len(wanted)]
+    held = -best[0][0][0] if best else 0
+    more = len(best) > ROW_LIMIT
+    if more and held < len(wanted):
+        # As in ``words``: more to see only when a row left out holds as many words
+        # as the last one listed.
+        more = best[ROW_LIMIT][0][0] == best[ROW_LIMIT - 1][0][0]
+    listed = [row for _, row in best[:ROW_LIMIT]]
+    return LatestResult(listed, more, held, len(wanted))
+
+
+def _naming(ident: Identifier) -> re.Pattern[str]:
+    """The pattern that finds *ident* named in a row as the query wrote it.
 
     A PR or issue number the query wrote as one (``#2``, ``PR 2``) is named only where
     the row spells it so too, the test ``exact`` orders by: its digits alone are as
     often a count, a step or part of a version. Every other identifier, a number the
     query wrote bare included, is named where ``pattern`` finds it.
     """
+    return ident.pattern if ident.plain or not ident.spelled else ident.spelled
+
+
+def _mentions(folded: str, identifiers: Iterable[Identifier]) -> list[Identifier]:
+    """The identifiers that a row's folded search text names (:func:`_naming`)."""
     return [
-        ident
-        for ident in identifiers
-        if ident.needle in folded
-        and (ident.pattern if ident.plain or not ident.spelled else ident.spelled).search(folded)
+        ident for ident in identifiers if ident.needle in folded and _naming(ident).search(folded)
     ]
 
 
@@ -558,7 +617,7 @@ def words_rows(rows: Iterable[dict], query: str) -> WordsResult:
     either list, newest first, and a row that only mentions it is a candidate of
     the second list.
     """
-    tokens = memory_edit._normalized(query).split()
+    tokens = _query_words(query)
     wanted = list(dict.fromkeys(tokens))
     ordering = [
         ident for ident in identifier_tokens(query) if not (ident.plain and len(ident.needle) == 4)
@@ -636,11 +695,6 @@ def words_rows(rows: Iterable[dict], query: str) -> WordsResult:
     )
 
 
-def latest_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool]:
-    """Rows holding every word of *query*, newest first by :func:`recorded`'s date."""
-    return _first((_newest_first(row), row) for _, row in _holding_words(rows, query))
-
-
 def meaning_rows(
     rows: Iterable[dict], scores: dict[tuple[str, str], float]
 ) -> tuple[list[dict], bool, int]:
@@ -664,33 +718,64 @@ def meaning_rows(
     return listed, more, unscored
 
 
-def exact_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool, list[str], int]:
-    """Rows holding an identifier in *query* (or the whole query as a phrase), newest first.
+#: The quote marks a query may wrap its phrase in: each opener to the closer at the
+#: same place in the second string, full-width forms included.
+_QUOTES = dict(zip("\"'`＂＇｀“‘„「『«‹", "\"'`＂＇｀”’“」』»›"))
+
+
+def _unquoted(phrase: str) -> str:
+    """*phrase* without the one pair of quote marks it is wholly wrapped in, if any.
+
+    A phrase that holds either of its marks again inside is left as written.
+    """
+    close = _QUOTES.get(phrase[:1])
+    inner = phrase[1:-1]
+    if close and len(phrase) > 2 and phrase.endswith(close) and inner.strip():
+        if phrase[0] not in inner and close not in inner:
+            return inner.strip()
+    return phrase
+
+
+def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
+    """The identifiers ``exact`` looks for in *query* (the whole query as a phrase when it
+    names none, without the one pair of quote marks it is wholly wrapped in), and how
+    many past ``MAX_IDENTIFIERS`` were left out."""
+    identifiers = identifier_tokens(query)
+    if not identifiers:
+        text = _unquoted(query.strip())
+        phrase = memory_edit._normalized(text)
+        identifiers = [Identifier(text, phrase, re.compile(re.escape(phrase)))]
+    return identifiers[:MAX_IDENTIFIERS], max(0, len(identifiers) - MAX_IDENTIFIERS)
+
+
+def exact_rows(
+    rows: Iterable[dict], query: str, held_elsewhere: Iterable[str] = ()
+) -> tuple[list[dict], bool, list[str], int]:
+    """Rows holding an identifier in *query* (or its phrase, :func:`exact_identifiers`), newest first.
 
     A PR or issue number is also an ordinary number, so the rows that spell it as a
     PR or issue come first and the rows that only hold the number follow. How a row
     spells it never decides whether the identifier is reported missing.
 
     Returns the rows, whether more were found, the identifiers no row holds, and how
-    many identifiers past ``MAX_IDENTIFIERS`` were not looked for.
+    many identifiers past ``MAX_IDENTIFIERS`` were not looked for. *held_elsewhere* are
+    needles another part of the memory (the notebook) holds: they are not missing.
     """
-    identifiers = identifier_tokens(query)
-    if not identifiers:
-        phrase = memory_edit._normalized(query.strip())
-        identifiers = [Identifier(query.strip(), phrase, re.compile(re.escape(phrase)))]
-    skipped = max(0, len(identifiers) - MAX_IDENTIFIERS)
-    identifiers = identifiers[:MAX_IDENTIFIERS]
-    held: set[str] = set()
+    identifiers, skipped = exact_identifiers(query)
+    held: set[str] = set(held_elsewhere)
 
     def holding() -> Iterator[tuple[tuple[bool, bool, int, str, str], dict]]:
         for row in rows:
             # The text the Memory page searches. An experience's id is not part of
-            # it: a short number would be found inside a random id.
+            # it: a short number would be found inside a random id. A query that
+            # names the whole id finds the experience itself.
             folded = memory_edit.folded_search_text(row)
+            own_id = memory_edit._normalized(str(row["id"])) if row["kind"] == "episode" else ""
             named = [
                 ident
                 for ident in identifiers
-                if ident.needle in folded and ident.pattern.search(folded)
+                if ident.needle == own_id
+                or (ident.needle in folded and ident.pattern.search(folded))
             ]
             if not named:
                 continue
@@ -716,14 +801,71 @@ def browse_rows(rows: Iterable[dict], prefix: str) -> tuple[list[dict], bool]:
 # ---- the reply ----------------------------------------------------------------------
 
 
-def cut_text(text: str, limit: int = ROW_CHARS) -> str:
-    """*text* whole up to *limit* characters, else cut at the last sentence end before it."""
+#: A sentence end in a recalled row: a Latin or spaced mark before whitespace or the
+#: end, a spaceless mark, or a line break.
+_SENTENCE_END_RE = re.compile(
+    rf"[.!?{SPACED_SENTENCE_ENDS}](?:\s|$)|[{SPACELESS_SENTENCE_ENDS}]|\n"
+)
+
+
+def _cut_at(head: str, limit: int, at_least: int = 0) -> int:
+    """Where to cut *head*: at its last sentence end in its second half and at or
+    past *at_least*, else at *limit*."""
+    ends = [m.end() for m in _SENTENCE_END_RE.finditer(head)]
+    return ends[-1] if ends and ends[-1] >= max(limit // 2, at_least) else limit
+
+
+def _folded(text: str) -> tuple[str, list[int]]:
+    """*text* folded the way a row's search text is, and for each folded character
+    the index in *text* it comes from.
+
+    shortcut: folded one character at a time, so a match that needs characters to
+    combine first (a letter and a separate accent) is not found here; that row keeps
+    its head cut. Fold whole runs with an offset map if that case matters.
+    """
+    parts: list[str] = []
+    origin: list[int] = []
+    for index, char in enumerate(text):
+        folded = memory_edit._normalized(char)
+        parts.append(folded)
+        origin.extend([index] * len(folded))
+    return "".join(parts), origin
+
+
+def cut_text(text: str, limit: int = ROW_CHARS, needles: Iterable[re.Pattern[str]] = ()) -> str:
+    """*text* whole up to *limit* characters, else cut at the last sentence end before it.
+
+    *needles* are what the request looked for, as patterns over folded text. When
+    the first match of one of them ends past that cut, the part kept is instead at
+    most *limit* characters holding the earliest such match, from the first
+    sentence start in the *limit* characters before its end. Callers pass text that
+    is already redacted, so the needles are looked for, and the part kept is taken,
+    only in what a reader may see.
+    """
     if len(text) <= limit:
         return text
-    head = text[:limit]
-    ends = [m.end() for m in re.finditer(r"[.!?](?:\s|$)|[。！？]|\n", head)]
-    cut = ends[-1] if ends and ends[-1] >= limit // 2 else limit
-    return head[:cut].rstrip() + " … [cut]"
+    cut = _cut_at(text[:limit], limit)
+    late: list[tuple[int, int]] = []
+    if needles := list(needles):
+        folded, origin = _folded(text)
+        for needle in needles:
+            match = needle.search(folded)
+            if match and match.end() > match.start():
+                span = origin[match.start()], origin[match.end() - 1] + 1
+                if span[1] > cut:
+                    late.append(span)
+    if not late:
+        return text[:cut].rstrip() + " … [cut]"
+    start, end = min(late)
+    # A match longer than *limit* is shown from its start.
+    begin = max(0, min(start, end - limit))
+    if begin and (first_end := _SENTENCE_END_RE.search(text, begin, start)):
+        begin = first_end.end()
+    window = text[begin:]
+    lead = "[cut] … " if begin else ""
+    if len(window) <= limit:
+        return lead + window.strip()
+    return lead + window[: _cut_at(window[:limit], limit, end - begin)].strip() + " … [cut]"
 
 
 def _ref(row: dict) -> str:
@@ -754,10 +896,13 @@ def _redacted_body(row: dict, redact: Callable[[str], str]) -> str:
     return redact(_body(row) or "")
 
 
-def _row_text(row: dict, redact: Callable[[str], str]) -> str:
+def _row_text(
+    row: dict, redact: Callable[[str], str], needles: Iterable[re.Pattern[str]] = ()
+) -> str:
     """One listed row, redacted: a head line at the margin, the body indented under it.
 
-    The body is redacted whole and only then cut: a cut can leave the head of a
+    The body is redacted whole and only then cut, around *needles* when its head
+    does not hold them (:func:`cut_text`): a cut can leave the head of a
     credential too short to recognise, and a body that is a JSON document stops
     being one once the head line is joined to it. The head is redacted by itself,
     for the key or id in its reference: a fact or lesson is named by its key
@@ -772,7 +917,21 @@ def _row_text(row: dict, redact: Callable[[str], str]) -> str:
     if day := recorded(row):
         head += f", recorded {day}"
     head = " ".join(redact(head).splitlines())
-    body = cut_text(_redacted_body(row, redact))
+    body = cut_text(_redacted_body(row, redact), needles=needles)
+    return "\n".join([head, *(BODY_INDENT + line for line in body.splitlines())])
+
+
+def _entry_text(
+    entry: notebook_mod.Entry,
+    redact: Callable[[str], str],
+    needles: Iterable[re.Pattern[str]] = (),
+) -> str:
+    """One listed notebook entry, shaped and redacted like :func:`_row_text`: a head line
+    naming its file and time, the text indented under it, redacted whole and then cut
+    around *needles*."""
+    head = f"[notebook:{entry.source}]" + (f" recorded {entry.when}" if entry.when else "")
+    head = " ".join(redact(head).splitlines())
+    body = cut_text(redact(entry.text), needles=needles)
     return "\n".join([head, *(BODY_INDENT + line for line in body.splitlines())])
 
 
@@ -784,33 +943,52 @@ def render(
     notes: list[str],
     redact: Callable[[str], str],
     more_note: Callable[[int], str] | None = None,
+    notebook: list[notebook_mod.Entry] | None = None,
+    notebook_more: bool = False,
+    needles: Iterable[re.Pattern[str]] = (),
 ) -> dict:
     """The model-facing reply: header, notes, rows, footer.
+
+    *needles* are what the mode looked for: a long row or entry is cut around them
+    (:func:`cut_text`).
 
     ``context`` is at most ``REPLY_BYTES`` of UTF-8; ``ids`` names the rows it lists.
     A row or a note that holds a look-alike of the memory frame has it neutralized,
     so the reply carries one opener and one closer: the genuine ones.
 
     When rows were left out, the reply ends with ``more_note(count)`` for the
-    ``count`` rows it shows, or ``NOTE_MORE`` without one.
+    ``count`` rows it shows, or ``NOTE_MORE`` without one. *notebook* entries are listed
+    in their own block under the rows, and are the first to be dropped to fit; ``ids``
+    names rows only.
     """
     from kiro_crew.context_assembly.markers import neutralize_memory_frame
 
     lines = [neutralize_memory_frame(redact(note)) for note in notes]
-    blocks = [neutralize_memory_frame(_row_text(row, redact)) for row in rows]
-    shown = list(rows)
+    needles = list(needles)
+    blocks = [neutralize_memory_frame(_row_text(row, redact, needles)) for row in rows]
+    entry_blocks = [
+        neutralize_memory_frame(_entry_text(e, redact, needles)) for e in notebook or ()
+    ]
 
     def text(count: int) -> str:
+        # *count* items of the rows followed by the notebook entries.
+        shown_rows = min(count, len(blocks))
+        listed = entry_blocks[: count - shown_rows]
         tail = []
-        if count < len(blocks) or more:
-            line = more_note(count) if more_note else NOTE_MORE
+        if shown_rows < len(blocks) or more:
+            line = more_note(shown_rows) if more_note else NOTE_MORE
             tail.append(neutralize_memory_frame(redact(line)))
-        return "\n\n".join([_HEADER, f"mode={mode}", *lines, *blocks[:count], *tail, _FOOTER])
+        block = [NOTE_NOTEBOOK_BLOCK, *listed] if listed else []
+        if len(listed) < len(entry_blocks) or notebook_more:
+            block.append(NOTE_MORE_NOTEBOOK)
+        return "\n\n".join(
+            [_HEADER, f"mode={mode}", *lines, *blocks[:shown_rows], *tail, *block, _FOOTER]
+        )
 
-    count = len(blocks)
+    count = len(blocks) + len(entry_blocks)
     while count and len(text(count).encode("utf-8")) > REPLY_BYTES:
         count -= 1
-    shown = shown[:count]
+    shown = list(rows)[: min(count, len(blocks))]
     return {"mode": mode, "context": text(count), "ids": [redact(_ref(row)) for row in shown]}
 
 
@@ -827,7 +1005,7 @@ class QueryEcho:
 
     def __init__(self, query: str, redact: Callable[[str], str]) -> None:
         self._safe = memory_edit._normalized(redact(query))
-        self._words = frozenset(self._safe.split())
+        self._words = frozenset(memory_v2.split_cjk(self._safe.split()))
 
     def keeps(self, piece: str) -> bool:
         """Whether redacting the whole query left *piece*, a run of its text, unchanged."""
@@ -895,8 +1073,16 @@ def run(
     query: str,
     project_dir: str | Path | None,
     redact: Callable[[str], str],
+    notebook_documents: Callable[[], Iterable[tuple[str, str]]] | None = None,
 ) -> dict:
-    """Answer one recall request in *mode* (anything but ``auto``)."""
+    """Answer one recall request in *mode* (anything but ``auto``).
+
+    *notebook_documents* opens the ``(path, content)`` documents of the session's
+    notebook when it has one beside its rows (a session with no Bot). ``words``,
+    ``exact`` and ``latest`` then read it too, one document at a time on this thread, so
+    a "none" is said only after both parts were read; ``browse`` and ``meaning`` say
+    what they did not read. ``None`` is a store whose rows are all of it.
+    """
     query = query.strip()
     longest = MAX_NEEDLE if mode == "browse" else 2000
     if not MIN_NEEDLE <= len(query) <= longest:
@@ -922,6 +1108,18 @@ def run(
     notes: list[str] = []
     echo = QueryEcho(query, redact)
     more_note: Callable[[int], str] | None = None
+    check = _deadline_check()
+    book = notebook_documents is not None
+
+    def notebook() -> Iterator[notebook_mod.Entry]:
+        assert notebook_documents is not None
+        return notebook_mod.entries(notebook_documents(), check)
+
+    listed: list[notebook_mod.Entry] = []
+    listed_more = False
+    # What a long row is cut around: what the mode looked for. ``meaning`` and
+    # ``browse`` match no text.
+    needles: list[re.Pattern[str]] = []
     with (
         _reading(store) as snapshot,
         contextlib.closing(visible_rows(snapshot, project_dir)) as visible,
@@ -930,8 +1128,17 @@ def run(
             found = words_rows(visible, query)
             rows, more, held, wanted, absent = found[:5]
             more_note = _words_more_note(found, echo)
+            # A row is listed for a word or for an identifier it mentions, found as
+            # ``_mentions`` finds it.
+            needles = [_naming(ident) for ident in found.ordering] + _word_needles(query)
+            if book:
+                listed, listed_more, in_notebook = notebook_mod.holding_words(
+                    notebook(), _query_words(query), ROW_LIMIT
+                )
+                # A word the notebook holds is not one that no stored memory holds.
+                absent = [w for w in absent if w not in in_notebook]
             if held < wanted:
-                notes.append(NOTE_NO_WORDS)
+                notes.append(NOTE_NO_ROW_WORDS if listed else NOTE_NO_WORDS)
                 # Rows that mention an identifier are not ordered by the words they hold.
                 if rows and not found.named:
                     notes.append(NOTE_CLOSEST.format(held, wanted))
@@ -946,9 +1153,18 @@ def run(
             if unscored:
                 notes.append(NOTE_UNSCORED.format(unscored))
             elif not rows:
-                notes.append(NOTE_NO_MEANING)
+                notes.append(NOTE_NO_ROW_MEANING if book else NOTE_NO_MEANING)
+            if book:
+                notes.append(NOTE_NOTEBOOK_NO_VECTORS)
         elif mode == "exact":
-            rows, more, missing, skipped = exact_rows(visible, query)
+            held_elsewhere: set[str] = set()
+            identifiers, _ = exact_identifiers(query)
+            needles = [ident.pattern for ident in identifiers]
+            if book:
+                listed, listed_more, held_elsewhere = notebook_mod.holding_identifiers(
+                    notebook(), identifiers, ROW_LIMIT
+                )
+            rows, more, missing, skipped = exact_rows(visible, query, held_elsewhere)
             # One line for every identifier that cannot be shown, however many there are.
             notes.extend(
                 dict.fromkeys(
@@ -959,13 +1175,37 @@ def run(
             if skipped:
                 notes.append(NOTE_SKIPPED.format(MAX_IDENTIFIERS))
         elif mode == "latest":
-            rows, more = latest_rows(visible, query)
-            more_note = _older_left_out
-            notes.append(NOTE_LATEST)
-            if not rows:
-                notes.append(NOTE_NO_WORDS)
+            newest = latest_rows(visible, query)
+            rows, more = newest.rows, newest.more
+            needles = _word_needles(query)
+            if book:
+                listed, listed_more, _ = notebook_mod.holding_words(
+                    notebook(), _query_words(query), ROW_LIMIT
+                )
+            held, wanted = newest.held, newest.wanted
+            if held < wanted:
+                # A closest list is ordered by words first, and a row left out of it
+                # may hold fewer words yet be newer.
+                notes.append(NOTE_NO_ROW_WORDS if listed else NOTE_NO_WORDS)
+                if rows:
+                    notes.append(NOTE_CLOSEST.format(held, wanted))
+            else:
+                notes.append(NOTE_LATEST)
+                more_note = _older_left_out
         else:
             rows, more = browse_rows(visible, query)
             if not rows:
                 notes.append(echo.line(NOTE_NO_KEY, query, NOTE_NO_KEY_HIDDEN))
-    return render(mode, rows, more=more, notes=notes, redact=redact, more_note=more_note)
+            if book:
+                notes.append(NOTE_NOTEBOOK_NO_KEYS)
+    return render(
+        mode,
+        rows,
+        more=more,
+        notes=notes,
+        redact=redact,
+        more_note=more_note,
+        notebook=listed,
+        notebook_more=listed_more,
+        needles=needles,
+    )

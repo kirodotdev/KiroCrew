@@ -364,6 +364,7 @@ async def permission_pre_tool_block(
             extra_hooks=spec_hooks,
             extra_hooks_cwd=spec_hooks_cwd,
             extra_hooks_tool_names=spec_names,
+            extra_hooks_tool_id=harness_tool_id or None,
             tool_match_names=match_names,
             acp_session_id=acp_session_id,
         )
@@ -598,6 +599,14 @@ async def _run_one_lane_hook(hook: ScriptHook, context: str, payload: dict) -> N
     has to do the same or the completed run is lost and the Hooks page restores the
     previous persisted values.
     """
+    from kiro_crew.hook_scope import hook_in_scope, is_scoped
+
+    # The moved session is the one in scope or not; no key names nobody, so a
+    # scoped hook does not run.
+    if is_scoped(hook) and not await asyncio.to_thread(
+        hook_in_scope, hook, session_key=str(payload.get("session_key") or "")
+    ):
+        return
     if hook.matcher:
         matched = await asyncio.to_thread(
             _context_matches, hook.matcher, hook.matcher_mode, context

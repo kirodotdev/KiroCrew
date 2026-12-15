@@ -27,7 +27,7 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,6 +38,7 @@ from kiro_crew.config import live
 from kiro_crew.config.paths import config_dir
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.owner_only_files import owner_only_opener
+from kiro_crew.url_token_end import url_runs
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +74,9 @@ def _sandbox_confined() -> bool:
         return False
 
 
-#: A URL run, stopped only at whitespace and at the characters that cannot
-#: appear in one. Which trailing characters actually belong to the address is
+#: A URL run, stopped at whitespace and at the characters that cannot appear in
+#: one; ``_url_runs`` also ends it at a fullwidth mark, and every reader goes
+#: through ``_url_runs``. Which trailing characters belong to the address is
 #: decided by ``_trim_url``, because a bracket can be either. The scheme is
 #: case-insensitive per RFC 3986, so ``HTTPS://…`` is still a link, not prose.
 _URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
@@ -209,12 +211,21 @@ def _url_spans(text: str) -> list[tuple[int, int, str]]:
     span tells them apart.
     """
     spans: list[tuple[int, int, str]] = []
-    for match in _URL_RE.finditer(text):
+    for start, end in _url_runs(text):
         # Never empty: the pattern needs a scheme plus one character, and
         # _trim_url stops at the scheme, so the shortest survivor is "http://a".
-        url = _trim_url(match.group(0))
-        spans.append((match.start(), match.start() + len(url), url))
+        url = _trim_url(text[start:end])
+        spans.append((start, start + len(url), url))
     return spans
+
+
+def _url_runs(text: str) -> Iterator[tuple[int, int]]:
+    """``(start, end)`` of every URL run in ``text``, front to back, untrimmed.
+
+    A run also ends at a fullwidth mark (:func:`url_runs`): CJK prose puts one
+    such as 。 or （ straight after a link, with no space between.
+    """
+    return url_runs(_URL_RE, text)
 
 
 def _unique_urls(text: str) -> list[str]:
@@ -283,9 +294,9 @@ def _outcome_tail(text: str, limit: int) -> str:
     if len(line) <= limit:
         return line
     start = len(line) - limit
-    for match in _URL_RE.finditer(line):
-        if match.start() < start < match.end():
-            start = match.end()
+    for run_start, run_end in _url_runs(line):
+        if run_start < start < run_end:
+            start = run_end
             break
     return line[start:]
 
@@ -298,11 +309,11 @@ def _head_before(text: str, limit: int) -> str:
     a scan of the slice would report no URL and leave a bare ``a http`` behind.
     """
     end = limit
-    for match in _URL_RE.finditer(text):
-        if match.start() >= end:
+    for run_start, run_end in _url_runs(text):
+        if run_start >= end:
             break
-        if match.start() < end < match.end():
-            end = match.start()
+        if run_start < end < run_end:
+            end = run_start
             break
     return text[:end]
 
@@ -355,13 +366,13 @@ def _raw_lines(path: Path) -> list[bytes]:
 
 
 # The text fields the dashboard redacts with string scanners before serving a run.
-_SERVED_TEXT_FIELDS = ("summary", "error", "trace")
+_SERVED_TEXT_FIELDS = ("job_name", "summary", "error", "trace")
 
 
 def _served_row(line: bytes) -> dict[str, Any] | None:
     """*line* as a run the history routes can serve, or ``None`` to skip it.
 
-    Read paths only. A row whose ``summary``, ``error`` or ``trace`` is present
+    Read paths only. A row whose ``job_name``, ``summary``, ``error`` or ``trace`` is present
     but not a string (a hand edit, a foreign writer) is skipped like a line
     that is not JSON: the routes redact those fields with string scanners, so
     one such row turned the whole history page into a 500. The rewrite paths
@@ -425,12 +436,27 @@ def _finished_at(row: dict[str, Any]) -> float:
     return value if isinstance(value, (int, float)) else float("-inf")
 
 
+def history_job_name(row: dict[str, Any], names: Mapping[str, str]) -> str:
+    """The name History shows for *row*'s job.
+
+    The live job's name from *names* (job id to name), else the name the run
+    stored, so a job that removed itself is still named; a row from before the
+    field falls back to its id. ``_served_row`` already skipped a row whose
+    stored name is not a string.
+    """
+    job_id = row.get("job_id") or ""
+    return names.get(job_id) or row.get("job_name") or job_id
+
+
 @dataclass
 class CronRunRecord:
     """Single cron execution record."""
 
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     job_id: str = ""
+    # The job's name when it ran: a job that removed itself keeps its runs, and
+    # History names them by it (``history_job_name``).
+    job_name: str = ""
     trigger: str = "scheduled"  # "scheduled" | "manual"
     started_at: float = 0.0
     finished_at: float = 0.0
@@ -675,8 +701,17 @@ class CronHistoryStore:
         # A command cron's failure summary comes from ``job.last_error``, which
         # slack/gateway_runtime/cron_exec.py already caps at 200 for crons.json.
         record.summary = truncate_summary(record.summary, self._summary_cap)
-        if len(record.trace) > self._trace_cap:
-            record.trace = record.trace[:self._trace_cap] + "\n...[truncated]"
+        # The trace cap is in bytes, so the trace is measured and cut as UTF-8: a
+        # character count keeps three times the cap of Chinese, Japanese or Korean.
+        encoded = record.trace.encode("utf-8", "surrogatepass")
+        if len(encoded) > self._trace_cap:
+            head = encoded[: self._trace_cap]
+            # Whole characters only: while the first byte left out continues a
+            # character (0b10xxxxxx), that character is left out whole.
+            cut = len(head)
+            while cut and (encoded[cut] & 0xC0) == 0x80:
+                cut -= 1
+            record.trace = head[:cut].decode("utf-8", "surrogatepass") + "\n...[truncated]"
 
     async def append(self, record: CronRunRecord) -> None:
         """Write record to job file and index."""
@@ -800,6 +835,15 @@ class CronHistoryStore:
             records = sorted(by_run.values(), key=_finished_at)
             for row in records:
                 row.pop("trace", None)
+        else:
+            # The all-jobs callers look each row's job up by its job_id, so a row
+            # whose id is set to something other than a string (a hand edit) is
+            # left out, as the job-filtered branch above leaves it out.
+            records = [
+                row
+                for row in records
+                if all(isinstance(row.get(key), (str, type(None))) for key in ("job_id", "run_id"))
+            ]
         total = len(records)
         records.reverse()
         return records[offset : offset + limit], total

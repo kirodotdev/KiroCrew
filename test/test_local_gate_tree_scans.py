@@ -2,9 +2,11 @@
 
 A guard over a whole tree names no changed file, so the related set never reaches it.
 The tier adds those guards before a push: the whole-tree guards for any change outside
-``website/``, and for a ``test/`` change the gates CI's leaf-test lane runs beside a
-test edit. These tests pin which guards each diff shape brings, on both entry points
-(``local-gate.py --tree-scans`` and the prepare-pr floor's backend gate).
+``website/``, for a ``test/`` change the gates CI's leaf-test lane runs beside a test
+edit, and for a change under ``website/`` the frontend specs that list a directory
+(``run_scoped_tests.frontend_tree_scan_tier``). These tests pin which guards each diff
+shape brings, on both entry points (``local-gate.py --tree-scans`` and the prepare-pr
+floor's backend and frontend gates).
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ def gate():
 @pytest.fixture(autouse=True)
 def _frontend_toolchain_present(gate, _floor_monkeypatch):
     """A plan under test must not depend on whether this host has Node or ran ``npm ci``."""
-    _floor_monkeypatch.setattr(gate, "frontend_dependencies_installed", lambda: True, raising=False)
+    _floor_monkeypatch.setattr(gate, "frontend_install_problem", lambda: None)
     _floor_monkeypatch.setattr(
         importlib.import_module("run_scoped_tests"),
         "_node_launcher",
@@ -305,9 +307,127 @@ def test_the_backend_gate_adds_the_leaf_lane_gates_for_a_test_only_diff(
     assert "; tree scans: 2 whole-tree guard file(s) not already related" in verdict
 
 
-def test_the_tree_scan_tier_is_refused_for_the_frontend_surface(capsys) -> None:
+def test_the_frontend_tree_scan_set_is_read_from_how_a_spec_reads_the_tree(tmp_path) -> None:
+    """A spec that lists a directory, or imports a ``website/`` module that does (a test
+    helper or a build script), reads files it never names; a spec that reads one named
+    file does not, and neither does one that imports a product module whose comment
+    mentions a glob, or anything in the Electron shell's package."""
     selector = importlib.import_module("run_scoped_tests")
-    with pytest.raises(SystemExit) as raised:
-        selector.main(["--surface", "frontend", "--tree-scans"])
-    assert raised.value.code == 2
-    assert "pass it with --surface backend" in capsys.readouterr().err
+    root = tmp_path / "repo"
+    files = {
+        "website/src/test/walk.test.ts": "import { readdirSync } from 'node:fs'\nreaddirSync(SRC)\n",
+        "website/src/i18n/globbed.test.ts": "const all = import.meta.glob('./locales/*.json')\n",
+        "website/src/test/tree.ts": (
+            "import { readdirSync } from 'node:fs'\nexport const pages = () => readdirSync(DIR)\n"
+        ),
+        "website/src/pages/Page.owners.test.tsx": "import { pages } from '../test/tree'\n",
+        "website/src/pages/Aliased.test.ts": "import { pages } from '@/test/tree.ts'\n",
+        "website/src/test/oneFile.test.ts": (
+            "import { readFileSync } from 'node:fs'\nreadFileSync(join(SRC, 'App.tsx'))\n"
+        ),
+        "website/src/lib/lazy.ts": "// loads `import.meta.glob('./x/*.json')` lazily\n",
+        "website/src/lib/lazy.test.ts": "import { load } from './lazy'\n",
+        "website/src/test/plain.test.tsx": "import { render } from '@testing-library/react'\n",
+        "website/scripts/extract.ts": (
+            "import fs from 'node:fs'\nexport const rows = (dir) => fs.readdirSync(dir)\n"
+        ),
+        "website/src/test/registry.test.ts": "import { rows } from '../../scripts/extract'\n",
+        "website/electron/walk.js": "const fs = require('fs')\nfs.readdirSync(DIR)\n",
+        "website/src/test/shell.test.ts": "import { x } from '../../electron/walk'\n",
+    }
+    for rel, text in files.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    assert selector.frontend_tree_scan_targets(root) == [
+        "src/i18n/globbed.test.ts",
+        "src/pages/Aliased.test.ts",
+        "src/pages/Page.owners.test.tsx",
+        "src/test/registry.test.ts",
+        "src/test/walk.test.ts",
+    ]
+
+
+#: A stand-in for the directory-listing spec set, so a diff shape is read without a tree walk.
+_LISTING_SPEC = "src/test/listing.test.ts"
+
+
+@pytest.mark.parametrize(
+    ("diff", "tier", "note"),
+    [
+        pytest.param(
+            ["website/src/App.tsx"], [_LISTING_SPEC], "1 directory-listing spec", id="frontend"
+        ),
+        pytest.param(
+            ["website/src/App.tsx", "src/kiro_crew/session.py"],
+            [_LISTING_SPEC],
+            "1 directory-listing spec",
+            id="both-surfaces",
+        ),
+        pytest.param(["src/kiro_crew/session.py"], [], "none needed", id="backend-only"),
+        pytest.param([".github/workflows/ci.yml"], [], "none needed", id="meta-only"),
+    ],
+)
+def test_each_diff_shape_brings_the_frontend_specs_that_list_what_it_changed(
+    monkeypatch, diff, tier, note
+) -> None:
+    """Only a change under ``website/`` brings the directory-listing specs: a diff with
+    nothing there is run on the frontend through CI's cross-surface set alone."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "frontend_tree_scan_targets", lambda: [_LISTING_SPEC])
+    got, got_note = selector.frontend_tree_scan_tier(diff, related=[])
+    assert got == tier
+    assert got_note.startswith("frontend tree scans: ")
+    assert note in got_note
+
+
+def test_the_frontend_tree_scan_tier_leaves_out_what_the_related_set_runs(monkeypatch) -> None:
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "frontend_tree_scan_targets", lambda: [_LISTING_SPEC])
+    tier, note = selector.frontend_tree_scan_tier(["website/src/App.tsx"], related=[_LISTING_SPEC])
+    assert tier == []
+    assert "0 directory-listing spec file(s) not already related" in note
+
+
+def test_a_panel_change_brings_the_settings_config_key_ratchet_into_the_tree_scan_tier(
+    gate, monkeypatch
+) -> None:
+    """The reported shape, on the real tree: a new unkeyed ``SettingsToggle`` in
+    ``ComputerUsePanel.tsx`` failed ``settingsConfigKey.test.ts`` in CI after the local
+    gate passed. That spec lists every ``.tsx`` under ``website/src`` and imports no
+    panel, so only the tier runs it; without the flag the plan is unchanged. The same
+    diff also breaks ``settingsRegistry.test.ts``, which reaches every settings panel
+    through ``website/scripts/settingsExtract.ts``."""
+    specs = [
+        "src/test/settingsConfigKey.test.ts",
+        "src/components/commandPalette/providers/settingsRegistry.test.ts",
+    ]
+    diff = ["website/src/pages/settings/ComputerUsePanel.tsx"]
+    monkeypatch.setattr(gate, "changed_files", lambda base: diff)
+    plan = gate.build_plan(_args(tree_scans=True))
+    tier = [cmd for label, cmd, _cwd in plan.commands if label.startswith("frontend (tree scans)")]
+    related = [cmd for label, cmd, _cwd in plan.commands if label.startswith("frontend (related)")]
+    for spec in specs:
+        assert any(spec in cmd for cmd in tier), (spec, plan.notes)
+        assert not any(spec in cmd for cmd in related), f"{spec} is not expected in the related set"
+    plain = gate.build_plan(_args())
+    assert not any(
+        label.startswith("frontend (tree scans)") for label, _cmd, _cwd in plain.commands
+    )
+
+
+def test_the_frontend_gate_adds_the_tree_scan_tier_it_is_asked_for(monkeypatch) -> None:
+    """``run_scoped_tests.py --surface frontend --tree-scans`` is the prepare-pr floor's
+    frontend gate. It reads the frontend tier, after the related set."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "resolve_base", lambda base: base)
+    monkeypatch.setattr(selector, "changed_files", lambda base: ["website/src/App.tsx"])
+    monkeypatch.setattr(
+        selector,
+        "related_targets",
+        lambda surface, paths: (["src/test/App.test.tsx"], "related: 1 test file(s)"),
+    )
+    monkeypatch.setattr(selector, "frontend_tree_scan_targets", lambda: [_LISTING_SPEC])
+    targets, verdict = selector.plan("frontend", "origin/main", tree_scans=True)
+    assert targets == ["src/test/App.test.tsx", _LISTING_SPEC]
+    assert "; frontend tree scans: 1 directory-listing spec file(s) not already related" in verdict

@@ -42,10 +42,7 @@ _EXCLUDED_PREFIXES = ("test_platform_compat", "test_macos_platform_tests_gate")
 #: Census sites by test file. Exact per file, one line per file rather than one
 #: total, so two changes to different files stay green merged
 #: (testing-conventions.md § Merge-safe ratchets and counts).
-_BASELINE_SITES: dict[str, int] = {
-    # ::test_a_directory_at_the_order_files_name_leaks_no_descriptor
-    "test_issue_radar_crew_store_unit_order.py": 1,
-}
+_BASELINE_SITES: dict[str, int] = {}
 
 
 def _sites() -> list[str]:

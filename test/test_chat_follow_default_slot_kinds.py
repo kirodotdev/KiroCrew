@@ -48,9 +48,6 @@ _RESTORED = (
 
 #: (module relative to src/kiro_crew, innermost function) -> checked verdict.
 SLOT_CREATORS: dict[tuple[str, str], str] = {
-    ("apps/builtins/issue_radar/backend/crew_runtime_session.py", "ensure_crew_session"): (
-        "excluded: app=APP_NAME ('issue-radar') at birth"
-    ),
     ("apps/chat_slot_sdk.py", "open"): (
         "excluded: app=self._app at birth, non-empty because ChatSlotSDK refuses an empty "
         "app name"
@@ -103,6 +100,10 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "no kept model: the request's model field names an agent or Bot (slot.agent); "
         "slot.model is never written here, and the session is removed when the request returns"
     ),
+    ("dashboard/crew_api_bot_wake.py", "_new_slot"): (
+        "excluded: app: a grant's wake session carries the grant's claim; the owner's names "
+        "the Bot as slot.agent, writes no slot.model, and is removed when its turn ends"
+    ),
     ("dashboard/session_control_parts/session_create.py", "create_session"): (
         "excluded: created_by: slot._created_by = caller_key right after the mint, with no "
         "await between, and caller_key is refused when empty at entry"
@@ -136,6 +137,8 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
 _CALLS_PER_SITE: dict[tuple[str, str], int] = {
     ("apps/chat_slot_sdk.py", "open"): 2,
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): 2,
+    ("dashboard/crew_api_responses.py", "_run"): 2,
+    ("dashboard/crew_api_bot_wake.py", "_new_slot"): 2,
     ("dashboard/handlers/taskrunner.py", "_open_result_slot"): 2,
     ("dashboard/openai_compat.py", "api_completions"): 2,
 }

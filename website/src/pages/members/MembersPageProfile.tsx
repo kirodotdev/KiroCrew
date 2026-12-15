@@ -563,13 +563,15 @@ interface MembersPageProfileCardProps {
   pauseOpen?: boolean
   /** The Settings page's starters box: an unsaved draft, a save in flight. */
   onStartersDraftChange?: (dirty: boolean, busy: boolean) => void
+  /** The face's avatar builder: open with a pick not yet applied, a save in flight. */
+  onAvatarDraftChange?: (dirty: boolean, busy: boolean) => void
 }
 
 /** The Profile card, as a docked column or a floating card over the thread column. */
 export function MembersPageProfileCard({
   crewEditing, profileCard, rosterView, thread, sidePanel, schedules, profileFlight, navigate, leave,
   setEditingCrew, profile, threadColumnRef, slotsLoaded, active, activeSlug, activeMemberName,
-  onGoalsDraftChange, onExportDraftChange, onStartersDraftChange, copyOpen, pauseOpen,
+  onGoalsDraftChange, onExportDraftChange, onStartersDraftChange, onAvatarDraftChange, copyOpen, pauseOpen,
 }: MembersPageProfileCardProps) {
   const { t } = useTranslation()
   const { profileRegistryQuery } = crewEditing
@@ -806,6 +808,8 @@ export function MembersPageProfileCard({
       onExportDraftChange={onExportDraftChange}
       canCopy={copyOpen}
       onEdit={() => setEditingCrew(active.name)}
+      avatarEditable={!!pauseOpen}
+      onAvatarDraftChange={onAvatarDraftChange}
       onOpenFiles={() => openCrewView('files')}
       onFreshStart={activeSlot && !freshStart.isPending ? askFreshStart : undefined}
       // A Bot whose slug's thread belongs to another crew is not this gateway's to pause.

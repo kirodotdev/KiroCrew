@@ -189,7 +189,7 @@ def _gc_stats() -> list[dict[str, int]]:
 def read_logical_cores() -> int | None:
     """Logical core count, or None when the platform will not say.
 
-    The same source ``provider._build_resource_attrs`` publishes as
+    The same source ``provider._resource_attributes`` publishes as
     ``host.cpu.logical_count``, read here for the same reason it travels with
     the payload: the count exists only on the client, so a share-of-machine
     figure can only be computed where this call works.

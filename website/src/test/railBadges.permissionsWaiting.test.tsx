@@ -20,7 +20,9 @@ vi.mock('../api/cronJobsQuery', () => ({
   cronJobsQuery: { queryKey: ['cron-jobs'], queryFn: async () => [] },
 }))
 vi.mock('../pages/apps/useAppsData', () => ({
+  buildUpdateMap: () => new Map<string, string>(),
   countUpdatables: () => 0,
+  isUpdatable: () => false,
   registryQueryFn: async () => ({}),
 }))
 
@@ -64,5 +66,33 @@ describe('the sidebar mark for an app with permissions waiting', () => {
   it('draws nothing for a row with nothing waiting', () => {
     renderWithProviders(<NavBadge navId="app-approved" collapsed={false} appBadges={{}} />)
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  // Collapsed, each mark is placed absolutely on the icon. jsdom has no layout,
+  // so this reads each mark's anchor classes. Two marks with the same anchor
+  // cover each other, so a row with every mark must give each its own place.
+  it('collapsed, shares no place on the icon with the row\'s other marks', () => {
+    renderWithProviders(
+      <NavBadge
+        navId="app-waiting"
+        collapsed
+        appBadges={{ waiting: 3 }}
+        runState="error"
+        permissionsWaiting
+        appStatus={{ lifecycle: 'gateway', newVersion: '2.1.0', attention: 'backend' }}
+      />,
+    )
+    const marks = screen.getAllByRole('status')
+    expect(marks).toHaveLength(5)
+    const placeOf = (el: HTMLElement) => {
+      const cls = el.className.split(/\s+/)
+      const v = cls.includes('top-1/2') ? 'middle' : cls.some(c => c.startsWith('top-')) ? 'top' : cls.some(c => c.startsWith('bottom-')) ? 'bottom' : '?'
+      const h = cls.some(c => c.startsWith('left-')) ? 'left' : cls.some(c => c.startsWith('right-')) ? 'right' : '?'
+      return `${v} ${h}`
+    }
+    const places = marks.map(placeOf)
+    expect(places.filter(p => p.includes('?'))).toEqual([])
+    expect(new Set(places).size).toBe(places.length)
+    expect(placeOf(screen.getByRole('status', { name: LABEL }))).toBe('middle left')
   })
 })

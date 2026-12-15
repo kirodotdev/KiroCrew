@@ -34,9 +34,7 @@ from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.gateway_cutover import service as live_service_mod
 from kiro_crew.testing.wait import async_wait_until
 
-# =============================================================================
 # Task 2b: fleet gateway_service_active
-# =============================================================================
 
 
 @pytest.mark.asyncio
@@ -601,6 +599,10 @@ def test_sanitize_helper_synthesizes_gh(monkeypatch):
         mod._sanitize_helper_value("!/local/home/user/.local/bin/gh auth git-credential")
         == expected
     )
+    windows_gh = r"C:\Program Files\GitHub CLI\gh.exe"
+    monkeypatch.setattr(runtime_mod, "_trusted_bin", lambda n: windows_gh)
+    spaced = mod._sanitize_helper_value("!gh auth git-credential")
+    assert spaced == "!'C:\\Program Files\\GitHub CLI\\gh.exe' auth git-credential"
     monkeypatch.setattr(runtime_mod, "_trusted_bin", lambda n: None)
     assert mod._sanitize_helper_value("!gh auth git-credential") is None
     for name in ("osxkeychain", "manager", "manager-core", "libsecret", "wincred"):

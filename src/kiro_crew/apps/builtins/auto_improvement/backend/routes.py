@@ -675,13 +675,17 @@ async def _handle_finding_detail(request: web.Request) -> web.StreamResponse:
         # substring test below could NEVER match for a nested file. Every deeply-nested
         # finding therefore rendered its diff with NO defect/hypothesis — the evidence was
         # on disk the whole time, just never joined (observed on the one committed finding).
-        slug = progress._target_slug(target)
+        # The slug alone also matches a neighbour (``parse`` inside ``parse_url``, or a
+        # second ``util.py``), so the join also checks the full target's digest. The
+        # fingerprint keys on the basename, so one finding's rows can name two paths:
+        # every target in its history is its own.
+        targets = {str(row.get("target") or "") for row in history} - {""}
         cand_dir = store.results_dir() / "candidates"
         best: dict[str, Any] | None = None
         diff_text = ""
         if cand_dir.is_dir():
             for meta_path in sorted(cand_dir.glob("*.json")):
-                if slug and slug not in meta_path.stem.lower():
+                if not any(progress.cand_matches_target(meta_path.stem, t) for t in targets):
                     continue
                 data = store.read_json(meta_path)
                 if not isinstance(data, dict):

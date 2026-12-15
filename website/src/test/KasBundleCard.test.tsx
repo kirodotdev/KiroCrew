@@ -265,7 +265,7 @@ describe('KasBundleCard', () => {
     await screen.findByText('Built-in engine 0.66.33')
     expect(screen.queryByTestId('kas-bundle-restart-pending')).toBeNull()
     expect(screen.queryByTestId('restart-required-badge')).toBeNull()
-    expect(screen.queryByText('changes need a restart')).toBeNull()
+    expect(screen.queryByText('takes effect after a restart')).toBeNull()
     expect(screen.getByTestId('kas-bundle-installed-tick')).toHaveClass('text-ok')
   })
 

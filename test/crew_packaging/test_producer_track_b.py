@@ -27,13 +27,11 @@ _posix_only = pytest.mark.skipif(
 )
 
 
-# ---------------------------------------------------------------------------
 # Finding 2: prompt expansion must not READ a path the repo fences off.
 #
 # The pin asserts the READ NEVER HAPPENS, not merely that the export is refused:
 # a kubeconfig's ``client-certificate-data`` is base64 and may match no
 # credential pattern, so relying on the post-read ``scan_text`` would embed it.
-# ---------------------------------------------------------------------------
 def _write_kubeconfig(home: Path) -> Path:
     kube = home / ".kube"
     kube.mkdir(parents=True)
@@ -139,9 +137,7 @@ def test_MUTATION_sensitive_path_fence(tmp_path):
     assert bad._read_text(resolved) is not None, "mutation must let the file be read"
 
 
-# ---------------------------------------------------------------------------
 # Finding 3A: a plan whose ``include`` is the STRING "false" must not select.
-# ---------------------------------------------------------------------------
 def _plan_dict(include_value):
     return {
         "plan_version": 1,

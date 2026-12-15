@@ -646,6 +646,7 @@ class TestCrossSurfaceReply:
         # so chunk_for_transport cannot compare it. 0 = not byte-capped, which
         # is the character path this test is about.
         transport.capabilities.max_message_bytes = 0
+        transport.send_markdown = transport.send_message
         link = MagicMock(channel_id="123", thread_id=None, channel_type="telegram")
 
         with patch.object(chat_runner, "_resolve_channel_target", return_value=(link, transport)):
@@ -660,6 +661,7 @@ class TestCrossSurfaceReply:
         transport.capabilities.max_message_chars = 4096
         transport.capabilities.max_message_bytes = 0
         transport.send_message.side_effect = RuntimeError("offline")
+        transport.send_markdown = transport.send_message
         link = MagicMock(channel_id="123", thread_id=None, channel_type="telegram")
 
         with (

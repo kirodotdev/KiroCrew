@@ -11,8 +11,7 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_fired_schedules``, ``_held_run_records``, ``_held_settlements``,
-``_pending_removals``.
+Instance fields written: ``_held_run_records``, ``_held_settlements``.
 
 Instance fields read: ``_held_run_records_guard``, ``_jobs``, ``_load_failed``,
 ``_path``.
@@ -27,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.cron_service.execution import (
     apply_run_record,
+    one_shot_consume_owed,
     pause_at_current_limit,
     pause_changed_since_start,
 )
@@ -40,6 +40,7 @@ from kiro_crew.cron_service.settlement import (
     pause_at_stored_limit,
 )
 from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable, _read_job_records
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.process_identity import failure_name
 
 if TYPE_CHECKING:
@@ -120,17 +121,21 @@ def _apply_to_current_schedule(target: CronJob, record: CronJob) -> None:
     The fired one-shot's park is the old schedule's, so a ``target`` another writer
     made recurring takes the run's result and generation but not the park. The
     stored limit decides the pause a failed run causes (:func:`pause_at_current_limit`).
+    A run that lifts ``target``'s auto-pause re-enables it unless a person paused
+    it, as a reload derives ``enabled`` (``store._record_is_enabled``).
 
     No notice is sent here, nor anywhere in the merge: the auto-pause notice
     fires on the stored pause's rising edge, at the save itself
     (``store_sync._save``), so a provisional apply, a reload swap, or the
     flush/merge race cannot lose or double it.
     """
-    enabled, user_paused = target.enabled, target.user_paused
+    enabled, user_paused, auto_paused = target.enabled, target.user_paused, target.auto_paused
     apply_run_record(target, record)
     if target.schedule != record.schedule:
         target.user_paused = user_paused
         target.enabled = enabled and not target.auto_paused
+    if auto_paused and not target.auto_paused and not target.user_paused:
+        target.enabled = True
     # After the restore, so a pause the stored limit lifts re-enables the job.
     pause_at_current_limit(target, record)
 
@@ -232,16 +237,22 @@ def _save_held_run_records_locked(self: CronService) -> None:
 
 
 def _flush_held_run_records(self: CronService) -> None:
-    """Persist the held run records for :meth:`stop`. WORKER-THREAD ONLY.
+    """Persist held run records and deferred removals for :meth:`stop`. WORKER-THREAD ONLY.
 
+    The tick's locked work (:meth:`_tick_scan_locked`), which a cancelled timer skips.
     Best-effort: a store still contended or unwritable leaves them unsaved.
     """
+    drained: list[str] = []
     try:
         with self._file_lock():
             self._sync()
+            drained = self._drain_pending_removals_locked()
             self._save_held_run_records_locked()
-    except (CronStoreBusy, OSError) as exc:
+    except (CronStoreBusy, OSError, CronStoreMigrationError) as exc:
         logger.warning("Cron: held run records not saved at stop: %s", exc)
+    # Post-lock, as the tick's audit is (see audit_one_shot_removal).
+    for jid in drained:
+        self.audit_one_shot_removal(jid, "cron_deferred_drain")
 
 
 def _merge_job_result(self: CronService, job: CronJob) -> None:
@@ -257,8 +268,9 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
     claim, so a replacement run can merge first, and an older record must
     not revert status, error, result and failure count. ONLY the field
     copies are fenced: the one-shot consume below is still owed by this
-    run, or a consumed ``delete_after_run`` at-job stays enabled on disk
-    and fires every tick. The consume tolerates the row being gone.
+    run. The finalizer queued it before the release (``defer_removal``), so
+    a tick that takes the lock first removes the job instead of firing it,
+    and the consume tolerates the row being gone.
     """
     with self._file_lock():
         self._sync()
@@ -273,22 +285,13 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             )
         elif job.id in by_id:
             _apply_to_current_schedule(by_id[job.id], job)
-        # No consume for a fire-time-DENIED run (an at-job must resume when
-        # policy loosens) or a run that never STARTED (the pool was busy all
-        # queue budget; the job stays enabled and retries). A failed run is
-        # parked, not consumed; its auto-pause rides the held run record. Nor
-        # for a row another writer gave a new schedule: the consume was the
-        # fired schedule's, as its park is (_apply_to_current_schedule).
+        # The rule (one_shot_consume_owed) keeps a denied, never-started or
+        # failed run's one-shot, and a row another writer gave a new schedule.
         #   delete_owed      -- is a consume owed by this path at all?
         #   removed_one_shot -- did this path remove a PRESENT job (audit)?
         # Kept apart because `_load` degrades an unreadable store to an empty
         # list without raising, so presence says nothing about what is owed.
-        delete_owed = (
-            job.delete_after_run
-            and job.last_status != "error"
-            and not (job.fire_time_denied or job.run_never_started)
-            and (job.id not in by_id or by_id[job.id].schedule == job.schedule)
-        )
+        delete_owed = one_shot_consume_owed(job, by_id.get(job.id))
         removed_one_shot = False
         restore: list[tuple[CronJob, str, str]] = []
         consumed_row = False
@@ -315,8 +318,7 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
                 if job.id in by_id:
                     by_id[job.id].enabled = False
                     by_id[job.id].user_paused = True
-                self._fired_schedules[job.id] = job.schedule
-                self._pending_removals.add(job.id)
+                self.defer_removal(job.id, job.schedule)
             else:
                 # Consuming the one-shot retires its principal cron:<job id>,
                 # so a child that job created is released in the SAME save --
@@ -353,13 +355,13 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             # store-unreadable one: the fingerprint reset above forces a
             # reload, and the save never landed, so the disk copy is still
             # enabled. Without a queue entry the reloaded one-shot comes back
-            # enabled and runs a second time on the next tick. Keyed on
-            # delete_owed, NOT presence: an absent id proves nothing about
-            # whether the delete is owed, and the drain intersects the queue
-            # with what is present and drops the rest.
+            # enabled and runs a second time on the next tick. A run's finalizer
+            # queued it before its release; this queues it for a direct call of
+            # the merge, as its tests make. Keyed on delete_owed, NOT presence:
+            # an absent id proves nothing about whether the delete is owed, and
+            # the drain intersects the queue with what is present and drops the rest.
             if delete_owed:
-                self._fired_schedules[job.id] = job.schedule
-                self._pending_removals.add(job.id)
+                self.defer_removal(job.id, job.schedule)
             if isinstance(exc, CronStoreUnreadable):
                 # Return WITHOUT auditing: the emit below records only a SAVED
                 # removal, and nothing was saved. Auditing here would file a
@@ -447,7 +449,7 @@ async def _merge_terminal_state_with_retry(
         )
     except TerminalSettlementPending as exc:
         failure = exc.reason or "terminal settlement remains pending"
-    except CronStoreBusy as exc:
+    except (CronStoreBusy, CronStoreMigrationError) as exc:
         if not scheduled:
             raise
         failure = failure_name(exc)
@@ -596,14 +598,16 @@ def _merge_terminal_state_locked(
             target.user_paused = True
         if terminal_record is not None:
             # A run claimed after the record owns the listed job's pause and count.
-            if (
-                not newer_pause
-                and not newer_run_owns(self._claims.get(job_id), target, terminal_record)
-                and not pause_changed_since_start(target, terminal_record.auto_paused_at_start)
+            if not newer_pause and not newer_run_owns(
+                self._claims.get(job_id), target, terminal_record
             ):
-                target.auto_paused = terminal_record.auto_paused
-                target.consecutive_failures = terminal_record.consecutive_failures
-                pause_at_stored_limit(target, terminal_record)
+                if not pause_changed_since_start(target, terminal_record.auto_paused_at_start):
+                    target.auto_paused = terminal_record.auto_paused
+                    target.consecutive_failures = terminal_record.consecutive_failures
+                    pause_at_stored_limit(target, terminal_record)
+                elif terminal_record.auto_paused_at_start is False:
+                    # The run's own pause, decided at its start limit: the stored limit decides it.
+                    pause_at_stored_limit(target, terminal_record)
                 if target.auto_paused and not target.user_paused:
                     target.enabled = False
         elif count_failure and not pause_changed_since_start(target, auto_paused_at_start):

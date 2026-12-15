@@ -37,6 +37,7 @@ import { AppSdkContext } from './scopedApi'
 import type { ChatPanelHideKey } from './chatEmbedHide'
 import { ChatPanelHideContext } from './chatPanelHideContext'
 import { ChatPanelTranscriptContext } from './chatPanelTranscriptContext'
+import { midKeyOf, useReportStatus } from './reportStatus'
 
 import { i18nT } from '../i18n/t'
 
@@ -51,6 +52,11 @@ export type ChatPanelStatus =
   /** The session no longer exists. */
   | { state: 'gone' }
 
+const warnStatusThrew = (err: unknown) => {
+  // eslint-disable-next-line no-console -- the app's own callback failed; the chat stays up
+  console.warn('ChatPanel: onStatus threw', err)
+}
+
 export interface ChatPanelProps {
   slotKey: string
   conversationOnly?: boolean
@@ -61,11 +67,6 @@ export interface ChatPanelProps {
 }
 
 const NOTHING_HIDDEN: readonly ChatPanelHideKey[] = []
-
-// The transcript's row ids, joined: one string, so a streamed chunk that adds no id
-// sets the same state and re-renders nothing.
-const midKeyOf = (messages: readonly ChatMessage[]): string =>
-  messages.flatMap(m => (typeof m.meta?.mid === 'string' && m.meta.mid ? [m.meta.mid] : [])).join('\n')
 
 export default function ChatPanel({ slotKey, conversationOnly = false, expandSteps = false, hide, onStatus }: ChatPanelProps) {
   // Keyed on the content, so an app passing a fresh array literal each render does not re-render the chat.
@@ -123,22 +124,7 @@ export default function ChatPanel({ slotKey, conversationOnly = false, expandSte
     if (showChat && !switching && drawnMids !== null) return { state: 'shown', mids: drawnMids ? drawnMids.split('\n') : [] }
     return { state: 'opening' }
   }, [goneKey, ownKey, failure, showChat, switching, drawnMids])
-  const onStatusRef = useRef(onStatus)
-  onStatusRef.current = onStatus
-  const reportedRef = useRef('')
-  // An effect, after the render that took in the committed rows' ids.
-  useEffect(() => {
-    if (!reports || !hostActive) return
-    const key = JSON.stringify(status)
-    if (key === reportedRef.current) return
-    reportedRef.current = key
-    try {
-      onStatusRef.current?.(status)
-    } catch (err) {
-      // eslint-disable-next-line no-console -- the app's own callback failed; the chat stays up
-      console.warn('ChatPanel: onStatus threw', err)
-    }
-  }, [reports, hostActive, status])
+  useReportStatus(onStatus, hostActive, status, warnStatusThrew)
 
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden">

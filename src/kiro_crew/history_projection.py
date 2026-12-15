@@ -42,12 +42,15 @@ from kiro_crew.chat_attachments import (
 )
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history_cache import (
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
 )
 from kiro_crew.history_files import (
+    STAGED_PURGE_HINT,
     archive_segments_listed,
     path_present,
     purge_staged_archive,
@@ -405,6 +408,10 @@ class SessionMetadataProjection:
                         safe_key = _history_facade()._safe_key
                         stems = [safe_key(i) for i in sorted(identities)]
                         stems += [copy for copy in map(retired_copy_stem, stems) if copy]
+                        # Recorded with the staged segments, so the pass that
+                        # finishes a delete an exit cut off can tell this chat
+                        # from a new one under the same key.
+                        created_at = self._log.thread_transcript_identity(key)
                         for stem in dict.fromkeys(stems):
                             # ``path_present``, not ``exists``: a stat that fails would
                             # otherwise read as "no other transcript" and stage its text.
@@ -421,7 +428,7 @@ class SessionMetadataProjection:
                                     )
                                     raise OSError(f"archive directory {adir} is a link")
                                 continue
-                            archive_staged += stage_archive_removal(adir, stem)
+                            archive_staged += stage_archive_removal(adir, stem, path, created_at)
                             # Derived from the segments; a refused delete rebuilds it.
                             forget_rotated_record(adir, stem)
                     path.unlink(missing_ok=True)
@@ -458,7 +465,10 @@ class SessionMetadataProjection:
                         if threads_dir_fd >= 0:
                             os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
                         else:
-                            threads_staged.unlink(missing_ok=True)
+                            with contextlib.suppress(FileNotFoundError):
+                                platform_compat.remove_with_retry(
+                                    threads_staged, retry_hint=STAGED_PURGE_HINT
+                                )
                     except OSError:
                         # Nothing references the staged bytes any more: an
                         # orphan for an operator, never a served reply.
@@ -778,6 +788,8 @@ _BOUND_FOR_IMPORTERS = (
     IO,
     Iterator,
     _FileChangeCacheEntry,
+    _LRUCache,
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
     _time,

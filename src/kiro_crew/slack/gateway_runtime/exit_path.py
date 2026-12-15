@@ -3,7 +3,7 @@
 The run marker's writer and self-clear, the signal handlers, the bounded cleanup of
 every service, and the final exit.
 
-Orchestrator fields read: ``_adaptive_controller``, ``_auto_migrate_task``,
+Orchestrator fields read: ``_adaptive_controller``, ``_app_update_task``, ``_auto_migrate_task``,
 ``_channel_handles``, ``_channel_restart_tasks``, ``_console_script_repair_task``,
 ``_dashboard_port``, ``_dashboard_runner``, ``_feature_video_task``, ``_force_exit_claimed``,
 ``_handler_tasks``,
@@ -84,6 +84,21 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     update_stop_deadline = asyncio.get_running_loop().time() + UPDATE_INSTALLER_STOP_SECS
     for task in installer_tasks:
         task.cancel()
+    # An app update is drained, not cancelled: its copy runs in a worker thread
+    # a cancel cannot stop, and cancelling the coroutine around it would run the
+    # registry pipeline's checkout restore while that worker still reads the
+    # checkout. The loop is told to start nothing new; one mid-apply is awaited
+    # within the same budget and is never cancelled.
+    app_update_drain: set[asyncio.Task[Any]] = set()
+    app_update_task = self._app_update_task
+    if app_update_task is not None and not app_update_task.done():
+        from kiro_crew.apps import auto_update as _app_auto_update
+
+        _app_auto_update.request_stop()
+        if _app_auto_update.applying():
+            app_update_drain.add(app_update_task)
+        else:
+            app_update_task.cancel()
     # Stop speculative session starts before anything below awaits. One still
     # debouncing would otherwise spawn an agent mid-teardown that close_all()
     # cannot see. They are awaited with the session teardown further down.
@@ -92,6 +107,16 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         from kiro_crew.dashboard.chat_runner import stop_eager_spawns
 
         eager_spawns = stop_eager_spawns(self.dashboard_state)
+    if self.dashboard_state and self._dashboard_runner:
+        # Before the first slow step: the page marks itself offline when its
+        # socket closes, so it says so within about a second of the stop instead
+        # of reading "online" while the teardown below runs and its reads start
+        # failing. Nothing a person needs rides those sockets from here: a cut
+        # turn saves its text as it unwinds and a notification is persisted
+        # before it is pushed, so the page reads both back on reconnect. New
+        # sockets are refused from now on (``ws.api_ws``); the late
+        # ``close_all_ws()`` below still stops the flush loop and turn heartbeat.
+        await self.dashboard_state.close_ws_for_shutdown()
     # The chats this stop cuts go to the last-stop record. `kirocrew resume`
     # resumes them, and the next boot does only when an update ran in between,
     # so a stop and start on one version never re-runs a turn on its own.
@@ -99,7 +124,9 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # rewritten by every stop (removed when no chat runs).
     from kiro_crew.dashboard import restart_resume
 
-    await restart_resume.record_running_slots(self.dashboard_state, stop=True)
+    # A stop the desktop app sent before its relaunch is a planned restart.
+    restarting = getattr(self.dashboard_state, "_shutdown_is_restart", False) is True
+    await restart_resume.record_running_slots(self.dashboard_state, stop=not restarting)
     self._memory_repair_stop.set()
     if self._memory_repair_task is not None:
         self._memory_repair_task.cancel()
@@ -187,9 +214,16 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
             logger.debug("Dashboard slot save before shutdown failed", exc_info=True)
         self.dashboard_state.file_indexes.stop_all()
 
-    if installer_tasks:
+    if installer_tasks or app_update_drain:
         remaining = update_stop_deadline - asyncio.get_running_loop().time()
-        _done, pending = await asyncio.wait(installer_tasks, timeout=max(0.0, remaining))
+        _done, pending = await asyncio.wait(
+            installer_tasks | app_update_drain, timeout=max(0.0, remaining)
+        )
+        # An app update that outlives the budget is left running, never
+        # cancelled: a cancel lands in the coroutine around the copy worker,
+        # whose cleanup would restore the checkout while that worker still
+        # copies from it. Left alone, it ends with the process, as a crash
+        # during a pressed Update does.
         if pending:
             # Named, because the stuck task may be the update coordinator or
             # a dashboard-started policy apply; whoever chases an orphaned
@@ -386,6 +420,10 @@ async def _stop_services_and_sessions(
         cleanup_tasks.append(self._dashboard_runner.cleanup())
     if self._socket_client:
         cleanup_tasks.append(asyncio.wait_for(self._socket_client.close(), timeout=1.0))
+    if getattr(self, "_slack_relay_door", None) is not None:
+        from kiro_crew.slack.relay_inbound import close_relay_door
+
+        close_relay_door(self)
     # A reconnect the config applier scheduled must not race the close below
     # by starting a fresh transport into a gateway that is going away.
     for restart in list(self._channel_restart_tasks):
@@ -484,7 +522,9 @@ def _write_marker_worker(self: GatewayOrchestrator, run_marker: Any, port: int) 
     late write produced are always removable.
     """
     try:
-        run_marker.write_marker(port)
+        # A test-mode gateway is a throwaway on a temp data home: its pointer would
+        # land in the real home's run dir, and a killed one would leave it stale.
+        run_marker.write_marker(port, publish_pointer=not getattr(self, "_test_mode", False))
     finally:
         if self._marker_clear_pending.is_set():
             try:
@@ -695,7 +735,13 @@ async def _shutdown_and_exit(
     """Use the same bounded cleanup for early owner stop and normal shutdown."""
     from kiro_crew.session import cleanup_orphaned_sessions
 
-    print("👻 Shutting down…")
+    # Best-effort, like the force exit's line: a gateway detached from a terminal
+    # that has since closed fails every write to stdout, and that must not stop
+    # the shutdown before its drains and its exit.
+    try:
+        print("👻 Shutting down…")
+    except Exception:
+        pass  # the shutdown must never be blocked by output
 
     # Exit status for the os._exit below. 0 for an operator stop (SIGTERM,
     # `systemctl stop`, Ctrl-C) so a restart-on-failure supervisor leaves
@@ -813,7 +859,10 @@ async def _shutdown_and_exit(
     except Exception:  # noqa: BLE001 - shutdown must not raise
         logger.warning("stopping app backends at exit failed", exc_info=True)
 
-    print("👻 Goodbye!")
+    try:
+        print("👻 Goodbye!")
+    except Exception:
+        pass  # the shutdown must never be blocked by output
     # Kill any kiro-cli processes that survived graceful shutdown.
     # Off-loop: still inside the orchestrator coroutine here.
     #

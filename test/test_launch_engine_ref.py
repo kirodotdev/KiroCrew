@@ -26,7 +26,7 @@ import urllib.request
 import pytest
 
 import kiro_crew.cloud.source as source_mod
-from kiro_crew.cloud import aws, ec2, launch_engine, sizes
+from kiro_crew.cloud import aws, ec2, launch_engine, release_dashboard, sizes
 
 _BOUNDARY_ARN = "arn:aws:iam::123456789012:policy/kirocrew-instance-boundary"
 
@@ -539,6 +539,72 @@ class TestDeployPinsTheRef:
         overrides = _overrides(captured["argv"])
         assert overrides["KirocrewRepo"] == "https://example.com/fork.git"
         assert overrides["KirocrewRef"] == "v0.7.0"
+
+    _WHEEL = "https://download.crew.kiro.dev/cli/stable/0.7.0/kirocrew-0.7.0-py3-none-any.whl"
+    _SHA = "a" * 64
+
+    @pytest.mark.parametrize("repo", ["", ec2.PUBLIC_REPO_URL], ids=["default", "explicit"])
+    def test_public_release_clone_passes_the_signed_dashboard(self, monkeypatch, repo) -> None:
+        captured: dict = {}
+        _real_deploy(monkeypatch, captured)
+        monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": "v0.7.0")
+        calls: list = []
+        monkeypatch.setattr(
+            release_dashboard,
+            "signed_wheel",
+            lambda timeout: calls.append(timeout) or (self._WHEEL, self._SHA),
+        )
+
+        ec2.deploy(
+            tag="t1", tier=sizes.default_tier(), profile="dev", region="us-east-1", repo=repo
+        )
+
+        overrides = _overrides(captured["argv"])
+        assert overrides["DashboardWheelUrl"] == self._WHEEL
+        assert overrides["DashboardWheelSha256"] == self._SHA
+        assert calls == [ec2._REF_PROBE_TIMEOUT_SECONDS]
+
+    def test_no_signed_dashboard_passes_neither_parameter(self, monkeypatch) -> None:
+        captured: dict = {}
+        _real_deploy(monkeypatch, captured)
+        monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": "v0.7.0")
+        monkeypatch.setattr(release_dashboard, "signed_wheel", lambda timeout: ("", ""))
+
+        ec2.deploy(tag="t1", tier=sizes.default_tier(), profile="dev", region="us-east-1")
+
+        overrides = _overrides(captured["argv"])
+        assert overrides["KirocrewRef"] == "v0.7.0"
+        assert not {"DashboardWheelUrl", "DashboardWheelSha256"} & set(overrides)
+
+    @pytest.mark.parametrize(
+        "how", ["explicit-ref", "checkout", "fork", "main-fallback", "dry-run"]
+    )
+    def test_other_launch_shapes_never_ask_for_the_dashboard(self, monkeypatch, how) -> None:
+        captured: dict = {}
+        _real_deploy(monkeypatch, captured)
+        monkeypatch.setattr(
+            release_dashboard,
+            "signed_wheel",
+            lambda timeout: pytest.fail(f"{how}: no dashboard lookup"),
+        )
+        monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": "v0.7.0")
+        kwargs: dict = {"tag": "t1", "tier": sizes.default_tier()}
+        if how == "explicit-ref":
+            kwargs["ref"] = "v0.7.0"
+        elif how == "checkout":
+            monkeypatch.setattr(source_mod, "find_repo_root", lambda: object())
+            monkeypatch.setattr(source_mod, "upload_source", lambda *a, **k: ("bucket", "key"))
+        elif how == "fork":
+            kwargs["repo"] = "https://example.com/fork.git"
+        elif how == "main-fallback":
+            monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": "")
+        else:
+            kwargs["dry_run"] = True
+
+        result = ec2.deploy(**kwargs)
+
+        argv = result.argv if how == "dry-run" else captured["argv"]
+        assert not any(a.startswith("DashboardWheel") for a in argv)
 
 
 class TestLaunchersReachTheSeam:
