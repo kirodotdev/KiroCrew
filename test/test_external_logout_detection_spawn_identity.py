@@ -1026,7 +1026,7 @@ class TestDrainReapConcurrentPark:
 
 
 class TestTestRigSpawnIdentity:
-    """A test-mode gateway stamps the rig's fixed era, and nothing without it."""
+    """A test-mode gateway stamps the rig's fixed era with the fabric on, else nothing."""
 
     @pytest.mark.asyncio
     async def test_assume_ready_stamps_nothing_by_default(
@@ -1041,7 +1041,9 @@ class TestTestRigSpawnIdentity:
         assert await service.read_spawn_identity() == ""
 
     @pytest.mark.asyncio
-    async def test_assume_ready_stamps_the_rig_era(self, tmp_path: Path, monkeypatch) -> None:
+    async def test_assume_ready_stamps_the_rig_era(
+        self, tmp_path: Path, monkeypatch, runtime_fabric_on
+    ) -> None:
         from kiro_crew.kiro_prerequisite_identity_tracking import TEST_RIG_SPAWN_IDENTITY_ENV
 
         monkeypatch.setenv(TEST_RIG_SPAWN_IDENTITY_ENV, "rig")
@@ -1049,6 +1051,19 @@ class TestTestRigSpawnIdentity:
             home=tmp_path, environ={}, platform_name="linux", assume_ready=True
         )
         assert await service.read_spawn_identity() == "rig"
+
+    @pytest.mark.asyncio
+    async def test_with_the_fabric_off_assume_ready_ignores_the_rig_era(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from kiro_crew.kiro_prerequisite_identity_tracking import TEST_RIG_SPAWN_IDENTITY_ENV
+
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        monkeypatch.setenv(TEST_RIG_SPAWN_IDENTITY_ENV, "rig")
+        service = kp.KiroPrerequisiteService(
+            home=tmp_path, environ={}, platform_name="linux", assume_ready=True
+        )
+        assert await service.read_spawn_identity() == ""
 
     @pytest.mark.asyncio
     async def test_a_signed_in_gateway_ignores_the_rig_era(

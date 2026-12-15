@@ -40,7 +40,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.kiro_prerequisite")
 
 #: The fixed account era a ``--test-mode`` gateway stamps on its spawns, read only
-#: while it assumes readiness (``scripts/rf_bench`` sets it). Unset: no stamp.
+#: while it assumes readiness and the Runtime Fabric is on (``scripts/rf_bench``
+#: sets it). Unset, or the fabric off: no stamp.
 TEST_RIG_SPAWN_IDENTITY_ENV = "KIROCREW_TEST_RIG_SPAWN_IDENTITY"
 
 # How long a computed fingerprint may be reused. Bounds both the SQLite reads and
@@ -489,6 +490,10 @@ async def read_spawn_identity(self: KiroPrerequisiteService) -> str:
     """
 
     if self._assume_ready:
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if not runtime_fabric_on():
+            return _AUTH_FINGERPRINT_ABSENT
         # A test-mode gateway reads no account, so every start is unstamped and
         # founds its own process. A rig that measures shared runtimes against the
         # fake backend names one fixed era here; nothing else sets it.
