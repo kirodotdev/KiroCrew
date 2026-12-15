@@ -151,6 +151,16 @@ const IDENTITY_SITES = [
     times: 1,
   },
   {
+    what: "boot: stale detection also counts a plain local holder proven to hold this data folder's lock; a service-managed one is left out",
+    code: '|| (localOwner === "kirocrew" && Boolean(await homeLockHolderPid())));',
+    times: 1,
+  },
+  {
+    what: "older-gateway replacement: only a plain local holder of this data folder's lock may be replaced",
+    code: 'const plainLocal = localOwner === "kirocrew";',
+    times: 1,
+  },
+  {
     what: "existing-gateway dialog: a service manager needs the extra recovery step",
     code: 'const serviceNote = localOwner === "service"',
     times: 1,
