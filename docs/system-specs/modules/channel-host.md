@@ -21,8 +21,14 @@ listed in `server.py`'s docstring: `SLACK_ENV_FILE` (an owner-only file holding
 `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`, so the gateway config names a path, never a
 token), `CHANNEL_REAL=1` for real Slack (Socket Mode inbound, journaled and fsynced
 before each ack, an envelope from a workspace other than the token's acked and dropped, history backfilled on connect; a message from a channel, private channel or group DM is backfilled only when it mentions the bot, until a live message of that kind shows the app subscribes to every message of it, so a mention-only app is not handed other bots' requests; a reaction's author is looked up with `users.info`, so a bot's reaction is a bot's under `"*"`), `SLACK_REPLY_ONLY` (per bot: a message opens its conversation only for the bots whose sender list hears its author),
-`SLACK_SEED_SINCE_S`. Bot token scopes: `chat:write`, `reactions:write`,
-`files:read`, `files:write` and the `*:history` scopes. Its unit tests are `test/channel_slack/`; the end-to-end runs
+`SLACK_SEED_SINCE_S`. Its bot token scopes and Socket Mode events are owned by
+`website/src/pages/members/slackChannelManifest.ts` (the Bots page's app manifest):
+the four `*:history` scopes, `channels:read`, `im:read`, `users:read`,
+`chat:write`, `reactions:read`, `reactions:write`, `app_mentions:read`, `files:read`
+and `files:write`, and the four `message.*` events, `app_mention` and
+`reaction_added`. `test/channel_slack/test_app_manifest_scopes.py` fails when the
+server calls a Slack method or handles an event those lists do not cover, or when
+they ask for one it does not use. Its unit tests are `test/channel_slack/`; the end-to-end runs
 against a fake Slack, and the live scripts a person runs against real Slack, are in
 `scripts/channel_slack/`.
 
@@ -238,7 +244,7 @@ one connection per chat app per Bot, through the one writer for those entries:
 |---|---|---|
 | `GET /api/members/{slug}/channels?member=<name>` | owner | the Bot's connections, and whether the preview is on |
 | `PUT /api/members/{slug}/channels/{kind}` | owner, from the gateway's own machine | add (`create: true`) or edit one |
-| `DELETE /api/members/{slug}/channels/{kind}?member=<name>` | owner, from the gateway's own machine | remove one, and its tokens |
+| `DELETE /api/members/{slug}/channels/{kind}?member=<name>` | owner, from the gateway's own machine | remove one (its tokens stay in the vault) |
 
 `handlers/bot_channels.py` serves them; `kiro_crew/bot_channels.py` is the catalog
 (`CHANNEL_TYPES`, one row per chat app the package ships a server for, Slack today)
@@ -284,6 +290,11 @@ open, else the mode its record opens it with. The Channels group then shows a
 warning that Slack messages will not reach the Bot until Trust is turned off, with
 a button that opens the Settings page on the same card, where that mode is set.
 The hold itself is not loosened for a Bot's chat.
+
+Before the token fields, the Connect dialog offers **Create the Slack app**: a link
+to Slack's own "Create an app" page (`api.slack.com/apps?new_app=1&manifest_json=…`)
+with the Slack server's manifest (above) filled in under the Bot's name, Socket Mode on, no
+`assistant:write` and no interactivity. It is built in the browser; no route serves it.
 
 A bot entry that names a Bot (`"bot": <name>`, never together with `session`) is
 given to that Bot (`channel_host/bot_grant.py`): at start, `resolve_grants` sets its
