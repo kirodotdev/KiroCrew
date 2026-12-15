@@ -737,7 +737,7 @@ class TestContextThresholdNotices:
         d, cli, sess = _dispatcher({"u1"})
         sess.check_context_usage = lambda key, provider: 85.0  # >= soft (80)
 
-        await d._maybe_notice("chan1", "scope1", "key", object())
+        await d._maybe_notice("chan1", "scope1", "key", object(), gen=d._conv.current_gen("scope1"))
 
         assert any("!compact" in s[0] for s in cli.sent)
 
@@ -749,7 +749,7 @@ class TestContextThresholdNotices:
         sess.check_context_usage = lambda key, provider: 85.0
         provider = SimpleNamespace(manual_compact_unsupported_backend="kas")
 
-        await d._maybe_notice("chan1", "scope1", "key", provider)
+        await d._maybe_notice("chan1", "scope1", "key", provider, gen=d._conv.current_gen("scope1"))
 
         assert cli.sent == []
 
@@ -758,7 +758,7 @@ class TestContextThresholdNotices:
         d, cli, sess = _dispatcher({"u1"})
         sess.check_context_usage = lambda key, provider: 10.0
 
-        await d._maybe_notice("chan1", "scope1", "key", object())
+        await d._maybe_notice("chan1", "scope1", "key", object(), gen=d._conv.current_gen("scope1"))
 
         assert cli.sent == []
 

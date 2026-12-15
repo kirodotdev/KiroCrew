@@ -549,6 +549,8 @@ class TeamsDispatcher:
             inbound_route=inbound_route,
             drain=drain,
             resumed_key=route.resumed_key,
+            # Read with the resumed key: the attachment download can wait before the turn.
+            resumed_gen=self._conv.current_gen(email) if route.resumed_key is not None else None,
             option_session_key=option_session_key,
         )
 
@@ -561,6 +563,7 @@ class TeamsDispatcher:
         inbound_route: InboundRoute,
         drain: bool,
         resumed_key: str | None,
+        resumed_gen: int | None = None,
         option_session_key: str | None = None,
     ) -> None:
         """Fetch the attachments and run one turn for a message already admitted.
@@ -569,6 +572,7 @@ class TeamsDispatcher:
         and the busy check have passed, and the fresh-turn step of the resumed-busy
         fallback (:meth:`_handle_resumed_busy`), which must start the turn under the
         key resolved at admission rather than re-enter ``handle_message``.
+        *resumed_gen* is the conversation's generation, read with *resumed_key*.
         """
         assert self.client is not None, "TeamsDispatcher.client must be set"
         # Attachments are downloaded HERE, after the governance gate, command intercept
@@ -590,6 +594,7 @@ class TeamsDispatcher:
                 inbound_route=inbound_route,
                 drain=drain,
                 resumed_key=resumed_key,
+                resumed_gen=resumed_gen,
                 option_session_key=option_session_key,
                 images=images,
             )
@@ -608,6 +613,7 @@ class TeamsDispatcher:
         inbound_route: InboundRoute,
         drain: bool,
         resumed_key: str | None = None,
+        resumed_gen: int | None = None,
         option_session_key: str | None = None,
         images: Sequence[str] = (),
     ) -> None:
@@ -634,6 +640,8 @@ class TeamsDispatcher:
         # Decided ONCE, upstream, and not re-resolved: re-reading the binding here would
         # let it change between the decision and its use.
         session_key = resumed_key or self._session_key(email)
+        # A resumed turn's generation was read with its key, before any wait.
+        gen = self._conv.current_gen(email) if resumed_gen is None else resumed_gen
         if option_session_key is not None and session_key != option_session_key:
             # The rotation above moved this conversation to a new generation, which
             # never asked the question the chip answers.
@@ -732,7 +740,7 @@ class TeamsDispatcher:
                             session_key, user_text, reply, is_new, agent, images
                         )
                     ),
-                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
+                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider, gen=gen),
                     # The runtime's own `$KIROCREW_SCRATCH`, where the agent is
                     # told to stage screenshots, admitted beside the cwd root.
                     # Only the live provider knows it, so it is bound here.
@@ -820,6 +828,8 @@ class TeamsDispatcher:
             resumed_busy_reply,
         )
 
+        # Read with *session_key*, before the hand-off below can wait.
+        gen = self._conv.current_gen(principal)
         link = self._session_resume.link_for(inbound.conversation_id)
         mode = override_mode or str(self._live_cfg().messaging.queue_mode)
         outcome = await hand_to_resumed_slot(
@@ -860,6 +870,7 @@ class TeamsDispatcher:
                         inbound_route=inbound_route,
                         drain=drain,
                         resumed_key=session_key,
+                        resumed_gen=gen,
                     )
 
                 await self._handle_busy(
@@ -1804,20 +1815,29 @@ class TeamsDispatcher:
             title = title or "Teams"
             self.conv_log.set_title(session_key, title)
 
-    async def _maybe_notice(self, inbound: "TeamsInbound", session_key: str, provider: Any) -> None:
+    async def _maybe_notice(
+        self, inbound: "TeamsInbound", session_key: str, provider: Any, *, gen: int
+    ) -> None:
         """Context-length handling, surfaced as a separate message post-turn.
 
         Soft threshold nudges the user to /compact or /new; hard threshold
         forces a compaction so the window never overflows.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
         assert self.client is not None
         email = self._identity(inbound)
+        current = self._conv.current_gen(email) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, email, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, email, session_key, pct
+            ):
                 await self._reply(inbound, context_recycle_warning("`/new`"))
             return
         if pct >= soft:
@@ -1828,7 +1848,8 @@ class TeamsDispatcher:
                 logger.debug("Teams: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(email)
+            if current:
+                self._conv.clear_awaiting(email)
             self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
@@ -1838,17 +1859,19 @@ class TeamsDispatcher:
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
                 if cr["type"] == "completed":
-                    await self._reply(
-                        inbound,
-                        "🗜️ Context was near its limit, so it was compacted automatically.",
-                    )
+                    # ``/new`` may have moved the chat on while the compaction ran.
+                    if self._conv.current_gen(email) == gen:
+                        await self._reply(
+                            inbound,
+                            "🗜️ Context was near its limit, so it was compacted automatically.",
+                        )
                 else:
                     logger.warning("Teams hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("Teams hard-threshold compaction failed", exc_info=True)
             finally:
                 self._compacting.discard(session_key)
-        elif pct >= soft and not self._conv.is_awaiting(email):
+        elif pct >= soft and current and not self._conv.is_awaiting(email):
             self._conv.set_awaiting(email)
             await self._reply(
                 inbound,

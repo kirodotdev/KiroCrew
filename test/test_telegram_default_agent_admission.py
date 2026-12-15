@@ -42,12 +42,15 @@ async def test_a_new_during_admission_leaves_the_waiting_turn_on_its_keys_agent(
 
     d._run_turn = _run_turn  # type: ignore[method-assign]
     monkeypatch.setattr(turn_gate, "run_channel_turn", _admit_after_a_new)
+    gen = d._conv.current_gen(_ROUTE)
 
     await d.handle_message(_dm("hi"))
 
     (turn,) = ran
     assert turn["session_key"].split(":")[1] == "kirocrew"
     assert turn["agent"] == "kirocrew"
+    # The end-of-turn notice compares this with the route's generation.
+    assert turn["gen"] == gen != d._conv.current_gen(_ROUTE)
 
 
 def test_the_picker_names_the_agent_the_open_conversation_runs(
