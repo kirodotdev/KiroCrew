@@ -352,6 +352,20 @@ class TestGetEntityItems:
         assert [i["title"] for i in data] == ["Roadmap"]
 
     @pytest.mark.asyncio
+    async def test_names_each_items_file_so_the_graph_lists_documents_by_it(self, store):
+        folder = store.add_source("docs", "local_folder", "/x/docs")
+        filed = store.add_item("Intro", "Alice wrote this", "doc", source_id=folder)
+        store.db.execute(
+            "INSERT INTO folder_file_state (source_id, file_path, item_ids, last_seen) VALUES (?, ?, ?, 'now')",
+            (folder, "/x/docs/intro.md", json.dumps([filed])),
+        )
+        store.db.commit()
+        store.add_item("Pasted", "Alice again", "note")
+        async with _client(_make_app(store)) as client:
+            data = await (await client.get("/api/knowledge/entities/by-name/Alice/items")).json()
+        assert {i["title"]: i.get("_file_path") for i in data} == {"Intro": "/x/docs/intro.md", "Pasted": None}
+
+    @pytest.mark.asyncio
     async def test_double_quote_in_name_is_escaped_not_a_syntax_error(self, store):
         store.add_item("Quoted", 'the "widget" ships', "note")
         async with _client(_make_app(store)) as client:

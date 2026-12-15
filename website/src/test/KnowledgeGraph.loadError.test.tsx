@@ -3,8 +3,8 @@
  *
  * `isError` was never read, so an outage rendered "No graph data yet / ingest
  * documents to build the entity graph" to a user who already has documents. The
- * empty state stays for a read that succeeded with no nodes. sigma and graphology
- * are WebGL-bound and never reached on these paths, so they are stubbed.
+ * empty state stays for a read that succeeded with no nodes. cosmos.gl draws with
+ * WebGL, which this DOM lacks: here it fails to start, as on a browser without it.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
@@ -15,8 +15,7 @@ const mockKnowledgeApi = vi.fn()
 vi.mock('../pages/knowledge/api', () => ({
   knowledgeApi: (...args: unknown[]) => mockKnowledgeApi(...args),
 }))
-vi.mock('sigma', () => ({ default: class { kill() {} refresh() {} on() {} } }))
-vi.mock('graphology', () => ({ default: class {} }))
+vi.mock('@cosmos.gl/graph', () => ({ Graph: class { constructor() { throw new Error('no WebGL') } } }))
 
 import KnowledgeGraph from '../pages/knowledge/KnowledgeGraph'
 
@@ -86,6 +85,16 @@ describe('KnowledgeGraph failed read', () => {
 
     settle({ nodes: [], edges: [] })
     await waitFor(() => expect(screen.queryByTestId('knowledge-graph-load-error')).toBeNull())
+  })
+
+  it('says the graph could not be drawn when the canvas cannot start, keeping the legend', async () => {
+    mockKnowledgeApi.mockImplementation((path: string) =>
+      Promise.resolve(path === '/sources' ? [] : { nodes: [{ id: 'a', name: 'A', type: 'service' }], edges: [] }),
+    )
+    renderGraph()
+    expect(await screen.findByText("This browser can't draw the graph. List View still finds your documents.")).toBeInTheDocument()
+    expect(screen.getByText('service')).toBeInTheDocument()
+    expect(screen.queryByTestId('knowledge-graph-canvas')).toBeNull()
   })
 
   it('keeps the empty state for a read that succeeded with no nodes', async () => {

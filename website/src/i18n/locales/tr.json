@@ -14696,14 +14696,12 @@
         "ingest_documents_to_build_the_entity_graph": "Varlık grafiğini oluşturmak için belgeleri içe alın",
         "load_failed": "Bilgi grafiği yüklenemedi",
         "load_failed_unknown": "Okuma, bir neden belirtilmeden başarısız oldu.",
+        "canvas_unavailable": "Bu tarayıcı grafiği çizemiyor. Liste görünümü belgelerini bulmaya devam eder.",
         "loading_graph": "Grafik yükleniyor…",
         "no_graph_data_yet": "Henüz grafik verisi yok",
         "nodes_count_one": "{{count}} düğüm",
         "nodes_count_other": "{{count}} düğüm",
-        "pause_physics": "Duraklat",
-        "recenter": "Yeniden ortala",
-        "retry": "Yeniden dene",
-        "start_physics": "Fizik"
+        "retry": "Yeniden dene"
       },
       "settings": {
         "auto_add_desc": "Ajanın normal çalışma sırasında okuduğu belgeleri Bilgi Kitaplığı'na eklemesine izin verin.",

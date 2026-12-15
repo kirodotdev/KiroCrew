@@ -677,8 +677,14 @@ async def get_entity_items(request: web.Request) -> web.Response:
         return owner_denied
     store = _store(request)
     name = request.match_info["name"]
-    rows = await asyncio.to_thread(_entity_items_rows, store, name)
-    return web.json_response([store._serialize_item(r) for r in rows])
+
+    def read() -> list[dict]:
+        # Each with its file (``_file_path``), so the graph's list names the document by it.
+        items = [store._serialize_item(r) for r in _entity_items_rows(store, name)]
+        _attach_file_paths(store, items)
+        return items
+
+    return web.json_response(await asyncio.to_thread(read))
 
 
 def _entity_items_rows(store, name: str) -> list:
