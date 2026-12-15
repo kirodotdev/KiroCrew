@@ -70,6 +70,7 @@ from kiro_crew.slack.approval_card import (
     approval_header_text,
     approval_notice_blocks,
     bounded_scan,
+    shown_input,
 )
 from kiro_crew.slack.approval_tokens import (  # noqa: F401 -- re-exported
     _APPROVAL_TOKEN_SEP,
@@ -1608,9 +1609,8 @@ class SlackRenderer(
             await self._finish_pending_step(pending, f"{shown}…" if shown.strip() else "")
         # The display-form scan every egress here takes, over what the card shows: the
         # driver's byte-level pass reads ``AKIA**...**`` as no key; Slack shows it whole.
-        title, purpose, detail = (
-            bounded_scan(text, _display_safe) for text in (title, tool_purpose, tool_input)
-        )
+        title, purpose = (bounded_scan(text, _display_safe) for text in (title, tool_purpose))
+        detail = shown_input(tool_input, _display_safe)
         # Namespace the approval buttons by this turn's session so a click can
         # only resolve THIS session's pending tool (kiro-cli rids restart at 1
         # per session — a bare id would collide across concurrent threads).
