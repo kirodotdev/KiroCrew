@@ -1789,7 +1789,9 @@ tools whose result is a new session key, `session_create`, `session_fork` and
 `work_dispatch`, which stay unclassified and are never refused themselves)
 -- when the write's argument text carries a token the session had not seen
 (`batch_guard_tokens.tokens_of`: a 7-64 character hex id with a digit and a
-letter, in either case and read lowercase, an `it_`, `chat-` or `art_` id, a 10-20 digit id, a PR number after `#`,
+letter, in either case and read lowercase, an `it_`, `chat-` or `art_` id, a 10-20 digit id, a PR number after `#`
+(not in a file write's arguments, where `#333` is a colour: there such a number
+is never cited and is learned when its batch ends, as the model's text is),
 `pull/`, `runs/`, `"pr":` or `gh pr <verb>`; times are not tokens; read with
 plain string checks, not regular expressions: the text is split on characters
 that cannot be part of a token and each piece is tested with `startswith`,
@@ -1870,7 +1872,15 @@ Each transport keeps a `BatchWindow` of the
 current batch, fed where it already tracks calls in flight (`AcpClient`:
 `_extract_tool_event`, a terminal `_extract_tool_call_update`,
 `_read_new_tool_results`; `AcpSessionHandle`: `_handle_update`) and reset at each
-prompt turn. A `tool_call` that arrives while no call is open starts a new batch;
+prompt turn. A claude native sub-agent's call is no member: a `tool_call` on a
+child's session or stamped `_meta.claudeCode.parentToolUseId` is not fed on either
+path, and a call the adapter first sent on the root session with no stamp (a
+Workflow or background agent's call that asked permission before its task was
+registered) leaves the window (`BatchWindow.forget`, `note_child_call`) at the
+first `tool_call_update` that names it a child's, stamped or routed to the child's
+session; what it held until then is still learned when the batch ends. A helper's
+results reach the lead only in its Agent call's result, so its calls are not the
+lead's batch. A `tool_call` that arrives while no call is open starts a new batch;
 one that arrives while any call is open joins it; a member stays one after it
 settles, until the next batch starts. So membership means overlap in TIME, not
 one model step: on a harness that runs a step's calls one at a time the guard
@@ -1910,7 +1920,8 @@ causes a refusal. A refusal steers its reason into the running turn with cause
 `DENY_CAUSE_BATCH_READ_WRITE` while the request is still unanswered, then
 `batch_guard.reject` answers it: it logs `approve_tool: batch guard refused`,
 writes its own SEL row (`source=batch_guard`, `outcome=rejected_batch_guard`,
-`mechanism=batch_write_guard`, never the floor's row), calls `reject_tool` and
+`mechanism=batch_write_guard`, the reason and the session key, never the floor's
+row; `debug_refusals` lists it once, class `batch_guard`, retryable), calls `reject_tool` and
 returns `False`. The reason is kept per request id (`batch_guard.take_refusal`,
 at most 64, bounded keys), so `tool_permission` settles that `False` as a host
 refusal with cause `DENY_CAUSE_BATCH_READ_WRITE` rather than a bare
@@ -1923,6 +1934,13 @@ transport in `llm_helpers_parts/tool_approval.py`) reads the kept reason
 back and maps it through `batch_guard.refusal_outcome`, so that row records
 `rejected_batch_guard` (with `mechanism=batch_write_guard`) when the guard
 refused and keeps `rejected_transport_floor` only when the security floor did.
+On a backend with no refusal steer (`supports_refusal_steer` false: claude,
+codex) the steer reaches nothing and the model reads a user's refusal, so the
+dashboard chat consumer takes a guard refusal over as it takes a host refusal
+(`_take_over_refusal`, bounded by `REFUSED_TURN_RESUME_MAX`): a refused row, and
+the refusal recovery carries the guard's reason and its cause's retry advice.
+A sub-agent's call (`sub_session_id` or `native_child_call`) is not taken over:
+it is not the lead's to send again. Kiro and KAS, which steer, are unchanged.
 For the LLM-helpers transport the mechanism also reaches `stream_and_collect`'s
 `on_tool_gate`, so a cron run's verdict counts a guard refusal as unresolved,
 never as a security block: a call the guard deferred and the model retried does
