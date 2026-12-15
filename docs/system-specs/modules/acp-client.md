@@ -3709,23 +3709,33 @@ hold lands in the start-latency samples the adaptive controller reads (a p95 ove
 (`SubagentManager._startup_deadline`) is not widened by it, so a waited server
 whose own budget runs past that window is reaped there first; revisit if a
 waited server that slow is reported. For an agent whose block declares a server with
-`waitForReady`, its own servers move all or none
+`waitForReady`, its other servers move all or none
 (`kas_agents_session_hoist.hoist_servers_for_session`): they move only when every
-server of its block moves. Otherwise none moves, the block is sent with its waited
-servers first and the rest in map order, and each classic server of that agent is
-started twice. Either partial move would queue a server ahead of a waited one: KAS
-queues the session-level array before the block when the session starts in the
-start agent (`kas_start_agent`), and the block before the array when it starts in
-the agent itself (one that mounts the sub-agent tool, a full batch, a
-`session/load`); each prompt waits for a waited server only for its own `timeout`,
-and with enough servers ahead of it KAS refuses the first prompt with `Required
-MCP server <name> did not become ready in time`. The
+server of its block moves. Otherwise they stay, the block is sent with its waited
+servers first and the rest in map order, and each classic server left there is
+started twice. When the session starts in the start agent (`kas_start_agent`), a
+waited server that can move still moves, right after Crew's own: the array also
+carries every pooled broker stub, KAS queues the array before the block then, and a
+waited server left in the block started behind every stub. Where the session
+starts in the agent itself (one that mounts the sub-agent tool, a full batch) none
+moves. Each prompt waits for a
+waited server only for its own `timeout`, and with enough servers ahead of it KAS
+refuses the prompt with `Required MCP server <name> did not become ready in
+time`; measured on KAS 0.66.157 with four stubs that took 15 s to start, a waited
+server with a 10 s budget failed the first prompt from the block and connected
+0.25 s after the first of Crew's own from the array. The cost: a `session/load` no
+person waits on resumes in the agent itself, KAS queues the block first, and the
+servers left there and Crew's own start ahead of the moved waited one. Every other server of
+the array still goes ahead of the stubs (`_managed_first`). The
 session-level array reaches every agent of the batch, so
 each other entry gets `@<server>` in its `excludedTools` for every user server
 moved, as it never saw the server in the active agent's block. A sub-agent the
 engine runs from its own roster is no entry of the batch and reaches the array
-with its own tool list; the whole-reach rule is what keeps a tool the agent holds
-back away from it. A start a person waits on leaves a moved server to the first
+with its own tool list, so a server moves only when the agent reaches it whole or
+holds back only named tools of it (`@<server>/<tool>`, the form a `disabledTools`
+list takes): those travel in the element's `_meta.kiro.disabledTools`, which KAS
+applies for every agent (measured: the moved server's status lists each of them
+`disabled: true`). A start a person waits on leaves a moved server to the first
 turn as it leaves the block's (`mcp_start_wait`, which reads the
 `versionNegotiation` key through `kas_agents_session_hoist.is_moved_user_element`).
 Where user servers do not move, they stay in the block: KAS launches block
