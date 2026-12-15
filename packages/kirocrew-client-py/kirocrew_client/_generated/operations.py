@@ -236,6 +236,16 @@ OPERATIONS: dict[str, Operation] = {
     "list_chats": Operation(
         "listChats", "get_v1_crew_chats", "GET", "/v1/crew/chats", "public", "1b", "available", None
     ),
+    "list_chat_items": Operation(
+        "listChatItems",
+        "get_v1_crew_chats_chat_id_items",
+        "GET",
+        "/v1/crew/chats/{chat_id}/items",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "list_events": Operation(
         "listEvents",
         "get_v1_crew_events",
@@ -1196,6 +1206,44 @@ def list_chats(
             401: m.Error,
             403: m.Error,
             404: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def list_chat_items(
+    t: Transport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    after: str | None = None,
+    limit: int | None = None,
+    order: Literal["asc", "desc"] | None = None,
+) -> m.ChatItemList:
+    """Read one chat's messages, paged
+
+    Amendment, 2026-12-15, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. The chat's tool calls and approvals (function_call, mcp_call and mcp_approval_request) are not listed yet; a later amendment adds them (#53322). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While work holds the chat (a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue) the answer is 409 chat_busy with Retry-After: 5, and the reader reads again after chat.turn.completed: the transcript does not record which rows a finished turn wrote, so none is listed while a turn may still be writing. Once the chat is idle every message is listed. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow.
+    """
+    result: m.ChatItemList = t.call(
+        "GET",
+        "/v1/crew/chats/{chat_id}/items",
+        path_params={"chat_id": chat_id},
+        query={"after": after, "limit": limit, "order": order},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatItemList},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,

@@ -359,6 +359,17 @@ export type ChatInstance = {
 };
 
 /**
+ * One page of a chat's message items. Amendment, 2026-12-15, proposed.
+ */
+export type ChatItemList = {
+    data: Array<MessageItem>;
+    first_id?: string | null;
+    has_more: boolean;
+    last_id?: string | null;
+    object: 'list';
+};
+
+/**
  * The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
  */
 export type ChatList = {
@@ -3043,6 +3054,81 @@ export type ListChatsResponses = {
 };
 
 export type ListChatsResponse = ListChatsResponses[keyof ListChatsResponses];
+
+export type ListChatItemsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the caller.
+         */
+        chat_id: string;
+    };
+    query?: {
+        /**
+         * Start after this id.
+         */
+        after?: string;
+        limit?: number;
+        order?: 'asc' | 'desc';
+    };
+    url: '/v1/crew/chats/{chat_id}/items';
+};
+
+export type ListChatItemsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: chat_busy (amendment, 2026-12-15, proposed), work holds the chat: a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue. Read again after chat.turn.completed, or after Retry-After seconds.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type ListChatItemsError = ListChatItemsErrors[keyof ListChatItemsErrors];
+
+export type ListChatItemsResponses = {
+    /**
+     * Success
+     */
+    200: ChatItemList;
+};
+
+export type ListChatItemsResponse = ListChatItemsResponses[keyof ListChatItemsResponses];
 
 export type ListEventsData = {
     body?: never;
