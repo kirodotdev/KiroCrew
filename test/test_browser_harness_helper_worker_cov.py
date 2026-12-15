@@ -7,11 +7,13 @@ in-memory stdin/stdout, so each request path is observed by its reply.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import gzip
 import http.server
 import io
 import json
+import socket
 import socketserver
 import sys
 import threading
@@ -521,10 +523,82 @@ def test_http_get_dials_only_the_addresses_the_gateway_approved(site: str) -> No
     assert reply["ok"] is True and reply["result"] == "<title>Example</title>"
 
 
-def test_http_get_with_no_approved_address_makes_no_direct_connection(site: str) -> None:
+def test_http_get_with_no_approved_address_dials_no_inward_answer_of_its_own(site: str) -> None:
     port = site.rsplit(":", 1)[1]
     reply = _pinned_get(f"http://127.0.0.1:{port}/", [])
-    assert reply["ok"] is False and "approved address" in reply["error"]
+    assert reply == {"id": 1, "ok": True, "result": {"inward": True}}
+
+
+class _Net:
+    """``probe.example`` answers *answer* (the lookups are counted), and every dial at
+    the site's port is recorded, then lands on the test site, so no real address is
+    ever reached; any other dial in the process passes through untouched."""
+
+    def __init__(self, monkeypatch: Any, site: str, answer: str) -> None:
+        self.asked: list[str] = []
+        self.dialed: list[tuple[str, int]] = []
+        real_lookup, real_dial = socket.getaddrinfo, socket.create_connection
+        port = int(site.rsplit(":", 1)[1])
+
+        def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
+            if host != "probe.example":
+                return real_lookup(host, *args, **kwargs)
+            self.asked.append(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, 0))]
+
+        def dial(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+            if int(address[1]) != port:
+                return real_dial(address, *args, **kwargs)
+            self.dialed.append((address[0], int(address[1])))
+            return real_dial(("127.0.0.1", port), *args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", lookup)
+        monkeypatch.setattr(socket, "create_connection", dial)
+
+
+def _op_http_get(monkeypatch: Any, url: str) -> dict[str, Any]:
+    """The gateway's ``http_get`` op, its host lookup failing, with this worker in-process."""
+    from kiro_crew.browser_harness import host_vet, ops, raw_ops, url_gate
+
+    async def unresolved(_host: str) -> list[str]:
+        raise OSError("SERVFAIL")
+
+    async def helper(name: str, **kwargs: Any) -> Any:
+        reply = helper_worker._handle(object(), {"id": 1, "helper": name, "kwargs": kwargs})
+        assert reply["ok"], reply
+        return reply["result"]
+
+    monkeypatch.setattr(host_vet, "resolve", unresolved)
+    monkeypatch.setattr(host_vet, "_cache", {})
+    monkeypatch.setattr(raw_ops, "_audit", lambda *_a: None)
+    ctx = ops.OpContext(
+        helper=helper,
+        url_allowed=lambda u: url_gate.url_allowed(u, frozenset(), 5476),
+        check_host=host_vet.check_url,
+    )
+    result: dict[str, Any] = asyncio.run(raw_ops.http_get(ctx, {"url": url}))
+    return result
+
+
+@pytest.mark.parametrize("answer", ["127.0.0.1", "169.254.169.254"])
+def test_http_get_refuses_an_inward_answer_the_worker_gets_after_the_gateway_lookup_failed(
+    site: str, monkeypatch: Any, answer: str
+) -> None:
+    net = _Net(monkeypatch, site, answer)
+    out = _op_http_get(monkeypatch, f"http://probe.example:{site.rsplit(':', 1)[1]}/")
+    assert out.get("code") == "url_blocked" and net.dialed == [], out
+    assert net.asked == ["probe.example"]
+
+
+def test_http_get_dials_only_the_answer_the_worker_checked_after_the_gateway_lookup_failed(
+    site: str, monkeypatch: Any
+) -> None:
+    """A fake-ip proxy's benchmark answer is admitted, as the gateway admits it."""
+    net = _Net(monkeypatch, site, "198.18.0.7")
+    port = int(site.rsplit(":", 1)[1])
+    out = _op_http_get(monkeypatch, f"http://probe.example:{port}/")
+    assert out == {"ok": True, "result": "<title>Example</title>"}
+    assert net.dialed == [("198.18.0.7", port)] and net.asked == ["probe.example"]
 
 
 def test_http_get_through_a_proxy_is_not_pinned(site: str, monkeypatch: Any) -> None:
