@@ -1310,13 +1310,22 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if _refused_native_todos:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
-    # The Kiro Workflows markers below are read only on a Kiro Agent session: on any
-    # other harness a message of their shape is the person's text for the model.
-    # On Kiro Agent they are read with the switch off too, so a marker queued
-    # before it went off spends its token instead of reaching the model.
+    # The Kiro Workflows markers below are read on a Kiro Agent session, with the
+    # switch off too, so a marker queued before it went off spends its token instead
+    # of reaching the model. On another harness a message is a marker only when a
+    # router already exists and queued it for this chat (the chat or the backend
+    # changed while it waited), so the router answers it as before; a person's text
+    # of that shape is for the model, and no router is built or imported for it.
     _kas_reconnect = False
     turn._kas_observe = False
-    if _on_kiro_agent(client):
+    if not _on_kiro_agent(client):
+        from kiro_crew.acp.workflow_sink import existing_router
+
+        _router = None if is_slash else existing_router()
+        if _router is not None and _router.issued_marker(slot.key, message):
+            _kas_reconnect = _router.is_turn_action(message)
+            turn._kas_observe = not _kas_reconnect
+    else:
         # Not at module top, so the server import loads no router module (the opt-in
         # ``agent.kas_workflows`` engine, off by default). A gateway imports it on a
         # worker thread after the bind (``workflow_startup._install_kas_workflow_hooks``);

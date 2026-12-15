@@ -103,8 +103,12 @@ construction (`workflow_sink.sink_for`), bound to the router; a runtime on any o
 backend has none and its reader loop is unchanged. A runtime started while no router
 exists gets a stand-in (`_SinkUntilRouter`) that builds none: the runtime's first
 `_kiro/workflow/*` notification builds the router and binds it, and a router built
-first by anything else binds every waiting stand-in (`bind_waiting_sinks`), so with
-the switch off nothing is built and turning it on finds every process. The reader loop
+first by anything else binds every waiting stand-in (`bind_waiting_sinks`), so a
+runtime's start builds no router and turning the switch on finds every process. A
+router module another thread is still importing counts as no router
+(`workflow_sink.existing_router`). A session start offers the workflow tools only
+on a runtime whose sink routes runs (`workflow_sink.routes_runs`): not with no sink,
+and not with a stand-in whose router could not be built. The reader loop
 (`src/kiro_crew/acp/runtime_reader_loop.py`) offers the sink three kinds of frame:
 
 - Run notifications (`wire.NOTIFICATION_METHODS`) are claimed: they go to the router
@@ -804,10 +808,14 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn a Kiro Agent plan update (`update_workflow`)
   asks like any other request, so Trust and YOLO answer it; a step's own plan is held by the router (above).
   A steer sent during an observe turn is queued as the chat's next turn.
-  A turn on another harness runs none of this (`kas_workflow_turn._on_kiro_agent`):
-  it reads no marker, so a message of a marker's shape reaches the model as the
-  person's text, and it builds no router. On Kiro Agent with the switch off an
-  ordinary turn names nothing to the router either; a marker is still answered as above.
+  A turn on another harness (`kas_workflow_turn._on_kiro_agent`, which reads the
+  runtime's backend and loads no workflow module) builds no router and names no chat.
+  It reads a message as a marker only when a router already exists and issued that
+  token for this chat (`issued_marker`), as when the chat moved off Kiro Agent or the
+  backend changed while the marker waited; the marker is then answered as above. A
+  person's text of a marker's shape there reaches the model. On Kiro Agent with the
+  switch off an ordinary turn names nothing to the router either; a marker is still
+  answered as above.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
   ("Step transcript", above): the router's kept copy of the step's conversation,
   `?path=` naming one iteration of a loop's step. The route reads no file; a step

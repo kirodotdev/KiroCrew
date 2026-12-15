@@ -2,10 +2,11 @@
 
 A dashboard turn on another harness builds no workflow router and tells it about no
 chat, and a message there that has the shape of a reconnect or observe marker reaches
-the model as the person's text. On Kiro Agent with ``agent.kas_workflows`` off an
-ordinary turn builds no router either; a marker is still answered without a prompt
-there (``test_kas_workflows_reconnect_switch.py``). Importing the ACP runtime loads no
-workflow module.
+the model as the person's text, unless the router queued that marker for the chat
+before it moved off Kiro Agent: the router answers that one as before. On Kiro Agent
+with ``agent.kas_workflows`` off an ordinary turn builds no router either; a marker is
+still answered without a prompt there (``test_kas_workflows_reconnect_switch.py``).
+Importing the ACP runtime, and the harness check of a turn, load no workflow module.
 """
 
 from __future__ import annotations
@@ -45,6 +46,52 @@ def test_a_marker_shaped_message_on_another_harness_reaches_the_model(message):
     assert router_mod._ROUTER is None
 
 
+@pytest.mark.parametrize("message", [RECONNECT, OBSERVE], ids=["reconnect", "observe"])
+def test_a_marker_shaped_message_no_router_issued_reaches_another_harness_model(message):
+    # Given: a workflow router that exists but issued no such token for this chat
+    router_mod.get_router()
+    # When: the person sends a message shaped like a reconnect or observe marker on
+    # a dashboard chat on a harness without Kiro Agent's workflow engine
+    record = asyncio.run(run_turn(TurnScript(message=message), slot=SlotSpec()))
+    # Then: the model gets it as the person's text
+    assert any(message in call.args[0] for call in record.calls("stream"))
+
+
+def test_a_reconnect_the_router_queued_is_answered_after_the_backend_changed():
+    # Given: a reconnect message the router queued for the chat, and the chat's
+    # session now on another harness, as after agent.acp_backend changed
+    router = router_mod.get_router()
+    message = router.prepare_reconnect("chat-1")
+    # When: the queued message runs as the chat's turn
+    record = asyncio.run(run_turn(TurnScript(message=message, user_row=False), slot=SlotSpec()))
+    # Then: the routes' own refusal is the reply, no prompt is sent, and the token is spent
+    assert record.calls("stream") == []
+    assert [row["content"] for row in record.rows("assistant")] == [
+        "Kiro Agent is not the selected agent, so its workflows are unavailable"
+    ]
+    assert router._reconnects == {}
+
+
+def test_an_observe_the_router_queued_is_answered_on_a_chat_moved_off_kiro_agent():
+    # Given: a run's end observe message the router queued for the chat, whose run
+    # still lives in its old Kiro Agent session while the chat moved to another harness
+    router = router_mod.get_router()
+    message = router.prepare_observe("chat-1", "deploy", "completed", "acp-old-session")
+    # When: the queued message runs as the chat's turn, with Kiro Workflows on
+    record = asyncio.run(
+        run_turn(
+            TurnScript(message=message, user_row=False),
+            slot=SlotSpec(),
+            config={"agent": {"acp_backend": "kas", "kas_workflows": True}},
+        )
+    )
+    # Then: the router's own answer is the reply, and no prompt is sent
+    assert record.calls("stream") == []
+    assert [row["content"] for row in record.rows("assistant")] == [
+        "This chat is not running on Kiro Agent, so there is no Kiro Agent reply to show."
+    ]
+
+
 @pytest.mark.asyncio
 async def test_an_ordinary_turn_on_kiro_agent_with_the_switch_off_builds_no_router():
     # Given: a chat's turn that holds a Kiro Agent session, with Kiro Workflows off
@@ -78,3 +125,19 @@ def test_importing_the_acp_runtime_loads_no_workflow_module():
     )
     # Then: no Kiro Workflows module came with it
     assert loaded == []
+
+
+def test_the_harness_check_of_a_turn_on_another_harness_loads_no_workflow_module():
+    # Given: a fresh interpreter with the chat turn's code loaded
+    # When: a turn on another harness asks whether its session runs on Kiro Agent
+    on_kiro_agent, loaded = _probe(
+        "import json, sys\n"
+        "from types import SimpleNamespace as NS\n"
+        "from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _on_kiro_agent\n"
+        "before = {m for m in sys.modules if m.startswith('kiro_crew.kas_workflows.')}\n"
+        "on = _on_kiro_agent(NS(client=NS(runtime=NS(acp_backend='kiro'), session_id='s1')))\n"
+        "after = {m for m in sys.modules if m.startswith('kiro_crew.kas_workflows.')}\n"
+        "print(json.dumps([on, sorted(after - before)]))\n"
+    )
+    # Then: it is not, and the check loaded no Kiro Workflows module
+    assert (on_kiro_agent, loaded) == (False, [])
