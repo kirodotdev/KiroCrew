@@ -843,6 +843,9 @@ async def spawn_backend(
             cwd=work_dir,
             env=spawn_env,
             start_new_session=True,
+            # Windows ignores start_new_session: its own group keeps a console
+            # Ctrl+C from ending the backend before the gateway's stop does. 0 on POSIX.
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             limit=READ_BUFFER_LIMIT_BYTES,
         )
     except BaseException:
