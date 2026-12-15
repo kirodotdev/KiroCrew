@@ -14152,7 +14152,9 @@
         "widgets": "Telefon widget'ları",
         "widgets_desc": "Bot'lar, Panolarıyla birlikte ana ekran widget'ları kaydedebilir. Kiro Mobile uygulaması bunları henüz gösteremiyor.",
         "worker_grill": "Zor bir seçimden önce hızlı işçi denetimi",
-        "worker_grill_desc": "Geri alınması zor bir seçimden önce bir şef, iki veya üç çalışana olguları denetletip size kısa bir özet sunabilir."
+        "worker_grill_desc": "Geri alınması zor bir seçimden önce bir şef, iki veya üç çalışana olguları denetletip size kısa bir özet sunabilir.",
+        "usage_limit_windows": "Kullanım sınırı süreleri",
+        "usage_limit_windows_desc": "Bir Kiro kullanım sınırı süresini (5 saatlik, haftalık veya aylık) bildirdiğinde, hata kartı hangisinin dolduğunu ve ne zaman sıfırlanacağını söyler; kullanım rozeti ve açılır penceresi her süre için bir çubuk gösterir."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",

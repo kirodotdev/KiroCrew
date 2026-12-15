@@ -13692,6 +13692,8 @@
         "visual_refresh_desc": "Un nuovo aspetto della dashboard, ancora in lavorazione. Per ora non cambia nulla.",
         "worker_grill": "Controllo rapido dei worker prima di una scelta difficile",
         "worker_grill_desc": "Prima di una scelta difficile da annullare, un conductor può far verificare i fatti a due o tre esecutori e darti un breve riepilogo.",
+        "usage_limit_windows": "Finestre del limite di utilizzo",
+        "usage_limit_windows_desc": "Quando un limite di utilizzo di Kiro indica la sua finestra (di 5 ore, settimanale o mensile), la scheda di errore dice quale si è esaurito e quando si reimposta, e il badge di utilizzo e il suo popup mostrano una barra per finestra.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Aggiunge macchine remote gestite da Kiro ad Aggiungi Crew in Impostazioni > Crew remota. Finché usi il loro accesso aziendale, non puoi chattare con l’agente su questo computer.",
         "app_browser_sdk": "Accesso delle app al browser",
