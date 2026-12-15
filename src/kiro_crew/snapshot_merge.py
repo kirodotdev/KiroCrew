@@ -173,13 +173,6 @@ _MERGE_ALLOWED_TABLES = frozenset(
 )
 
 
-# Tables whose rows carry a record id (kind, key column) in the record metadata.
-_RECORD_KEYS = {
-    "semantic_memory": ("fact", "key"),
-    "episodic_memories": ("episode", "id"),
-}
-
-
 _SAFE_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
@@ -195,9 +188,11 @@ def _missing_record_ids(conn: Any, table: str, where: str) -> list[str]:
 
     Read before the insert; only these rows are added, so only they take the source life.
     """
-    if table not in _RECORD_KEYS:
+    # (kind, key column) of the tables whose rows carry a record id in the record metadata.
+    keys = {"semantic_memory": ("fact", "key"), "episodic_memories": ("episode", "id")}
+    if table not in keys:
         return []
-    kind, pk = _RECORD_KEYS[table]
+    kind, pk = keys[table]
     held = {row[0] for row in conn.execute(f"SELECT {pk} FROM main.{table}")}
     return [
         record_meta.record_id_for(kind, row[0])
