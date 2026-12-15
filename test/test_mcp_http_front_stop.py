@@ -28,7 +28,10 @@ TOKEN = "c" * 64
 #: ended because its session closed, never because a keepalive tick came.
 _NEVER = 3600.0
 
-pytestmark = pytest.mark.xdist_group("mcp_gateway")
+pytestmark = [
+    pytest.mark.xdist_group("mcp_gateway"),
+    pytest.mark.usefixtures("runtime_fabric_on"),
+]
 
 
 @pytest.fixture(autouse=True)

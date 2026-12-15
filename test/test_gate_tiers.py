@@ -225,12 +225,6 @@ TIER_SCENARIOS: tuple[Scenario, ...] = (
         ),
     ),
     Scenario(
-        "mcp-not-given",
-        TOOL_DENY,
-        ToolCall(title="post", mcp_server="slack", mcp_tool="post", identity_trusted=True),
-        surface={"session_key": _NARROWED_SESSION},
-    ),
-    Scenario(
         "app-own-server",
         TOOL_AUTO_APPROVE,
         ToolCall(
@@ -506,8 +500,7 @@ def gate_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     hooks.set_builtin_app_agents({_TOOLS_AGENT: _TOOLS_APP})
     from kiro_crew import worker_mcp_selection
 
-    # The ``mcp-not-given`` row is the Runtime Fabric's; every other row reads no switch.
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    # For the Runtime Fabric's ``mcp-not-given`` refusal (its tests set the switch).
     monkeypatch.setattr(
         worker_mcp_selection,
         "session_scope",
@@ -579,7 +572,6 @@ def test_the_table_is_the_gate_order() -> None:
         ("spec-denies", "deny_policy"),
         ("spec-unjudged-denies", "deny_policy"),
         ("spec-parent-limits", "deny_policy"),
-        ("mcp-not-given", "deny_policy"),
         ("app-own-server", "grant"),
         ("app-own-tools", "grant"),
         ("app-browser-sites", "grant"),
@@ -1096,7 +1088,25 @@ def test_a_crash_is_refused_with_no_tier(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "safety check crashed" in verdict.reason
 
 
-# The ``mcp-not-given`` row judges only the servers Crew's spec declares.
+# The Runtime Fabric's ``mcp-not-given`` refusal: not a row of main's table; with the
+# switch on it runs right after ``spec-parent-limits`` and judges only the servers Crew's
+# spec declares.
+
+
+@pytest.mark.parametrize("fabric", ["1", "0"])
+def test_on_a_withheld_server_is_refused_as_mcp_not_given(
+    monkeypatch: pytest.MonkeyPatch, fabric: str
+) -> None:
+    call = ToolCall(title="post", mcp_server="slack", mcp_tool="post", identity_trusted=True)
+    scenario = Scenario(
+        "mcp-not-given", TOOL_DENY, call, surface={"session_key": _NARROWED_SESSION}
+    )
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    verdict = judge_scenario(scenario)
+    if fabric == "1":
+        assert (verdict.action, verdict.tier) == (TOOL_DENY, "mcp-not-given"), verdict.reason
+    else:
+        assert verdict.tier != "mcp-not-given"
 
 
 @pytest.mark.parametrize("fabric", ["1", "0"])

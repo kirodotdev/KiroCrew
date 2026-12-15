@@ -18,9 +18,6 @@ from kiro_crew import _facade_mirror
 from kiro_crew.llm_helpers_parts import backend_errors as _backend_errors  # noqa: F401
 from kiro_crew.llm_helpers_parts import background_turns as _background_turns  # noqa: F401
 from kiro_crew.llm_helpers_parts import model_fallback as _model_fallback  # noqa: F401
-from kiro_crew.llm_helpers_parts import (  # noqa: F401
-    person_background_turns as _person_background_turns,
-)
 from kiro_crew.llm_helpers_parts import tool_approval as _tool_approval  # noqa: F401
 from kiro_crew.llm_helpers_parts import tool_input_denials as _tool_input_denials  # noqa: F401
 from kiro_crew.llm_helpers_parts import turn_results as _turn_results  # noqa: F401
@@ -53,7 +50,6 @@ _OWNERS = (
     "kiro_crew.llm_helpers_parts.tool_approval",
     "kiro_crew.llm_helpers_parts.turn_results",
     "kiro_crew.llm_helpers_parts.turn_stream",
-    "kiro_crew.llm_helpers_parts.person_background_turns",
     "kiro_crew.llm_helpers_parts.background_turns",
 )
 for _owner in _OWNERS:
@@ -185,10 +181,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         slot_switch_session_lock,
         swap_landed_before_cancel,
     )
-    from kiro_crew.llm_helpers_parts.person_background_turns import (  # noqa: F401
-        person_background_for_turn,
-        person_background_turn,
-    )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,
         _approval_expired,
@@ -225,6 +217,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
+        _close_stream,
         _discard_failed_prompt,
         _join_continued,
         _without_retried_stalls,
@@ -309,6 +302,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         steer_refusal_notice,
         unreadable_identity_clause,
     )
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.executors import (  # noqa: F401
         run_in_tool_gate_pool,
     )

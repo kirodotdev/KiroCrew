@@ -137,15 +137,17 @@ def test_an_oversized_session_key_is_refused_not_kept(tmp_path: Path) -> None:
     assert too_long not in folder_scope._FOLDERS
 
 
-def test_a_full_session_table_forgets_its_oldest_gone_runtime_first(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_full_session_table_forgets_its_oldest_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """No pid names no live runtime: such entries go, oldest first (``live_bound``)."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(folder_scope, "_MAX_SESSIONS", 2)
-    for key in ("s1", "s2", "s3", "s4"):
-        folder_scope.record_session_folder(key, str(tmp_path))
+    with caplog.at_level("WARNING", logger="kiro_crew.mcp_gateway.backend"):
+        for key in ("s1", "s2", "s3", "s4"):
+            folder_scope.record_session_folder(key, str(tmp_path))
     assert list(folder_scope._FOLDERS) == ["s3", "s4"]
     assert folder_scope._EVICTED[0] == 2
+    assert sum("folder is forgotten" in r.getMessage() for r in caplog.records) == 1
 
 
 @pytest.mark.asyncio
@@ -208,7 +210,7 @@ async def test_apply_claim_records_the_folder(tmp_path: Path) -> None:
     ), "an unproven sender's folder is not kept"
     await control._apply_claim(frame, folder_trusted=True)
     assert folder_scope.session_folder("dashboard:chat-z") == str(tmp_path)
-    assert folder_scope._FOLDERS["dashboard:chat-z"][1:] == (4321, "st"), "keyed to its runtime"
+    assert folder_scope._FOLDERS["dashboard:chat-z"] == str(tmp_path), "main's value, off"
 
 
 @pytest.mark.asyncio

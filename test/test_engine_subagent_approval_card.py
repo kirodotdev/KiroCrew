@@ -533,8 +533,9 @@ _OFF_ASKER_CASES = {
 
 
 @pytest.mark.parametrize("case", list(_OFF_ASKER_CASES))
-def test_with_the_fabric_off_a_request_is_labelled_as_on_main(case):
+def test_with_the_fabric_off_a_request_is_labelled_as_on_main(case, monkeypatch):
     """Off, main's label: only the sub-agent the engine itself names as the requester."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
 

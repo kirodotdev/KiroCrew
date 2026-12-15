@@ -14,7 +14,10 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app_with_agent_routes, _make_state
 
-from kiro_crew import turn_timing
+from kiro_crew import turn_timing, turn_timing_fabric
+
+#: These lines are the runtime fabric's: its timing points run only with the switch on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 def _records(caplog) -> list[str]:
@@ -45,8 +48,8 @@ def test_stage_line_keeps_its_marks_in_the_order_taken(monkeypatch, caplog):
 
 
 def test_the_session_new_parts_are_on_every_turn_line():
-    assert turn_timing._PHASE_FIELDS["session_prep"] == "session_prep_ms"
-    assert turn_timing._PHASE_FIELDS["session_register"] == "session_register_ms"
+    assert turn_timing_fabric._PHASE_FIELDS["session_prep"] == "session_prep_ms"
+    assert turn_timing_fabric._PHASE_FIELDS["session_register"] == "session_register_ms"
 
 
 @pytest.mark.asyncio

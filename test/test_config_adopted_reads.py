@@ -1,9 +1,9 @@
 """The session-start path reads the adopted config, not a fresh load per read.
 
 Each start read ``KiroCrewConfig.load()`` about a dozen times (2 ms each, 14% of the
-gateway's held GIL in a 100-chat burst). With the watcher armed those reads take its
-snapshot, which must be the same config a load would build; with no watcher they
-load exactly as before.
+gateway's held GIL in a 100-chat burst). With the runtime fabric on and the watcher
+armed those reads take its snapshot, which must be the same config a load would
+build; with no watcher, or with the fabric off, they load exactly as main does.
 """
 
 from __future__ import annotations
@@ -81,7 +81,8 @@ def test_the_snapshot_reads_answer_what_a_load_answers(_home):
     assert loaded["env"].get("FOO") == "bar" and loaded["registry"] is True
 
 
-def test_an_armed_watcher_spares_the_start_path_every_load(_home):
+def test_an_armed_watcher_spares_the_start_path_every_load(_home, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     with patch("kiro_crew.config.live._WATCH", live.ConfigWatch()):
         live.watch().prime(KiroCrewConfig.load())
         with patch.object(KiroCrewConfig, "load", side_effect=AssertionError("loaded")):
@@ -91,3 +92,12 @@ def test_an_armed_watcher_spares_the_start_path_every_load(_home):
 def test_with_no_watcher_the_reads_load_as_before(_home):
     assert live.snapshot() is None
     assert live.adopted() == KiroCrewConfig.load()
+
+
+def test_with_the_fabric_off_an_armed_watcher_still_loads_from_disk(_home, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    with patch("kiro_crew.config.live._WATCH", live.ConfigWatch()):
+        live.watch().prime(KiroCrewConfig.load())
+        with patch.object(KiroCrewConfig, "load", side_effect=AssertionError("loaded")):
+            with pytest.raises(AssertionError, match="loaded"):
+                live.adopted()

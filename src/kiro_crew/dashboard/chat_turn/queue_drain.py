@@ -659,10 +659,13 @@ async def _start_next_queued_turn(
         return False
     # A dispatched worker's throttle retry waits out its backoff off the turn; the
     # worker recovery starts the drain when the hold ends.
-    from kiro_crew.dashboard import worker_recovery
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-    if slot._queue and worker_recovery.holding(state, slot):
-        return False
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+        if slot._queue and worker_recovery.holding(state, slot):
+            return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
     # the drop notices, the held-note flush and the cancellation notices below

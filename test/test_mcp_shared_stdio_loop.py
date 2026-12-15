@@ -30,6 +30,7 @@ from mcp_shared_helpers import (  # noqa: F401 -- the autouse fixture registers 
 from stray_line_helpers import STRAY_LINES
 
 import kiro_crew.mcp_shared as mcp_shared
+import kiro_crew.mcp_shared_dispatch_fabric as mcp_shared_dispatch_fabric
 from kiro_crew.mcp_shared import SKIP
 from kiro_crew.testing.wait import wait_until
 
@@ -62,6 +63,8 @@ def _slow_then_ahead(monkeypatch):
     slow, started, release = _slow_then_echo()
     clock = _AheadClock()
     monkeypatch.setattr(mcp_shared, "time", clock)
+    # The fabric's queue reads its own clock (``mcp_shared_dispatch_fabric``).
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "time", clock)
 
     def call_tool(name, args):
         result = slow(name, args)
@@ -133,6 +136,7 @@ class TestStdioLoopBusyQueue:
             harness.close()
 
     def test_queue_overflow_returns_busy_error(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         spy = _ReadSpy(monkeypatch)
         monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 1)
         call_tool, started, release = _slow_then_echo()
@@ -160,11 +164,14 @@ class TestStdioLoopBusyQueue:
     @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
     def test_the_busy_answer_comes_at_the_cap_the_switch_reads(self, monkeypatch, request, fabric):
         """Off, the queue holds ``PENDING_CALLS_MAX`` calls (here 1); on, it holds
-        ``FABRIC_PENDING_CALLS_MAX`` (here 2). The next call is refused busy."""
+        ``mcp_shared_dispatch_fabric.FABRIC_PENDING_CALLS_MAX`` (here 2). The next call is refused busy.
+        """
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 1)
-        monkeypatch.setattr(mcp_shared, "FABRIC_PENDING_CALLS_MAX", 2)
+        monkeypatch.setattr(mcp_shared_dispatch_fabric, "FABRIC_PENDING_CALLS_MAX", 2)
         cap = 2 if fabric else 1
         spy = _ReadSpy(monkeypatch)
         call_tool, started, release = _slow_then_echo()
@@ -193,6 +200,8 @@ class TestStdioLoopBusyQueue:
         busy. On, every one of them waits."""
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         spy = _ReadSpy(monkeypatch)
         call_tool, started, release = _slow_then_echo()
         harness = _LoopHarness(monkeypatch, call_tool)
@@ -259,6 +268,29 @@ class TestStdioLoopBusyQueue:
             release.set()
             harness.close()
 
+    def test_with_the_fabric_off_a_long_wait_is_never_answered_busy(self, monkeypatch):
+        """Off, main's queue: a buffered call waits as long as its caller does, whatever
+        bound the server names (the bound is the fabric's)."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        spy = _ReadSpy(monkeypatch)
+        call_tool, started, release = _slow_then_ahead(monkeypatch)
+        harness = _LoopHarness(monkeypatch, call_tool, {"pending_wait_max_secs": 0.0})
+        try:
+            harness.send(_tools_call(821, "slow"))
+            assert started.wait(timeout=5.0)
+            harness.send(_tools_call(822, "fast"))
+            spy.wait_read("the queued call 822", _request_frame(822))
+            harness.send(_PING)
+            assert harness.wait_for(_answered(harness, 7))
+            release.set()
+            assert harness.wait_for(lambda: any(r[0] == 822 for r in harness.responses))
+            late = next(r for r in harness.responses if r[0] == 822)
+            assert late[2] is None
+        finally:
+            release.set()
+            harness.close()
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
     def test_a_call_that_waited_past_the_bound_is_answered_busy(self, monkeypatch):
         spy = _ReadSpy(monkeypatch)
         call_tool, started, release = _slow_then_ahead(monkeypatch)
@@ -282,6 +314,7 @@ class TestStdioLoopBusyQueue:
             release.set()
             harness.close()
 
+    @pytest.mark.usefixtures("runtime_fabric_on")
     def test_a_call_answered_busy_is_never_also_run(self, monkeypatch):
         # The busy answer ends the call: its tool never runs after it. A later call
         # (803) is answered only once the worker is free, so by then a run of 802
@@ -1018,7 +1051,7 @@ class _ParkedAsk(mcp_shared.DeferredTool):
 
 
 def test_a_pooled_call_that_parks_is_watched_through_its_wrapper():
-    from kiro_crew.mcp_shared_calls import OnStepPool
+    from kiro_crew.mcp_shared_calls_fabric import OnStepPool
 
     pool = OnStepPool(_ParkedAsk)
     assert pool.watch() is None
@@ -1028,8 +1061,9 @@ def test_a_pooled_call_that_parks_is_watched_through_its_wrapper():
 
 def test_calls_with_no_caller_block_keep_their_order():
     """A directly launched server gets no caller block; its calls still run in order."""
-    from kiro_crew.mcp_shared_calls import OnStepPool, _DeferredEntry
-    from kiro_crew.mcp_shared_dispatch_requests import _orders
+    from kiro_crew.mcp_shared_calls import _DeferredEntry
+    from kiro_crew.mcp_shared_calls_fabric import OnStepPool
+    from kiro_crew.mcp_shared_dispatch_fabric import _orders
 
     entry = _DeferredEntry(1, "session_send", None, "", OnStepPool(lambda: "sent"))
     assert entry.session_key == ""
@@ -1038,7 +1072,7 @@ def test_calls_with_no_caller_block_keep_their_order():
 
 def test_a_pooled_call_abandoned_while_it_runs_is_not_called_retry_safe():
     """Queued, a retry is safe; running, its work may already have taken effect."""
-    from kiro_crew.mcp_shared_calls import OnStepPool
+    from kiro_crew.mcp_shared_calls_fabric import OnStepPool
 
     during: list[str | None] = []
 

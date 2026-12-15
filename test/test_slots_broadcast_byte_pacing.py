@@ -45,7 +45,7 @@ def state(monkeypatch, tmp_path, loop):
     s._serving_loop = loop
     # The pass itself takes no time here, so only the bytes pace the window; the
     # loop-share term has tests of its own below.
-    monkeypatch.setattr("kiro_crew.dashboard.state_parts.slots_push._pass_clock", lambda: 0.0)
+    monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", lambda: 0.0)
     return s
 
 
@@ -267,11 +267,10 @@ class TestOrderingPathsBypassTheStretch:
 
 def test_with_the_fabric_off_a_slow_pass_does_not_stretch_the_window(state, monkeypatch):
     """Main sizes the window from the bytes only; the pass-time share is the fabric's."""
-    from kiro_crew.dashboard.state_parts import slots_push
-
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _fill(state, 3)
     clock = iter([100.0, 101.0])
-    monkeypatch.setattr(slots_push, "_pass_clock", lambda: next(clock))
+    monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", lambda: next(clock))
     state._do_slots_broadcast()
     assert state._slots_broadcast_interval == _SLOTS_BROADCAST_INTERVAL_S
 
@@ -285,21 +284,26 @@ class TestLoopShare:
     ``_SLOTS_BROADCAST_LOOP_SHARE`` of the loop."""
 
     def test_a_slow_pass_stretches_the_window_past_the_byte_ceiling(self):
-        from kiro_crew.dashboard.state_parts.slots_frame import _SLOTS_BROADCAST_LOOP_SHARE
+        from kiro_crew.fabric_slots_push import (
+            _SLOTS_BROADCAST_LOOP_SHARE,
+            slots_broadcast_interval_for,
+        )
 
-        window = _slots_broadcast_interval_for(4_000_000, 0.8)
+        window = slots_broadcast_interval_for(4_000_000, 0.8)
         assert window == pytest.approx(0.8 / _SLOTS_BROADCAST_LOOP_SHARE)
         assert window > _SLOTS_BROADCAST_MAX_INTERVAL_S
 
     def test_a_quick_pass_keeps_todays_window(self):
-        assert _slots_broadcast_interval_for(40_000, 0.002) == _SLOTS_BROADCAST_INTERVAL_S
-        assert _slots_broadcast_interval_for(10**8, 0.01) == _SLOTS_BROADCAST_MAX_INTERVAL_S
+        from kiro_crew.fabric_slots_push import (
+            slots_broadcast_interval_for,
+        )
+
+        assert slots_broadcast_interval_for(40_000, 0.002) == _SLOTS_BROADCAST_INTERVAL_S
+        assert slots_broadcast_interval_for(10**8, 0.01) == _SLOTS_BROADCAST_MAX_INTERVAL_S
 
     def test_the_broadcast_feeds_its_own_pass_time(self, state, monkeypatch):
-        from kiro_crew.dashboard.state_parts import slots_push
-
         _fill(state, 3)
         clock = iter([100.0, 101.0])
-        monkeypatch.setattr(slots_push, "_pass_clock", lambda: next(clock))
+        monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", lambda: next(clock))
         state._do_slots_broadcast()
         assert state._slots_broadcast_interval >= 1.0 / 0.1 - 1e-9

@@ -189,6 +189,9 @@ def widen_cold_start_queues(self: SessionManager) -> None:
     agent = self._cold_start_agent
     configure_runtime_spawn_width(agent)
     widen_cold_start_semaphore(self._start_sem, cached_cold_start_concurrency(agent))
-    from kiro_crew.cold_start_sizing import widen_unshared  # the main-width permit beside it
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    widen_unshared(self._start_sem, agent)
+    if runtime_fabric_on():
+        from kiro_crew.cold_start_sizing import widen_unshared  # the main-width permit beside it
+
+        widen_unshared(self._start_sem, agent)

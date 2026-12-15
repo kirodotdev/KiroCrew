@@ -1,4 +1,4 @@
-"""The autouse fixtures for this line's lifted limits and its runtime-fabric switch.
+"""The runtime-fabric switch's fixtures: off around every test, on when a test asks.
 
 Part of ``test/conftest.py``, which imports and re-binds the name so pytest registers
 the fixture as the suite conftest's own. Plain module, never collected.
@@ -7,18 +7,6 @@ the fixture as the suite conftest's own. Plain module, never collected.
 from __future__ import annotations
 
 import pytest
-
-
-@pytest.fixture(autouse=True)
-def _memory_guards_on(_floor_monkeypatch) -> None:
-    """Run with the memory-only limits on (``limits_off.OFF_BY_DEFAULT``).
-
-    They are lifted by default, and the suites written for them exercise them; a
-    test of the default deletes ``KIROCREW_MEMORY_GUARDS`` itself.
-    """
-    _floor_monkeypatch.setenv("KIROCREW_MEMORY_GUARDS", "1")
-    # The per-process start limits (``limits_off.START_OFF_BY_DEFAULT``) likewise.
-    _floor_monkeypatch.setenv("KIROCREW_START_LIMITS", "1")
 
 
 @pytest.fixture(autouse=True)

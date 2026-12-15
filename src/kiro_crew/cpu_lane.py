@@ -12,8 +12,8 @@ from the turn's own ``StartPriority`` (``turn_admission``), a session open from 
 start's (``session_parts.claims``), and anything else is background. It decides only
 the ORDER of waiters; how many run at once is each semaphore's own width, so a
 person never waits longer than before. A person's start build skips the start-build
-lane entirely (:func:`to_thread`). ``KIROCREW_NO_LIMITS=cpu_lane`` turns the
-start-build lane off.
+lane entirely (:func:`to_thread`). With the runtime fabric off the lane is lifted
+(``limits_off.CPU_LANE``): no order and no start-build lane, as on main.
 """
 
 from __future__ import annotations
@@ -387,8 +387,8 @@ THREAD_GATE = ThreadGate()
 def person_turn_started() -> bool:
     """A person's turn began on this loop; ``True`` when it was counted.
 
-    Pair every ``True`` with one :func:`person_turn_ended`. ``KIROCREW_NO_LIMITS=cpu_lane``
-    counts nothing.
+    Pair every ``True`` with one :func:`person_turn_ended`. With the lane lifted (the
+    runtime fabric off) it counts nothing.
     """
     from kiro_crew import limits_off
 
@@ -423,7 +423,7 @@ def person_turn_begin(turn: Any) -> None:
 
 async def pace_background_start() -> None:
     """Wait :data:`THREAD_HOLD_MAX_SECS` before each automated start, whether or not a
-    person is chatting; at once for a person's own start or with ``KIROCREW_NO_LIMITS=cpu_lane``.
+    person is chatting; at once for a person's own start or with the lane lifted.
     With the start lane's own part that is about 27 starts a minute."""
     from kiro_crew import limits_off
 
@@ -441,7 +441,7 @@ def person_turn_end(turn: Any) -> None:
 
 def person_frame_open(turn: Any) -> None:
     """A person's own turn waits on its first frame: sliced slot-list passes wait for it
-    (:func:`person_frame_wait`). ``KIROCREW_NO_LIMITS=cpu_lane`` opens nothing."""
+    (:func:`person_frame_wait`). With the lane lifted it opens nothing."""
     from kiro_crew import limits_off
 
     if not limits_off.lifted(limits_off.CPU_LANE):

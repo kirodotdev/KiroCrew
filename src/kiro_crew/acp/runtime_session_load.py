@@ -45,7 +45,6 @@ from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_mode
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_host_auth import sign_in_refused
-from kiro_crew.acp.kas_mcp_list_ask import scoped_current
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, projection_fingerprint
@@ -69,14 +68,13 @@ from kiro_crew.acp.mcp_start_wait import (
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
-from kiro_crew.acp.runtime_session_create import _add_start_phase
+from kiro_crew.acp.runtime_session_create import _add_start_phase, revoked_on_failed_start
 from kiro_crew.acp.runtime_session_setup import (
     _disable_check_scope,
     _drop_withdrawn_stubs,
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
     _with_runtime_ipc_pickups,
-    crew_spec_side_of,
     registry_record_waits,
 )
 from kiro_crew.acp.session_frame_queue import set_parked
@@ -122,16 +120,12 @@ from kiro_crew.bot_chat_ending_fence import (
     current_start_key,
     runtime_session_start,
 )
-from kiro_crew.call_origin import stamp_session_origin
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.kas_workflows.chat import note_workflow_session as note_kas_workflow_session
+from kiro_crew.kas_workflows.chat import is_chat_session_key as kas_is_chat_session_key
 from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
-from kiro_crew.kas_workflows.chat import was_workflow_session as kas_was_workflow_session
 from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
 from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
-from kiro_crew.mcp_gateway.crew_placement import drop_crew_spec_side
-from kiro_crew.mcp_gateway.http_session import note_http_session, revoke_on_failed_start
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import StartPriority
 
@@ -144,7 +138,7 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 
 @runtime_session_start
 @retried_over_loopback
-@revoke_on_failed_start
+@revoked_on_failed_start
 async def load_session(
     self: AcpRuntime,
     session_file: str,
@@ -404,14 +398,16 @@ async def load_session(
             launch_spec,
             session_key or "",
         )
-        # As create: one answer for both halves of the array.
-        spec_side = await asyncio.to_thread(crew_spec_side_of, self)
-        pooled = drop_crew_spec_side(pooled, spec_side)
-        # The start's priority and origin, as create stamps them (``call_origin``). With
-        # the runtime fabric off a load stamps nothing, as on main.
+        # As create: one answer for both halves of the array, and the start's
+        # priority and origin (``call_origin``). With the runtime fabric off a load
+        # stamps nothing, as on main.
         if runtime_fabric_on():
-            pooled = await stamp_session_origin(
-                pooled, active_agent, start_priority, session_key or ""
+            from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
+                placed_pooled_servers,
+            )
+
+            spec_side, pooled = await placed_pooled_servers(
+                self, pooled, active_agent, start_priority, session_key or ""
             )
         mcp_servers = await self._unpooled_control_planes(pooled, active_agent, session_work_dir)
         worker_stubs = _kas_worker_stub_names(
@@ -549,9 +545,6 @@ async def load_session(
     parking: dict[str, Any] | None = None
     # The native memory policy the load actually asks KAS for; "" states none.
     sent_kas_memory_mode = ""
-    # Whether this load asks KAS for the workflow surface, and whether its frame
-    # carries the workflow key at all (KAS only; the kiro path reads no record).
-    kas_workflows_on = kas_moves_record = False
     if self._acp_backend == ACP_BACKEND_KAS:
         kas_extras = await self._kas_custom_agents(
             active_agent,
@@ -600,9 +593,11 @@ async def load_session(
             user_servers=kas_extras.hoist_user_servers,
             registry_pointers=kas_extras.hoist_registry_pointers,
         )
-        if self.acp_backend == ACP_BACKEND_KAS:
+        if self.acp_backend == ACP_BACKEND_KAS and runtime_fabric_on():
             # The scope create_session gave this session (``kas_mcp_session_scope``), with
             # each server's lists now (``kas_mcp_list_ask``).
+            from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415
+
             kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
         # REBIND, not just re-assign the param: the hoist changes the array, and
         # wire_servers is what the stall diagnostic and the session report read.
@@ -640,27 +635,21 @@ async def load_session(
         # ``_meta.kiro`` and would replace a settings key written before it.
         kas_wants = await kas_chat_wants_workflows(session_key)
         kas_workflows_on = self._workflow_sink is not None and kas_wants
-        kas_sends_off = False
         if kas_workflows_on:
             attach_kas_custom_agents(
                 load_params,
                 kas_with_workflow_tools(kas_agents, active_agent),
                 memory_mode=kas_memory_mode,
             )
-            load_params = with_client_meta_settings(load_params, kas_workflow_settings(True))
         else:
             attach_kas_custom_agents(load_params, kas_agents, memory_mode=kas_memory_mode)
-            # Gap 5b: only a session Crew last drove with the surface on can carry
-            # it persisted (KAS: enabled ?? persisted ?? false), so only its load
-            # says false. Every other switched-off load is main's frame. Keyed on
-            # ``kas_wants`` (chat AND switch on) so a no-sink switch-ON chat is
-            # untouched. Written AFTER the agent batch, which owns ``_meta.kiro``.
-            kas_sends_off = not kas_wants and kas_was_workflow_session(resume_sid)
-            if kas_sends_off:
-                load_params = with_client_meta_settings(load_params, kas_workflow_settings(False))
-        # Decided here, with the frame: only a load that carried the key moves
-        # the record once it succeeds.
-        kas_moves_record = kas_workflows_on or kas_sends_off
+        if kas_is_chat_session_key(session_key):
+            # A chat's load states the setting, on or off: KAS keeps the value it
+            # saved when a load states none, which after a gateway restart could be
+            # an earlier ``true`` the switch has since turned off.
+            load_params = with_client_meta_settings(
+                load_params, kas_workflow_settings(kas_workflows_on)
+            )
         # The same last word session/new gets, asked before the steps below that
         # read what it returned.
         load_params, agent = self._harness.session_request(
@@ -714,7 +703,9 @@ async def load_session(
     if self.acp_backend in ACP_BACKENDS_SEED_LOCAL_SETTINGS:
         from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
 
-        load_params = await hold_session_params(self.acp_backend, active_agent, load_params)
+        load_params = await hold_session_params(
+            self.acp_backend, active_agent, load_params, agent_version=self._agent_version
+        )
     # What this load applies, taken before the park and the web entries below, on a
     # host that re-injects: the re-inject compares it with what the resident session
     # was sent. Every other host computes nothing.
@@ -800,10 +791,6 @@ async def load_session(
         if "modes" not in resp and self.acp_backend not in ACP_BACKENDS_LOAD_WITHOUT_MODES:
             raise AcpRuntimeError(f"{restore_method} did not resume session {resume_sid}: {resp}")
         loaded_session_id = resume_sid
-        # Only a load whose frame carried the key moves the record: a switched-on
-        # load that sent none (no sink) leaves it for the switched-off load to clear.
-        if kas_moves_record:
-            note_kas_workflow_session(resume_sid, on=kas_workflows_on)
     except AcpFrameTooLarge as exc:
         exc.session_start_failed = True
         raise
@@ -911,7 +898,10 @@ async def load_session(
     )
     # Mirrors create_session: the resumed session's own stub token.
     handle.stub_session_token = stub_token
-    note_http_session(self, getattr(handle, "session_id", ""), stub_token)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_session import note_http_session  # noqa: PLC0415
+
+        note_http_session(self, getattr(handle, "session_id", ""), stub_token)
     handle.mcp_projection_fingerprint = mcp_fingerprint
     handle.kas_memory_mode = sent_kas_memory_mode
     # A load that replayed turns restored a conversation the engine holds.

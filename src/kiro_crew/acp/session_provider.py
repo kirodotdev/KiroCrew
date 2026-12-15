@@ -644,7 +644,7 @@ class AcpSessionProvider(LLMProvider):
                             # that can free a session and keep it: the record is
                             # ``spawn_continue``'s resume material, so the session is
                             # closed instead, and the tombstone pruner deletes the
-                            # record with the run folder.
+                            # record once no other run folder holds it back.
                             with self._runtime.keep_record_on_teardown(self._handle.session_id):
                                 await self._handle.destroy()
                         else:
@@ -1310,8 +1310,11 @@ class AcpSessionProvider(LLMProvider):
         """
         from kiro_crew.edition_locks import runtime_fabric_on
 
-        bound = getattr(self._handle, "_bound_cwd", "") if runtime_fabric_on() else ""
-        return Path(bound) if isinstance(bound, str) and bound else self._runtime._work_dir
+        if runtime_fabric_on():
+            bound = getattr(self._handle, "_bound_cwd", "")
+            if isinstance(bound, str) and bound:
+                return Path(bound)
+        return self._runtime._work_dir
 
     @property
     def cwd(self) -> str:

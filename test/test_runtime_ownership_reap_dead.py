@@ -14,7 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import runtime_ownership as ro
+from kiro_crew import runtime_ownership
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.testing.wait import finished
 
 
@@ -35,9 +36,9 @@ class _Engine:
 
 
 @pytest.mark.asyncio
-async def test_a_dead_but_alive_engine_is_reaped_before_its_session_moves():
+async def test_a_dead_but_alive_engine_is_reaped_before_its_session_moves(runtime_fabric_on):
     events: list[str] = []
-    table = ro.RuntimeOwnership()
+    table = FabricRuntimeOwnership()
     old = _Engine(11, events)
 
     async def spawn_old():
@@ -59,9 +60,9 @@ async def test_a_dead_but_alive_engine_is_reaped_before_its_session_moves():
 
 
 @pytest.mark.asyncio
-async def test_a_runtime_whose_process_already_exited_is_not_killed_again():
+async def test_a_runtime_whose_process_already_exited_is_not_killed_again(runtime_fabric_on):
     events: list[str] = []
-    table = ro.RuntimeOwnership()
+    table = FabricRuntimeOwnership()
     old = _Engine(21, events)
 
     async def spawn_old():
@@ -78,3 +79,30 @@ async def test_a_runtime_whose_process_already_exited_is_not_killed_again():
         'table.acquire("k", "dashboard:chat-2", spawn_new, cap=4)',
     )
     assert events == []
+
+
+@pytest.mark.asyncio
+async def test_off_a_dead_but_alive_engine_is_forgotten_and_not_killed(monkeypatch):
+    """Main's table only forgets a dead entry: no kill, and no wait before the next start."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    runtime_ownership._reset_for_tests()
+    events: list[str] = []
+    table = runtime_ownership.table()
+    old = _Engine(31, events)
+
+    async def spawn_old():
+        return old
+
+    async def spawn_new():
+        events.append("spawn new")
+        return _Engine(32, events)
+
+    try:
+        await table.acquire(old, "dashboard:chat-3", spawn_old)
+        old.dead = True
+        placed = await table.acquire(old, "dashboard:chat-3", spawn_new)
+        assert placed.runtime.pid == 32
+        assert events == ["spawn new"]
+        assert old._process.returncode is None
+    finally:
+        runtime_ownership._reset_for_tests()

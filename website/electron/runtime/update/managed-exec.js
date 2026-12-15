@@ -104,7 +104,11 @@ function createManagedExec({ managed, managedPath, log }) {
   // the size of `out`. The output TEXT is never logged: an update tool can
   // print credential URLs or tokens, and no redactor here covers them. Check
   // runs pass no label, so the periodic check poll adds no lines.
-  const runManagedCommand = (command, { timeout, label } = {}) => new Promise((resolve) => {
+  // `installedOnly` asks a check command to report only a version already
+  // installed beside the running one, with no remote lookup (the overnight
+  // update's later looks). A fixed flag the command may honour, never a value
+  // read from the app's environment; a command that ignores it runs in full.
+  const runManagedCommand = (command, { timeout, label, installedOnly = false } = {}) => new Promise((resolve) => {
     const cp = require("child_process");
     let out = "";        // combined stdout+stderr; its size is logged for a labelled run
     let outStdout = "";  // stdout ONLY, for deriving the check's version
@@ -172,7 +176,7 @@ function createManagedExec({ managed, managedPath, log }) {
       child = cp.spawn(command, { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process
         shell: managedShell(),
         cwd: "/",
-        env: managedEnv(),
+        env: installedOnly ? { ...managedEnv(), KIROCREW_UPDATE_CHECK_SCOPE: "installed" } : managedEnv(),
       });
     } catch (err) {
       log.error("[update] managed command spawn threw", err);

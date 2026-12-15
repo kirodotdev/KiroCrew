@@ -999,6 +999,8 @@ class TestLoaderReachabilityOnSharedProcess:
         the session a runtime of its own."""
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         rt = _bare_runtime(agent="kirocrew", wire=self.ON)
         for agent in ("worker", "kirocrew"):
             entry = [{"id": agent, "tools": []}]

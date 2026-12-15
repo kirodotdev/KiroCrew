@@ -23,12 +23,13 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _slot,
 )
 
-from kiro_crew import limits_off, session_ledger
+from kiro_crew import fabric_session_create as session_create_fabric
+from kiro_crew import session_ledger
 from kiro_crew import work_ledger as wl
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard import create_rate_limit as rl
+from kiro_crew.dashboard import create_rate_limit_fabric as rlf
 from kiro_crew.dashboard import session_control as sc
-from kiro_crew.dashboard.session_control_parts import caller_access
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -52,7 +53,6 @@ class _FakeTime:
 @pytest.fixture(autouse=True)
 def _home(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
-    _floor_monkeypatch.delenv(limits_off.ENV, raising=False)
     _invalidate_config_cache()
     yield
     _invalidate_config_cache()
@@ -134,7 +134,7 @@ def test_a_woken_waiter_keeps_the_fifo_a_newcomer_queues_on():
 
     async def run() -> list[str]:
         key = (id(asyncio.get_running_loop()), rl.SESSION_CREATE, "chat-lead")
-        budget = rl.session_create_budget()
+        budget = rlf.session_create_budget()
         fill(budget)
         order: list[str] = []
         first = asyncio.create_task(one(order, "a"))
@@ -153,22 +153,22 @@ def test_a_woken_waiter_keeps_the_fifo_a_newcomer_queues_on():
         fake.now += rl.WINDOW_SECS + 1
         gates[1].set()
         await finished(asyncio.gather(second, third), "second and third")
-        assert key not in rl._waiters  # dropped at zero
+        assert key not in rlf._waiters  # dropped at zero
         return order
 
     assert asyncio.run(run()) == ["a", "b", "c"]
 
 
 def test_the_rate_is_a_setting_and_zero_turns_the_window_off(tmp_path):
-    assert rl.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
+    assert rlf.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
     _set_rate(tmp_path, 5)
-    assert rl.session_create_budget() == 5
+    assert rlf.session_create_budget() == 5
     assert all(rl.allow_create(rl.SESSION_CREATE, "c") for _ in range(5))
     assert not rl.allow_create(rl.SESSION_CREATE, "c")
     _set_rate(tmp_path, 0)
     assert all(rl.allow_create(rl.SESSION_CREATE, "c") for _ in range(500))
     _set_rate(tmp_path, "lots")
-    assert rl.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
+    assert rlf.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
 
 
 def test_a_create_loop_through_the_verb_is_slowed_but_never_refused(tmp_path, monkeypatch):
@@ -191,7 +191,6 @@ def test_a_create_loop_through_the_verb_is_slowed_but_never_refused(tmp_path, mo
 
 def test_a_thousand_ledger_workers_are_not_counted_against_the_window(tmp_path, monkeypatch):
     """The conductor's dispatches for its own open items never wait and none is refused."""
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
 
     async def never(*_a, **_k):
         raise AssertionError("a ledger dispatch waited on the create window")
@@ -228,9 +227,9 @@ def test_an_item_exempts_one_create_only(tmp_path, monkeypatch):
 
     async def run() -> tuple[bool, bool, bool]:
         return (
-            await caller_access._ledger_dispatch_exempt(lead.key, item),
-            await caller_access._ledger_dispatch_exempt(lead.key, item),
-            await caller_access._ledger_dispatch_exempt(lead.key, "it_not_mine"),
+            await session_create_fabric._ledger_dispatch_exempt(lead.key, item),
+            await session_create_fabric._ledger_dispatch_exempt(lead.key, item),
+            await session_create_fabric._ledger_dispatch_exempt(lead.key, "it_not_mine"),
         )
 
     assert asyncio.run(run()) == (True, False, False)
@@ -244,7 +243,6 @@ def test_a_refused_create_leaves_its_item_exempt_for_the_retry(tmp_path, monkeyp
     from kiro_crew.dashboard import work_dispatch_batch as batch
     from kiro_crew.dashboard.session_control_parts import session_create
 
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
     state = _make_state(tmp_path)
     lead = _lead(state, monkeypatch)
     conductor = session_ledger.ledger_key(lead.key)

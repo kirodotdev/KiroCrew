@@ -23,8 +23,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard.worker_recovery import RECOVERY_PERSON_STOPPED
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
-from kiro_crew.work_vocab import RECOVERY_PERSON_STOPPED
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")

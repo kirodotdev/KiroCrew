@@ -18,7 +18,8 @@ from kiro_crew import turn_timing
 from kiro_crew.context import ContextBuilder
 from kiro_crew.memory import MemoryStore
 
-pytestmark = pytest.mark.usefixtures("ample_host_resources")
+# The build segments are the runtime fabric's timing points: they record only with it on.
+pytestmark = pytest.mark.usefixtures("ample_host_resources", "runtime_fabric_on")
 
 HOOKS = ["msg.hooks.steering", "msg.hooks.provider", "msg.hooks.spec", "msg.hooks.run"]
 RAILS = [

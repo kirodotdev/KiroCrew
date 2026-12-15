@@ -772,9 +772,11 @@ SITES = {
         "_steer_user_reply -> steer_notice_into_refused_turn",
     ],
     "messaging/driver.py": [
-        "_events -> continue_timed_out_calls",
+        "_drive -> continue_timed_out_calls",
         "_steer_host_deny -> steer_refusal_notice",
     ],
+    # The fabric's pre-output re-send: the same call with the same open_prompt.
+    "messaging/driver_fabric.py": ["resend_events -> continue_timed_out_calls"],
     "slack/handler_runtime/turn.py": ["_run_turn -> continue_timed_out_calls"],
     "task_executor.py": ["execute_task -> continue_timed_out_calls"],
     # A sub-agent run sends every prompt but its assembled task as injected

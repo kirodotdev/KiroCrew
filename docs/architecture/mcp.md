@@ -168,9 +168,10 @@ Onto that base:
    one the store has since dropped is removed, so a tool switched back on in the
    MCP tab is on for the agent again. A store entry declaring a server under a
    name without a `/` that no app and no scope global declares (a stub that only
-   turns tools off declares nothing) has its `command`, `args` and `env` projected
-   the same way: deleting the last argument or variable in the MCP tab's editor,
-   or switching to another program or to a URL, reaches the agent too. A name
+   turns tools off declares nothing) has its `command`, `args`, `env`, `url` and
+   `headers` projected the same way: deleting the last argument or variable in the
+   MCP tab's editor, or switching to another program, to a URL or back to a
+   command, reaches the agent too. A name
    with a `/` whose launch was edited is mounted afresh instead (*A raw store
    key adopts its own rendering* below).
    Edition-supplied names are skipped, and so is every name in a pass where a
@@ -1683,7 +1684,7 @@ where the record is stored (`mcp_dropped_servers._shown_command`), because both
 `GET /api/mcp` and doctor output, which gets pasted into bug reports, show it as
 stored. It changes no precedence.
 
-The same record reaches the session and `kirocrew doctor`. A session on the default agent or `kirocrew-worker` (which mirrors its `mcpServers`) reads it with its spec snapshot (`acp.mcp_prune.spec_dropped_servers`) and records each dropped server as failed on its MCP report, with a reason that names the command and the fix, exactly as the array prune records the servers it leaves out. An `AcpClient` session reads it at spawn and records it on every attempt's report. A session on the shared `AcpRuntime` (kiro, KAS and codex chats, `ACP_BACKENDS_ACP_RUNTIME`, and a chat that shares the runtime) reads it in the off-loop hop that builds its array (`_pooled_session_servers_and_ref_spec`, or a mirrored host's `_mirrored_session_mcp`) and records it with the prune's servers when its report opens, on `session/new`, a late-adopted start and a resume alike. A new chat session then shows one warn notice naming every server Crew left out (these, the array prune's, and pi's registration refusals), each with its own reason (`dashboard/chat_turn/mcp_session._notice_crew_left_out_mcp`), and doctor prints one `mcp servers` row per recorded drop and counts it as an issue, as the settings assistant's `agent_spec_dead_paths` probe lists it, both leaving out a server some scope now switches off (`mcp_cleanup.mcp_scope_muted_aliases`), as the MCP tab leaves out its note.
+The same record reaches the session and `kirocrew doctor`. A session on the default agent or `kirocrew-worker` (which mirrors its `mcpServers`) reads it with its spec snapshot (`acp.mcp_prune.spec_dropped_servers`) and records each dropped server as failed on its MCP report, with a reason that names the command and the fix, exactly as the array prune records the servers it leaves out. An `AcpClient` session reads it at spawn and records it on every attempt's report. A session on the shared `AcpRuntime` (kiro, KAS and codex chats, `ACP_BACKENDS_ACP_RUNTIME`, and a chat that shares the runtime) reads it in the off-loop hop that builds its array (`_pooled_session_servers_and_ref_spec`, or a mirrored host's `_mirrored_session_mcp`) and records it with the prune's servers when its report opens, on `session/new`, a late-adopted start and a resume alike. A new chat session then shows one warn notice naming every server Crew left out (these, the array prune's, and pi's registration refusals), each with its own reason (`dashboard/chat_turn/mcp_session._notice_crew_left_out_mcp`), and doctor prints one `mcp servers` row per recorded drop and counts it as an issue, as the settings assistant's `agent_spec_dead_paths` probe lists it. All three readers leave out a server some scope now switches off (`mcp_cleanup.mcp_scope_muted_aliases`), as the MCP tab leaves out its note: a toggle runs no rebuild, so the record can predate the switch, and a `kirocrew-worker` session starts without rebuilding the default agent.
 
 No scope metadata is persisted. Apply does one-shot edits and forgets; state is
 re-read from disk on the next page load, so external edits (`kiro-cli mcp
@@ -2020,6 +2021,14 @@ gateway start). With it off each is main's:
 - `crew_placement.crew_spec_side` is empty, so no session keeps Kiro Crew's servers
   in its spec;
 - no HTTP listener is handed to gatewayd and every stub stays a stub;
+- gatewayd and its manager run main's lines: a forwarded `tools/call` carries no
+  `origin` in its caller block, the binding, folder and claim tables evict as main
+  does with main's log lines, the manager waits main's 20 s after SIGTERM, the
+  footprint walks `/proc` fresh, every wait uses `select`, the backend record is
+  written in place, and the daemon loads no HTTP front, per-chat copy or `live_bound`
+  module. Each fabric half sits behind one switch read in the main function
+  (`identity_fabric`, `claim_fabric`, `gatewayd_fabric`); `test_mcp_gateway_fabric_off.py`
+  pins main's answers;
 - `kas_mcp_list_ask.scoped_current` returns the declarations as written (no
   `KIROCREW_MCP_SESSION_SCOPE`, no lazy launcher), and a `KIROCREW_MCP_LAZY` opt-out
   adds no env entry;
@@ -2061,13 +2070,15 @@ gateway start). With it off each is main's:
   answers for a path it does not have; the record route reads `close_worker` only with
   the switch on, and off the work-ledger read refuses a `batch` query key as an unknown
   field, as main does.
-- a tool server's loop is main's: off it does not offload (`offload_calls` is read with
-  the switch, `mcp_shared_dispatch._run_stdio_dispatch_loop`), so every call runs in turn
+- a tool server's loop is main's: off it does not offload (the loop reads the switch once
+  when it starts, `mcp_shared_dispatch._run_stdio_dispatch_loop`, and builds the fabric's
+  `mcp_shared_dispatch_fabric.LoopFabric` only on), so every call runs in turn
   on the one tool thread, every `tools/list` is answered on the read loop, no ask watch is
   built, the parked table refuses the 65th parked call, main's bound of 64, and a busy
   tool thread queues main's 32 calls and answers "Server busy" from the 33rd, each with
   main's busy error (a lower patched bound still holds). On, the trunk's offload, list
-  pool, ask watch, `DEFERRED_PARKED_MAX` and `PENDING_CALLS_MAX` (65,536) apply. An
+  pool, ask watch and the fabric's bounds (`mcp_shared_calls_fabric`:
+  `FABRIC_DEFERRED_PARKED_MAX` 16,384 and `FABRIC_PENDING_CALLS_MAX` 65,536) apply. An
   `accept_eval` over the caller's own ledger is main's too: one read of the whole board
   and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
@@ -2075,7 +2086,10 @@ gateway start). With it off each is main's:
   it stopped early). Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,
-  each carries its caller's origin rank (`step_rank`), a person's first.
+  each carries its caller's origin rank (`mcp_shared_dispatch_fabric.step_rank`) on the
+  fabric's `RankedStepPool`, a person's first. Off, a buffered call waits as long as its
+  caller does on every server; on, `kirocrew-secrets` bounds it at
+  `PENDING_CALL_WAIT_MAX_SECONDS` (2560 s).
   A `kirocrew-work` gateway route waits as on main off: the ledger read, `work_brief` and
   the rebuild up to `_LEDGER_READ_TIMEOUT_S` (30 s), each write (`work_report`,
   `work_ledger_record`) inside `mcp_work_once.call_deadline` (65 s, each post at most
@@ -2965,8 +2979,10 @@ background (`test_kas_mcp_reinject_priority.py`). gatewayd's `http grant recorde
 names the grant's session key, origin and whether it is a re-grant. A record the daemon does not grant again on that socket is
 dropped, and that session's servers answer `401`. Until that first pass is over the
 restarted daemon holds a request no live grant admits (`_authorized_or_held`, on all three
-routes) once its body is all in (`request.content.is_eof()`; one still arriving is judged at
-once, since aiohttp would buffer it while held). While held, its connection reads nothing
+routes), whether or not its body is all in: a body still arriving stays where it is, as
+the rest of the connection does (a split POST is held and served like a whole one, and holds
+no more than aiohttp's own read-ahead, about 128 KiB, which a whole body under that size
+already held). While held, its connection reads nothing
 (`transport.pause_reading()`, resumed at every end of the hold, a cancel included, unless the
 transport is closing; one aiohttp had already paused is left to aiohttp), so a request
 pipelined behind it is parsed and answered only after it, in order, and a client that goes
@@ -4396,9 +4412,14 @@ stale. An apply interrupted between two writes (a reload, a dropped connection)
 or left waiting on an approval poll stays `applying` and publishes `resume`
 (`{step, responses}`: the step the gateway expects next -- the poll step itself
 while waiting -- and the identity fields earlier steps returned); the card then
-offers Continue, which sends the remaining steps only. An Undo that stopped
-between its steps publishes `undo_resume` the same way, and pressing Undo again
-continues it; every Undo step after the first re-checks what it still removes
+offers Continue, which sends the remaining steps only. A multi-step apply
+still `applying` one `CARD_TTL_SECONDS` after the card expired settles to
+`partial` (code `stopped`) without Undo, since no post-write snapshot was
+recorded for Undo to check against, so it stops counting as a live card. If
+only read steps (a preview) had finished, nothing was written and it ends
+`failed` instead. An
+Undo that stopped between its steps publishes `undo_resume` the same way, and pressing Undo
+again continues it; every Undo step after the first re-checks what it still removes
 (the Bot's revision; a capability Undo's second step is held by its own
 preview token and revision) before it runs. While the gateway runs one of the
 card's steps, the public card also carries `step_running: true` (a flag, never
@@ -5236,13 +5257,19 @@ goes to the owner of its responsibility:
 | Owner | Owns |
 |---|---|
 | `mcp_shared_wire` | the JSON-RPC wire: the framing the first frame decides, the private stdout fd, `respond` and `notify`, the frame size limits, the Windows stdin pump |
-| `mcp_shared_calls` | a tool call's life: the queued, parked and cancelled-call bounds, `DeferredTool` with `drive_deferred` and `map_deferred`, the step pool, `ToolCancelled`, and the audited `call_tool_with_logging` |
+| `mcp_shared_calls` | a tool call's life: the queued, parked and cancelled-call bounds, `DeferredTool` with `drive_deferred` and `map_deferred`, main's step pool, `ToolCancelled`, and the audited `call_tool_with_logging` |
 | `mcp_shared_policy` | which tools a session may list and call: `_resolve_tool_policy` with its cache and failure backoff, `_UNRESOLVED_REFUSES_CALL`, `ToolPolicy`, the identity notes, `serves_managed_tools` |
 | `mcp_shared_listing` | what a server says before it can run a tool: `initialize_result` and `listable_tools`, the one builder of each answer; `StdioServer`, a server's declaration; `serve_before_handlers` and the frames it hands the loop |
-| `mcp_shared_dispatch_requests` | what the loop reads off a request: `step_rank`, `_orders`, `_tool_call_name`, `_approved_tool_call_id`, `JSONRPC_METHOD_NOT_FOUND` |
+| `mcp_shared_dispatch_requests` | what the loop reads off a request: `_tool_call_name`, `_approved_tool_call_id`, `JSONRPC_METHOD_NOT_FOUND` |
 | `mcp_shared_dispatch_wake` | how the loop waits and wakes: `_WakePipe` and the wait tunables `_WORKER_WAIT_SECS`, `_POLL_SECS`, `_EOF_JOIN_SECS` |
-| `mcp_shared_dispatch_queue` | the loop's tool-call queue: `_take_next_call`, which buffered call runs next, and `_answer_waited_too_long`, the busy answer past the wait bound |
-| `mcp_shared_dispatch` | `_run_stdio_dispatch_loop`, the loop `run_mcp_stdio_loop` runs, with its worker, the list pool and `LIST_STEP_WORKERS` |
+| `mcp_shared_dispatch` | `_run_stdio_dispatch_loop`, the loop `run_mcp_stdio_loop` runs, with its worker |
+
+Three siblings are the runtime fabric's and are not owners: the loop reaches them only with
+the switch on. `mcp_shared_calls_fabric` holds `OnStepPool`, `RankedStepPool` (main's pool
+with a ranked queue) and the fabric's bounds; `mcp_shared_dispatch_fabric` holds
+`LoopFabric` (the offload, the list pool and `LIST_STEP_WORKERS`, the ask watch, the
+per-session order), `step_rank` and `_orders`; `mcp_shared_dispatch_queue` holds
+`_take_next_call` and `_answer_waited_too_long`.
 
 Two modules outside the family carry a server's first two answers from its gateway
 (below, "The gateway builds, the server relays"): `mcp_listing_relay`, the server's one
@@ -8268,7 +8295,7 @@ SEL-audited as `failed`, and answered with a retryable `-32000` busy error.
 
 With the Runtime Fabric on, every shared Crew backend (`kirocrew-core` and the
 `MANAGED_STUB_FOLLOWERS`: cron, guide, mate, panel, dashboard, work, crew-log, debug)
-parks EVERY call (`run_mcp_stdio_loop(offload_calls=True)`, `mcp_shared_calls.OnStepPool`;
+parks EVERY call (`run_mcp_stdio_loop(offload_calls=True)`, `mcp_shared_calls_fabric.OnStepPool`;
 off the loop ignores the option and runs each call in turn, as main): its first
 step is the whole call, so the tool thread frees at once and the call runs on a
 step pool of `OFFLOAD_STEP_WORKERS` (32) threads. One process serves every session,
@@ -8281,18 +8308,18 @@ that tool, `on_relayed` included: a pooled `spawn_sub_agents` reply is marked
 relayed as without the wrapper, so its members play no second turn. Past 32 long calls at once a short call waits for the first of
 them to end. One session's calls still take effect in the order it sent them, as on
 one thread: a call of a session still in its whole-call step holds that session's
-later calls back (`mcp_shared_dispatch._orders`), and no other session's. A directly
+later calls back (`mcp_shared_dispatch_fabric._orders`), and no other session's. A directly
 launched server's calls carry no caller block, so no session key, and order as one
 session. Such a
 server also answers `tools/list` off its read loop (with the switch on only), on its own pool of
-`mcp_shared_dispatch.LIST_STEP_WORKERS` (16) threads ranked by origin like the step
+`mcp_shared_dispatch_fabric.LIST_STEP_WORKERS` (16) threads ranked by origin like the step
 pool: a person's list first. Each list reads the session's tool policy and the app tools
 through the gateway, and on the loop a 1000-session restart wave listed one after
 another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
-per-session policy cache holds `_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions, a whole
-fleet, under one lock, so a list or call of a session that resolved once does not read
+per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
+`_EXCLUDED_TOOLS_CACHE_MAX`, 256), a whole fleet, under one lock, so a list or call of a session that resolved once does not read
 the gateway again; a read that failed or was refused is never cached. With the switch on these servers report their
-parked calls in flight (`reports_inflight`, `StdioServer.inflight`); off, only `kirocrew-core` does, as on main. On, `kirocrew-work`'s routes wait
+parked calls in flight (`StdioServer.inflight`: a server that offloads reports); off, a server reports only when it declares `reports_inflight`, as on main. On, `kirocrew-work`'s routes wait
 `mcp_work.ROUTE_TIMEOUT_SECS` (55 s, under `DEFERRED_STEP_STUCK_SECS`); off, main's 30 s.
 The SEL `completed`/`failed` row `call_tool_with_logging` writes for a
 blocking tool at return is written for a deferred one by the DRIVER, through
@@ -8353,7 +8380,7 @@ returns `None`, since the whole call may be retried. `spawn_run` preserves its
 unknown-acceptance warning even without confirmed IDs and reports only the
 unsubmitted members as safe to resubmit. An `OnStepPool` whole call still queued
 returns `None` (nothing ran); one already running returns
-`mcp_shared_calls.ABANDONED_WHILE_RUNNING`, which says its outcome is unknown, since a
+`mcp_shared_calls_fabric.ABANDONED_WHILE_RUNNING`, which says its outcome is unknown, since a
 batch `work_dispatch` may already have made items. A hook
 that returns `None` (the default) or raises keeps that moment's own refusal. However the loop ends --
 EOF, the pruned exit, an exception that escaped -- its `finally` cancels every

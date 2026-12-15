@@ -247,6 +247,7 @@ class AcpRuntime:
     saw_kas_engine_refusal = _rt_liveness.saw_kas_engine_refusal
     delegate_launch_failure_text = _rt_liveness.delegate_launch_failure_text
     redacted_stderr_tail = _rt_liveness.redacted_stderr_tail
+    shown_stderr_line = _rt_liveness.shown_stderr_line
     _exit_watch_loop = _rt_liveness._exit_watch_loop
     _reader_has_buffered_input = _rt_liveness._reader_has_buffered_input
     _exit_reason = _rt_liveness._exit_reason
@@ -722,7 +723,7 @@ class AcpRuntime:
         # (pid, reading number, monotonic time its walk started reading, value), the
         # walk running now (pid, reading number, monotonic time it was submitted,
         # future of (started, value)) and the last number handed out
-        # (runtime_wire._shared_tree_cpu).
+        # (fabric_runtime_wire._shared_tree_cpu).
         self._tree_cpu_sample: tuple[int, int, float, int | None] | None = None
         self._tree_cpu_walk: (
             tuple[int, int, float, asyncio.Future[tuple[float, int | None]]] | None

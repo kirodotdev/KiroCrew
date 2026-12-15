@@ -64,7 +64,6 @@ if TYPE_CHECKING:
         SubagentInfo,
         _context_groups_of,
         _redact,
-        _refused_spawn_pin,
         _resolved_model_of,
         _RunCreditAccounting,
         _selection_kind,
@@ -212,7 +211,6 @@ async def _run_inner_impl(
         await _await_owned(publication)
     finally:
         info._state_drain_active = False
-    from kiro_crew.subagent_manager import turn_off_cap as _off_cap
     from kiro_crew.subagent_manager import turn_session as _session
 
     parent_policy, ask_key = await _session.resolve_parent_policy(self, info)
@@ -365,7 +363,7 @@ async def _run_inner_impl(
     # parent's process holds a bounded number of children; the check reserves the
     # place in the same synchronous step, so racing starts cannot both take it.
     use_session_sharing = (
-        plan.shared and not inherits_remote and _off_cap.may_take_shared_slot(self, info)
+        plan.shared and not inherits_remote and _session.may_take_shared_slot(self, info)
     )
     # The run has placed itself: its reservation (or none) now counts toward the
     # parent's places instead of admission's prediction, and ``_exec_started``
@@ -412,18 +410,7 @@ async def _run_inner_impl(
             "may be locked by a live process or its files corrupt; "
             "re-spawn with a fresh task carrying a summary."
         )
-    # Fail CLOSED on a spawn whose own model pin the session withheld: the
-    # backend default would answer in its place, and the parent would read
-    # that answer as the named model's.
-    refused_pin = _refused_spawn_pin(info, client)
-    if refused_pin:
-        info.error_code = "model_unavailable"
-        raise RuntimeError(
-            f"model_unavailable: model {_redact(refused_pin)!r} is not served to this "
-            "account on this backend, so the run stopped before its prompt instead of "
-            "running on the backend default. Spawn again with a model from the "
-            "backend's list, or without model."
-        )
+    _session.refuse_withheld_pin(info, client)
     # Intentionally check info.agent (not resolved `agent`) so only
     # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth).
     named_agent = bool(info.agent and is_registered_agent_name(info.agent))
@@ -603,7 +590,7 @@ async def _run_inner_impl(
     # attribution of the caller (the spawning app's profile keeps
     # constraining the child's ongoing tool calls). Bound to a name because
     # test_hooks' extraction scan recognises the assignment shape.
-    def _consult_gate(event: LLMEvent) -> object:
+    def _consult_gate(event: LLMEvent, **deny_waivers: frozenset[str]) -> object:
         verdict = self._manager._ctx_builder.hooks.on_tool_call(
             event.title,
             session_key=session_key,
@@ -614,6 +601,7 @@ async def _run_inner_impl(
             # The ladder's SpecHooks floor fired the PreToolUse hooks first.
             pre_tool_hooks_fire=True,
             **hook_gate_kwargs(event),
+            **deny_waivers,  # a YOLO pass's keys (``tool_permission._deny_rule_pass``)
         )
         return verdict
 
@@ -742,7 +730,8 @@ async def _run_inner_impl(
 
         Parity with the main path's retry ladder (chat_runner B1/B2):
         - Pre-token (no text streamed yet): re-send the SAME prompt on the
-          same live session, up to TRANSIENT_RETRIES with exp backoff.
+          same live session, up to TRANSIENT_RETRIES with exp backoff, each
+          time after dropping the failed copy (``discard_unanswered_prompt``).
         - Post-token (partial already streamed): send a CONTINUE prompt so
           the preserved partial is finished, not duplicated.
         Non-transient errors and exhausted budgets propagate unchanged
@@ -805,7 +794,7 @@ async def _run_inner_impl(
         # Every replay of the original prompt goes out through this, so a fallback
         # swap below is stated in its [ACTIVE MODEL] line rather than the model the
         # prompt was built on. A continuation prompt carries no such line.
-        from kiro_crew.llm_helpers import ActiveModelLine
+        from kiro_crew.llm_helpers import ActiveModelLine, _discard_failed_prompt
         from kiro_crew.messaging.alternation_echo import drop_echo
         from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
@@ -1057,7 +1046,7 @@ async def _run_inner_impl(
                 await _send_text(_text.release_at_boundary())
                 if not acp_error_is_transient(exc):
                     raise
-                _off_cap.teach_throttle(exc, session_key, client)
+                _session.teach_throttle(exc, session_key, client)
                 # Post-activity: continue instead of re-running. "Activity"
                 # is ANY text chunk, approved tool turn, or auto-allowed
                 # tool call — a mutating tool may have executed before the
@@ -1123,7 +1112,9 @@ async def _run_inner_impl(
                     else None
                 )
                 if _signal is not None and not _signal.terminal:
-                    _parked = await _off_cap.park_off_cap(session_key, self._manager, info, _signal)
+                    _parked = await _session.park_for_dependency(
+                        session_key, self._manager, info, _signal
+                    )
                     if _parked is False:
                         raise
                     if _parked:
@@ -1140,6 +1131,7 @@ async def _run_inner_impl(
                             post_activity_attempts += 1
                             msg = _TRANSIENT_CONTINUE_MSG
                         else:
+                            await _discard_failed_prompt(client, f"Subagent {info.id}")
                             msg = full_message
                         continue
                 if _rewait:
@@ -1195,6 +1187,7 @@ async def _run_inner_impl(
                     except Exception:
                         logger.debug("SEL audit for fallback retry failed", exc_info=True)
                     await asyncio.sleep(_fb_delay)
+                    await _discard_failed_prompt(client, f"Subagent {info.id}")
                     # Zero activity by construction on this arm — replay
                     # the original prompt, never a continuation.
                     msg = full_message
@@ -1225,7 +1218,9 @@ async def _run_inner_impl(
                     )
                 except Exception:
                     logger.debug("SEL audit for transient retry failed", exc_info=True)
-                await _off_cap.sleep_before_retry(session_key, delay)
+                await _session.sleep_before_retry(session_key, delay)
+                if not _had_activity:
+                    await _discard_failed_prompt(client, f"Subagent {info.id}")
                 msg = _TRANSIENT_CONTINUE_MSG if _had_activity else full_message
 
     _complete_event: LLMEvent | None = None

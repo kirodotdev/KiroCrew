@@ -23,7 +23,6 @@ from kiro_crew import pinned_memory
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config.loader import DASHBOARD_PORT, config_dir
 from kiro_crew.dashboard import pinned_memory_notices, pinned_session_order
-from kiro_crew.dashboard.chat_share_readers import _share_principal, _share_tree_placement
 from kiro_crew.dashboard.folder_repository import FOLDERS_FILE
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
@@ -45,7 +44,9 @@ from kiro_crew.dashboard.state_parts.dashboard_services import (
 )
 from kiro_crew.dashboard.state_parts.notification_log import _load_notifications
 from kiro_crew.dashboard.state_parts.session_events import _record_crew_log_class
+from kiro_crew.dashboard.state_parts.slot_directory import _share_tree_placement
 from kiro_crew.dashboard.state_parts.slots_frame import _SLOTS_BROADCAST_INTERVAL_S
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.keepalive_route import serve_keepalive_route
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.loop_lock import LoopBoundLock
@@ -123,8 +124,7 @@ def _while_alive(owner: Any, call: Callable[..., Any], gone: Callable[..., Any])
     """A hook for a process-global seam that does not keep *owner* alive.
 
     ``DashboardState`` wires a few module globals that live for the process
-    (``set_share_principal_reader``, ``set_share_tree_placement_reader``,
-    ``set_parent_project_resolver``,
+    (``set_share_tree_placement_reader``, ``set_parent_project_resolver``,
     ``impl_llm.set_runner_factory``). A closure over the state there pins the state, and
     everything it holds, until the next state replaces it. The gateway keeps its state for
     the process, so this answers exactly as before; once *owner* is gone the hook returns
@@ -242,10 +242,7 @@ class DashboardState:
     # ``_slots_broadcast_interval_for``). Written and read under the lock.
     _slots_broadcast_interval: float = _SLOTS_BROADCAST_INTERVAL_S
 
-    # The sliced slot-list pass (``slots_push._run_slots_pass``), event-loop only: how
-    # long the last pass held the loop, the one running, whether it owes one more,
-    # whether an inline pass sent newer rows while it ran, and the rows a frame
-    # re-stated while it ran (None while none runs).
+    # The sliced slot-list pass, event-loop only (``fabric_slots_push``; fabric on).
     _slots_last_pass_secs: float = 0.0
     _slots_pass_task: "asyncio.Task[None] | None" = None
     _slots_pass_owed: bool = False
@@ -461,6 +458,7 @@ class DashboardState:
         self.workflow_startup_status = "pending"
         self.workflow_startup_stopping = False
         self.workflow_startup_task: asyncio.Task[None] | None = None
+        self.kas_workflow_hooks_task: asyncio.Task[None] | None = None
         self.context_builder = context_builder
         self.conversation_log = conversation_log
         # Set except while the startup crewmate prune is pending: the gateway
@@ -767,10 +765,6 @@ class DashboardState:
         # connection (``slot_retention.note_foreground``). The idle sweep never
         # archives a slot someone is looking at.
         self._foreground_slots: dict[int, str] = {}
-        # Slots a person's dashboard has focused, and slots known to be bound to a
-        # work item (``quiet_workers``): a bound slot nobody opened stays quiet.
-        self._person_opened_slots: set[str] = set()
-        self._work_bound_slots: set[str] = set()
         # The slot an owner dashboard last reported focused, and the other slots
         # reported alongside it, kept across a blur or a closed socket so the
         # shutdown flush still records what the person was looking at.
@@ -1112,14 +1106,17 @@ class DashboardState:
             self.subagents._parent_steering_dirs = lambda key: session_folder_steering_dirs(
                 self, key
             )
-        # Chat runtime sharing places a chat only with the same person's sessions; the
-        # scratch resume checks a directory's recorded keys against the session tree.
-        from kiro_crew.agent_sdk.chat_runtime_sharing import (
-            set_share_principal_reader,
-            set_share_tree_placement_reader,
-        )
+        # Chat runtime sharing places a chat only inside its own session tree.
+        from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_tree_placement_reader
 
-        set_share_principal_reader(_while_alive(self, _share_principal, lambda _key: None))
+        if runtime_fabric_on():  # and only with the same person's sessions
+            from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_principal_reader
+            from kiro_crew.dashboard.chat_share_readers import _share_principal
+
+            set_share_principal_reader(_while_alive(self, _share_principal, lambda _key: None))
+            # Focused slots, and slots bound to a work item (``quiet_workers``).
+            self._person_opened_slots: set[str] = set()
+            self._work_bound_slots: set[str] = set()
         set_share_tree_placement_reader(
             _while_alive(self, _share_tree_placement, lambda _key: ("", False))
         )
@@ -1494,12 +1491,10 @@ class DashboardState:
     _broadcast_slots_note = _slots_push._broadcast_slots_note
     _do_slots_broadcast = _slots_push._do_slots_broadcast
     push_slot_title = _slots_push.push_slot_title
-    # state_parts/slots_patch.py
     push_slot_patch = _slots_patch.push_slot_patch
     push_lineage_patch = _slots_patch.push_lineage_patch
     push_subagent_patch = _slots_patch.push_subagent_patch
     push_slot_removed = _slots_patch.push_slot_removed
-    # state_parts/slots_push.py
     _has_slot_patch_clients = _slots_push._has_slot_patch_clients
     _send_slot_patch = _slots_push._send_slot_patch
     ensure_dynamic_card_store = _slots_push.ensure_dynamic_card_store

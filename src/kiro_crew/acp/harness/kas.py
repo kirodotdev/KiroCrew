@@ -35,9 +35,9 @@ from typing import Any
 # stub. Only the exception type is bound directly -- an exception class is
 # compared by identity, never substituted.
 from kiro_crew import agent as agent_mod
-from kiro_crew import build_reuse, cpu_lane
+from kiro_crew import build_reuse
 from kiro_crew import sandbox as sandbox_mod
-from kiro_crew import session_head, worker_mcp_selection
+from kiro_crew import session_head
 from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import (
     kas_approve_for_me,
@@ -81,7 +81,6 @@ from kiro_crew.acp.harness.kas_version_floors import (
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
 from kiro_crew.acp.kas_app_identity import resolve_app_identity_launches
-from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader
 from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
 from kiro_crew.acp.kas_engine_prompt import engine_applies_agent_prompt
 from kiro_crew.acp.kas_host_auth import (
@@ -150,6 +149,7 @@ from kiro_crew.agent import ForkGovernanceUnresolved
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.agent_sdk import kas_machine
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kiro_cli import (
     chat_sibling,
     installed_kiro_cli_version,
@@ -161,23 +161,45 @@ from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.platform.tool_names import kas_verified_releases, kas_vocabulary_drift
 from kiro_crew.platform_compat_metrics import engine_malloc_arena_env
-from kiro_crew.worker_mcp_selection import narrowed_batch_with, narrowed_spec
 
 logger = logging.getLogger(__name__)
+
+
+def _finish_projection(result: Any, agent: str, session_key: str, required: Any) -> Any:
+    """*result* with the grant batch applied, after the sent-entry check."""
+    from kiro_crew import required_harness  # noqa: PLC0415
+    from kiro_crew.acp.session_handle import AcpRuntimeError  # noqa: PLC0415
+
+    # Last, over the finished batch: a grant's session asks for every call.
+    built = kas_grant_batch.batch_for_session(result[0], agent, session_key)
+    if required is not None:
+        # The sent-entry check: the session agent's finished entry holds only
+        # what ``_project_tools`` returned for the spec. Any tool added after
+        # the projection closes the start.
+        # shortcut: the read-only memory tool ``attach_kas_custom_agents`` adds
+        # at wire time is not seen here; move this check there if it must be.
+        try:
+            required_harness.check_sent_entry(built, agent, result[-1])
+        except required_harness.RequiredHarnessUnavailable as exc:
+            raise AcpRuntimeError(str(exc)) from None
+    return (built, *result[1:])
+
+
+def _finished_projection(request: Any, agent: str, session_key: str, required: Any) -> Any:
+    """Main's projection, in one worker thread: the grant batch and the sent-entry
+    check run in it, after the projection."""
+    return _finish_projection(kas_projection.project(request), agent, session_key, required)
 
 
 #: Bound here for :func:`kas_projection.project`, which reads each off this module at
 #: call time, so a patch of one of them here reaches the projection.
 _PROJECTION_NAMES = (
     PROVIDER_LABEL_KAS,
-    narrowed_batch_with,
-    narrowed_spec,
     ParentLimitsUnreadable,
     _excluding_switched_off,
     _kiro_cli_builtin_reason,
     _missing_agent_reason,
     build_reuse,
-    cpu_lane,
     declared_servers,
     deny_refused_targets,
     excluded_whole,
@@ -209,7 +231,6 @@ _PROJECTION_NAMES = (
     with_kas_steering,
     with_member_goal_tools,
     with_switched_off_tools,
-    with_app_tool_search_loader,
     withheld_credentials_notice,
     without_subagent_refused_servers,
     LITE_AGENT_FILENAME,
@@ -526,8 +547,9 @@ class KasHarness(MembershipHarness):
                 environ=ctx.environ,
             )
         ):
-            # The retired by-hand sharing preview's route: Crew's own pinned engine.
-            # ``chat_runtime_sharing_preview_on`` answers False, so no spawn takes it.
+            # The ``chat_runtime_sharing`` preview's route: Crew's own pinned engine.
+            # With the runtime fabric on, ``chat_runtime_sharing_preview_on`` answers
+            # False, so no spawn takes it; off, the stored preview takes it, as on main.
             # An engine that cannot be installed or started is not a reason to
             # refuse the chat: it takes the default route below instead, on its
             # own process (the sharing gate refuses it while no engine is installed).
@@ -1067,6 +1089,12 @@ class KasHarness(MembershipHarness):
 
         from kiro_crew import kas_registry_loopback as _loopback  # noqa: PLC0415
 
+        fabric = runtime_fabric_on()
+        mcp_scope: Any = (None, False)
+        if fabric:
+            from kiro_crew import worker_mcp_selection  # noqa: PLC0415
+
+            mcp_scope = await asyncio.to_thread(worker_mcp_selection.session_scope, session_key)
         request = kas_projection.ProjectionRequest(
             agent=agent,
             work_dir=work_dir,
@@ -1082,12 +1110,33 @@ class KasHarness(MembershipHarness):
             remote_workspace=remote_workspace,
             session_head_sent=bool(self.session_head_sent),
             spawn_sandbox_mode=self.spawn_sandbox_mode,
-            mcp_scope=await asyncio.to_thread(worker_mcp_selection.session_scope, session_key),
+            mcp_scope=mcp_scope,
             marks_pointers=_loopback.harness_marks_pointers(self),
             required=required,
+            harness=None if fabric else self,
         )
 
         try:
+            if fabric:
+                # The runtime fabric's CPU lane; the grant batch and the sent-entry
+                # check run after it on the loop.
+                from kiro_crew import cpu_lane  # noqa: PLC0415
+
+                projected = _finish_projection(
+                    await cpu_lane.to_thread(
+                        build_reuse.in_one_build, partial(kas_projection.project, request)
+                    ),
+                    agent,
+                    session_key,
+                    required,
+                )
+            else:
+                projected = await asyncio.to_thread(
+                    # The session's agent and each of its sub-agent targets read the same
+                    # app manifests, skill files and agent specs: one start reads each once.
+                    build_reuse.in_one_build,
+                    partial(_finished_projection, request, agent, session_key, required),
+                )
             (
                 built,
                 built_from,
@@ -1098,22 +1147,8 @@ class KasHarness(MembershipHarness):
                 helper_parent,
                 prereg_clients,
                 held_servers,
-                sent_tools,
-            ) = await cpu_lane.to_thread(
-                build_reuse.in_one_build, partial(kas_projection.project, request)
-            )
-            # Last, over the finished batch: a grant's session asks for every call.
-            built = kas_grant_batch.batch_for_session(built, agent, session_key)
-            if required is not None:
-                # The sent-entry check: the session agent's finished entry holds only
-                # what ``_project_tools`` returned for the spec. Any tool added after
-                # the projection closes the start.
-                # shortcut: the read-only memory tool ``attach_kas_custom_agents`` adds
-                # at wire time is not seen here; move this check there if it must be.
-                try:
-                    required_harness.check_sent_entry(built, agent, sent_tools)
-                except required_harness.RequiredHarnessUnavailable as exc:
-                    raise AcpRuntimeError(str(exc)) from None
+                _sent_tools,
+            ) = projected
             return SessionExtras(
                 custom_agents=built,
                 derived_spec_snapshot=built_from,

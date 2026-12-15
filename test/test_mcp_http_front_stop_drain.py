@@ -28,6 +28,7 @@ _NEVER = 3600.0
 _PROMPT = 10.0
 
 pytestmark = [
+    pytest.mark.usefixtures("runtime_fabric_on"),
     pytest.mark.xdist_group("mcp_gateway"),
     pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here"),
 ]

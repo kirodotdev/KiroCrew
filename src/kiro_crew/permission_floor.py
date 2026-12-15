@@ -38,7 +38,7 @@ from typing import Any
 from kiro_crew import hooks as hooks_mod
 from kiro_crew import sel as sel_mod
 from kiro_crew.config import KiroCrewConfig
-from kiro_crew.config.floor_hooks import live_hooks_section
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hooks import hook_gate_kwargs
 
 logger = logging.getLogger(__name__)
@@ -118,9 +118,13 @@ def refusal_for(
     approval passes any.
     """
     try:
-        manager = hooks_mod.HookManager(
-            hooks_mod.hooks_config_from_config_dict(live_hooks_section(KiroCrewConfig.load))
-        )
+        if runtime_fabric_on():
+            from kiro_crew.config.floor_hooks import live_hooks_section  # noqa: PLC0415
+
+            hooks_section = live_hooks_section(KiroCrewConfig.load)
+        else:
+            hooks_section = KiroCrewConfig.load().hooks
+        manager = hooks_mod.HookManager(hooks_mod.hooks_config_from_config_dict(hooks_section))
         counting = hooks_mod.uncounted_gate() if security_only else contextlib.nullcontext()
         with counting:
             decision = manager.on_tool_call(

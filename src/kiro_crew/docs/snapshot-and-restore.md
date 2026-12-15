@@ -59,7 +59,7 @@ declares more than the free space where it extracts.
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
 | crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
-| skills | `skills/` directory |
+| skills | `skills/` directory, `skill-usage.json` (when each skill was last used; a replace installs it, and a bundle without one leaves this install's) |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
 | notifications | `notifications.jsonl` |
@@ -389,7 +389,8 @@ component was being replaced.
   bundle's settings, re-run with `--mode replace --components config`, which
   saves the current files in the pre-restore backup first.
 - **Workspace and skills**: only files that do not exist at the destination are
-  copied
+  copied. `skill-usage.json` is merged per skill instead: each keeps its later last
+  use and its larger use count, so neither machine's last use of a skill is lost
 - **Crew teams**: `teams.json` is installed only where the destination has none.
   A replace from a bundle with no `crew-teams/` tree removes the live team
   document (saved to the pre-restore backup first), unless the bundle's

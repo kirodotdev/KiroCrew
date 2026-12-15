@@ -302,7 +302,9 @@ async def test_warned_ids_pruned_on_completion() -> None:
 
 
 @pytest.mark.parametrize("cancelled_by_raise", [True, False], ids=["raises", "returns"])
-def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) -> None:
+def test_tool_cancelled_exception_suppresses_response(
+    cancelled_by_raise: bool, monkeypatch
+) -> None:
     """A notifications/cancelled for the in-flight request must suppress the
     JSON-RPC response, whether the tool then raises ToolCancelled or returns
     normally: respond() is never called with that request id.
@@ -310,6 +312,7 @@ def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) 
     Guards the str/int id mismatch: the gateway sends requestId as a
     STRING ("2") while the loop stored the tools/call id as an INT (2) --
     suppression must still fire (ids are normalized to str internally)."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import kiro_crew.mcp_shared as mod
     from kiro_crew.mcp_shared import ToolCancelled, run_mcp_stdio_loop
 
@@ -390,8 +393,8 @@ def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) 
         if str(rid) == "3":
             follow_up_answered.set()
 
-    def fake_wait(waits, timeout):
-        return list(waits)
+    def fake_select(rlist, wlist, xlist, timeout=None):
+        return (rlist, [], [])
 
     seen = _CancelSeen(level=logging.INFO)
     saved_level = mod.logger.level
@@ -401,7 +404,7 @@ def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) 
         with (
             patch.object(mod, "_read_message", fake_read_message),
             patch.object(mod, "respond", capturing_respond),
-            patch("kiro_crew.platform_compat_fdwait.wait_readable", fake_wait),
+            patch("select.select", fake_select),
         ):
             loop_thread = threading.Thread(
                 target=run_mcp_stdio_loop,
@@ -464,13 +467,13 @@ def test_unknown_notification_silently_ignored() -> None:
     def capturing_respond(rid, result=None, error=None):
         respond_calls.append((rid, result, error))
 
-    def fake_wait(waits, timeout):
-        return list(waits)
+    def fake_select(rlist, wlist, xlist, timeout=None):
+        return (rlist, [], [])
 
     with (
         patch.object(mod, "_read_message", fake_read_message),
         patch.object(mod, "respond", capturing_respond),
-        patch("kiro_crew.platform_compat_fdwait.wait_readable", fake_wait),
+        patch("select.select", fake_select),
     ):
         loop_thread = threading.Thread(
             target=run_mcp_stdio_loop,
@@ -548,10 +551,11 @@ def test_constants_relationships() -> None:
         "deterministic; that is the same treatment the hanging hypothesis test gets."
     ),
 )
-def test_ping_answered_while_tool_in_flight() -> None:
+def test_ping_answered_while_tool_in_flight(monkeypatch) -> None:
     """When a tool is executing, an incoming 'ping' request must still be
     answered with an empty-object response so the gateway's wedge detector
     sees the backend as responsive."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import kiro_crew.mcp_shared as mod
     from kiro_crew.mcp_shared import run_mcp_stdio_loop
 
@@ -600,14 +604,14 @@ def test_ping_answered_while_tool_in_flight() -> None:
         if rid == 99:
             ping_responded.set()
 
-    # The stdin wait must say "readable" whenever we have a message to deliver
-    def fake_wait(waits, timeout):
-        return list(waits)
+    # select.select must say "readable" whenever we have a message to deliver
+    def fake_select(rlist, wlist, xlist, timeout=None):
+        return (rlist, [], [])
 
     with (
         patch.object(mod, "_read_message", fake_read_message),
         patch.object(mod, "respond", capturing_respond),
-        patch("kiro_crew.platform_compat_fdwait.wait_readable", fake_wait),
+        patch("select.select", fake_select),
     ):
         loop_thread = threading.Thread(
             target=run_mcp_stdio_loop,

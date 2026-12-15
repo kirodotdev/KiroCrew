@@ -24,8 +24,8 @@ would get now, or ``None`` while it still holds.
 :data:`OWNER_ONLY_PUBLIC_ROUTES` names the Public routes (``/v1/models``,
 ``/v1/responses``, the two that read a response back and the one that cancels it,
 the two conversation routes, the event stream, the two read-only approval routes,
-``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes and the chat
-list) served through
+``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
+list and the knowledge search) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -105,6 +105,7 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # Not a ``.read``: the handler opens a report through ``ArtifactStore.get``,
     # which can write to the artifact's record.
     "/v1/crew/bots/{bot_id}/reports": "crew_api.bots.reports.resolve",
+    "/v1/crew/bots/{bot_id}/wake": "crew_api.bots.wake",
     crew_api_chat_names.PATH: "crew_api.chats.list",
     # The path's GET lists, under its own name (crew_api_artifacts.LIST_OPERATION).
     "/v1/crew/artifacts": "crew_api.artifacts.create",
@@ -113,6 +114,7 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/artifacts/{artifact_id}/versions": "crew_api.artifacts.versions.list",
     # The path's GET lists, under its own name (crew_api_artifact_comments.LIST_OPERATION).
     "/v1/crew/artifacts/{artifact_id}/comments": "crew_api.artifacts.comments.create",
+    "/v1/crew/knowledge/search": "crew_api.knowledge.search",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -139,6 +141,7 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
+        ("POST", "/v1/crew/bots/{bot_id}/wake"),
         ("GET", crew_api_chat_names.PATH),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
@@ -151,6 +154,7 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("GET", "/v1/crew/artifacts/{artifact_id}/comments"),
         ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
         ("POST", "/v1/crew/github/commands/{command_id}"),
+        ("POST", "/v1/crew/knowledge/search"),
     }
 )
 

@@ -625,15 +625,15 @@ def _replay_tail(
             if spawn is not None:
                 spawned[(spawn.slot, spawn.sid)] = spawn
         if read.cut:
-            # A load-bearing cut is not this unit's whole answer: report it, apart from
-            # the other causes when the caller collects them (``TreeReading.spawns_only``).
-            if faults is not None:
+            # A load-bearing cut is not this unit's whole answer: report it (with the
+            # fabric on, apart from the other causes: ``TreeReading.spawns_only``).
+            if faults is not None and _fabric_on():
                 faults.spawns_cut = True
             else:
                 incomplete = True
             if faults is not None:
                 faults.sids.append(record.sid)
-        if read.hit_cap and faults is not None:
+        if read.hit_cap and faults is not None and _fabric_on():
             faults.spare_evicted = True
         if not read.hit_cap and read.mark is not None:
             # A capped read is never marked: a self-parented child whose spawn the cap
@@ -660,12 +660,17 @@ def _read_unit(
     replaced or shorter file, or spawns past *limit* read the whole log instead.
     ``None`` when the unit has no log.
     """
+    from collections import deque
     from types import SimpleNamespace
 
     from kiro_crew.crew_log.errors import CODE_NO_LEDGER, CrewLogError
     from kiro_crew.crew_log.store import CrewLog, ReadCursor, ResumePoint, read_cuts
     from kiro_crew.crew_log.store_paths import _segment_first_seq
-    from kiro_crew.crew_log.store_retention import _SPAWNED_TYPE, _TREE_EDGE_TYPES, SpawnWindow
+    from kiro_crew.crew_log.store_retention import (
+        _SPAWNED_TYPE,
+        _TREE_EDGE_TYPES,
+        _spawned_child_slot,
+    )
 
     segments = sorted(
         (first, p.name) for p in directory.iterdir() if (first := _segment_first_seq(p))
@@ -707,7 +712,13 @@ def _read_unit(
     cursor = ReadCursor()
     spawned = 0 if resume is None else mark[5]  # type: ignore[index]
     edge: "Entry | None" = None
-    window = SpawnWindow(limit, parented)
+    kept: "deque[Entry]" = deque(maxlen=max(limit, 0))
+    cut = hit_cap = False
+    window = None
+    if _fabric_on():  # a spawn that is a child's only edge is not cut by *limit*
+        from kiro_crew.crew_log.store_retention import SpawnWindow
+
+        window = SpawnWindow(limit, parented)
     # A full walk starts one before the oldest segment's declared first seq, so a
     # skipped leading record shows as a gap too.
     walked = segments[0][0] - 1 if resume is None else resume.seq
@@ -726,7 +737,13 @@ def _read_unit(
             if resume is not None and spawned > limit:
                 # Only a whole read keeps the newest *limit*, as main's full read does.
                 return _read_unit(sid, directory, None, limit, parented)
-            window.add(entry)
+            if window is not None:
+                window.add(entry)
+                continue
+            if kept.maxlen and len(kept) == kept.maxlen:
+                hit_cap = True
+                cut = cut or _spawned_child_slot(kept[0]) not in parented
+            kept.append(entry)
     at = cursor.at if cursor.at is not None else resume
     if at is None:
         # A full walk that took no record cannot prove what it skipped.
@@ -744,13 +761,10 @@ def _read_unit(
     if settled:
         first = _segment_first_seq(directory / at.segment) or 0
         new_mark = (*held[:1], first, at.offset, at.seq, held[1], spawned, *ident)
+    if window is not None:
+        kept, cut, hit_cap = deque(window.entries()), window.cut, window.hit_cap
     return SimpleNamespace(
-        mark=new_mark,
-        edge=edge,
-        spawns=window.entries(),
-        cut=window.cut,
-        hit_cap=window.hit_cap,
-        full=resume is None,
+        mark=new_mark, edge=edge, spawns=list(kept), cut=cut, hit_cap=hit_cap, full=resume is None
     )
 
 
@@ -833,3 +847,11 @@ def _start_seed_retry_timer(self: SessionTreeProjection, delay: float, fire: "An
         timer.start()
     except Exception:
         log_exception_text(logger, logging.DEBUG, "session tree seed retry could not be scheduled")
+
+
+def _fabric_on() -> bool:
+    """The Runtime Fabric switch, read per call (imported here: this module is a facade
+    owner, and the switch is not one of the facade's names)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return runtime_fabric_on()

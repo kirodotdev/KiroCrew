@@ -11,7 +11,7 @@ import contextlib
 
 import pytest
 
-from kiro_crew import limits_off, start_pause
+from kiro_crew import start_pause
 from kiro_crew.dashboard import loop_watchdog
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -24,7 +24,6 @@ _BOUND_SECS = 10.0
 
 @pytest.fixture(autouse=True)
 def _clean(_floor_monkeypatch):
-    _floor_monkeypatch.delenv(limits_off.ENV, raising=False)
     start_pause.reset_for_tests()
     clock = [1000.0]
     _floor_monkeypatch.setattr(start_pause, "_now", lambda: clock[0])
@@ -44,12 +43,6 @@ def test_paging_pauses_starts_for_the_pause_window(_clean):
     clock[0] += start_pause.PAUSE_SECS - 1
     assert start_pause.paused()
     clock[0] += 2
-    assert not start_pause.paused()
-
-
-def test_no_limits_turns_the_pause_off(_clean, monkeypatch):
-    start_pause.note_paging()
-    monkeypatch.setenv(limits_off.ENV, limits_off.START_PAUSE)
     assert not start_pause.paused()
 
 
@@ -88,6 +81,7 @@ async def test_no_start_waits_past_the_cap(_clean):
 
 @pytest.mark.asyncio
 async def test_a_session_claim_waits_on_the_pause(_clean, monkeypatch):
+    from kiro_crew import claims_fabric
     from kiro_crew.session_parts import claims
 
     clock = _clean
@@ -95,7 +89,7 @@ async def test_a_session_claim_waits_on_the_pause(_clean, monkeypatch):
     entered: list[str] = []
 
     async def claim() -> None:
-        async with claims._budget_claim("dashboard:chat-1-1", StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim("dashboard:chat-1-1", StartPriority.FOREGROUND):
             entered.append("in")
 
     task = asyncio.ensure_future(claim())
@@ -115,6 +109,7 @@ async def test_a_claim_on_a_live_session_is_not_held(_clean, monkeypatch):
     """The pause holds only a session that has to be started, never a turn on a live one."""
     from types import SimpleNamespace
 
+    from kiro_crew import claims_fabric
     from kiro_crew.agent_budget import AGENT_BUDGET
     from kiro_crew.session_parts import claims
 
@@ -124,7 +119,7 @@ async def test_a_claim_on_a_live_session_is_not_held(_clean, monkeypatch):
     async def held(_manager, _key, **_kwargs):
         return "provider", False, False
 
-    monkeypatch.setattr(claims, "_get_or_create_held", held)
+    monkeypatch.setattr(claims_fabric, "_get_or_create_held", held)
     manager = SimpleNamespace(
         cancel_idle_compaction=lambda _k: None, get_provider=lambda _k: _running()
     )
@@ -148,6 +143,7 @@ async def test_a_claim_on_a_dead_session_waits_on_the_pause(_clean, monkeypatch)
     so its claim is a cold start the pause holds."""
     from types import SimpleNamespace
 
+    from kiro_crew import claims_fabric
     from kiro_crew.agent_budget import AGENT_BUDGET
     from kiro_crew.session_parts import claims
 
@@ -162,7 +158,7 @@ async def test_a_claim_on_a_dead_session_waits_on_the_pause(_clean, monkeypatch)
         return "provider", True, False
 
     monkeypatch.setattr(start_pause, "wait_clear", wait_clear)
-    monkeypatch.setattr(claims, "_get_or_create_held", held)
+    monkeypatch.setattr(claims_fabric, "_get_or_create_held", held)
     manager = SimpleNamespace(
         cancel_idle_compaction=lambda _k: None,
         has_session=lambda _k: True,  # the entry is still in the map

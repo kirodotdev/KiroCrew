@@ -201,10 +201,10 @@ ACP_BACKENDS_SPAWN_CALL_RECEIPTS: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO})
 # stamp on ``session/update`` frames only; no ``session/request_permission`` frame
 # carrying it has been recorded. For Claude, what keeps a child's call out today is
 # the dashboard's ``_native_child_tc`` set, filled from those update frames and read
-# by ``dashboard.chat_turn.tool_approval`` before any override is offered. Only a member
-# is offered a deny-rule override card or a session waiver
+# by ``dashboard.chat_turn.tool_approval`` before any override is answered. Only on a
+# member does "Trust all tools" answer a deny-rule override card with no card
 # (``security.deny_waiver.child_calls_marked``): on any other backend a child's call
-# would look like the parent's, so it fails closed to today's refusal. KAS is not a
+# would look like the parent's, so the card goes to a person. KAS is not a
 # member because the direct client does not serve it; the shared runtime's set
 # below covers KAS.
 ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED: FrozenSet[str] = frozenset(

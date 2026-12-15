@@ -1530,6 +1530,7 @@ def test_a_server_that_parks_its_calls_opts_into_the_inflight_report(
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
     else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         expected = module_name == "kiro_crew.mcp_core"
     module = importlib.import_module(module_name)
     captured: dict[str, Any] = {}
@@ -1550,11 +1551,16 @@ def test_the_early_initialize_answer_reports_inflight_as_the_loop_does(
 
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     sent: list = []
     monkeypatch.setattr(mcp_shared, "respond", lambda _id, result, error=None: sent.append(result))
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
     for name, want in (("kirocrew-core", True), ("kirocrew-cron", fabric)):
-        server = listing.StdioServer(name=name, version="1", list_tools=list, reports_inflight=True)
+        # Declared as the shipped servers are: both offload their calls for the fabric.
+        server = listing.StdioServer(
+            name=name, version="1", list_tools=list, reports_inflight=True, offload_calls=True
+        )
         sent.clear()
         assert listing._answer_early(server, listing.EarlyFrames(), init)
         experimental = sent[0]["capabilities"].get("experimental", {})

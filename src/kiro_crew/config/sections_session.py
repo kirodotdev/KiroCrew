@@ -325,8 +325,8 @@ class SessionConfig:
             "Watchdog RSS Limit (MiB)",
             "Recycle a session when its process tree resident memory exceeds "
             "this many MiB (default 4096). 0 disables; the internal background "
-            "runtime recycles at 1536 MiB, or at this value when it is lower. Busy sessions (turn in "
-            "flight) are never recycled. A process above the limit when the watchdog "
+            "runtime recycles once it grows past 1536 MiB, or past this value when it is lower. "
+            "Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog "
             "takes its size, at its second reading of it, is left running and recycled "
             "only once it doubles: so with many MCP servers or a long first turn. Not so "
             "for a process read under the limit more than about twelve minutes before, or for a "
@@ -374,17 +374,14 @@ class SessionConfig:
         default=DEFAULT_MAX_PER_CREATOR,
         metadata=_meta(
             "Sessions per Creator",
-            "How many live sessions one creator may hold: a Bot's own chat, a "
-            "conductor, or any session that opens other sessions (10-450). Left "
-            "at 50, the runtime_fabric feature preview on lifts it where this "
-            "gateway's chats share engines or are refused them for a structural "
-            "reason, and the new session runs on Kiro Agent. Another number "
-            "you set holds everywhere. A "
-            "creator that holds this many cannot open another until it closes "
-            "one. The chats you open yourself do not count. All sessions together "
-            "still stop at 500, except where that preview lifts that ceiling too, "
-            "whatever number is set here. Read at each session create, so a change needs no "
-            "restart.",
+            (
+                "How many live sessions one creator may hold: a Bot's own chat, a "
+                "conductor, or any session that opens other sessions (10-450). A "
+                "creator that holds this many cannot open another until it closes one. "
+                "The chats you open yourself do not count. All sessions together still "
+                "stop at 500. Read at each session create, so a change needs no "
+                "restart."
+            ),
         ),
     )
 
@@ -466,8 +463,10 @@ class KiroCrewAgentConfig:
             "worker sessions and the sessions they open, on any template or as "
             "the Bot, at any depth (not the Bot's own chat, a person's chats or "
             "sub-agent runs). A session_create, session_revive or session_fork "
-            "past it is refused with bot_worker_cap_reached until one of them is "
-            "closed. Set by the owner on the Bot's settings page; "
+            "past it is refused with bot_worker_cap_reached until enough of them "
+            "are closed: one at the limit, more when more are already open than it "
+            "allows (the refusal says how many). Set by the owner on the Bot's "
+            "settings page; "
             "the Bot cannot change it. 0 (the default) sets no limit while Workers "
             "can conduct is off; while it is on, 0 means at most 4. Otherwise 1 "
             "to 32, used as set.",

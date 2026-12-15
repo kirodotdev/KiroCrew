@@ -85,8 +85,9 @@ def _assert_as_main(handed: list[dict[str, Any]], expected, reads: list[str]) ->
 @pytest.mark.parametrize("priority", PRIORITIES, ids=["background", "person"])
 @pytest.mark.parametrize(("agent", "key"), STARTS, ids=IDS)
 async def test_off_a_new_session_stamps_only_its_start_priority(
-    started, tmp_path, agent, key, priority
+    started, tmp_path, agent, key, priority, monkeypatch
 ):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     rt, handed_on, reads = started
     with pytest.raises(_Reached):
         await rt.create_session(cwd=tmp_path, agent=agent, session_key=key, start_priority=priority)
@@ -96,7 +97,10 @@ async def test_off_a_new_session_stamps_only_its_start_priority(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("priority", PRIORITIES, ids=["background", "person"])
 @pytest.mark.parametrize(("agent", "key"), STARTS, ids=IDS)
-async def test_off_a_loaded_session_stamps_nothing(started, tmp_path, agent, key, priority):
+async def test_off_a_loaded_session_stamps_nothing(
+    started, tmp_path, agent, key, priority, monkeypatch
+):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     rt, handed_on, reads = started
     with pytest.raises(_Reached):
         await rt.load_session(
@@ -107,6 +111,7 @@ async def test_off_a_loaded_session_stamps_nothing(started, tmp_path, agent, key
 
 def test_off_a_session_notes_no_stub_token_and_its_end_sends_no_revoke(monkeypatch):
     """Off no grant is minted, so main sends gatewayd nothing when a session ends."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from types import SimpleNamespace
 
     sent: list[str] = []

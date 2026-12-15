@@ -16,6 +16,7 @@ import itertools
 import pytest
 
 import kiro_crew.runtime_ownership as ro
+import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
 
@@ -34,7 +35,7 @@ class _Runtime:
 @pytest.fixture
 def clock(monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(ro, "_now", lambda: now[0])
+    monkeypatch.setattr(rof, "_now", lambda: now[0])
     ro._reset_for_tests()
     yield now
     ro._reset_for_tests()
@@ -50,16 +51,13 @@ def _spawner():
 
 
 def test_a_concurrent_burst_founds_one_process_per_start_burst(clock, monkeypatch):
-    monkeypatch.setattr(ro, "burst_processes", lambda: 3)
+    monkeypatch.setattr(rof, "burst_processes", lambda: 3)
     spawn = _spawner()
-    n = ro.START_BURST * 3
+    n = rof.START_BURST * 3
 
     async def burst():
         return await asyncio.gather(
-            *(
-                ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:chat-{i}-1", spawn, cap=16)
-                for i in range(n)
-            )
+            *(ro.table().acquire("k", f"dashboard:chat-{i}-1", spawn, cap=16) for i in range(n))
         )
 
     placed = asyncio.run(burst())
@@ -67,18 +65,18 @@ def test_a_concurrent_burst_founds_one_process_per_start_burst(clock, monkeypatc
     for acq in placed:
         per_runtime.setdefault(id(acq.runtime), []).append(acq)
     assert len(per_runtime) == 3
-    assert all(len(v) == ro.START_BURST for v in per_runtime.values())
+    assert all(len(v) == rof.START_BURST for v in per_runtime.values())
 
 
 def test_a_later_arrival_joins_once_the_window_passed(clock):
     spawn = _spawner()
 
     async def place(keys):
-        return [await ro.RUNTIME_OWNERSHIP.acquire("k", key, spawn, cap=16) for key in keys]
+        return [await ro.table().acquire("k", key, spawn, cap=16) for key in keys]
 
-    first = asyncio.run(place([f"dashboard:chat-{i}-1" for i in range(ro.START_BURST)]))
+    first = asyncio.run(place([f"dashboard:chat-{i}-1" for i in range(rof.START_BURST)]))
     assert len({id(a.runtime) for a in first}) == 1
-    clock[0] += ro.START_BURST_WINDOW_SECS + 1
+    clock[0] += rof.START_BURST_WINDOW_SECS + 1
     [later] = asyncio.run(place(["dashboard:chat-late-1"]))
     assert later.runtime is first[0].runtime
     assert later.joined
@@ -91,12 +89,12 @@ def test_a_finished_start_frees_its_place_at_once(clock):
     spawn = _spawner()
 
     async def place(keys):
-        return [await ro.RUNTIME_OWNERSHIP.acquire("k", key, spawn, cap=16) for key in keys]
+        return [await ro.table().acquire("k", key, spawn, cap=16) for key in keys]
 
-    first = asyncio.run(place([f"dashboard:chat-{i}-1" for i in range(ro.START_BURST)]))
+    first = asyncio.run(place([f"dashboard:chat-{i}-1" for i in range(rof.START_BURST)]))
     [full] = asyncio.run(place(["dashboard:chat-full-1"]))
     assert full.runtime is not first[0].runtime
-    ro.RUNTIME_OWNERSHIP.mark_started(first[0].lease)
+    ro.table().mark_started(first[0].lease)
     [later] = asyncio.run(place(["dashboard:chat-late-1"]))
     assert later.runtime is first[0].runtime
     assert later.joined
@@ -105,24 +103,22 @@ def test_a_finished_start_frees_its_place_at_once(clock):
 def test_a_burst_past_the_process_budget_waits_for_a_place(clock, monkeypatch):
     """Past ``burst_processes`` a start waits for a start to finish rather than
     founding one more process per ``START_BURST`` arrivals."""
-    monkeypatch.setattr(ro, "burst_processes", lambda: 2)
+    monkeypatch.setattr(rof, "burst_processes", lambda: 2)
     spawn = _spawner()
-    n = ro.START_BURST * 3
+    n = rof.START_BURST * 3
 
     async def burst():
         tasks = [
-            asyncio.ensure_future(
-                ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:chat-{i}-1", spawn, cap=64)
-            )
+            asyncio.ensure_future(ro.table().acquire("k", f"dashboard:chat-{i}-1", spawn, cap=64))
             for i in range(n)
         ]
         for _ in range(50):
             await asyncio.sleep(0)
         placed = [t.result() for t in tasks if t.done()]
-        assert len(placed) == ro.START_BURST * 2
+        assert len(placed) == rof.START_BURST * 2
         assert len({id(a.runtime) for a in placed}) == 2
         for acq in placed:
-            ro.RUNTIME_OWNERSHIP.mark_started(acq.lease)
+            ro.table().mark_started(acq.lease)
         rest = await finished(asyncio.gather(*tasks), "asyncio.gather(*tasks)")
         return rest
 
@@ -134,20 +130,15 @@ def test_a_burst_past_the_process_budget_waits_for_a_place(clock, monkeypatch):
 def test_a_burst_spreads_over_a_quarter_of_the_cores(monkeypatch, cpus, processes):
     """Each process answers its starts on one node thread, so a burst goes as fast
     as the processes it spreads over: 5 on a 32-core host left 100 chats waiting
-    26 s for a start place."""
+    26 s for a start place. The place budget is in force where chats do not share."""
     from types import SimpleNamespace
 
-    from kiro_crew import session_start_sizing
+    from kiro_crew import limits_off, session_start_sizing
+
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
 
     monkeypatch.setattr(session_start_sizing, "host_capacity", lambda: SimpleNamespace(cpus=cpus))
-    assert ro.burst_processes() == processes
-
-
-def test_a_lifted_place_budget_founds_instead_of_waiting(monkeypatch):
-    from kiro_crew import limits_off
-
-    monkeypatch.setenv(limits_off.ENV, "start_places")
-    assert ro.burst_processes() == limits_off.UNLIMITED
+    assert rof.burst_processes() == processes
 
 
 def test_a_wait_for_a_place_is_start_queue_time(clock, monkeypatch):
@@ -156,21 +147,21 @@ def test_a_wait_for_a_place_is_start_queue_time(clock, monkeypatch):
 
     seen: list[tuple[object, object]] = []
     monkeypatch.setattr(turn_timing, "gate_acquired", lambda q, ms: seen.append((q, ms)))
-    monkeypatch.setattr(ro, "burst_processes", lambda: 1)
+    monkeypatch.setattr(rof, "burst_processes", lambda: 1)
     spawn = _spawner()
 
     async def burst():
         first = [
-            await ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:chat-{i}-1", spawn, cap=16)
-            for i in range(ro.START_BURST)
+            await ro.table().acquire("k", f"dashboard:chat-{i}-1", spawn, cap=16)
+            for i in range(rof.START_BURST)
         ]
         late = asyncio.ensure_future(
-            ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-late-1", spawn, cap=16)
+            ro.table().acquire("k", "dashboard:chat-late-1", spawn, cap=16)
         )
         for _ in range(20):
             await asyncio.sleep(0)
         assert not late.done()
-        ro.RUNTIME_OWNERSHIP.mark_started(first[0].lease)
+        ro.table().mark_started(first[0].lease)
         return await finished(late, "late")
 
     asyncio.run(burst())
@@ -185,9 +176,9 @@ def test_a_start_still_connecting_past_half_a_minute_still_holds_its_place(clock
     spawn = _spawner()
 
     async def place(keys):
-        return [await ro.RUNTIME_OWNERSHIP.acquire("k", key, spawn, cap=64) for key in keys]
+        return [await ro.table().acquire("k", key, spawn, cap=64) for key in keys]
 
-    first = asyncio.run(place([f"dashboard:worker-{i}-1" for i in range(ro.START_BURST)]))
+    first = asyncio.run(place([f"dashboard:worker-{i}-1" for i in range(rof.START_BURST)]))
     clock[0] += 60
     [later] = asyncio.run(place(["dashboard:worker-late-1"]))
     assert later.runtime is not first[0].runtime
@@ -197,21 +188,21 @@ def test_a_start_still_connecting_past_half_a_minute_still_holds_its_place(clock
 def test_at_the_engine_ceiling_a_worker_start_waits_for_a_place(clock, monkeypatch):
     """Engines are the bound: a worker's start waits for one of the starts in
     flight to finish, it does not pile onto an engine still connecting."""
-    monkeypatch.setattr(ro, "engine_ceiling", lambda: 1)
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 1)
     spawn = _spawner()
 
     async def scenario():
         first = [
-            await ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:worker-{i}-1", spawn, cap=64)
-            for i in range(ro.START_BURST)
+            await ro.table().acquire("k", f"dashboard:worker-{i}-1", spawn, cap=64)
+            for i in range(rof.START_BURST)
         ]
         late = asyncio.ensure_future(
-            ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:worker-late-1", spawn, cap=64)
+            ro.table().acquire("k", "dashboard:worker-late-1", spawn, cap=64)
         )
         for _ in range(20):
             await asyncio.sleep(0)
         waited = not late.done()
-        ro.RUNTIME_OWNERSHIP.mark_started(first[0].lease)
+        ro.table().mark_started(first[0].lease)
         got = await finished(late, "late")
         return first, waited, got
 
@@ -226,17 +217,17 @@ def test_a_persons_start_waits_on_no_background_start_in_flight(clock, monkeypat
     no reason for it to wait."""
     from kiro_crew import cpu_lane
 
-    monkeypatch.setattr(ro, "burst_processes", lambda: 1)
+    monkeypatch.setattr(rof, "burst_processes", lambda: 1)
     spawn = _spawner()
 
     async def as_person():
         cpu_lane.PERSON_PLACEMENT.set(True)
-        return await ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-person-1", spawn, cap=16)
+        return await ro.table().acquire("k", "dashboard:chat-person-1", spawn, cap=16)
 
     async def burst():
         background = [
-            await ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:chat-{i}-1", spawn, cap=16)
-            for i in range(ro.START_BURST)
+            await ro.table().acquire("k", f"dashboard:chat-{i}-1", spawn, cap=16)
+            for i in range(rof.START_BURST)
         ]
         person = asyncio.ensure_future(as_person())
         for _ in range(20):
@@ -252,7 +243,7 @@ def test_a_persons_start_waits_on_no_background_founding_in_flight(clock, monkey
     """A background launch still in flight is no engine a person's start could join."""
     from kiro_crew import cpu_lane
 
-    monkeypatch.setattr(ro, "burst_processes", lambda: 1)
+    monkeypatch.setattr(rof, "burst_processes", lambda: 1)
     counter = itertools.count(100)
 
     async def spawn():
@@ -266,17 +257,15 @@ def test_a_persons_start_waits_on_no_background_founding_in_flight(clock, monkey
             return _Runtime(next(counter))
 
         background = [
-            asyncio.ensure_future(
-                ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:chat-{i}-1", slow, cap=16)
-            )
-            for i in range(ro.START_BURST)
+            asyncio.ensure_future(ro.table().acquire("k", f"dashboard:chat-{i}-1", slow, cap=16))
+            for i in range(rof.START_BURST)
         ]
         for _ in range(20):
             await asyncio.sleep(0)
 
         async def as_person():
             cpu_lane.PERSON_PLACEMENT.set(True)
-            return await ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-person-1", spawn, cap=16)
+            return await ro.table().acquire("k", "dashboard:chat-person-1", spawn, cap=16)
 
         person = asyncio.ensure_future(as_person())
         for _ in range(20):

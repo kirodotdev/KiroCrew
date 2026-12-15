@@ -23,20 +23,29 @@ from kiro_crew.effort import is_valid_effort
 from kiro_crew.terminal_safe import _is_invisible
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.config.sections_session import KiroCrewAgentConfig
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
-#: The load-path warnings this module logged since the last disk read of the config,
-#: keyed on the logged text. Every ``KiroCrewConfig.load()`` rebuilds the ``agent``
-#: section, cached document or not, and a gateway loads config many times a minute, so
-#: a cached load does not repeat them. The loader clears it on each disk read, as it
-#: clears ``_REPORTED_CLAMPS``, so a file read again warns once again.
+#: The load-path warnings logged since the last disk read of the config, keyed on the
+#: logged text: this module's ``agent`` coercers', and those of every other config
+#: reader that logs through :func:`_warn_agent_field_once`. Every
+#: ``KiroCrewConfig.load()`` rebuilds every section, cached document or not, and a
+#: gateway loads config many times a minute, so a cached load does not repeat them. The
+#: loader clears it on each disk read, as it clears ``_REPORTED_CLAMPS``, so a file read
+#: again warns once again.
 _WARNED_AGENT_FIELDS: dict[str, object] = {}
 
 
-def _warn_agent_field_once(msg: str, *args: object) -> None:
-    """``logger.warning(msg, *args)``, unless that text was logged since the last disk read."""
+def _warn_agent_field_once(
+    msg: str, *args: object, log: Callable[..., object] | None = None
+) -> None:
+    """``log(msg, *args)``, unless that text was logged since the last disk read.
+
+    *log* is ``logger.warning`` unless a caller passes its own logger's method.
+    """
     try:
         seen = msg % args if args else msg
     except (TypeError, ValueError):
@@ -45,7 +54,7 @@ def _warn_agent_field_once(msg: str, *args: object) -> None:
     # One setdefault is atomic for a str key, so two loads at once log the text once.
     if _WARNED_AGENT_FIELDS.setdefault(seen, marker) is not marker:
         return
-    logger.warning(msg, *args)
+    (log or logger.warning)(msg, *args)
 
 
 #: Where ``kirocrew kas install`` looks by default. The bucket the Kiro Crew
@@ -73,6 +82,14 @@ KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (
     "session notice says so. When false (the default), such an entry is named in the "
     "notice and refuses nothing. Only a JSON true turns it on. Read when a session "
     "starts."
+)
+
+#: ``agent.kas_workflows`` help text, kept here for the same line budget.
+KAS_WORKFLOWS_HELP = (
+    "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When "
+    "on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can "
+    "start, follow and answer them, and the gateway reconnects a chat's interrupted runs "
+    "when it starts. No effect unless the backend is Kiro Agent."
 )
 
 
@@ -397,7 +414,8 @@ def coerce_refusal_fallback_model(raw: object) -> str:
     (off), never to a silently-enabled value. ``"auto"`` means "retry on the
     model the provider's refusal envelope recommends, when it names one"; a
     concrete id is normalized through :func:`model_registry.to_provider_id`
-    for the ``acp`` provider.
+    for the ``acp`` provider, except a Claude Code family alias, kept as written
+    and sent as written only where a chat lists it.
     """
     if raw is None or not isinstance(raw, str):
         return ""
@@ -406,6 +424,8 @@ def coerce_refusal_fallback_model(raw: object) -> str:
         return ""
     if s.lower() == "auto":
         return "auto"
+    if s in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        return s
     return model_registry.to_provider_id(s, "acp") or ""
 
 

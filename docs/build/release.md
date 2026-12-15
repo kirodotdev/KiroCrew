@@ -354,6 +354,7 @@ concurrency group, and their version derivation.
 | `publish-docker.yml` | reusable publish | Multi-arch (`linux/amd64,linux/arm64`) image built from the same wheel, pushed to `ghcr.io/<owner>/kirocrew`. A stable release also moves `:insider` when the insider guard advances. |
 | `publish-installer.yml` | independent publish | Publishes `cli.sh` to the distribution bucket root. Triggered by a push to `main` touching `cli.sh` (path-filtered), plus manual dispatch. **Not** part of a channel release. |
 | `publish-helm.yml` | independent publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew` under its own `Chart.yaml` version, attests the digest and checks an anonymous pull. Manual dispatch from `main`, or a GitHub Release a person publishes. A chart version already in the registry is never pushed again. **Not** part of a channel release: the chart is versioned separately and pins its Kiro Crew image by digest. |
+| `publish-crew-sdk-ts.yml` | independent publish | Builds `packages/crew-sdk/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew` with npm trusted publishing (`npm` environment, no stored token, with provenance). Triggered by a pushed `kiro-crew-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 
 Release-adjacent, deliberately outside the release path:
 
@@ -601,6 +602,50 @@ and it is the state that failure exists to surface rather than repair.
 Windows is carved out here exactly as it is on the page -- absent from both
 `needs` and the condition, since a soft-failed result reports `success` regardless
 and this job downloads no artifacts to race.
+
+### The `@aws/kiro-crew` package is on npm
+
+The TypeScript Crew API client in `packages/crew-sdk/typescript/` is published
+to npm as `@aws/kiro-crew` by `publish-crew-sdk-ts.yml`. A maintainer releases it
+by pushing a `kiro-crew-ts-v<version>` tag; the run fails unless the tag version
+equals the `version` in `packages/crew-sdk/typescript/package.json`. The `build`
+job, which holds only `contents: read`, runs the offline tests, copies the
+repository's `LICENSE` and `NOTICE` into the package, packs it, and fails unless
+the tarball holds only `package.json`, `README.md`, `LICENSE`, `NOTICE` and the
+built `dist/src` files, with `LICENSE` and `NOTICE` byte for byte the
+repository's own and no source maps. The `publish` job holds only
+`id-token: write`, runs in the `npm` environment, never checks out code, and
+publishes that tarball with `--provenance`. A version with a prerelease part
+(`1.0.0-preview.0`) goes to the `preview` dist-tag, so `latest` does not move;
+any other version goes to `latest`. A `workflow_dispatch` run on the same tag
+retries a failed publish.
+
+npm lets a trusted publisher be added only to a package that already exists,
+so the first version goes out by hand from the tarball this workflow checked.
+Setup, once:
+
+1. A repository admin creates the `npm` environment, limits its deployments to
+   tags matching `kiro-crew-ts-v*`, and adds required reviewers, so a tag push
+   alone does not publish.
+2. A maintainer pushes the first tag, `kiro-crew-ts-v1.0.0-preview.0`. The
+   `build` job passes and uploads the `kiro-crew-ts-tarball` artifact. The
+   `publish` job has no trusted publisher to use yet, so the reviewer rejects
+   its deployment (or lets it fail).
+3. An npm account that may publish to the `@aws` scope downloads that artifact
+   and publishes it with two-factor authentication:
+   `npm publish ./aws-kiro-crew-1.0.0-preview.0.tgz --access public --tag preview`.
+   This first version has no provenance.
+4. On npmjs.com, under the package's Settings, Trusted publishing, that account
+   adds a GitHub Actions publisher: organization `kirodotdev`, repository
+   `KiroCrew`, workflow `publish-crew-sdk-ts.yml`, environment `npm`, with
+   `npm publish` allowed (a new configuration allows only `npm stage publish`
+   unless that box is ticked).
+5. npm drops a configuration that has no successful publish within 2 days, so
+   the next version is tagged within 2 days, or the configuration is created
+   again before that tag. From then on every version goes out from the
+   workflow, with provenance.
+6. Optional, once trusted publishing has worked: under Publishing access, set
+   "Require two-factor authentication and disallow tokens".
 
 ### There is no PyPI publish
 
@@ -1232,7 +1277,13 @@ to 20 minutes, at most once a night, never a version that did not come in
 before, which Settings > About then names: `overnight.failedVersion`), it installs the staged build through the lane's Restart now path, which
 stops the gateway with `userStop=false` (so YOLO and chat trust survive) and
 lets the gateway's graceful stop record the chats it cuts, which the first boot
-of the new build resumes. It does not wait for idle. It runs on macOS, Windows
+of the new build resumes. It does not wait for idle. With nothing staged, the
+night's first look is the lane's full check; every 15 minutes after it until
+06:00 it looks again with `check({ installedOnly: true })` (`overnight.RECHECK_MS`),
+so a build an install manager installs later that night still comes in that
+night. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
+makes no remote lookup for these looks; one that ignores it runs its full check,
+and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
 password, so it installs on the person's quit. On Windows the NSIS installer
 asks nothing but shows its own progress window for the update (an update's `/S`

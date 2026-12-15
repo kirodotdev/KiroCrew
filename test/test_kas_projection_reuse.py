@@ -249,6 +249,7 @@ class TestOneStartReadsEachFileOnce:
 
     @pytest.mark.asyncio
     async def test_each_file_is_read_once_and_the_entries_do_not_move(self, kiro, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from kiro_crew import build_reuse, hooks
         from kiro_crew.apps import manager_lookup
 
@@ -369,19 +370,37 @@ class TestOneSpawnReadsEachInstalledAppOnce:
         return start, app_reads
 
     @pytest.mark.asyncio
-    async def test_each_app_is_read_once_and_the_handshake_does_not_move(self, spawn, monkeypatch):
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+    async def test_each_app_is_read_once_and_the_handshake_does_not_move(
+        self, request, spawn, monkeypatch, fabric
+    ):
         from kiro_crew import build_reuse
 
         start, app_reads = spawn
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+            from kiro_crew.apps import declared_agents_fabric as memo
+
+            noted = memo._noted_declared_agents
+            monkeypatch.setattr(
+                memo,
+                "_noted_declared_agents",
+                lambda entry, note: app_reads.append(entry.name) or noted(entry, note),
+            )
+        else:
+            monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         real_reuse = build_reuse.reuse
         monkeypatch.setattr(build_reuse, "reuse", lambda key, compute, **_: compute())
         before = await start()
         assert before["enabled"] is False
         # Crew's added servers stay behind the loader; the author's own grant is direct.
         assert before["neverDefer"] == [*_CUSTOM_JOB_IDS, "own::one"]
-        # The spec read, its app-loader owner ask (``kas_app_loader``) and the servers
-        # Crew added each ask.
-        assert app_reads == [*self.APPS] * 3, "without reuse each ask reads"
+        # The spec read and the servers Crew added each ask; with the Runtime Fabric on
+        # the app loader's owner ask (``kas_app_loader``) is a third.
+        if fabric:
+            assert app_reads == [*self.APPS] * 3, "without reuse each ask reads"
+        else:
+            assert app_reads == [*self.APPS, *self.APPS], "without reuse each ask reads"
         app_reads.clear()
 
         monkeypatch.setattr(build_reuse, "reuse", real_reuse)
@@ -391,9 +410,12 @@ class TestOneSpawnReadsEachInstalledAppOnce:
         assert app_reads == list(self.APPS)
 
     @pytest.mark.asyncio
-    async def test_the_next_spawn_reads_the_apps_and_the_spec_again(self, spawn, tmp_path):
+    async def test_the_next_spawn_reads_the_apps_and_the_spec_again(
+        self, spawn, tmp_path, monkeypatch
+    ):
         """Nothing is kept past one spawn: an app or a spec changed between two
         spawns of one runtime is read fresh by the second."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         start, app_reads = spawn
         first = await start()
         spec = {"name": "mine", "prompt": "p", "tools": ["fs_read", "@other/two"]}

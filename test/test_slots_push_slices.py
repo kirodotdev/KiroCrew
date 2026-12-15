@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import fabric_slots_push as slots_push_fabric
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts import slots_frame, slots_push
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG
@@ -63,9 +64,9 @@ class _Ws(dict):
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     fake = _Clock()
-    monkeypatch.setattr(slots_push, "_pass_clock", fake)
+    monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", fake)
     # A list this short runs inline in production; these tests slice it on purpose.
-    monkeypatch.setattr(slots_push, "_SLICED_PASS_MIN_ROWS", 0)
+    monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", 0)
     return fake
 
 
@@ -115,8 +116,8 @@ def _sliced(state: DashboardState) -> None:
 
 async def _to_first_slice() -> None:
     """Step the loop until a pass started by the last push has built its first slice: the
-    round's yields for a dispatching turn (``slots_push._DISPATCH_HOPS``), then the slice."""
-    for _ in range(slots_push._DISPATCH_HOPS + 1):
+    round's yields for a dispatching turn (``slots_push_fabric._DISPATCH_HOPS``), then the slice."""
+    for _ in range(slots_push_fabric._DISPATCH_HOPS + 1):
         await asyncio.sleep(0)
 
 
@@ -489,15 +490,15 @@ async def test_a_failing_sliced_pass_is_logged_and_the_next_push_still_publishes
     sent = _sent(monkeypatch, state)
     state.register_ws(_Ws("owner"), owner=True)
     _sliced(state)
-    real = state.serialize_slot_views
+    real = slots_frame.slot_views
     fail = [True]
 
-    def views(**kwargs):
+    def views(self, **kwargs):
         if fail[0]:
             raise TypeError("not serializable")
-        return real(**kwargs)
+        return real(self, **kwargs)
 
-    monkeypatch.setattr(state, "serialize_slot_views", views)
+    monkeypatch.setattr(slots_frame, "slot_views", views)
     state._slots_broadcast_last = -1e9
     with caplog.at_level("ERROR", logger="kiro_crew.dashboard.state"):
         state.push_slots_update()
@@ -583,7 +584,7 @@ async def test_a_legacy_only_inline_pass_between_slices_makes_the_pass_build_eve
     state.register_ws(_Ws("legacy"))
     state.register_ws(_Ws("patcher", _slot_patch=True), owner=True)
     _sliced(state)
-    slots_push._run_slots_pass(state)  # a trailing flush: no audience flag owed
+    slots_push_fabric.run_slots_pass(state)  # a trailing flush: no audience flag owed
     await _to_first_slice()
     assert "chat-0" in built, "the pass has not built chat-0 yet"
     state._slots["chat-0"].append("assistant", "newer", "msg")
@@ -620,6 +621,24 @@ async def test_a_redaction_change_during_the_pass_builds_every_row_again(monkeyp
     state.push_slots_update()
     await _settle(state)
     assert built.count("chat-0") == 2 and len(built) >= 2 * SLOTS
+
+
+@pytest.mark.asyncio
+async def test_no_redaction_stamp_before_or_after_the_pass_builds_each_row_once(
+    monkeypatch, built, clock
+):
+    from kiro_crew.dashboard import chat_utils_display
+
+    state = _state(monkeypatch, built, clock)
+    _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    _sliced(state)
+    built.clear()
+    monkeypatch.setattr(chat_utils_display, "display_redaction_stamp", lambda: None)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _settle(state)
+    assert built.count("chat-0") == 1 and len(built) == SLOTS
 
 
 @pytest.mark.asyncio
@@ -821,16 +840,16 @@ async def test_a_legacy_owed_pass_with_everyone_owed_too_reaches_everyone(
     sent = _sent(monkeypatch, state)
     state.register_ws(_Ws("patcher", _slot_patch=True), owner=True)
     _sliced(state)
-    real = state._do_slots_broadcast
+    real = slots_push.broadcast
     passes: list[bool] = []
 
-    def broadcast(bare=None, bare_secs=0.0):
+    def broadcast(self, bare, bare_secs):
         passes.append(bare is not None)
-        return real(bare=bare, bare_secs=bare_secs)
+        return real(self, bare, bare_secs)
 
-    monkeypatch.setattr(state, "_do_slots_broadcast", broadcast)
+    monkeypatch.setattr("kiro_crew.dashboard.state.broadcast", broadcast)
     state._slots_push_legacy_owed = state._slots_push_all_owed = True
-    slots_push._run_slots_pass(state)
+    slots_push_fabric.run_slots_pass(state)
     await _settle(state)
     assert [n for n, m in sent if m.get("type") == "slots"] == ["patcher"]
     assert passes == [True], "the everyone-owed pass took the legacy shortcut"
@@ -851,7 +870,7 @@ async def test_a_failing_legacy_shortcut_is_logged_and_leaves_no_task_exception(
     monkeypatch.setattr(state, "_do_slots_broadcast", broadcast)
     state._slots_push_legacy_owed, state._slots_push_all_owed = True, False
     with caplog.at_level("ERROR", logger="kiro_crew.dashboard.state"):
-        slots_push._run_slots_pass(state)
+        slots_push_fabric.run_slots_pass(state)
         task = state._slots_pass_task
         await _settle(state)
     assert task.exception() is None
@@ -861,7 +880,7 @@ async def test_a_failing_legacy_shortcut_is_logged_and_leaves_no_task_exception(
 @pytest.mark.asyncio
 async def test_a_short_list_runs_inline_however_long_its_last_pass_took(monkeypatch, built, clock):
     """A slow first pass (imports, a GC pause) never slices a short list or moves its frames."""
-    monkeypatch.setattr(slots_push, "_SLICED_PASS_MIN_ROWS", SLOTS + 1)
+    monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", SLOTS + 1)
     state = _state(monkeypatch, built, clock)
     sent = _sent(monkeypatch, state)
     state.register_ws(_Ws("owner"), owner=True)
@@ -898,7 +917,7 @@ async def test_an_inline_push_while_a_pass_runs_raises_and_the_pass_rebuilds_onc
     state._slots["chat-0"].append("assistant", "newest text", "msg")
     fail[0], state._slots_broadcast_last = True, -1e9
     with pytest.raises(TypeError):
-        state.push_slots_update(inline=True)
+        slots_push_fabric.push_inline(state)
     assert state._slots_pass_superseded is True
     fail[0] = False
     await _settle(state)

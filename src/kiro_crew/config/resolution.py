@@ -449,6 +449,42 @@ def _collect_extra_section_keys(data: dict, cfg: object) -> dict:
     return captured
 
 
+#: The keys only the runtime fabric reads, per section: main never wrote them.
+_FABRIC_FIELDS: tuple[tuple[str, str], ...] = (
+    ("agent", "chat_runtime_sharing_isolate_people"),
+    ("agent", "learned_throttle_cap"),
+    ("agent", "workflow_default_width"),
+    ("dashboard", "session_create_rate"),
+    ("memory", "consolidate_dispatched_workers"),
+    ("resource_limits", "background_cpu_weight"),
+    ("work_ledger", "auto_resume"),
+    ("work_ledger", "auto_resume_tries"),
+)
+
+
+def drop_fabric_fields(emitted: dict, cfg: object) -> None:
+    """With the runtime fabric off, *emitted* without the fabric's keys at their
+    default, as main wrote it. A value that differs from the default was stored, and
+    main kept a stored key it did not know (:func:`restore_extra_section_keys`).
+
+    shortcut: a stored value equal to the default is dropped, where main kept it;
+    the answer read back is the same.
+    """
+    import dataclasses
+
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        return
+    for section, key in _FABRIC_FIELDS:
+        block, obj = emitted.get(section), getattr(cfg, section, None)
+        found = [f for f in dataclasses.fields(obj) if f.name == key] if obj else []
+        if not isinstance(block, dict) or not found or found[0].default is dataclasses.MISSING:
+            continue
+        if block.get(key) == found[0].default:
+            block.pop(key, None)
+
+
 def restore_extra_section_keys(emitted: dict, extra_keys: dict) -> None:
     """Fill captured unknown keys back into *emitted* (the to_dict() document).
 
@@ -498,6 +534,33 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
             continue
         for k in unknown:
             node.pop(k, None)
+
+
+#: The runtime fabric's settings main's loader dropped from a stored file
+#: (``ResourceLimitsConfig.from_raw`` keeps only the keys it models), so main's
+#: ``to_dict()`` never held them. Main kept the others as keys it does not read.
+_FABRIC_KEYS_MAIN_DROPPED = frozenset({"resource_limits.background_cpu_weight"})
+
+
+def drop_unserved_fabric_keys(document: dict, *, main_kept: bool) -> None:
+    """Remove from *document* (a ``to_dict()`` copy a reader shows or checks) the
+    runtime fabric's settings :func:`schema.served` refuses: the ones main kept
+    when *main_kept*, else the ones main's loader dropped.
+
+    Off, a stored one is still in ``to_dict()`` (:func:`drop_fabric_fields` keeps
+    it, so a save does not lose it), yet it is a modelled field, so
+    :func:`drop_extra_section_keys` does not remove it. A reader that shows main's
+    view calls this after that drop: with both halves when main dropped the key
+    everywhere, with ``main_kept=False`` when main showed its unread keys.
+    """
+    from kiro_crew.config.schema import served
+
+    for section, name in _FABRIC_FIELDS:
+        path, block = f"{section}.{name}", document.get(section)
+        if (path in _FABRIC_KEYS_MAIN_DROPPED) == main_kept or not isinstance(block, dict):
+            continue
+        if not served(path):
+            block.pop(name, None)
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -774,7 +837,10 @@ def _coerced_section(data: dict, key: str, degraded: set[str]) -> dict:
         return value
     degraded.add(key)
     _OBSERVED_DEGRADED_SECTIONS.add(key)
-    logger.warning(
+    # Once per disk read of the config files: ``load()`` runs this on every call.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
         "config: '%s' section is not a JSON object (got %s) — using defaults; "
         "any setting it carried is NOT in effect",
         key,

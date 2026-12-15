@@ -375,6 +375,7 @@ def test_a_fold_at_its_item_ceiling_refuses_the_rebuild_even_on_a_dirty_cache(mo
     be a prefix of a board whose closed items were archived out of ``items/``.
     Rebuilding from it would re-materialise the prefix and, past the dirty-cache
     shortcut, unlink every newer item. So it refuses -- and the cache stands."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(projection, "WORK_ITEM_LIMIT", 1)
     fold = _rendered(CONDUCTOR, "it_0000abcd")  # exactly one item: the ceiling
     fold["omitted"] = 1  # ... and a later create the fold could not hold
@@ -513,6 +514,7 @@ def test_a_dirty_rebuild_drops_a_refused_goal_writes_caps_and_count_start(monkey
     The rebuild puts the recorded goal back, so it must not keep that write's bounds:
     it falls back to the default caps, counted from the board's first create.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     fold = _rendered(CONDUCTOR, "it_0000abcd")
     fold["conductor"]["goal_version"] = 1
     monkeypatch.setattr(

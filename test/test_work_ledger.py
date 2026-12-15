@@ -1592,12 +1592,8 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # frames for it. No request reaches it, the key is never a caller's value, and
         # it writes nothing to the store.
         "dashboard/quiet_workers.py",
-        # A session create's rate window reads ONE item, on the caller's OWN ledger,
-        # to know whether the create opens that open, unbound item's worker
-        # (``_ledger_dispatch_exempt``). The caller is the server-resolved slot of the
-        # request's session key, the item id only selects within that ledger, and it
-        # writes nothing to the store.
-        "dashboard/session_control_parts/caller_access.py",
+        # The fabric's create-rate exemption reads one item; identity is server-resolved.
+        "fabric_session_create.py",
         # Worker recovery (``worker_recovery``) reads the binding and the bound item
         # of the gateway's own interrupted slot, and files its resume trace as the
         # gateway's report, the memory guard's recording path. No request reaches it.
@@ -1606,7 +1602,7 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # session key owns a ledger or holds a binding. Read only; no request
         # reaches it and the key is never a caller's value.
         "turn_class.py",
-        "dashboard/handlers/work_ledger_grant.py",
+        "dashboard/handlers/fabric_work_ledger_grant.py",
         "dashboard/handlers/work_ledger_handback.py",
         "dashboard/handlers/work_ledger_read.py",
         "dashboard/handlers/work_ledger_recording.py",
@@ -1677,17 +1673,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # instead of importing the store: the slot there is the crewmate's own
         # goal binding, never a supplied key.
         "dashboard/handlers/work_ledger_board.py",
-        # The conductor chat's worker guidance chip (``conductor_worker_guidance``
-        # Feature Preview): the Crew page's principal argument above. Its caller is
-        # the dashboard OWNER (cookie, owner-gated); it reads and sets only the
-        # header's ``worker_guidance`` choice of the conductor the owner named, and
-        # returns no session key.
-        "dashboard/handlers/worker_guidance_chip.py",
-        # The worker guidance owner. It resolves no caller: the dispatch decision
-        # reads the header of the conductor the record route already resolved from
-        # X-Session-Key (and its parents' through their bindings), and the prompt
-        # sections read the binding of the session whose context is being built.
-        # It writes nothing to the store but the content-addressed bodies.
+        # The worker guidance owner. It resolves no caller and reads no header:
+        # the prompt sections read the binding of the session whose context is
+        # being built, and its item's guidance record. It writes nothing to the
+        # store but the content-addressed bodies.
         "worker_guidance.py",
         # The work-ledger PROBE. A monitor whose subject is a conductor's own
         # ledger has to READ that ledger to observe it — folding its items into a

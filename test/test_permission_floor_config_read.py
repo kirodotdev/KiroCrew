@@ -22,7 +22,7 @@ import pytest
 
 from kiro_crew import permission_floor
 from kiro_crew.acp.types import AcpEvent
-from kiro_crew.config import loader, loosening_provenance, paths, resolution
+from kiro_crew.config import floor_hooks, loader, loosening_provenance, paths, resolution
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.validation import _CONFIG_CACHE
 
@@ -64,7 +64,7 @@ def _floor() -> list[str | None]:
 def _reference(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
     """The same answers with the floor's read forced to ``KiroCrewConfig.load().hooks``."""
     with monkeypatch.context() as m:
-        m.setattr(permission_floor, "live_hooks_section", lambda load: load().hooks)
+        m.setattr(floor_hooks, "live_hooks_section", lambda load: load().hooks)
         return _floor()
 
 
@@ -73,6 +73,12 @@ def _same(monkeypatch: pytest.MonkeyPatch, step: str) -> list[str | None]:
     reference = _reference(monkeypatch)
     assert floor == reference, step
     return floor
+
+
+@pytest.fixture(autouse=True)
+def _fabric_on(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The section read is the runtime fabric's; off, the floor reads ``load().hooks``."""
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
 
 
 @pytest.fixture
@@ -324,3 +330,17 @@ def test_a_first_floor_call_on_a_hit_does_not_pin_that_entry_after_the_files_cha
     _write(home, {"hooks": _DENY_LS})
     after = _same(monkeypatch, "files changed after a first call on a hit")
     assert after != first
+
+
+def test_off_the_floor_reads_the_full_load_and_never_the_cache_section(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    _write(home, {"hooks": {}})
+    KiroCrewConfig.load()
+
+    def _broken(*_args: object) -> None:
+        raise RuntimeError("cache unreadable")
+
+    monkeypatch.setattr(_CONFIG_CACHE, "section", _broken)
+    assert permission_floor.REASON_GATE_UNAVAILABLE not in set(_floor())

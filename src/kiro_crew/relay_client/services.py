@@ -27,6 +27,7 @@ from typing import AsyncIterator, Awaitable, Callable, Dict, Optional
 
 from kiro_crew.relay_client.ingress import Headers
 from kiro_crew.relay_client.protocol import SERVICE_SOURCE_RE
+from kiro_crew.relay_client.token_source import HostCredential
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,25 @@ SERVICE_FEATURE_PREFIX = "svc."
 #: The most body bytes a service request may carry. The relay's Slack door reads at
 #: most this much from Slack, so a larger body never came from it.
 SERVICE_BODY_MAX_BYTES = 256 * 1024
+
+
+_host_credential: Optional[HostCredential] = None
+
+
+def note_host_credential(credential: Optional[HostCredential]) -> None:
+    """Record the host credential of the connection that is serving now."""
+    global _host_credential
+    _host_credential = credential
+
+
+def host_credential() -> Optional[HostCredential]:
+    """The serving connection's host credential, for calls a source answers through.
+
+    A source's answers go to the relay's own door for it (Slack's ``/api/``), on
+    the host token, so a Crew that holds a source's events needs no token of the
+    source's own. ``None`` before the first connection is ready.
+    """
+    return _host_credential
 
 
 def service_feature(source: str) -> str:

@@ -2,8 +2,8 @@
 
 Each case feeds the reading a Mac gives under ordinary use: little "available"
 memory (``vm_stat`` counts the compressor and the file cache as used) and a raised
-kernel pressure level. ``KIROCREW_MEMORY_GUARDS=1`` turns every guard back on, which
-is also what the code before this change did by default.
+kernel pressure level. Where chats do not share processes every guard is in force,
+which is also what the code before this change did by default.
 """
 
 from __future__ import annotations
@@ -26,14 +26,11 @@ def _mac_reading(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         resource_status, "_read_posture_available_gb", lambda *_a, **_k: MAC_AVAILABLE_GB
     )
-    _floor_monkeypatch.delenv(limits_off.ENV, raising=False)
 
 
 def _guards(monkeypatch, on: bool) -> None:
     if on:
-        monkeypatch.setenv(limits_off.MEMORY_GUARDS_ENV, "1")
-    else:
-        monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
+        monkeypatch.setattr(limits_off, "_shares", lambda: False)
 
 
 @pytest.mark.parametrize("on", [False, True])

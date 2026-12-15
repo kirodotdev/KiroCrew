@@ -16,10 +16,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from dashboard_source_link_unlink_helpers import PR_A, _identity_key, _request, _slot
 
+from kiro_crew import fabric_slots_push as slots_push_fabric
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_source_link_unlink
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_push
+from kiro_crew.dashboard.state_parts import slots_frame
 
 SLOTS = 40
 
@@ -27,7 +28,7 @@ SLOTS = 40
 def _long_failing_state(monkeypatch, tmp_path) -> DashboardState:
     """A real state on the running loop: its last pass took a second, its broadcast raises."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    monkeypatch.setattr(slots_push, "_SLICED_PASS_MIN_ROWS", 0)
+    monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", 0)
     state = DashboardState(
         sessions=MagicMock(count=0),
         crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),
@@ -41,10 +42,12 @@ def _long_failing_state(monkeypatch, tmp_path) -> DashboardState:
             state.get_or_create_slot(f"chat-{i}")
     state._slots_last_pass_secs = 1.0
 
-    def views(**_kwargs):
+    def views(_state, **_kwargs):
         raise TypeError("a slot field is not serializable")
 
-    monkeypatch.setattr(state, "serialize_slot_views", views)
+    # Both passes build their views here: an inline one through serialize_slot_views,
+    # a sliced one from its own rows.
+    monkeypatch.setattr(slots_frame, "slot_views", views)
     state._slots_broadcast_interval = 0.0
     state._slots_broadcast_last = -1e9
     return state
@@ -64,7 +67,7 @@ async def test_an_inline_leading_edge_push_raises_its_failure_and_a_plain_one_lo
     """The contract the readers below rely on: ``inline=True`` raises; a plain push slices."""
     state = _long_failing_state(monkeypatch, tmp_path)
     with pytest.raises(TypeError):
-        state.push_slots_update(inline=True)
+        slots_push_fabric.push_inline(state)
     assert getattr(state, "_slots_pass_task", None) is None
     state._slots_broadcast_last = -1e9
     with caplog.at_level(logging.ERROR, logger="kiro_crew.dashboard.state"):
@@ -98,7 +101,8 @@ async def test_source_link_unlink_still_audits_broadcast_failed(monkeypatch, tmp
     assert failed, "the failed broadcast left no broadcast_failed audit row"
     # publication_needed was set, so the final re-publish ran (source_links.py:1093-1094).
     assert [row["metadata"]["phase"] for row in failed] == ["broadcast", "final"]
-    assert all(c.kwargs == {"inline": True} for c in state.push_slots_update.call_args_list)
+    # Main's call, both ways: on, ``push_inline`` makes it with its pass held inline.
+    assert all(c.kwargs == {} for c in state.push_slots_update.call_args_list)
 
 
 @pytest.mark.asyncio

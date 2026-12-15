@@ -561,6 +561,8 @@ class TestBroadcastSchema:
 
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         bound = FABRIC_MAX_BROADCAST_TARGETS if fabric else MAX_BROADCAST_TARGETS
         args = {
             "message": "hi",
@@ -576,33 +578,13 @@ class TestBroadcastSchema:
         assert out == f"Error: targets: exceeds max items {bound}"
         assert dash.requests == []
 
-    def test_the_schema_bounds_outside_and_the_backend_refuses_past_the_bound_in_force(
-        self,
-    ) -> None:
-        """The schema is built at import, before the runtime fabric is frozen, so it
-        carries the fabric's number; off, the validator bounds it at main's 50
-        (``fabric_fields.narrowed``), as does the backend, which
-        ``test_session_broadcast.py`` refuses past."""
-        from kiro_crew.validation_parts.input_bounds import (
-            FABRIC_MAX_BROADCAST_TARGETS,
-            max_broadcast_targets,
-        )
-
+    def test_the_schema_and_backend_share_one_target_cap(self) -> None:
         targets = next(
             field for field in SESSION_BROADCAST_SCHEMA.fields if field.name == "targets"
         )
-        assert targets.max_items == FABRIC_MAX_BROADCAST_TARGETS
-        assert sc.MAX_BROADCAST_TARGETS == validation.MAX_BROADCAST_TARGETS == 50
-        assert max_broadcast_targets() == validation.MAX_BROADCAST_TARGETS
-        with pytest.raises(ValidationError, match="targets: exceeds max items 50"):
-            validate_tool_args(
-                {
-                    "message": "hi",
-                    "mode": "queue",
-                    "targets": [f"chat-{i}" for i in range(validation.MAX_BROADCAST_TARGETS + 1)],
-                },
-                SESSION_BROADCAST_SCHEMA,
-            )
+        assert hasattr(validation, "MAX_BROADCAST_TARGETS")
+        assert targets.max_items == validation.MAX_BROADCAST_TARGETS
+        assert sc.MAX_BROADCAST_TARGETS == validation.MAX_BROADCAST_TARGETS
 
 
 def test_both_tools_are_advertised_and_identity_gated() -> None:

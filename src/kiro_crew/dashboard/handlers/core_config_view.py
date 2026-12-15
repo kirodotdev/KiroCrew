@@ -191,6 +191,10 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
     # Preserving it for save() is the point of the capture; showing it to the
     # browser is not.
     _resolution.drop_extra_section_keys(masked, getattr(cfg, "_extra_keys", {}))
+    # Off, the runtime fabric's stored settings are modelled fields, so the drop
+    # above keeps them; main's view held none of them.
+    _resolution.drop_unserved_fabric_keys(masked, main_kept=True)
+    _resolution.drop_unserved_fabric_keys(masked, main_kept=False)
 
     # Walks the document alongside the schema, so a secret field inside a
     # map-shaped section (``additionalProperties``, e.g.
@@ -478,17 +482,6 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
                     await asyncio.to_thread(
                         update_config_locked, cfg_path, mutate=_mutate_config_put
                     )
-                except ConfigReadError:
-                    _sel().log_api_access(
-                        caller=caller,
-                        operation="config.update",
-                        outcome="error",
-                        error="config.json is corrupt",
-                    )
-                    return web.json_response(
-                        {"error": "config.json is corrupt", "code": "config_corrupt"},
-                        status=500,
-                    )
                 except ConfigWriteRefused as exc:
                     # The publish floor refused the document this write would land
                     # (a plaintext ``agent.deepseek_env`` value the write introduces
@@ -508,6 +501,33 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
                     outcome="ok",
                     resources=",".join(applied),
                 )
+        except ConfigReadError:
+            # config.json can't be read as one settings object (it does not parse,
+            # is not one object or not UTF-8, or can't be opened): nothing was
+            # written. Answered with the PATCH route's code, and the note rung,
+            # once the config lock is released.
+            _sel().log_api_access(
+                caller=caller,
+                operation="config.update",
+                outcome="error",
+                error="config_unreadable",
+            )
+            from kiro_crew.config.syntax_report import config_unreadable_fields
+            from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
+
+            await ring_for_refused_save(request.app.get("state"))
+            where = await asyncio.to_thread(config_unreadable_fields)
+            return web.json_response(
+                {
+                    "error": "failed to read config file",
+                    "code": "config_unreadable",
+                    "path": where["path"],
+                    "line": where.get("line"),
+                    "column": where.get("column"),
+                    "reason": where.get("reason"),
+                },
+                status=500,
+            )
         except OSError:
             _sel().log_api_access(
                 caller=caller,

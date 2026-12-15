@@ -218,11 +218,18 @@ def _status(args: argparse.Namespace) -> None:
 
 
 def _owner_status(port: int) -> dict | None:
-    """The ``/api/status`` payload read as the owner, or None when that fails.
+    """The ``/api/status`` payload read as the owner, or None when that fails."""
+    return _owner_get(port, "status", operation="gateway_status")
 
-    The route takes only a dashboard token, so this mints a one-minute one the way
-    ``kirocrew token`` does and presents it. Both requests carry an owner credential,
-    so both go through the peer-proven transport.
+
+def _owner_get(port: int, route: str, *, operation: str) -> dict | None:
+    """The JSON payload of GET ``/api/<route>`` read as the owner, or None when that fails.
+
+    The dashboard routes take only a dashboard token, so this mints a one-minute one
+    the way ``kirocrew token`` does and presents it. Both requests carry an owner
+    credential, so both go through the peer-proven transport; *operation* names the
+    read in its audit events. The ``/api/`` prefix stays in the URL literal so the
+    source scans that check gateway URLs read this one as a token read.
     """
     from kiro_crew import cli_server_peer as peer  # in-function: see ``deadline_expired`` above
 
@@ -236,10 +243,11 @@ def _owner_status(port: int) -> dict | None:
         )
         with peer._owner_verified_secret_urlopen(mint, port, 3, operation="gateway_token") as resp:
             token = urllib.parse.quote(json.loads(resp.read())["token"], safe="")
-        read = urllib.request.Request(f"{base}/api/status?token={token}")
-        with peer._owner_verified_secret_urlopen(read, port, 3, operation="gateway_status") as resp:
-            return json.loads(resp.read())
-    except Exception:  # noqa: BLE001 -- any failure keeps the token-auth line
+        read = urllib.request.Request(f"{base}/api/{route}?token={token}")
+        with peer._owner_verified_secret_urlopen(read, port, 3, operation=operation) as resp:
+            data = json.loads(resp.read())
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 -- any failure keeps the caller's fallback
         return None
 
 
@@ -524,7 +532,6 @@ async def _run_task(args: argparse.Namespace) -> None:
         sessions=sessions,
         lesson_store=lessons,
         history_idle_secs=cfg.memory.history_idle_hours * 3600,
-        consolidate_dispatched_workers=cfg.memory.consolidate_dispatched_workers,
         vector_store=vector_memory,
         migrated=cfg.memory.migrated,
         skills_loader=skills,

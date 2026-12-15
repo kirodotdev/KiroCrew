@@ -120,8 +120,12 @@ def forget_durable_vouch(session_key: str, *, only_if: dict[str, Any] | None = N
     rollback of one publication never erases a newer vouch. The lock spans the
     compare AND the unlink: a write is either seen by the compare or waits.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     with _WRITE_LOCK:
-        stored = read_durable_vouch(session_key)
+        # With the fabric off an unconditional withdrawal reads nothing, as on main.
+        read = only_if is not None or runtime_fabric_on()
+        stored = read_durable_vouch(session_key) if read else None
         if only_if is not None and stored != only_if and _off_form(stored) != only_if:
             return
         try:

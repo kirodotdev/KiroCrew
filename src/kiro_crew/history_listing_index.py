@@ -95,9 +95,8 @@ MAX_ROWS = 100_000
 
 #: Most bytes the index's rows may hold, as :func:`_retained_bytes` charges them:
 #: compact JSON, each non-ASCII string's allocation and index overhead. A typical
-#: row is charged about 4.5 KB against about 2 KB of measured heap, so
-#: :data:`MAX_ROWS` binds first, at about 200 MB of real heap.
-MAX_RETAINED_BYTES = 512 * 2**20
+#: row is charged about 4.3 KB, so this budget binds first, at about 62,000 rows.
+MAX_RETAINED_BYTES = 256 * 2**20
 
 #: Bytes one entry keeps besides its row's charge, the stem and canonical
 #: key a filename bounds included. Measured once with ``sys.getsizeof`` over a built
@@ -192,9 +191,14 @@ def _retained_bytes(row: dict | None) -> int:
 
 
 def _byte_budget() -> int:
-    """:data:`MAX_RETAINED_BYTES` with the runtime fabric on; main's 256 MiB off (a lower
-    patched budget still holds). Read per check, so it follows the frozen switch."""
-    return MAX_RETAINED_BYTES if runtime_fabric_on() else min(MAX_RETAINED_BYTES, 256 * 2**20)
+    """:data:`MAX_RETAINED_BYTES`; with the runtime fabric on,
+    ``history_listing_index_fabric.MAX_RETAINED_BYTES``. Read per check, so it follows
+    the frozen switch."""
+    if runtime_fabric_on():
+        from kiro_crew import history_listing_index_fabric  # noqa: PLC0415 -- on only
+
+        return history_listing_index_fabric.MAX_RETAINED_BYTES
+    return MAX_RETAINED_BYTES
 
 
 def _over_budget(held: int) -> str:
@@ -275,6 +279,7 @@ class SessionListingIndex:
         self._bytes = 0
         #: The last pass went over MAX_ROWS or MAX_RETAINED_BYTES; never set while built.
         self._over = False
+        self._warned = False
         #: The journal dropped a record this index had not replayed.
         self._rebuild_due = False
         #: The directory write epoch the last bump replay read up to.
@@ -308,9 +313,10 @@ class SessionListingIndex:
         """:meth:`list_sessions` plus whether it is complete, both as the direct scan answers.
 
         When this call could not read the directory (its names pass or build failed),
-        no rows and False. When a listed transcript's last stat failed with an error
-        other than a missing file, the rows and False. A missing directory lists
-        complete and empty. Over a bound it is the direct scan.
+        no rows and False. When a listed transcript's last stat or read raised an I/O
+        error other than a missing file, the rows and False. A missing directory lists
+        complete and empty, and a file that vanished is dropped. Over a bound it is the
+        direct scan.
         """
         rows, over, listed, complete = self._listing()
         if over:
@@ -353,10 +359,12 @@ class SessionListingIndex:
             if self._snapshot is None:
                 self._snapshot = self._build_snapshot()
             rows = [dict(row) for row in self._snapshot]
-            # A failed directory read leaves a pass due; a failed stat leaves its row to retry.
+            # A failed directory read leaves a pass due; a failed stat or read leaves its
+            # row to retry, and the listing is not complete while one waits.
             listed = self._built and not self._names_due and not self._rebuild_due
             complete = listed and all(
-                self._entries[stem].status != "unreadable" for stem in self._retry
+                self._entries[stem].status != "unreadable" and not self._entries[stem].volatile
+                for stem in self._retry
             )
         if due:
             try:
@@ -601,9 +609,9 @@ class SessionListingIndex:
             return
         self._replayed(epoch)
         if self._over and runtime_fabric_on():  # off: main logs no "on again" line
-            logger.info(
-                "Session listing index on again for %s: %d transcripts", self._base, len(order)
-            )
+            from kiro_crew.history_listing_index_fabric import log_on_again
+
+            log_on_again(self._base, len(order))
         self._built = True
         self._over = False
         self._rebuild_due = False
@@ -630,7 +638,7 @@ class SessionListingIndex:
         Under the index lock.
         """
         # Off, main's one warning for the index; on, one each time it goes off.
-        if not self._over and (runtime_fabric_on() or not getattr(self, "_warned", False)):
+        if (not self._over) if runtime_fabric_on() else (not self._warned):
             self._warned = True
             logger.warning(
                 "Session listing index off for %s: %s; each listing scans the directory",
@@ -827,17 +835,18 @@ class SessionListingIndex:
         self._bytes = sum(e.size for e in entries.values())
         self._order = order
         self._retry = {k for k, e in entries.items() if e.volatile or e.status == "unreadable"}
-        # Only the names that came or went edit the two key maps; finding them takes
-        # one set of every name and two differences. A stem list's order is not read.
-        safe_of, by_safe, named = self._safe_of, self._by_safe, set(order)
-        for stem in safe_of.keys() - named:
-            safe = safe_of.pop(stem)
-            by_safe[safe].remove(stem)
-            if not by_safe[safe]:
-                del by_safe[safe]
-        for stem in named - safe_of.keys():
-            safe_of[stem] = _safe_key(stem)
-            by_safe.setdefault(safe_of[stem], []).append(stem)
+        if runtime_fabric_on():
+            from kiro_crew.history_listing_index_fabric import move_key_maps
+
+            move_key_maps(self, order)
+            return
+        known = self._safe_of
+        safe_of = {stem: known.get(stem) or _safe_key(stem) for stem in order}
+        by_safe: dict[str, list[str]] = {}
+        for stem, safe in safe_of.items():
+            by_safe.setdefault(safe, []).append(stem)
+        self._safe_of = safe_of
+        self._by_safe = by_safe
 
     def _build_snapshot(self) -> list[dict]:
         """The scan's dedup and sort, over the indexed rows in directory order."""

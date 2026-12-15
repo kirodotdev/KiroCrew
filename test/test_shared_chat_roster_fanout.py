@@ -5,6 +5,7 @@ chats share fans it out to all of them (``runtime_global``). Its rows hold the
 owner's sub-agent names and tasks; drawn on every co-tenant they would show one
 chat's work in another. A lone chat, and a parent sharing a process only with its
 own ``spawn_run`` sub-agents, read the roster as before.
+With the Runtime Fabric off every chat reads it as main does.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ def _drawn(turn: Any) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_a_fanned_out_roster_on_a_shared_chat_process_draws_nothing():
+async def test_a_fanned_out_roster_on_a_shared_chat_process_draws_nothing(runtime_fabric_on):
     turn = _turn(shared=True)
     await cr._on_subagent_list(
         turn, AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=[dict(_ROW)], runtime_global=True)
@@ -74,5 +75,15 @@ async def test_a_roster_this_chat_can_own_is_still_drawn(shared, fanned_out):
     await cr._on_subagent_list(
         turn,
         AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=[dict(_ROW)], runtime_global=fanned_out),
+    )
+    assert _drawn(turn)
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_a_fanned_out_roster_is_drawn_as_on_main(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    turn = _turn(shared=True)
+    await cr._on_subagent_list(
+        turn, AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=[dict(_ROW)], runtime_global=True)
     )
     assert _drawn(turn)

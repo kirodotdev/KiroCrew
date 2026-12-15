@@ -66,7 +66,7 @@ def main_price(backend: object) -> OwnEngine:
     limits are lifted: main's ``agent.subagent_cost_gb`` in slots (4 at the default),
     a whole process, on a gateway whose chats share. ``False`` (today's price) anywhere
     else: an unknown backend, a Claude or Codex gateway (main's own guards stand there,
-    whatever ``KIROCREW_NO_LIMITS`` lifts)."""
+    where their chats share no process)."""
     from kiro_crew import limits_off
     from kiro_crew.agent_sdk.chat_runtime_sharing import SHARING_ON_BY_DEFAULT
     from kiro_crew.config import live

@@ -226,6 +226,6 @@ def test_a_batch_file_that_cannot_be_read_is_still_logged(tmp_path, caplog):
     batch.store_specs(board, "b_2", {}, {"it_0000beef": {"seed": "s"}})
     with caplog.at_level(logging.WARNING, logger=batch.__name__):
         assert set(batch.stored_specs(board)) == {"it_0000beef"}
-    assert [r.getMessage().split(" /")[0] for r in caplog.records] == [
-        "batch dispatch: unreadable batch file"
-    ] * 2
+    # The template, not the formatted text: the path that follows is a drive path
+    # on Windows, so no separator would cut it the same way on every host.
+    assert [r.msg for r in caplog.records] == ["batch dispatch: unreadable batch file %s"] * 2

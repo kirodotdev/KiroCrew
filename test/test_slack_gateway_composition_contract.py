@@ -393,6 +393,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, update_task: \"'asyncio.Task[None] | None'\") -> 'None'",
         ),
         ("_unresumable_work", "method", "(self) -> 'int'"),
+        (
+            "_look_again_tonight",
+            "async method",
+            "(self, outcome: 'str', window_end: 'float') -> 'float | None'",
+        ),
         ("_run_update_checks", "async method", "(self) -> 'None'"),
         ("_check_for_updates", "async method", "(self) -> 'None'"),
         (

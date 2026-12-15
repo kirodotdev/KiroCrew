@@ -143,6 +143,8 @@ def test_owners_are_every_sections_sibling_lowest_layer_first() -> None:
     siblings = sorted(
         f"kiro_crew.config.{path.stem}"
         for path in Path(sections.__file__).parent.glob("sections_*.py")
+        # A ``*_fabric`` sibling is the runtime fabric's, which the facade never lists.
+        if not path.stem.endswith("_fabric")
     )
     assert siblings == sorted(_OWNERS)
 

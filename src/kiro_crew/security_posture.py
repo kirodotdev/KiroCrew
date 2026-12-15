@@ -105,6 +105,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # operation/resources fields of a pre-handler denial (the SEL audit STORE,
         # not a logging handler). It redacts an audit record, not agent-output egress.
         "dashboard/server_runtime/security_middleware.py",
+        # Pure helper: `value_row` redacts a held env value's JSON before it builds
+        # the NAME=value pairs of the Claude settings row. It emits nothing; the
+        # notice row it feeds (`append_and_surface`) is the egress.
+        "dashboard/claude_settings_words.py",
         # The Claude child tool title on the parent session, redacted as the event is
         # built, like acp/session_handle_dispatch.py above. The event reaches the
         # browser through the runner's native cards, which are registered sinks.
@@ -116,6 +120,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # redacted before the row is handed to `append_and_surface`; the transcript
         # broadcast is the registered sink.
         "dashboard/harness_project_config_notice.py",
+        # The held Claude settings row's text and command rows, redacted before the row
+        # is handed to `append_and_surface`; the transcript broadcast is the registered sink.
+        "dashboard/claude_project_settings_notice.py",
+        # `kirocrew project-settings status`: values and hook commands, redacted before
+        # they are printed to the owner's own terminal.
+        "project_settings_cli.py",
         # Pure derivation: `shape_snapshot` runs the page's `page_safe_for` on each
         # bound field value before a widget block reads it, `redact_via_context` on
         # each string before the sanitizer seam, and `page_safe_for` again on the
@@ -874,6 +884,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/followup_card.py",
         "dashboard/chat_api/pending_context.py",
         "dashboard/chat_api/resume.py",
+        "dashboard/chat_api/resume_redact.py",
         "dashboard/chat_api/resume_window.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
@@ -1002,6 +1013,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_directory.py",
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
+        # The fabric's sliced pass reads the redaction stamp only to rebuild rows.
+        "fabric_slots_push.py",
         "dashboard/state_parts/transcript_rows.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
@@ -1150,7 +1163,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # RESULTS and agent-authored names before they are persisted or returned,
         # but the egress boundary itself is the transport the result crosses, not
         # these modules.
-        "mcp_dashboard_dispatch_batch.py",
+        "dispatch_batch_tool_fabric.py",
         "mcp_dashboard_folder_runs.py",
         "mcp_dashboard_references.py",
         "mcp_dashboard_session_runs.py",

@@ -34,11 +34,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from kiro_crew import cpu_lane
 from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
 from kiro_crew.metrics.sessions import discard_session_start, record_session_started
 from kiro_crew.runtime_ownership import PidRefcount
@@ -178,13 +178,23 @@ def widen_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
     sem.widen_to(width + FOREGROUND_COLD_START_RESERVE)
 
 
+def _registry_lock() -> asyncio.Lock:
+    """The registry's lock: main's ``asyncio.Lock``, or with the runtime fabric on
+    ``cpu_lane.ClaimPathLock``, which a person's claim takes so a holder's calls are
+    never held back. Chosen per construction, never at import."""
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+        return cpu_lane.ClaimPathLock()
+    return asyncio.Lock()
+
+
 @dataclass(slots=True)
 class SessionRegistryState:
     """Mutable state exclusively owned by the allocation boundary."""
 
     sessions: dict[str, Any] = field(default_factory=dict)
-    #: A person's claim takes it, so a holder's calls are never held back (``cpu_lane``).
-    lock: asyncio.Lock = field(default_factory=cpu_lane.ClaimPathLock)
+    lock: asyncio.Lock = field(default_factory=lambda: _registry_lock())
     closing: bool = False
     update_pause_owned: bool = False
     update_restart_fenced: bool = False
@@ -1101,10 +1111,10 @@ class SessionAllocationService:
             if host_chosen
             else {}
         )
-        if host_chosen:
+        if runtime_fabric_on() and host_chosen:
             # A step on its chat's own process joins that chat's user servers, as
             # the engine's dedupe does on main (``kas_mcp_session_scope``).
-            from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope
+            from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope  # noqa: PLC0415
 
             share_parent_scope(key, parent_session_key)
         try:

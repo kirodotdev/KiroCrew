@@ -344,7 +344,12 @@ SESSION_QUERY_INSTRUCTION = (
 def query_priority() -> int:
     """A recall query's priority: its turn's (``embedding_work``, set by the prompt
     build), so a worker turn's recall queues behind a person's; interactive when no
-    owner named one (a search box, or a work carrying only a deadline)."""
+    owner named one (a search box, or a work carrying only a deadline). With the
+    runtime fabric off every query is interactive, as on main."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return PRIORITY_INTERACTIVE
     work = embedding_work.get()
     if work is not None and work.priority < PRIORITY_BULK:
         return work.priority

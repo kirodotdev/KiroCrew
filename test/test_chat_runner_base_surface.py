@@ -174,7 +174,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_resolve_refusal_fallback_target",
             "function",
-            "(refusal: \"'RefusalInfo | None'\") -> 'str'",
+            "(refusal: \"'RefusalInfo | None'\", client: 'Any') -> 'str'",
         ),
         ("_restore_refusal_fallback", "async function", "(slot: 'Any', client: 'Any') -> 'None'"),
         ("_sync_served_model", "function", "(slot: 'Any', client: 'Any') -> 'None'"),
@@ -263,8 +263,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_shared_dependency_delay",
             "function",
-            "(exc: 'BaseException', local_delay: 'float', *, slot_key: 'str', account: 'str' = '')"
-            " -> 'float'",
+            "(exc: 'BaseException', local_delay: 'float', *, slot_key: 'str') -> 'float'",
         ),
         ("_should_suppress_requeue", "function", "(slot) -> 'bool'"),
         (
@@ -318,7 +317,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
     ),
     "tool_approval": (
-        ("_CREDENTIAL_HINT_CLASSES", "value", "frozenset"),
         ("_SPEC_HOOKS_UNREADABLE_BLOCK", "value", "str"),
         (
             "_audit_name_grant_refusal",
@@ -326,11 +324,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(*, session_key: 'str', slot: 'Any', event: 'Any', refusal: 'Refusal', tier: 'str') -> 'None'",
         ),
         ("_auto_approve_reason", "function", "(slot: 'Any', yolo_active: 'bool') -> 'str'"),
-        (
-            "_credential_tool_hint_for",
-            "async function",
-            "(reason: 'str', cause: 'str', subject: 'str' = '') -> 'str'",
-        ),
         ("_name_grant_refusal_for", "async function", "(event: 'object') -> 'Refusal | None'"),
         ("_native_crew_should_auto_approve", "function", "(native_tracker, state, slot) -> 'bool'"),
         ("_persistable_session_policy", "function", "(slot: 'Any', yolo_active: 'bool') -> 'str'"),
@@ -403,7 +396,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_attach_turn_stats",
             "function",
-            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0, first_visible_ms: 'int' = 0) -> 'bool'",
         ),
         (
             "_context_usage_payload",
@@ -475,6 +468,12 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
         ("_STEER_NOTICE_BOUND_SECS", "value", "float"),
         ("_steer_repeat_loop_notice", "async function", "(client: 'Any', notice: 'str') -> 'bool'"),
+        ("_CREDENTIAL_HINT_CLASSES", "value", "frozenset"),
+        (
+            "_credential_tool_hint_for",
+            "async function",
+            "(reason: 'str', cause: 'str', subject: 'str' = '') -> 'str'",
+        ),
         (
             "_steer_policy_notice",
             "async function",

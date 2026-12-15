@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 
 def _crewmate_worker_spec(
     agent: str | None,
@@ -46,11 +48,14 @@ def _crewmate_worker_spec(
     to the seam so the conducting kit follows that start; ``None`` reads the switch.
     """
     from kiro_crew.mate_worker import MATE_WORKER_AGENT, WorkerKitUnreadable, worker_session_spec
-    from kiro_crew.worker_mcp_selection import narrowed_for_session
 
     if agent != MATE_WORKER_AGENT or not session_key:
-        # A conductor's ``mcp_servers`` on the session's record narrows any agent.
-        return narrowed_for_session(spec, session_key)
+        if runtime_fabric_on():
+            # A conductor's ``mcp_servers`` on the session's record narrows any agent.
+            from kiro_crew.worker_mcp_selection import narrowed_for_session  # noqa: PLC0415
+
+            return narrowed_for_session(spec, session_key)
+        return spec
     if not isinstance(spec, dict):
         raise WorkerKitUnreadable(
             f"worker session {session_key}: the worker base spec {MATE_WORKER_AGENT!r} is "
@@ -65,7 +70,11 @@ def _crewmate_worker_spec(
         native_tool_limits_carried=native_tool_limits_honoured,
         mounted=mounted,
     )
-    return narrowed_for_session(built, session_key)
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import narrowed_for_session  # noqa: PLC0415
+
+        return narrowed_for_session(built, session_key)
+    return built
 
 
 def crewmate_worker_switch_off_spec(

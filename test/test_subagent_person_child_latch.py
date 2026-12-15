@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 
-from kiro_crew import agent_budget, turn_class
+from kiro_crew import agent_budget, claims_fabric, turn_class
 from kiro_crew.agent_budget import (
     PRIORITY_CHILD,
     PRIORITY_CONDUCTOR,
@@ -29,7 +29,6 @@ from kiro_crew.agent_budget import (
     AgentBudget,
 )
 from kiro_crew.messaging.link import canonical_key
-from kiro_crew.session_parts import claims
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.subagent_manager.admission.types import PreparedSpawn
@@ -52,7 +51,7 @@ def budget(monkeypatch):
     ledger read a non-person claim makes answers "no conductor" unless a test says so."""
     fresh = AgentBudget(read_free=lambda: 64, floor=0)
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", fresh)
-    monkeypatch.setattr(claims, "AGENT_BUDGET", fresh)
+    monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", fresh)
     fresh.classes = {}  # type: ignore[attr-defined]
     fresh.conductors = set()  # type: ignore[attr-defined]
     acquire = fresh.acquire
@@ -97,7 +96,7 @@ async def _turn(budget, permits: _Permits, key: str, start: StartPriority, permi
     (``claims._budget_claim``), then, once *permit* is set (at once when None), the
     permit; at its end the permit and its claim go."""
     task = asyncio.current_task()
-    async with claims._budget_claim(key, start, cold_start=lambda: False):
+    async with claims_fabric._budget_claim(key, start, cold_start=lambda: False):
         if permit is not None:
             await await_until(asyncio.ensure_future(permit.wait()), what="permit")
         permits.holder[canonical_key(key)] = task
@@ -168,9 +167,9 @@ async def test_the_row_carries_the_key_only_when_true(budget, monkeypatch):
     async with _turn(budget, permits, _PARENT, _WAKE):
         plain = _prepare(manager, "a wake's")
     assert "_person_child" not in plain.params and "_person_child" not in plain.record.params
-    monkeypatch.setenv(agent_budget.OFF_ENV, "1")
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")  # the budget runs only with it on
     async with _turn(budget, permits, _PARENT, _PERSON):
-        off = _prepare(manager, "budget off")
+        off = _prepare(manager, "fabric off")
     assert "_person_child" not in off.params and "_person_child" not in off.record.params
 
 
@@ -327,11 +326,11 @@ async def test_a_real_claim_marks_the_key_the_permit_holder_is_read_under(budget
     try:
         await sessions.get_or_create(claimed, start_priority=_PERSON)
         assert sessions.turn_holder(named) is asyncio.current_task()
-        assert claims.person_turn_holds(sessions, named) is True
+        assert claims_fabric.person_turn_holds(sessions, named) is True
         sessions.release(claimed)
-        assert claims.person_turn_holds(sessions, named) is False  # no turn holds it
+        assert claims_fabric.person_turn_holds(sessions, named) is False  # no turn holds it
         await sessions.get_or_create(claimed, start_priority=_WAKE)
-        assert claims.person_turn_holds(sessions, named) is False  # a wake's turn
+        assert claims_fabric.person_turn_holds(sessions, named) is False  # a wake's turn
         sessions.release(claimed)
     finally:
         await sessions.close_all()
@@ -373,13 +372,31 @@ async def test_a_spawn_no_turn_holds_is_plain(budget):
 
 
 @pytest.mark.asyncio
-async def test_with_the_budget_off_the_latch_reads_false(budget, monkeypatch):
-    monkeypatch.setenv(agent_budget.OFF_ENV, "1")
+async def test_with_the_fabric_off_the_latch_reads_false(budget, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")  # the budget runs only with it on
     manager, permits = _manager()
     async with _turn(budget, permits, _PARENT, _PERSON):
         info = await _run(manager, "work", parent_session_key=_PARENT)
     assert info.person_child is False
     assert budget.state()["active_keys"] == 0  # the budget held nothing
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_a_queued_row_that_holds_the_key_runs_as_mains(
+    budget, monkeypatch
+):
+    """A row queued while the fabric was on carries ``_person_child: True``; drained by
+    an off gateway it re-enters ``spawn`` with it, and runs as main runs it: a plain
+    child, nothing held in the budget."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")  # the budget runs only with it on
+    manager, permits = _manager()
+    async with _turn(budget, permits, _PARENT, _PERSON):
+        info = await _run(
+            manager, "work", parent_session_key=_PARENT, _person_child=True, _from_queue=True
+        )
+    assert info.person_child is False
+    assert budget.classes == {}  # type: ignore[attr-defined]
+    assert budget.state()["active_keys"] == 0
 
 
 @pytest.mark.asyncio

@@ -851,7 +851,14 @@ its own once the cache refreshes with a list that carries it.
   while the knowledge pool's zero-tool workers may run on another backend
   (`llm_pool._get_acp_backend` falls back to Kiro for codex and claude), so
   neither catalog can judge every id the picker offers. `decisions.nudge_wake.llm_model` keeps the bare-id
-  grammar, because the decision gate scrubs any model `is_model_id` refuses.
+  grammar, because the decision gate scrubs any model `is_model_id` refuses. Its picker
+  lists the same names less the ones its save refuses: every `GET /api/models` list marks
+  such a row `judge_pinnable: false` (`core_config_schema.judge_pin_takes`, the PATCH
+  spec's own type, length bound and pattern; `models_kas_bundle._picker_row` on the KAS
+  lists), and the Decisions card's judge picker leaves it out while every other picker
+  keeps it. The judge picker lists only a live answer's names, never the list the browser
+  saved (shown before the first answer and after a failed one), whose rows may predate the
+  mark.
 - Backends with `resolves_model_from_advertised_list` use their own advertised
   model namespace: their live session's model ids, then their persisted
   namespace cache (`_advertised_cc_models`), so "no session is up" is never read

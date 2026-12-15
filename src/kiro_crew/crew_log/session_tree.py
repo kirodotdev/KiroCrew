@@ -1586,19 +1586,20 @@ class SessionTree:
                         entries, cut, hit_cap = find_spawned_entries(
                             directory, SPAWNED_PER_UNIT_CAP, self_parented
                         )
-                        self.spare_evicted = self.spare_evicted or hit_cap
                     except (OSError, ValueError):
-                        entries, cut = [], None
-                    if cut is not False:
+                        entries, cut, hit_cap = [], True, None
+                    from kiro_crew.edition_locks import runtime_fabric_on as fabric
+
+                    self.spare_evicted = self.spare_evicted or bool(hit_cap and fabric())
+                    if cut:
                         # A fault, or more LOAD-BEARING spawns than the bound: either
                         # way this unit's children are not all here, so the reading
-                        # says so, and a fault is a fault of the whole reading. This
-                        # cold scan holds no per-unit identity cache, so it needs no
-                        # hit_cap signal -- it always re-reads.
-                        if cut is None or faults is None:
-                            faulted = True
-                        else:
+                        # says so. This cold scan holds no per-unit identity cache, so
+                        # it needs no hit_cap signal -- it always re-reads (on: spawns_only).
+                        if hit_cap is not None and faults is not None and fabric():
                             faults.spawns_cut = True
+                        else:
+                            faulted = True
                         if faults is not None:
                             faults.sids.append(record.sid)
                     for entry in entries:

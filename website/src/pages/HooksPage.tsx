@@ -606,8 +606,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
     onSettled: () => { testInFlight.current = false },
   })
 
-  // Delete is the shared arm→Confirm→decay machine (useArmedDelete, the
-  // CronRowActions convention — SchedulePage consumes it the same way). A
+  // Delete is the shared arm→Confirm→decay machine (useArmedDelete). A
   // menu that closes on select cannot host the armed state, which is why
   // Delete stays out of the ⋯ overflow below. Failures surface through
   // deleteMut.error via the mutError banner, so the rejection confirm

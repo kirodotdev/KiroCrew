@@ -23,12 +23,12 @@ from typing import TYPE_CHECKING, Any, Protocol
 from kiro_crew.acp import kas_wire
 from kiro_crew.acp._dispatch import liveness_key, parse_text_chunk, redact_text
 from kiro_crew.acp.codex_subagent_wire import UPDATE_SUBAGENT_SPAWNED, UPDATE_SUBAGENT_STATE
-from kiro_crew.acp.turn_park import note_park_state
 from kiro_crew.acp.types import (
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
     AcpEvent,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import StreamRedactor
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
@@ -165,9 +165,11 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
         note_start_frame(self, update)
         subtask_id = str(agent_subtask_id)
         status = _bounded_label(update.get("status") or "in_progress")
-        # A dispatch's ``tool_call_update`` frames carry no title (0.66.117): keep the
-        # one its ``tool_call`` gave, else this row loses the name every card reads.
-        prior = self._kas_subagent_roster.get(subtask_id) or {}
+        prior: dict[str, Any] = {}
+        if runtime_fabric_on():
+            # A dispatch's ``tool_call_update`` frames carry no title (0.66.117): keep the
+            # one its ``tool_call`` gave, else this row loses the name every card reads.
+            prior = self._kas_subagent_roster.get(subtask_id) or {}
         title = _bounded_label(update.get("title") or prior.get("sessionName") or "")
         name = title.replace("Sub-agent: ", "") if title.startswith("Sub-agent: ") else title
         # Native-subtask residency seam (RFC §14.8): counted on the
@@ -274,8 +276,6 @@ def kas_asking_subagent(handle: AcpSessionHandle, params: object, tool_call_id: 
     for that call, so the call id leads to the sub-agent and the roster to its name.
     Display only, like :func:`kas_requesting_subagent`.
     """
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     named = kas_requesting_subagent(params)
     # With the runtime fabric off, main's label: the engine's own requester or none.
     if named or not runtime_fabric_on():
@@ -696,12 +696,22 @@ def _note_native_child(self: NativeChildIds, child_sid: object) -> bool:
         return True
     if len(self._native_child_sids) >= NATIVE_CHILD_ROSTER_CAP:
         self._native_child_overflow += 1
-        note_park_state(self, parkable=False)
+        if runtime_fabric_on():
+            _note_never_parks(self)
         return False
     self._native_child_sids.add(child_sid)
-    # A native sub-agent runs in this turn: it never parks.
-    note_park_state(self, parkable=False)
+    if runtime_fabric_on():
+        # A native sub-agent runs in this turn: it never parks.
+        _note_never_parks(self)
     return True
+
+
+def _note_never_parks(handle: Any) -> None:
+    """With the switch on, tell the agent budget *handle*'s turn cannot park."""
+    if runtime_fabric_on():
+        from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
+
+        note_park_state(handle, parkable=False)
 
 
 def _note_native_roster(self: AcpSessionHandle, subagents: object) -> None:

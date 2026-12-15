@@ -18,6 +18,7 @@ import work_ledger_helpers
 from work_ledger_helpers import CONDUCTOR, WORKER, _new_item
 
 from kiro_crew import work_ledger as wl
+from kiro_crew.dashboard import chat_recovery_fabric
 from kiro_crew.dashboard import setup_failure_report as sfr
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.testing.wait import finished
@@ -789,7 +790,7 @@ def test_a_stop_during_the_throttle_hold_drops_the_held_retry(monkeypatch) -> No
         def on_stop(stopped: bool) -> bool:
             if not (stopped or chat_runner._stop_pressed(turn)):
                 return False
-            chat_runner._end_dropped_transient_replay(slot, True)
+            chat_recovery_fabric.end_dropped_transient_replay(slot, True)
             return True
 
         assert await wr.hold_instead_of_sleep(turn, 5.0, on_stop=on_stop)

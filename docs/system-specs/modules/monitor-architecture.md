@@ -274,7 +274,7 @@ summary. A new reason or a re-worded question is news. The worker's previous rep
 looked for after the item's newest `bind` only, so a new worker's first wait
 wakes the conductor even when the released worker before it said the same. A `done` repeat is
 suppressed only back to back; every `reply` is a new ask and wakes. The gateway's
-report of a worker death (`work_vocab.is_death_report`: the give-up in the gateway's
+report of a worker death (`ledger_wake_fabric.is_death_report`: the give-up in the gateway's
 own shape, "Cause: <why>. Automatic resume gave up …" or an earlier build's prefix
 first, and the report filed while `work_ledger.auto_resume` is off) repeats nothing in
 either rule, and nothing repeats one: the recovery files it once per death, so each

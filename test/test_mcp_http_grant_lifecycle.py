@@ -287,6 +287,7 @@ def _granting_stub_session(rt: Any, stub: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # only the fabric revokes on a failed start
 @pytest.mark.parametrize("path", ["create", "load"])
 async def test_the_real_start_revokes_a_grant_its_failed_request_leaves(
     start_grants, monkeypatch, path

@@ -18,7 +18,8 @@ import logging
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
-    from kiro_crew.runtime_ownership import RuntimeOwnership, _Entry
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership as RuntimeOwnership
+    from kiro_crew.runtime_ownership_leases_fabric import _Entry
 
 logger = logging.getLogger("kiro_crew.runtime_ownership")
 
@@ -41,9 +42,9 @@ def _spares(table: RuntimeOwnership) -> list[_Entry]:
 
 def _spare_limit() -> int:
     """How many spares the table keeps: one per process a burst spreads over."""
-    from kiro_crew import runtime_ownership
+    from kiro_crew import runtime_ownership_leases_fabric
 
-    return runtime_ownership.spread_processes()
+    return runtime_ownership_leases_fabric.spread_processes()
 
 
 def keep(table: RuntimeOwnership, entry: _Entry) -> bool:

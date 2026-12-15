@@ -235,15 +235,6 @@ async def test_a_cancelled_waiter_leaves_the_line(monkeypatch):
     assert budget.in_use == 0
 
 
-@pytest.mark.asyncio
-async def test_the_environment_switch_turns_the_budget_off(monkeypatch):
-    monkeypatch.setenv(agent_budget.OFF_ENV, "1")
-    budget = AgentBudget(read_free=lambda: 1, floor=0)
-    await budget.acquire("a")
-    await finished(budget.acquire("b"), 'budget.acquire("b")')
-    assert budget.in_use == 0
-
-
 def _provider_factory(created: list[str]):
     def factory(session_key=None, agent=None, channel_id=None, **kwargs):
         created.append(session_key)

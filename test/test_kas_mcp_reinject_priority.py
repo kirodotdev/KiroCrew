@@ -180,9 +180,8 @@ def test_the_grant_line_names_the_session_its_origin_and_a_re_grant(monkeypatch,
 async def test_a_conductors_own_turn_reinjects_as_its_cold_start_does(gateway, monkeypatch):
     import asyncio
 
-    from kiro_crew import turn_class
+    from kiro_crew import claims_fabric, turn_class
     from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_CONDUCTOR
-    from kiro_crew.session_parts import claims
 
     async def acquire(key: str, **kw: Any) -> None:
         return None
@@ -200,7 +199,7 @@ async def test_a_conductors_own_turn_reinjects_as_its_cold_start_does(gateway, m
 
     async def conductors_turn() -> StartPriority:
         # The turn's own claim, as turn_admission takes it for a resident session.
-        async with claims._budget_claim(KEY, StartPriority.BACKGROUND, "kas") as lane:
+        async with claims_fabric._budget_claim(KEY, StartPriority.BACKGROUND, "kas") as lane:
             with pytest.raises(AcpError):
                 await reinject.apply_pending_mcp_reinjection(_provider())
             return lane

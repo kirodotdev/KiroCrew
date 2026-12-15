@@ -139,7 +139,7 @@ _LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
 
 def shown(name: str) -> str:
     """*name* for one line: ``scripts/git_names.shown``, copied for the reason above."""
-    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+    if not name.startswith('"') and not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
         return name
     out = []
     for c in name:
@@ -370,14 +370,15 @@ def enforced(created_at: str | None, enforce_from: str | None = None) -> bool:
 
 
 def _git(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
+    done = subprocess.run(
         ["git", *_PINNED, *args],
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         env={k: v for k, v in os.environ.items() if not k.endswith("_PATHSPECS")},
     )
+    done.stdout = done.stdout.decode("utf-8", "replace")
+    done.stderr = done.stderr.decode("utf-8", "replace")
+    return done
 
 
 def changed_paths(merge_base: str, head: str) -> set[str]:

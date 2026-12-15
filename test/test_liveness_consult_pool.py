@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.acp import liveness, liveness_proc
+from kiro_crew.acp import fabric_liveness_proc, liveness
 from kiro_crew.acp.liveness import (
     VERDICT_DEAD,
     VERDICT_STUCK_INPUT,
@@ -111,9 +111,9 @@ def walk_targets(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _fresh_samples(_floor_monkeypatch):
-    _floor_monkeypatch.setattr(liveness_proc, "_tree_samples", {})
-    _floor_monkeypatch.setattr(liveness_proc, "_tree_walk_locks", {})
-    _floor_monkeypatch.setattr(liveness_proc, "_running_walks", {}, raising=False)
+    _floor_monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", {})
+    _floor_monkeypatch.setattr(fabric_liveness_proc, "_tree_walk_locks", {})
+    _floor_monkeypatch.setattr(fabric_liveness_proc, "_running_walks", {}, raising=False)
 
 
 def _handle(pid: int, *, tool: ToolCallState | None = None) -> AcpSessionHandle:
@@ -235,7 +235,6 @@ async def test_consults_on_one_runtime_wait_for_its_walk_holding_no_thread(
 async def test_a_full_liveness_pool_makes_a_verdict_late_never_wrong(monkeypatch, walk_targets):
     """Pool held full: a moving tool reads inconclusive while it waits, never DEAD or
     stuck, and WORKING once a worker frees; a flat one is still read flat."""
-    from kiro_crew.acp import liveness_consult
     from kiro_crew.executors import liveness_executor
 
     moving, flat = walk_targets["busy"], walk_targets["idle"][0]
@@ -243,7 +242,7 @@ async def test_a_full_liveness_pool_makes_a_verdict_late_never_wrong(monkeypatch
     hold = threading.Event()
     blockers = [liveness_executor().submit(hold.wait, 30) for _ in range(8)]
     monkeypatch.setattr(  # flake-ok: the await gives up; nothing waits on the clock
-        liveness_consult, "OFFLOADED_CONSULT_TIMEOUT_SECS", 0.2
+        liveness, "OFFLOADED_CONSULT_TIMEOUT_SECS", 0.2
     )
     busy_handle, flat_handle = _handle(moving, tool=tool), _handle(flat, tool=tool)
     try:
@@ -254,7 +253,7 @@ async def test_a_full_liveness_pool_makes_a_verdict_late_never_wrong(monkeypatch
         for blocker in blockers:
             blocker.result(timeout=30)
     monkeypatch.setattr(  # flake-ok: restores a generous bound for the next ticks
-        liveness_consult, "OFFLOADED_CONSULT_TIMEOUT_SECS", 30.0
+        liveness, "OFFLOADED_CONSULT_TIMEOUT_SECS", 30.0
     )
 
     async def settled(handle: AcpSessionHandle) -> tuple[str, str]:
@@ -297,7 +296,7 @@ def test_a_walk_in_flight_hands_back_only_a_liveness_pool_thread():
         return (1, True, 1)
 
     walker = threading.Thread(
-        target=liveness_proc.shared_tree_sample,
+        target=fabric_liveness_proc.shared_tree_sample,
         args=("/proc", 4242, slow_walk),
         kwargs={"now": clock},
     )
@@ -307,14 +306,16 @@ def test_a_walk_in_flight_hands_back_only_a_liveness_pool_thread():
 
     def ask() -> None:
         try:
-            outcome.append(liveness_proc.shared_tree_sample("/proc", 4242, slow_walk, now=clock))
-        except liveness_proc.WalkInFlight as exc:
+            outcome.append(
+                fabric_liveness_proc.shared_tree_sample("/proc", 4242, slow_walk, now=clock)
+            )
+        except fabric_liveness_proc.WalkInFlight as exc:
             outcome.append(exc)
 
     pool_thread = threading.Thread(target=ask, name=f"{LIVENESS_THREAD_PREFIX}_9")
     pool_thread.start()
     pool_thread.join(30)
-    assert isinstance(outcome[0], liveness_proc.WalkInFlight)
+    assert isinstance(outcome[0], fabric_liveness_proc.WalkInFlight)
     ended: list[int] = []
     outcome[0].done.add_callback(lambda: ended.append(1))  # type: ignore[attr-defined]
     other = threading.Thread(target=ask, name="mc-subproc_9")
@@ -329,6 +330,6 @@ def test_a_walk_in_flight_hands_back_only_a_liveness_pool_thread():
     other.join(30)
     # The waiting caller is answered by the walk it waited for, not by a walk of its own.
     assert ended == [1]
-    assert not isinstance(outcome[1], liveness_proc.WalkInFlight)
+    assert not isinstance(outcome[1], fabric_liveness_proc.WalkInFlight)
     assert outcome[1][1] == (1, True, 1)  # type: ignore[index]
     assert not walking_again.is_set()

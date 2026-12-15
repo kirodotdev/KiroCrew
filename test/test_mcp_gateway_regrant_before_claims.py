@@ -26,6 +26,8 @@ from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import http_front, http_session
 from kiro_crew.mcp_gateway import manager as manager_mod
 
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 ME = os.getpid()
 SESSIONS = 2000
 CLAIM_ANSWER_SECS = 0.01

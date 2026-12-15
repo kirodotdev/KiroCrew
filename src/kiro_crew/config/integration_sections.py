@@ -13,7 +13,6 @@ any caller that imports it by this path.
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import (
@@ -39,8 +38,6 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.constants import WARM_SET_CAP_AUTO as _WARM_SET_CAP_AUTO
 from kiro_crew.remote_control.defaults import REMOTE_CONTROL_ON_BY_DEFAULT
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 
 def _resolve_stub_roster(mcp_gateway_data: dict) -> list[str]:
@@ -176,26 +173,16 @@ def _resolve_stub_base(
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
+    if runtime_fabric_on(document):
+        from kiro_crew.config.integration_sections_fabric import stub_base_on  # noqa: PLC0415
+
+        return stub_base_on(mcp_gateway_data, crew_by_sharing)
     roster = _resolve_stub_roster(mcp_gateway_data)
     overrides = _resolve_stub_overrides(mcp_gateway_data)
-    # With sharing on, the control plane is stubbed unless the operator said no:
-    # it needs no launch approval and is built to serve every session from one
-    # backend, so an install that shares has nothing left to decide about it.
-    fabric = runtime_fabric_on(document)
-    sharing = (
-        crew_by_sharing
-        and fabric
-        and _safe_bool(
-            mcp_gateway_data.get("enabled", field_default(McpGatewayConfig, "enabled")), True
-        )
-    )
-    if not overrides.get(MANAGED_STUB_LEADER, MANAGED_STUB_LEADER in roster or sharing):
+    if not overrides.get(MANAGED_STUB_LEADER, MANAGED_STUB_LEADER in roster):
         return roster
     present = set(roster)
-    # With the fabric off the base never names the leader: an override that does is
-    # appended after the followers by the override pass, in main's order.
-    leader = [MANAGED_STUB_LEADER] if fabric and MANAGED_STUB_LEADER not in present else []
-    return roster + leader + [name for name in MANAGED_STUB_FOLLOWERS if name not in present]
+    return roster + [name for name in MANAGED_STUB_FOLLOWERS if name not in present]
 
 
 def _resolve_stub_servers(
@@ -716,9 +703,7 @@ class McpGatewayConfig:
             "host -- pooled, private and the per-session exec a stub runs when the "
             "broker cannot serve it, charged identically. 0 (default) derives it "
             "from this machine's memory (total RAM, or a container's memory limit "
-            "when lower) at about 150 MB per backend, never below max_backends; "
-            "with the runtime_fabric feature preview on where this gateway's chats "
-            "share engines, 0 sets no ceiling.",
+            "when lower) at about 150 MB per backend, never below max_backends.",
             restart=True,
         ),
     )
@@ -749,12 +734,9 @@ class McpGatewayConfig:
             "MCP server names given a stub. The stub interposes a "
             "stub, which is what makes server-authored UI (MCP Apps) and backend "
             "sharing possible for that server — so it is the one per-server "
-            "decision. The roster an operator writes is empty by default; with "
-            "the Runtime Fabric preview and mcp_gateway.enabled on, Kiro Crew's own managed "
-            "servers are stubbed on top of it, "
-            "so the effective set starts as kirocrew-core and the servers that "
-            "follow it. An unstubbed server is launched by the session itself, and "
-            "an empty set means no broker runs at all. Whether "
+            "decision. Empty by default: an unstubbed server is launched by the "
+            "session itself, the same process topology as running without the "
+            "broker, and an empty list means no broker runs at all. Whether "
             "stubbed servers SHARE one backend is the separate global switch "
             "(mcp_gateway.enabled). Managed from MCP Management.",
             restart=True,
@@ -1090,6 +1072,8 @@ class InstancesConfig:
             "First local loopback port used for an SSH -L forward. The allocator "
             "increments from here, skipping ports already in use.",
             restart=True,
+            min=1,
+            max=65535,
         ),
     )
     ssh_compression: bool = field(
@@ -1118,6 +1102,7 @@ class InstancesConfig:
             "An explicit value applies to both transports. A value below 1 is "
             "discarded (the transport default is used, with a warning); a value "
             "above 120 is clamped to 120.",
+            min=1.0,
         ),
     )
     mint_timeout_secs: float | None = field(
@@ -1133,6 +1118,7 @@ class InstancesConfig:
             "you use. A value below 10, or one that is not a number, is "
             "discarded with a warning and the transport default is used; a "
             "value above 120 is clamped to 120.",
+            min=_MINT_TIMEOUT_FLOOR,
         ),
     )
     max_recovery_attempts: int = field(
@@ -1147,6 +1133,7 @@ class InstancesConfig:
             "attempt (probe_failure_threshold x probe_interval), so handoff to "
             "diagnosis takes roughly attempts x (30s + backoff) ~= 6 min at the "
             "default 8. Size this against the longer window.",
+            min=1,
         ),
     )
     recover_backoff_max_secs: float = field(
@@ -1164,6 +1151,7 @@ class InstancesConfig:
             "Probe Failure Threshold",
             "Consecutive health-probe failures before a connected-but-not-forwarding "
             "(zombie) tunnel is torn down to trigger self-heal.",
+            min=1,
         ),
     )
     # The managed-environment lane (``kiro_crew.managed_env``), read only while the
@@ -1269,26 +1257,30 @@ class InstancesConfig:
     )
 
     def __post_init__(self) -> None:
+        # Once per disk read of the config files, since ``load()`` builds this on every
+        # call. Imported here, so this owner's module-scope imports stay downward.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
         if self.warm_set_cap < 0:
             # 0 is meaningful here (automatic), so
             # only a negative value is a misconfiguration, and it falls back to
             # automatic rather than to 1: a caller who wrote a nonsense number
             # wanted "enough", not the tightest possible cap.
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.warm_set_cap %d < 0, using 0 (automatic)",
                 self.warm_set_cap,
             )
             object.__setattr__(self, "warm_set_cap", _WARM_SET_CAP_AUTO)
         if not (1 <= self.tunnel_base_port <= 65535):
             port = field_default(InstancesConfig, "tunnel_base_port")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.tunnel_base_port %d out of range [1, 65535], using %d",
                 self.tunnel_base_port,
                 port,
             )
             object.__setattr__(self, "tunnel_base_port", port)
         if self.connect_timeout_secs is not None and self.connect_timeout_secs < 1.0:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s < 1, using the transport default",
                 self.connect_timeout_secs,
             )
@@ -1299,7 +1291,7 @@ class InstancesConfig:
             self.connect_timeout_secs is not None
             and self.connect_timeout_secs > _CONNECT_TIMEOUT_CEILING
         ):
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s > %s, clamping to %s",
                 self.connect_timeout_secs,
                 _CONNECT_TIMEOUT_CEILING,
@@ -1307,7 +1299,7 @@ class InstancesConfig:
             )
             object.__setattr__(self, "connect_timeout_secs", _CONNECT_TIMEOUT_CEILING)
         if self.mint_timeout_secs is not None and self.mint_timeout_secs < _MINT_TIMEOUT_FLOOR:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s < %s, using the transport default",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_FLOOR,
@@ -1316,7 +1308,7 @@ class InstancesConfig:
                 self, "mint_timeout_secs", field_default(InstancesConfig, "mint_timeout_secs")
             )
         elif self.mint_timeout_secs is not None and self.mint_timeout_secs > _MINT_TIMEOUT_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s > %s, clamping to %s",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_CEILING,
@@ -1325,14 +1317,14 @@ class InstancesConfig:
             object.__setattr__(self, "mint_timeout_secs", _MINT_TIMEOUT_CEILING)
         if self.max_recovery_attempts < 1:
             attempts = field_default(InstancesConfig, "max_recovery_attempts")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d < 1, using %d",
                 self.max_recovery_attempts,
                 attempts,
             )
             object.__setattr__(self, "max_recovery_attempts", attempts)
         elif self.max_recovery_attempts > _MAX_RECOVERY_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d > %d, clamping to %d "
                 "(guards against a near-infinite self-heal loop on a dead connection)",
                 self.max_recovery_attempts,
@@ -1342,14 +1334,14 @@ class InstancesConfig:
             object.__setattr__(self, "max_recovery_attempts", _MAX_RECOVERY_CEILING)
         if self.recover_backoff_max_secs <= 0:
             backoff = field_default(InstancesConfig, "recover_backoff_max_secs")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s <= 0, using %s",
                 self.recover_backoff_max_secs,
                 backoff,
             )
             object.__setattr__(self, "recover_backoff_max_secs", backoff)
         elif self.recover_backoff_max_secs > _RECOVER_BACKOFF_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s > %s, clamping to %s "
                 "(guards against a multi-day self-heal window on a dead connection)",
                 self.recover_backoff_max_secs,
@@ -1359,7 +1351,7 @@ class InstancesConfig:
             object.__setattr__(self, "recover_backoff_max_secs", _RECOVER_BACKOFF_CEILING)
         if self.probe_failure_threshold < 1:
             threshold = field_default(InstancesConfig, "probe_failure_threshold")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.probe_failure_threshold %d < 1, using %d",
                 self.probe_failure_threshold,
                 threshold,

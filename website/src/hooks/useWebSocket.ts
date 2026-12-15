@@ -23,6 +23,7 @@ import { patchPromptAbove } from '../api/promptAbove'
 import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
+import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
 import type { Notification, TodoList, McpSessionReport } from '../types'
 import { i18nT } from '../i18n/t'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
@@ -214,7 +215,7 @@ export function useWebSocket() {
             slot, role: 'permission',
             content: `[${a.source || 'agent'}] ${a.tool || 'Unknown'}`,
             ts: String(a.ts || Date.now() / 1000),
-            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}) },
+            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}), ...coordinatorDenyOverrideMeta(a) },
           }))
         }
       })
@@ -222,14 +223,6 @@ export function useWebSocket() {
   }, [dispatch, approvals])
 
   const connect = useCallback(() => {
-    // The look-preview frame draws fixtures and would drop every frame unread,
-    // while a socket it held got every stream of the parent's chats: it never
-    // sends `chunk_watch` (its `send` is fenced). It opens none and reads as
-    // connected, so the picture never shows a disconnected state.
-    if (isLookPreviewFrame()) {
-      markGatewayConnected(dispatch)
-      return
-    }
     const ws = socket.open()
     if (!ws) return
 
@@ -561,7 +554,7 @@ export function useWebSocket() {
                 role: 'permission',
                 content: `[${data.source || 'agent'}] ${data.tool || 'Unknown'}`,
                 ts: String(data.ts || Date.now() / 1000),
-                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}) },
+                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}), ...coordinatorDenyOverrideMeta(data) },
               }))
               // For spawn approvals, create a pending subagent entry instead of a toolLog approval.
               // Require an explicit slot from the event: falling back to activeSlot would

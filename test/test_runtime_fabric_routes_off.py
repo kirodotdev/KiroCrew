@@ -21,8 +21,8 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures regist
     two_by_two,
 )
 
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_ledger_conductor as conductor_routes
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Main's answer to a ``close`` carrying ``close_worker``.
@@ -42,6 +42,8 @@ MAINS_CLOSE_WORKER = {
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -54,7 +56,7 @@ async def test_a_close_with_close_worker_is_refused_off_and_closes_nothing(fabri
     )
     assert status == 200
     closed = AsyncMock(side_effect=lambda state, key, item_id, resp: resp)
-    monkeypatch.setattr(conductor_routes, "_close_worker_chat", closed)
+    monkeypatch.setattr(batch_fabric, "_close_worker_chat", closed)
     body = {
         "action": "close",
         "item_id": item,
@@ -103,8 +105,9 @@ async def test_a_read_with_batch_is_refused_off_as_main_refuses_it(fabric, value
 FABRIC_ROUTES = ("/api/work-ledger/dispatch", "/api/work-ledger/grant-mcp", "/api/agent-ask/watch")
 
 
-def test_the_off_route_table_is_the_whole_table_without_the_fabric_routes():
+def test_the_off_route_table_is_the_whole_table_without_the_fabric_routes(monkeypatch):
     """Off, every other row stays, in the recorded order, so off is main's table."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from aiohttp import web
     from test_dashboard_server_composition_contract_reach import _MCP_TABLE_FILE, _routes
 

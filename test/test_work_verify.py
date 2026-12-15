@@ -118,6 +118,21 @@ def test_a_closed_item_is_not_selected_again():
     assert _ids(entries) == [ITEM_B] and skipped == []
 
 
+@pytest.mark.parametrize(
+    "board",
+    [
+        _board(_row(ITEM_A, verdict="fail")),
+        _board(_row(ITEM_A, verdict="fail", acceptance={"kind": "human_approval"})),
+        _board(_row(ITEM_A, verdict="fail"), not_concrete=(ITEM_A,)),
+    ],
+    ids=["concrete", "human-approval", "not-concrete"],
+)
+def test_a_done_ruled_fail_is_named_as_handed_back_whatever_its_bar(board):
+    """The retry is its worker's move, whichever bar it carries."""
+    entries, skipped = work_verify.select_done(board)
+    assert entries == [] and skipped == [{"id": ITEM_A, "why": work_verify.HANDED_BACK}]
+
+
 def test_naming_an_item_selects_only_that_item():
     entries, skipped = work_verify.select_done(_board(_row(ITEM_A), _row(ITEM_B)), ITEM_B)
     assert _ids(entries) == [ITEM_B] and skipped == []
@@ -241,6 +256,8 @@ def test_with_no_document_the_callers_done_items_are_evaluated(ledger, request, 
     whole board and the answer comes back from one call."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _board_doc, reads = ledger
     out = json.loads(_call("accept_eval", {}))
     # Rows and bars only: no event tails, which grow with the board (fabric on).
@@ -296,6 +313,8 @@ def test_an_item_with_no_concrete_bar_comes_back_with_the_claimed_pull_request(
     ``reported``, apart from it. The evaluator was handed neither."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     board, _reads = ledger
     board["items"] = [_row(ITEM_A, acceptance={"kind": "pr_checks", "pr": "TBD"}, pr=77)]
     board["accept_batch"] = {"items": []}
@@ -435,6 +454,8 @@ def test_every_text_that_skips_the_read_for_a_done_says_the_report_comes_back():
 def test_a_worker_that_never_reports_leaves_nothing_to_evaluate(ledger, request, fabric):
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     board, _reads = ledger
     board["items"] = [_row(ITEM_A, None)]
     board["accept_batch"] = {"items": [{"id": ITEM_A, "accept": {"kind": "file"}, "status": None}]}
@@ -734,6 +755,8 @@ def test_with_the_fabric_off_a_ledger_eval_is_one_inline_call(ledger, request, f
 
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     result = mcp_work._call_tool_inner("accept_eval", mcp_work._validate_args("accept_eval", {}))
     assert isinstance(result, DeferredTool) is fabric
     if not fabric:

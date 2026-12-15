@@ -19,6 +19,7 @@ from typing import Any
 from kiro_crew.agent_sdk.drivers.acp import provider_error_client
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import AcpAuthRequired, AcpError, AcpPromptBusy
 from kiro_crew.credential_errors import is_credential_propagation_delay
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform.context import redact_via_context
 
 _PROMPT_BUSY_RETRIES = 2
@@ -41,8 +42,6 @@ WIDE_FANOUT_TRANSIENT_RETRIES = 10
 def wide_fanout_transient_retries() -> int:
     """A wide fan-out step's budget now: :data:`WIDE_FANOUT_TRANSIENT_RETRIES` with
     the runtime fabric on, else main's :data:`_TRANSIENT_RETRIES`."""
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     return WIDE_FANOUT_TRANSIENT_RETRIES if runtime_fabric_on() else _TRANSIENT_RETRIES
 
 
@@ -424,7 +423,9 @@ def transient_retry_delay(attempt: int) -> float:
     per-process jitter, so every caller that retries transient backend errors
     backs off on the identical curve and co-located peers don't retry in
     lockstep (see ``_JITTER_RNG``)."""
-    base = min(_TRANSIENT_DELAY * (2 ** (attempt - 1)), TRANSIENT_DELAY_CAP)
+    base = _TRANSIENT_DELAY * (2 ** (attempt - 1))
+    if runtime_fabric_on():
+        base = min(base, TRANSIENT_DELAY_CAP)
     return base + _JITTER_RNG.random() * 0.25 * base
 
 
@@ -433,10 +434,12 @@ def throttle_retry_delay(attempt: int) -> float:
 
     The interactive ladder's wait before re-sending a turn the provider throttled
     (``acp_error_is_throttle``); every other transient keeps the 2 s base. Capped
-    at :data:`TRANSIENT_DELAY_CAP` like that curve, so a wide fan-out step's long
+    with the runtime fabric on at :data:`TRANSIENT_DELAY_CAP` like that curve, so a wide fan-out step's long
     budget (:data:`WIDE_FANOUT_TRANSIENT_RETRIES`) does not double past it.
     """
-    base = min(THROTTLE_RETRY_BASE_DELAY * (2 ** (attempt - 1)), TRANSIENT_DELAY_CAP)
+    base = THROTTLE_RETRY_BASE_DELAY * (2 ** (attempt - 1))
+    if runtime_fabric_on():
+        base = min(base, TRANSIENT_DELAY_CAP)
     return base + _JITTER_RNG.random() * 0.25 * base
 
 

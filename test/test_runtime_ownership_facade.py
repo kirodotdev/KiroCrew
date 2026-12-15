@@ -35,11 +35,10 @@ SHARED_FACADE_CHECKS = ("known_seams",)
 FACADE = "kiro_crew.runtime_ownership"
 SRC_DIR = Path(runtime_ownership.__file__).resolve().parent
 
-#: Names the test trees are known to patch through the facade, one per kind of seam: the
-#: lease table's clock, a placement constant and a placement function the owner reads,
-#: and a function the facade keeps. The scan must find all of them, so a scanner that
-#: stops matching goes red instead of passing over nothing.
-_KNOWN_SEAMS = frozenset({"_now", "START_BURST", "engine_ceiling", "authorize_runtime_kill"})
+#: Names the test trees are known to patch through the facade: a function the facade
+#: keeps. The fabric's placement names are patched on its own module. The scan must find
+#: it, so a scanner that stops matching goes red instead of passing over nothing.
+_KNOWN_SEAMS = frozenset({"authorize_runtime_kill"})
 
 
 def _index() -> _facade_mirror.MirrorIndex:
@@ -107,10 +106,14 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
 
 
 def test_the_owners_are_the_runtime_ownership_siblings_in_layer_order() -> None:
-    """``_OWNERS`` names every ``runtime_ownership_*.py`` owner beside the facade, and each
+    """``_OWNERS`` names every main ``runtime_ownership_*.py`` owner beside the facade, and each
     owner imports only owners listed before it and never the facade."""
     owners = list(_index().owners)
-    on_disk = {f"kiro_crew.{p.stem}": p for p in SRC_DIR.glob("runtime_ownership_*.py")}
+    on_disk = {
+        f"kiro_crew.{p.stem}": p
+        for p in SRC_DIR.glob("runtime_ownership_*.py")
+        if not p.stem.endswith("_fabric")  # loads only with the switch on, never a facade owner
+    }
     assert sorted(owners) == sorted(on_disk)
     late: dict[str, list[str]] = {}
     for position, owner in enumerate(owners):

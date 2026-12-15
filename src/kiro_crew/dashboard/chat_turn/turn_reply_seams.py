@@ -15,6 +15,7 @@ from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generatio
 from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
 from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
@@ -277,6 +278,7 @@ def _stamp_abnormal_turn_footer(turn) -> tuple[bool, tuple[TurnUsage, int] | Non
             model=turn._turn_model,
             ttft_ms=_ttft_visible.ms,
             first_event_ms=turn._first_event.ms,
+            first_visible_ms=_ttft_visible.visible_ms,
             cache_rewrite=turn._turn_cache_rewrite,
             cache_likely=turn._turn_cache_likely,
         )
@@ -310,6 +312,7 @@ def _attach_abnormal_turn_stats(
     model: str | None = None,
     ttft_ms: int = 0,
     first_event_ms: int = 0,
+    first_visible_ms: int = 0,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
 ) -> bool:
@@ -328,8 +331,8 @@ def _attach_abnormal_turn_stats(
     ``ttft_ms`` and ``cache_rewrite`` are the served model, the first-output
     latency and the prompt-cache rewrite flag EVENT_COMPLETE already read, when
     it did: a cut after the completion keeps the footer the completion would
-    have written, all three included, with ``first_event_ms`` beside
-    ``ttft_ms``. A turn the seam bills itself reads the
+    have written, all three included, with ``first_event_ms`` and
+    ``first_visible_ms`` beside ``ttft_ms``. A turn the seam bills itself reads the
     model here and, as before, records no ``ttft_ms``; it was never judged
     against the previous turn's cache, so it carries no rewrite flag either.
     ``cache_likely``, the estimated flag, is carried the same way as ``cache_rewrite``.
@@ -367,6 +370,8 @@ def _attach_abnormal_turn_stats(
             stats["ttft_ms"] = int(ttft_ms)
         if first_event_ms > 0:
             stats["first_event_ms"] = int(first_event_ms)
+        if first_visible_ms > 0:
+            stats["first_visible_ms"] = int(first_visible_ms)
         row.setdefault("meta", {})["turn_stats"] = stats
         # Imported here: this body runs on the chat runner module's globals.
         from kiro_crew.dashboard.engine_subagent_record import attach_engine_record
@@ -842,10 +847,11 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     resumed by ``dashboard/worker_recovery.py`` instead, and the conductor hears
     through the item. Every other session rings :func:`_ring_turn_died` as before.
     """
-    from kiro_crew.dashboard import worker_recovery
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import worker_recovery
 
-    if worker_recovery.takes_dead_turn(turn, note):
-        return
+        if worker_recovery.takes_dead_turn(turn, note):
+            return
     _ring_turn_died(turn, note)
 
 

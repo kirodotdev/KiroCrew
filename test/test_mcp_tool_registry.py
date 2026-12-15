@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import mcp_core, mcp_dashboard_tool_list
+from kiro_crew import mcp_core
 from kiro_crew.mcp_tools import DOMAIN_MODULES, build_tool_list, dispatch
 
 
@@ -133,9 +133,7 @@ def test_handler_signature(domain: str) -> None:
 
 #: Modules in the package that are not tool domains: the tool table and its
 #: dashboard port. Every other module must be a registered domain.
-#: ``ask_watch`` is the watch mixin a parked ``ask_question`` or browser card call
-#: shares with its dispatch loop (``mcp_ask_watch``); it declares no tool.
-_SUPPORT_MODULES = frozenset({"table", "dashboard_client", "ask_watch"})
+_SUPPORT_MODULES = frozenset({"table", "dashboard_client"})
 
 
 def test_domain_modules_covers_the_package() -> None:
@@ -191,15 +189,19 @@ def _dashboard_table():
     return TABLE
 
 
-def test_every_dashboard_tool_is_validated() -> None:
+def test_every_dashboard_tool_is_validated(monkeypatch) -> None:
     """A row whose name is missing from the dashboard registry runs on raw args.
 
     ``ToolTable.validate`` passes an unregistered tool's arguments through as
-    sent, so the registry and the table must name the same tools.
+    sent, so the registry and the table must name the same tools. With the runtime
+    fabric on, its own tools' schemas come from ``fabric_fields.schema_of``.
     """
+    from kiro_crew.fabric_fields import schema_of
     from kiro_crew.validation import MCP_DASHBOARD_SCHEMAS
 
-    assert set(_dashboard_table().names()) == set(MCP_DASHBOARD_SCHEMAS)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    names = set(_dashboard_table().names())
+    assert names == set(MCP_DASHBOARD_SCHEMAS) | {n for n in names if schema_of(n) is not None}
 
 
 def test_the_session_control_rows_are_the_strict_rows() -> None:
@@ -211,8 +213,7 @@ def test_the_session_control_rows_are_the_strict_rows() -> None:
     session_rows = {
         n
         for n in table.names()
-        if n.startswith("session_")
-        or n in ("work_dispatch", "work_grant_mcp", "crew_list", "worker_capabilities")
+        if n.startswith("session_") or n in ("work_dispatch", "crew_list", "worker_capabilities")
     }
     assert session_rows == set(SESSION_CONTROL_TOOLS)
 
@@ -245,18 +246,22 @@ def test_the_dashboard_advertises_its_rows_in_order(monkeypatch, runtime_fabric_
     # Held off, the default: `crew_list` is then the one row not listed.
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
 
-    table = _dashboard_table()
+    from kiro_crew.fabric_fields import table_served
+
+    table = table_served(mcp_dashboard.TABLE)  # held on: the fabric's, with work_grant_mcp
     names = [n for n in table.names() if n != "crew_list"]
     assert [t["name"] for t in mcp_dashboard._list_tools()] == names
     assert all("title" not in d for d in mcp_dashboard._tool_definitions())
     # Held on: the fabric's part is the one transform past the titles (its own test,
     # test_runtime_fabric_tools_off.py, pins it off).
-    assert mcp_dashboard._list_tools() == mcp_dashboard_tool_list.with_fabric_schema(
+    from kiro_crew.fabric_fields_on import listed
+
+    assert mcp_dashboard._list_tools() == listed(
         with_titles(
             mcp_dashboard.SERVER_NAME,
             [d for d in mcp_dashboard._tool_definitions() if d["name"] != "crew_list"],
         ),
-        True,
+        server=mcp_dashboard.SERVER_NAME,
     )
 
 

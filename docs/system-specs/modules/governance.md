@@ -2816,7 +2816,10 @@ read-your-writes should add it deliberately, with its own tests.
   written: `~/` is expanded only for a plain absolute `HOME`, otherwise write
   the full path. On Windows nothing is rewritten:
   `cmd /c` expands no `~`, so write the entry exactly as the hook's command is
-  written. `~user`, `$HOME`, `%VAR%` and a quoted
+  written; for an agent spec hook that is the form `_spec_hook_command` writes
+  into the spec (a `.sh` script as `<System32>\cmd.exe /d /c call "<bash>"
+  "<path>"` when Git for Windows' bash is in its install folder), not the bare
+  script path. `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
   another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The
@@ -4223,7 +4226,7 @@ would commit a pre-bump value that the next read can never match.
 The Security panel picks the row up automatically (`api_governance_policy` iterates
 `SCOPE_CATALOG`; its label is the humanised leaf, "Social share").
 
-**Which sites — the `sites` list.** An inner `sites` ruleset (`identifier` matcher) names the share sites the dialog may offer, by id: `x`, `linkedin` (`social_share.SHARE_SITES`; RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix row "Share to sites"). `GET /api/dashboard/config` reports the permitted ids as the read-only `social_share_sites` (one audited `sites:<id>` row each, skipped when the entry itself is withdrawn). The dialog draws only those buttons, and asks the endpoint again after the card export and before it points the pre-opened tab at the site, so a list tightened while composing closes the tab instead. A failed read offers no site. A policy without the ruleset permits every site.
+**Which sites — the `sites` list.** An inner `sites` ruleset (`identifier` matcher) names the share destinations the dashboard may offer, by id: `x`, `linkedin`, `instagram` (the Instagram link the Wrapped share menu opens) and `native` (the device share panel, which can reach any app) (`social_share.SHARE_SITES`; RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix row "Share to sites"). `GET /api/dashboard/config` reports the permitted ids as the read-only `social_share_sites` (one audited `sites:<id>` row each, skipped when the entry itself is withdrawn). Each destination is offered only while its own id is in that list: the chat "Share as image" dialog draws only the X and LinkedIn buttons it permits, and the Wrapped share sheet draws X, LinkedIn and Instagram the same way and opens the device panel only when `native` and every other id are permitted, because that panel can reach any app (`permitted_sites()` drops `native` otherwise; copy and save stay local and need only the entry itself). Both ask the endpoint again after the card export and before they point the pre-opened tab at the site, so a list tightened while composing closes the tab instead. A failed read offers no site. A policy without the ruleset permits every site; one that lists only `x` and `linkedin` withholds the Instagram link and the device panel, and one that denies `x` withholds the device panel too.
 
 ### Which ACP harness a deployment may select — `agent_backend`
 

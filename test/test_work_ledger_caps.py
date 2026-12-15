@@ -24,7 +24,8 @@ _isolated_home = work_ledger_helpers._isolated_home
 # ── caps refuse, and a refusal changes no bytes ───────────────────────────
 
 
-def test_the_item_cap_refuses_the_thirty_third_item():
+def test_the_item_cap_refuses_the_thirty_third_item(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR, goal="g")
     _lift_goal_cap()
     for index in range(wl.MAX_ITEMS_PER_CONDUCTOR):
@@ -75,11 +76,12 @@ def _refused_create(title: str = "one too many") -> wl.WorkLedgerError:
     return caught.value
 
 
-def test_with_no_user_bound_the_goal_cap_is_the_stores_open_bound():
+def test_with_no_user_bound_the_goal_cap_is_the_stores_open_bound(monkeypatch):
     """No fixed number sits below the store's bound: resource_status sizes the wave.
 
     Red on the old default of 6: the seventh open item was refused.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g")
     header = wl.read_conductor(CONDUCTOR)
@@ -171,9 +173,10 @@ def test_a_lowered_concurrency_cap_refuses_until_enough_items_land():
     wl.apply_conductor_action(CONDUCTOR, "create", title="fits", acceptance={})
 
 
-def test_the_stores_open_cap_still_wins_at_the_concurrency_ceiling():
+def test_the_stores_open_cap_still_wins_at_the_concurrency_ceiling(monkeypatch):
     """A concurrency cap at its ceiling equals the store's own open bound, so the
     thirty-third open item is refused by the store, under its own code."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(
         CONDUCTOR, "goal", goal="g", concurrency_cap=wl.MAX_GOAL_CONCURRENCY_CAP
@@ -183,9 +186,10 @@ def test_the_stores_open_cap_still_wins_at_the_concurrency_ceiling():
     assert _refused_create().code == wl.CODE_ITEM_CAP_EXCEEDED
 
 
-def test_a_board_that_never_records_a_goal_has_no_goal_concurrency_cap():
+def test_a_board_that_never_records_a_goal_has_no_goal_concurrency_cap(monkeypatch):
     """A queue board (pipeline, security) writes no ``goal``; only the store's open
     cap bounds its fan-out."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR)
     _create_n(wl.MAX_ITEMS_PER_CONDUCTOR, "q")
     open_items = [i for i in wl.list_work_items(CONDUCTOR) if i.state == "open"]
@@ -194,7 +198,8 @@ def test_a_board_that_never_records_a_goal_has_no_goal_concurrency_cap():
 
 
 @pytest.mark.parametrize("bad", [0, -1, wl.MAX_GOAL_CONCURRENCY_CAP + 1, "six", 2.5])
-def test_an_out_of_range_concurrency_cap_is_refused_and_writes_nothing(bad):
+def test_an_out_of_range_concurrency_cap_is_refused_and_writes_nothing(bad, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g")
     before = wl.read_conductor(CONDUCTOR).to_dict()
@@ -205,15 +210,17 @@ def test_an_out_of_range_concurrency_cap_is_refused_and_writes_nothing(bad):
     assert wl.read_conductor(CONDUCTOR).to_dict() == before
 
 
-def test_a_stored_concurrency_cap_out_of_range_reads_as_the_default():
+def test_a_stored_concurrency_cap_out_of_range_reads_as_the_default(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     for raw in (None, 0, wl.MAX_GOAL_CONCURRENCY_CAP + 1, "x"):
         record = wl.ConductorRecord.from_dict({"concurrency_cap": raw})
         assert record.concurrency_cap == wl.DEFAULT_GOAL_CONCURRENCY_CAP
     assert wl.ConductorRecord.from_dict({"concurrency_cap": 9}).concurrency_cap == 9
 
 
-def test_a_header_from_before_the_concurrency_cap_is_bounded_by_the_default():
+def test_a_header_from_before_the_concurrency_cap_is_bounded_by_the_default(monkeypatch):
     """An upgraded board gets the default cap, not an unbounded fan-out."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g")
     header_path = wl.conductor_dir(CONDUCTOR) / "conductor.json"
@@ -420,13 +427,14 @@ def test_a_board_that_never_records_a_goal_counts_its_whole_history():
 
 
 @pytest.mark.parametrize("terminal_state", sorted(wl.TERMINAL_ITEM_STATES))
-def test_closed_items_do_not_count_toward_the_item_cap(terminal_state: str):
+def test_closed_items_do_not_count_toward_the_item_cap(terminal_state: str, monkeypatch):
     """The cap bounds LIVE fan-out: closing an item frees its seat.
 
     A queue conductor mints one item per ticket and closes each as it lands, so a
     cap that counted its closed history would refuse the 33rd ticket of the shift
     with nothing live behind the refusal.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR, goal="g")
     _lift_goal_cap()
     ids = [
@@ -452,8 +460,9 @@ def test_closed_items_do_not_count_toward_the_item_cap(terminal_state: str):
     assert "open items" in str(caught.value)
 
 
-def test_closed_items_stay_on_disk_listed_and_readable_past_the_cap():
+def test_closed_items_stay_on_disk_listed_and_readable_past_the_cap(monkeypatch):
     """Freeing a seat changes nothing about the closed item's own record."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR, goal="g")
     _lift_goal_cap()
     ids = [
@@ -705,8 +714,9 @@ def _off_header() -> dict:
     return json.loads((wl.conductor_dir(CONDUCTOR) / "conductor.json").read_text(encoding="utf-8"))
 
 
-def test_off_a_goal_cap_writes_no_mark():
+def test_off_a_goal_cap_writes_no_mark(monkeypatch):
     """With the fabric off a goal write that gives a cap stores the header main stores."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=32)
     header = _off_header()
@@ -714,9 +724,10 @@ def test_off_a_goal_cap_writes_no_mark():
 
 
 @pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
-def test_off_the_goal_cap_is_enforced_marked_or_not(marked):
+def test_off_the_goal_cap_is_enforced_marked_or_not(marked, monkeypatch):
     """With the fabric off the bound refuses as on main; a mark written while it was on
     rides the header's own load-and-write round trip."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=5)
     if marked:

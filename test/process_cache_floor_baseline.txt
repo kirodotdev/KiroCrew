@@ -802,7 +802,6 @@ subagent_mcp_roster.py::_cache
 subagent_mcp_roster.py::_refresh_future
 subagent_parts/start_pricing.py::_host_read_in_flight
 subagent_persistence.py::_UNRECLAIMABLE_MEMO
-subagent_persistence_layout.py::_LIVE_CLEANUP_IDENTITIES
 subagent_persistence_state.py::_LIVE_RUN_STATES
 subagent_persistence_tombstones.py::_owed_tombstones
 taskq/lanes.py::_LANE_RESOLVER

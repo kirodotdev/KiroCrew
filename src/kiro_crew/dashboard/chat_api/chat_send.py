@@ -5,6 +5,7 @@ human send asks for.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -492,19 +493,26 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 {"error": "this session is being deleted; try again", "code": "delete_in_flight"},
                 status=409,
             )
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    if runtime_fabric_on():
+        from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
+
+        scope = fresh_scope()
     try:
-        slot = state.get_or_create_slot(
-            slot_name,
-            app=request.get("app", ""),
-            origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
-            mode=requested_mode,
-            memory_mode=requested_memory_mode,
-            # Human request-layer path: a person sending a chat message. The
-            # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
-            # slot an attested cron opens is not a person's and is not counted.
-            count_user_session=_person_send,
-            crew_log_fresh=True,
-        )
+        with scope:
+            slot = state.get_or_create_slot(
+                slot_name,
+                app=request.get("app", ""),
+                origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
+                mode=requested_mode,
+                memory_mode=requested_memory_mode,
+                # Human request-layer path: a person sending a chat message. The
+                # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
+                # slot an attested cron opens is not a person's and is not counted.
+                count_user_session=_person_send,
+            )
     except ValueError as exc:
         sel().log_api_access(
             caller=request.get("app", ""),
@@ -1155,7 +1163,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         )
         channel_prompt.stamp_queued(slot, qid, body)
         _send_race.commit_request(request, message_id=qid)
-        logger.info("chat send: queued a send on slot %s as %s", slot.key, qid)  # never its text
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():
+            logger.info("chat send: queued a send on slot %s as %s", slot.key, qid)  # no text
         # The admission await (a config refresh included, even when admission
         # turns out off) may have outlived the running turn's handoff: the
         # guarded drain starts the entry if the slot went idle meanwhile.

@@ -107,6 +107,42 @@ class BotRosterRow(BaseModel):
     workspace: str | None = None
 
 
+class BotWakeRequest(BaseModel):
+    """
+    Only ref. There is no text field: the gateway writes the reminder.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ref: Annotated[str, Field(pattern="^[A-Za-z0-9_.:-]{1,64}$")]
+    """
+    The number of that message in the app's own ledger: 1 to 64 letters, digits, _, ., : or -, the same as the App SDK's wake. This character set cannot hold a sentence.
+    """
+
+
+class BotWakeUsage(BaseModel):
+    """
+    Usage at the time of the wake, without this turn itself (that arrives with bot.turn.completed). Phase 1 has no grant quota, so credits_used_today and daily_credits are null.
+    """
+
+    bot_wake_limit_per_hour: int
+    """
+    20 by default (a proposal); the user can lower it.
+    """
+    bot_wakes_this_hour: int
+    """
+    How many times this grant woke this Bot in this hour, including this one.
+    """
+    credits_used_today: float | None = None
+    daily_credits: float | None = None
+    grant_wake_limit_per_hour: int
+    """
+    120 by default (a proposal); the user can lower it.
+    """
+    grant_wakes_this_hour: int
+
+
 class Agents(BaseModel):
     engine: str | None = None
     input_modalities: list[str] | None = None
@@ -452,6 +488,28 @@ class InstanceInfo(BaseModel):
     timezone: str | None = None
 
 
+class Result(BaseModel):
+    score: float | None = None
+    snippet: str | None = None
+    source_id: str | None = None
+    title: str | None = None
+
+
+class KnowledgeResult(BaseModel):
+    results: list[Result]
+
+
+class KnowledgeSearchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    limit: Annotated[int | None, Field(ge=1, le=10)] = 5
+    query: Annotated[str, Field(max_length=2000)]
+    """
+    Search query.
+    """
+
+
 class ListEnvelope(BaseModel):
     """
     Paged list. Page by id cursor: the next page passes `after=last_id`.
@@ -558,9 +616,21 @@ class OutputText(BaseModel):
 
 
 class Arguments(BaseModel):
-    input: Annotated[str, Field(max_length=2000)]
     """
-    The tool call's input as the approval card shows it, redacted and cut short.
+    input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+    """
+
+    input: str
+    """
+    The tool call's input as the approval card shows it, redacted. While the approval is pending, its first 1,000,000 characters (the whole input for every input shorter than that); once it has ended, its first 2,000 characters. Proposed, not accepted.
+    """
+    length: Annotated[int, Field(ge=0)]
+    """
+    The whole input's length in characters. Proposed, not accepted.
+    """
+    truncated: bool
+    """
+    Whether input is shorter than the whole input. A client shows a pending approval whose input is truncated as cut before it offers allow. Proposed, not accepted.
     """
 
 
@@ -856,6 +926,21 @@ class BotRoster(BaseModel):
     """
     Field names follow what GET /api/members returns today; the wrapper does not change the shape.
     """
+
+
+class BotWake(BaseModel):
+    bot: str
+    id: Annotated[str, Field(pattern="^wake_")]
+    object: Literal["bot.wake"]
+    ref: str
+    """
+    This wake's ref. After a merge, the Bot sees the latest ref when it wakes.
+    """
+    status: str
+    """
+    started: the Bot was idle and the turn is already running; queued: a new turn was queued and waits for the Bot's current turn to end; coalesced: merged into a turn already queued; deferred: the Bot is not online and runs it when it is back. started and queued mean the same as in the App SDK's wake. Known values: started, queued, coalesced, deferred. Open set: a later server may send others.
+    """
+    usage: BotWakeUsage
 
 
 class ChatSummary(BaseModel):
@@ -1216,7 +1301,7 @@ class GrantRequest(BaseModel):
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
     """
     status: str
     """
@@ -1323,6 +1408,9 @@ class ModelList(BaseModel):
 
 class OwnerApproval(BaseModel):
     arguments: Arguments | None = None
+    """
+    input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+    """
     client_id: str | None = None
     """
     The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk).

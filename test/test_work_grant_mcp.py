@@ -23,11 +23,11 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import execution_context
+from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
 from kiro_crew import work_ledger as wl
 from kiro_crew import worker_mcp_selection as sel
 from kiro_crew.dashboard.handlers import work_grant_mcp as grant
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
@@ -530,17 +530,16 @@ async def test_a_revive_under_the_dashboard_spelling_keeps_an_open_items_grant(r
     assert records.by_key[HIST].mcp_granted == ("slack",)
 
 
-async def test_the_open_item_check_is_reached_and_patched_through_the_facade(records, monkeypatch):
-    from kiro_crew.dashboard.handlers import work_ledger_grant
+async def test_the_open_item_check_is_reached_and_patched_on_its_owner(records, monkeypatch):
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant
 
-    real = work_ledger_grant.holds_open_item
-    assert routes.holds_open_item is real
+    real = fabric_work_ledger_grant.holds_open_item
     _plant(records)
     with monkeypatch.context() as patched:
-        patched.setattr(routes, "holds_open_item", lambda slot_key: True)
+        patched.setattr(fabric_work_ledger_grant, "holds_open_item", lambda slot_key: True)
         assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is False
         assert _granted(records) == ("slack",)
-    assert routes.holds_open_item is real is work_ledger_grant.holds_open_item
+    assert fabric_work_ledger_grant.holds_open_item is real
     assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is True
 
 
@@ -765,10 +764,12 @@ async def test_dropping_grants_on_a_reload_host_says_servers_were_removed(
 # ── the tool and the conductor's grant ────────────────────────────────
 
 
-async def test_the_conductor_may_call_it_unasked():
+async def test_the_conductor_may_call_it_unasked(monkeypatch):
     from kiro_crew.agent_parts.spec_grants import _CONDUCTOR_DASHBOARD_GRANTS
+    from kiro_crew.fabric_fields import granted
 
-    assert "@kirocrew-dashboard/work_grant_mcp" in _CONDUCTOR_DASHBOARD_GRANTS
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    assert "@kirocrew-dashboard/work_grant_mcp" in granted(_CONDUCTOR_DASHBOARD_GRANTS)
 
 
 async def test_the_tool_forwards_and_says_when():
@@ -972,5 +973,7 @@ async def test_a_remote_bind_and_close_keep_a_local_namesake_workers_grant(
         assert resp.status == 200, resp.text
         assert _granted(records) == ("slack",), action
     assert delivered == []
-    assert routes.holds_open_item(WORKER_KEY)
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant
+
+    assert fabric_work_ledger_grant.holds_open_item(WORKER_KEY)
     assert wl.read_binding(WORKER_KEY) == (CONDUCTOR, own_item)

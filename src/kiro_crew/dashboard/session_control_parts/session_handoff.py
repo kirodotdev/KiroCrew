@@ -46,6 +46,7 @@ from kiro_crew.dashboard.session_control_parts.session_tree import (
 )
 from kiro_crew.dashboard.session_control_parts.target_authorization import authorize_target
 from kiro_crew.dashboard.state import creator_slot_cap_refusal
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -88,7 +89,12 @@ async def _move_tree_edge(state: "DashboardState", slot: "_ChatSlot", parent: st
     if not crew_log_emit.enabled() or not target_sid:
         return False
     async with _tree_mutation_lock():
-        known, previous_parent, nodes = _slot_tree_parent(slot.key, parent)
+        if runtime_fabric_on():  # the receiver's chain must be held too
+            from kiro_crew import fabric_session_create as fab
+
+            known, previous_parent, nodes = fab.slot_tree_parent(slot.key, parent)
+        else:
+            known, previous_parent, nodes = _slot_tree_parent(slot.key)
         if not known or previous_parent == parent:
             return False
         if _reaches_through_pending(slot.key, parent, nodes):

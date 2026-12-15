@@ -4,9 +4,8 @@ A conductor's ``work_dispatch`` opens a chat, binds it to a work item and seeds 
 nobody may ever look at it. For such a chat the gateway does not spend the model on
 anyone's behalf: no session summary until a person opens it, and no memory
 consolidation (``HistoryConsolidator.quiet_worker``; the item's report is the
-record, and ``memory.consolidate_dispatched_workers`` turns it back on). Its title
-is the one the dispatch gave (``session_create`` locks it), so the auto-titler never
-runs for it either.
+record). Its title is the one the dispatch gave (``session_create`` locks it), so
+the auto-titler never runs for it either.
 
 "Bound" is the worker's binding file (``work_ledger.read_binding``), the record the
 ledger itself trusts. "Opened" is a person's dashboard focusing the chat (an owner
@@ -98,8 +97,10 @@ async def startup_seed(app: Any) -> None:
         return
 
     consolidator = getattr(state, "consolidator", None)
-    if consolidator is not None and hasattr(consolidator, "worker_check"):
-        consolidator.worker_check = has_binding
+    if consolidator is not None:
+        from kiro_crew.quiet_consolidation_fabric import install_worker_check  # noqa: PLC0415
+
+        install_worker_check(consolidator, has_binding)
 
     async def seed() -> None:
         try:
@@ -148,9 +149,14 @@ def note_person_opened(state: Any, slot_key: object) -> None:
 
     # Forwarded first: a focus can arrive before the open-tab restore built the slot.
     consolidator = getattr(state, "consolidator", None)
-    if consolidator is not None and hasattr(consolidator, "note_person_opened"):
-        consolidator.note_person_opened(
-            effective_session_key(slot) if slot is not None else session_key_for(slot_key)
+    if consolidator is not None:
+        from kiro_crew.quiet_consolidation_fabric import (  # noqa: PLC0415
+            note_person_opened as _opened_by_person,
+        )
+
+        _opened_by_person(
+            consolidator,
+            effective_session_key(slot) if slot is not None else session_key_for(slot_key),
         )
     if slot is None:
         return  # marked opened by the first focus that finds the slot

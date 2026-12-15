@@ -145,7 +145,7 @@ def test_a_persons_throttled_retry_skips_the_cooldown_agents_share(monkeypatch):
     turns set, and it never waits longer than one engine attempt."""
     from types import SimpleNamespace
 
-    from kiro_crew.dashboard.chat_turn import recovery
+    from kiro_crew.dashboard import chat_recovery_fabric
     from kiro_crew.taskq import dependency
 
     signal = SimpleNamespace(
@@ -159,11 +159,14 @@ def test_a_persons_throttled_retry_skips_the_cooldown_agents_share(monkeypatch):
     budget = AgentBudget(read_free=lambda: 64, floor=0)
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
     budget._person_keys.add("dashboard:chat-1-1")  # the key a chat claim is recorded under
-    person = recovery._shared_dependency_delay(
+    person = chat_recovery_fabric.shared_dependency_delay(
         RuntimeError("429"), 24.0, slot_key="dashboard:chat-1-1"
     )
     assert person <= agent_budget.PERSON_THROTTLE_DELAY_SECS
-    assert recovery._shared_dependency_delay(RuntimeError("429"), 6.0, slot_key="worker") >= 59
+    assert (
+        chat_recovery_fabric.shared_dependency_delay(RuntimeError("429"), 6.0, slot_key="worker")
+        >= 59
+    )
     assert budget.throttle_held()
 
 
@@ -172,8 +175,7 @@ def test_a_persons_retry_arm_asks_the_budget_under_the_session_key(monkeypatch):
     person by the session key, and the agents' shared cooldown is 60 s out."""
     from types import SimpleNamespace
 
-    from kiro_crew.dashboard import chat_runner
-    from kiro_crew.dashboard.chat_turn import recovery
+    from kiro_crew.dashboard import chat_recovery_fabric, chat_runner
     from kiro_crew.taskq import dependency
 
     signal = SimpleNamespace(
@@ -189,11 +191,13 @@ def test_a_persons_retry_arm_asks_the_budget_under_the_session_key(monkeypatch):
     budget._person_keys.add("dashboard:chat-1-1")
     delays: list[float] = []
 
+    real = chat_recovery_fabric.shared_dependency_delay
+
     def delay(*args, **kwargs):
-        delays.append(recovery._shared_dependency_delay(*args, **kwargs))
+        delays.append(real(*args, **kwargs))
         return delays[-1]
 
-    monkeypatch.setattr(chat_runner, "_shared_dependency_delay", delay)
+    monkeypatch.setattr(chat_recovery_fabric, "shared_dependency_delay", delay)
     monkeypatch.setattr(chat_runner, "_should_suppress_requeue", lambda slot: True)
     slot = SimpleNamespace(
         key="chat-1-1",

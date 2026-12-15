@@ -1528,10 +1528,13 @@ def inject_xdist_auto_cap(env: MutableMapping[str, str]) -> None:
     """
     if env.get(XDIST_AUTO_ENV):
         return  # already set by the operator/user — respect it
-    from kiro_crew import limits_off
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    if limits_off.lifted(limits_off.HOST_MEMORY):  # this child's own backend decides
-        return  # no memory reading sizes a child's test run (limits_off.HOST_MEMORY)
+    if runtime_fabric_on():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+        if limits_off.lifted(limits_off.HOST_MEMORY):  # this child's own backend decides
+            return  # no memory reading sizes a child's test run (limits_off.HOST_MEMORY)
     cap = _xdist_cap_config()
     if cap == 0:
         return  # disabled: leave xdist's own auto resolution untouched
@@ -1568,8 +1571,13 @@ def _gate_enabled(cfg: object | None) -> bool:
 
 def _host_memory_lifted() -> bool:
     """Whether memory readings refuse nothing (``limits_off.HOST_MEMORY``, off by default),
-    for the whole gateway: the admission verdict is cached for every caller."""
-    from kiro_crew import limits_off
+    for the whole gateway: the admission verdict is cached for every caller. Never with
+    the runtime fabric off."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
     return limits_off.gateway_lifted(limits_off.HOST_MEMORY)
 
@@ -1696,8 +1704,10 @@ def prewarm_allowance(
     *start_cost_gb* is taken off a real reading first: the allowance the host
     would have once a session that size has started. Never raises.
     """
-    if _host_memory_lifted():
-        from kiro_crew import limits_off
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and _host_memory_lifted():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
         return limits_off.UNLIMITED
     try:

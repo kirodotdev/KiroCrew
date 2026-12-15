@@ -628,14 +628,13 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "Scope memory soft ceiling (%)",
-            "cgroup MemoryHigh for EACH agent runtime scope, as a percent of "
-            "that scope's own MemoryMax. A runtime that grows past it reclaims "
-            "its own page cache and is throttled alone, before the shared "
-            "slice ceiling slows every runtime. Unset or out of range (1-100) "
-            "uses the default (90); 0 emits no MemoryHigh at all. Linux only. With "
-            "the runtime_fabric feature preview on where this gateway's chats share "
-            "engines, a Kiro Agent engine gets no MemoryHigh and the slice has none "
-            "either.",
+            (
+                "cgroup MemoryHigh for EACH agent runtime scope, as a percent of that "
+                "scope's own MemoryMax. A runtime that grows past it reclaims its own "
+                "page cache and is throttled alone, before the shared slice ceiling "
+                "slows every runtime. Unset or out of range (1-100) uses the default "
+                "(90); 0 emits no MemoryHigh at all. Linux only."
+            ),
             nullable=True,
         ),
     )
@@ -657,11 +656,11 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "pytest-xdist worker cap",
-            "Ceiling for auto-computed pytest-xdist worker counts. -1 (the "
-            "default) computes it from available memory, 0 disables the "
-            "injection entirely and defers to xdist, and N > 0 pins a fixed "
-            "cap. With the runtime_fabric feature preview on where chats share "
-            "engines, nothing is injected, whatever this says.",
+            (
+                "Ceiling for auto-computed pytest-xdist worker counts. -1 (the default)"
+                " computes it from available memory, 0 disables the injection entirely "
+                "and defers to xdist, and N > 0 pins a fixed cap."
+            ),
             nullable=True,
         ),
     )

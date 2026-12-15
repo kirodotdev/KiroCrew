@@ -33,7 +33,7 @@ A reading that could not be taken (no probe on this platform, a failed read,
 :data:`NOT_READ`) is not a low one: while ``HOST_MEMORY`` is lifted the width is
 then :func:`machine_slots`, and with no machine reading either there is no width
 limit (the order, the overdraft, the throttle hold and the learned cap still
-apply). With ``KIROCREW_MEMORY_GUARDS=1`` an unread host holds the line at its
+apply). While ``HOST_MEMORY`` is in force an unread host holds the line at its
 floor, as it always has. A measured reading, however low, sizes it.
 
 A slot belongs to a session KEY, and a key holds at most one however often it
@@ -106,8 +106,8 @@ and stop counting, one state per held turn moved by one function. Any other
 throttle holds new agent turns for
 :data:`THROTTLE_HOLD_SECS`, or for the server's retry-after when it sent one. A
 person's turns and a conductor's own are never held by either.
-``KIROCREW_NO_AGENT_BUDGET=1`` in the gateway's environment turns the budget off;
-it is not a setting.
+The budget runs only with the runtime fabric on (``limits_off.AGENT_BUDGET`` is
+fabric-only); it has no switch of its own.
 """
 
 from __future__ import annotations
@@ -118,13 +118,12 @@ import importlib as _importlib
 import itertools
 import logging
 import math
-import os
 import sys as _sys
 import threading
 import time
 import weakref
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew import _facade_mirror
 from kiro_crew.agent_budget_price import (
@@ -169,7 +168,6 @@ LIMIT_TTL_SECS = 30.0
 WARM_SECS = 120.0
 #: Shortest gap between two limit re-reads a waiting line schedules.
 _RECHECK_MIN_SECS = 1.0
-OFF_ENV = "KIROCREW_NO_AGENT_BUDGET"
 #: Bound on remembered parent links; the oldest goes first.
 _MAX_PARENTS = 8192
 #: The suffix of :meth:`AgentBudget.weigh_whole`'s placeholder key.
@@ -433,7 +431,7 @@ class AgentBudget:
     def enabled(self) -> bool:
         from kiro_crew import limits_off
 
-        return os.environ.get(OFF_ENV) != "1" and not limits_off.lifted(limits_off.AGENT_BUDGET)
+        return not limits_off.lifted(limits_off.AGENT_BUDGET)
 
     @property
     def in_use(self) -> float:
@@ -670,6 +668,8 @@ class AgentBudget:
 
     def note_parent(self, key: str, parent: str) -> None:
         """Record that *key*'s work runs under *parent*'s (a sub-agent of a chat)."""
+        if not self.enabled:
+            return
         key, parent = canonical_key(key), canonical_key(parent)
         if key and parent and key != parent:
             self._parents[key] = parent
@@ -695,6 +695,8 @@ class AgentBudget:
         *account* names the sign-in the throttled turn ran under (``""``: the
         gateway's own); the cap starts over when it changes.
         """
+        if not self.enabled:
+            return
         self._width().note_throttle(self._clock())
         if per_account and self._cap_on():
             key = canonical_key(key) if key else ""
@@ -1520,6 +1522,31 @@ def _is_agent(priority: int) -> bool:
 AGENT_BUDGET = AgentBudget()
 
 
+@contextlib.asynccontextmanager
+async def hold(
+    key: str,
+    *,
+    parent: str = "",
+    priority: int = PRIORITY_CHILD,
+    lean: "bool | Callable[[], Awaitable[bool]]" = False,
+    own_engine: "OwnEngine" = False,
+) -> AsyncIterator[None]:
+    """Hold *key*'s slot for the block, as *parent*'s child when one is named; *lean*
+    may be an async callable, awaited only while the budget runs. Disabled: yields at
+    once and calls nothing. Fabric-only: main's path reads the switch first."""
+    if not AGENT_BUDGET.enabled:
+        yield
+        return
+    if parent:
+        AGENT_BUDGET.note_parent(key, parent)
+    lean = lean if isinstance(lean, bool) else await lean()
+    await AGENT_BUDGET.acquire(key, priority=priority, lean=lean, own_engine=own_engine)
+    try:
+        yield
+    finally:
+        AGENT_BUDGET.release(key)
+
+
 def workflow_run_key(run_id: str) -> str:
     """The key a Crew workflow run holds its reserved width under."""
     return f"wf-run:{run_id}"
@@ -1552,15 +1579,17 @@ def person_child(parent_key: str, sessions: Any) -> bool:
     """Whether a sub-agent spawned now under *parent_key* is a person's own, read once
     at spawn and kept on its record: the parent is no sub-agent, the budget is on, and
     the turn holding the parent's permit, the one asking for the sub-agent, claimed it
-    as a person's turn (``session_parts.claims.person_turn_holds``). A cron, reminder,
+    as a person's turn (``claims_fabric.person_turn_holds``). A cron, reminder,
     monitor or report wake of the same chat, a conductor's or a Bot's own turn, reads
     its own class even while a person's claim on the key is still held."""
-    from kiro_crew.session_parts.claims import person_turn_holds
-
     if not parent_key:  # None or empty: no chat asked, so plain, and nothing raises
         return False
     on = AGENT_BUDGET.enabled and not parent_key.startswith("subagent:")
-    return on and person_turn_holds(sessions, parent_key)
+    if not on:
+        return False
+    from kiro_crew.claims_fabric import person_turn_holds
+
+    return person_turn_holds(sessions, parent_key)
 
 
 def priority_of(start_priority: Any) -> int:

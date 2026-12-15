@@ -220,6 +220,7 @@ def _shared_runtime(fake: FakeProc, sessions: int) -> None:
         fake.add_pid(pid, cmdline="bash -c sleep 600")
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the upward ancestry read is the fabric's
 def test_a_tracked_child_check_reads_no_other_sessions_processes(tmp_path, monkeypatch):
     """Once matched, a check reads the child's own ancestry, never the runtime's whole
     tree: on a runtime 300 workers share, each check would otherwise read every other
@@ -1426,13 +1427,14 @@ class _Holder:
 
 
 @pytest.mark.asyncio
-async def test_consult_offloaded_refused_submission_reads_unknown():
+async def test_consult_offloaded_refused_submission_reads_unknown(monkeypatch):
     """A refused executor job degrades to UNKNOWN — it never raises.
 
     The callers are silent-read polls and watchdog ticks: an executor shut
     down during teardown (or refusing thread creation under load) must read as
     an inconclusive probe, not abort the live turn with a RuntimeError.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     pool = ThreadPoolExecutor(max_workers=1)
     pool.shutdown(wait=True)
     holder = _Holder()

@@ -20,6 +20,7 @@ from typing import Any
 
 from kiro_crew.agent_discovery import spec_is_toolless
 from kiro_crew.agent_sdk.tool_search import TOOL_SEARCH_LOADER_TOOL, spec_grants_tool_search
+from kiro_crew.edition_locks import runtime_fabric_on
 
 
 def _owning_app(agent: str) -> str:
@@ -32,8 +33,11 @@ def _owning_app(agent: str) -> str:
 def with_app_tool_search_loader(agent: str, spec: Any) -> Any:
     """*spec* with ``tool_search`` added to its tools when *agent* is an app's with tools.
 
-    Every other spec comes back unchanged (the same object). Blocking file I/O.
+    Every other spec comes back unchanged (the same object). Blocking file I/O. With
+    the Runtime Fabric off, every spec does: main gives an app agent no loader.
     """
+    if not runtime_fabric_on():
+        return spec
     if not isinstance(spec, dict) or spec_is_toolless(spec) or spec_grants_tool_search(spec):
         return spec
     tools = spec.get("tools")

@@ -469,7 +469,7 @@ Out-of-band lanes that never gate a PR:
   `nightly.yml`, the reusable `build-wheel.yml` / `build-desktop.yml` /
   `build-windows.yml`, `sign-and-notarize.yml`, `publish-cli.yml`,
   `publish-linux.yml`, `publish-windows.yml`, `publish-docker.yml`,
-  `publish-installer.yml`, `publish-helm.yml`,
+  `publish-installer.yml`, `publish-helm.yml`, `publish-crew-sdk-ts.yml`,
   `pages.yml` (the marketing site in `site/`, path-scoped so it never runs for
   backend or dashboard changes).
 - **Verification that is too slow or too expensive for a PR:** `ota-test.yml`
@@ -872,8 +872,10 @@ run's verdict, and the eight Linux `backend-test` shards run only the files it
 selects: one list placed by measured time, as a reduced list is, checked
 against the digest the step publishes, with coverage off. It selects only on a
 pull request into `main` whose scope would otherwise be the whole Linux backend suite,
-whose verdict was uploaded and says `select`, adds no module under `src/` and
-skips at least one file, and that carries neither the `ci-full-run` nor the
+whose verdict was uploaded and says `select`, adds no module under `src/`,
+skips at least one file, selects no file whose name holds a line break, starts
+or ends in whitespace or is not in normal POSIX form (the shards read the list
+one name per line), and carries neither the `ci-full-run` nor the
 `main-red-fix` label. The list leaves out a file the verdict names that the
 checkout does not have (the guard tier comes from the nightly bundle). A push to `main` or a release branch, a merge group and a
 scheduled run never select, and a push keeps its own scope. Each shard's job
@@ -4025,7 +4027,7 @@ branch is rebased past it the merge-base with it is that stale tip and the diff
 charges every base commit since to the PR. `base.sha` stays the fallback for a
 checkout that is not a merge commit of the PR head, and the base-owned scripts
 PR Hygiene runs (`proof_line_check.py`, `adopted_wheel_copy_check.py`,
-`sibling_list_check.py`) are still read from it.
+`sibling_list_check.py`, `commit_subject_check.py`) are still read from it.
 
 A title or body edit starts no Code Review run, so the last scan stays the
 lane's verdict, a failed one included. A base retarget is an `edited` event too,
@@ -4082,7 +4084,11 @@ run came from a `code-review.yml` that still hears `edited`, so it counts.
   becomes the squash-merge message) and a
   `## Pattern harvest` section on `fix`/`revert` PRs containing either
   `Rule candidate:` or `Not generalizable:`. It does not count the PR's commits:
-  a squash merge, the default, lands one commit on `main` whatever the branch carries. It also runs
+  a squash merge, the default, lands one commit on `main` whatever the branch carries.
+  It does hold the PR title and each commit from the merge-base to the head to
+  AGENTS.md's `<type>: <summary>` line: a summary of at most 72 characters, not
+  starting with a capital, no final period (`.github/scripts/commit_subject_check.py`,
+  run from the base ref, skipped for dependabot; `main`'s history is never read). It also runs
   `.github/scripts/pr-description-check.sh`, the same rules `fork-pr-description.yml`
   applies to forks: the template's required headings, `## Not a goal` included, and
   a filled `**Goal:**` line under Problem / Motivation. On failure its error

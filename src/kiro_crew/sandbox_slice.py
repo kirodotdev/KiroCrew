@@ -105,12 +105,15 @@ def _default_slice_memory_high_mb() -> int:
     try:
         total_bytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
         mb = int(total_bytes * _SLICE_MEMORY_HIGH_FRACTION) // (1024 * 1024)
-        # Below the slice's memory.max where a small host lowers that line
-        # (:func:`_with_host_room`), at the same 0.75 : 0.80 proportion to it.
-        share = int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024)
-        line = _with_host_room(share, total_bytes)
-        if line < share:
-            mb = int(line * _SLICE_MEMORY_HIGH_FRACTION / _CGROUP_TOTAL_MEMORY_FRACTION)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            # Below the slice's memory.max where a small host lowers that line
+            # (:func:`_with_host_room`), at the same 0.75 : 0.80 proportion to it.
+            share = int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024)
+            line = _with_host_room(share, total_bytes)
+            if line < share:
+                mb = int(line * _SLICE_MEMORY_HIGH_FRACTION / _CGROUP_TOTAL_MEMORY_FRACTION)
         if mb > 0:
             return mb
     except (ValueError, OSError, AttributeError):
@@ -127,10 +130,13 @@ def _desired_slice_memory_high() -> str:
     out at 90 s. The hard ``MemoryMax`` stays, so the slice is still OOM-killed
     before the host and the gateway outside it are.
     """
-    from kiro_crew import limits_off
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    if limits_off.lifted(limits_off.HOST_MEMORY):
-        return "infinity"
+    if runtime_fabric_on():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+        if limits_off.lifted(limits_off.HOST_MEMORY):
+            return "infinity"
     return f"{_default_slice_memory_high_mb()}M"
 
 
@@ -346,7 +352,6 @@ def _reconcile_slice_memory_high_off_thread() -> None:
 # or a POSIX rlimit. The Windows Job object carries per-spawn processes and
 # memory only, so a value set for any of these is accepted but not enforced.
 _WINDOWS_INERT_RESOURCE_LIMIT_KEYS = (
-    "background_cpu_weight",
     "cpu_weight",
     "max_address_space_mb",
     "max_cpu_percent",
@@ -379,7 +384,13 @@ def _warn_windows_inert_resource_limits_once() -> None:
     except Exception:
         logger.debug("inert resource_limits check: config unavailable")
         return
-    inert = [key for key in _WINDOWS_INERT_RESOURCE_LIMIT_KEYS if getattr(rl, key, None)]
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    # The background weight is a runtime fabric setting: off it is never read.
+    keys = _WINDOWS_INERT_RESOURCE_LIMIT_KEYS + (
+        ("background_cpu_weight",) if runtime_fabric_on() else ()
+    )
+    inert = [key for key in keys if getattr(rl, key, None)]
     if inert:
         logger.warning(
             "resource_limits.%s %s set but not enforced on Windows: the Job "
@@ -1246,57 +1257,6 @@ _SLICE_OOM_SEEN: dict[str, int] | None = None
 _SLICE_MEMHIGH_RESTORED = False
 
 
-def _restore_own_slice_pair(slice_dir: Path) -> None:
-    """Put this process's own ``MemoryHigh`` and ``MemoryMax`` back where they are past.
-
-    Only with the runtime fabric on. A process with it off writes main's pair once
-    per login session (a higher ``MemoryMax`` under 15 GiB, a finite ``MemoryHigh``
-    where this one lifts it), which this process's start and caches would keep.
-    Each half is written only one way, so a restore never raises ``MemoryMax`` and
-    two gateways never take turns: ``MemoryHigh`` when the slice reads it finite
-    where this process lifts it, or above its own finite line; ``MemoryMax`` (with
-    ``MemorySwapMax=0``, which only tightens) when the slice reads it above its own
-    line. A restore does not write ``TasksMax``. ``MemoryHigh`` goes first, under the
-    reconcile mutex. It writes neither when the result would hold ``memory.high``
-    above ``memory.max``, while its ``MemoryHigh`` is disarmed, or when the high write
-    fails: then the pair it read stays. A process whose configured
-    ``max_total_memory_mb`` is below its own finite ``MemoryHigh`` has that inverted
-    pair as its own, so after an off write of main's pair it writes neither half:
-    main, which has no restore, ends the same.
-    """
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    global _SLICE_MEMHIGH_APPLIED, _SLICE_LIMITS_APPLIED, _SLICE_MEMHIGH_RESTORED
-    if not runtime_fabric_on() or _SLICE_MEMHIGH_DISABLED or not _SLICE_LIMITS_APPLIED:
-        return
-    own = _desired_slice_memory_high()
-    own_high = None if own == "infinity" else int(own[:-1]) * 1024 * 1024
-    own_max = _slice_limits_from_config()[0] * 1024 * 1024
-    high = read_cgroup_int(slice_dir / "memory.high")
-    mem_max = read_cgroup_int(_slice_limits_dir(slice_dir) / "memory.max")
-    high_off = high is not None and (own_high is None or high > own_high)
-    max_off = mem_max is not None and mem_max > own_max
-    after_high, after_max = (own_high if high_off else high), (own_max if max_off else mem_max)
-    inverted = after_high is not None and after_max is not None and after_high > after_max
-    if not (high_off or max_off) or inverted:
-        return
-    past = [f"memory.high {high}"] * high_off + [f"memory.max {mem_max}"] * max_off
-    level = logging.INFO if _SLICE_MEMHIGH_RESTORED else logging.WARNING
-    logger.log(
-        level, "agent slice %s set elsewhere: re-applying this gateway's line", " and ".join(past)
-    )
-    _SLICE_MEMHIGH_RESTORED = True
-    with _SLICE_MEMHIGH_MUTEX:
-        if high_off:
-            _SLICE_MEMHIGH_APPLIED = None
-            _ensure_agent_slice_memory_high()
-            if _SLICE_MEMHIGH_DISABLED:
-                return
-        if max_off:
-            _SLICE_LIMITS_APPLIED = False
-            ensure_agents_slice_limits(tasks=False)
-
-
 def check_agents_slice_pressure() -> str | None:
     """Report (and log) new OOM kills inside the agents slice, else None.
 
@@ -1340,7 +1300,12 @@ def check_agents_slice_pressure() -> str | None:
                 ensure_agents_slice_limits()
         except OSError:
             pass
-    _restore_own_slice_pair(slice_dir)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.sandbox_slice_fabric import restore_own_slice_pair  # noqa: PLC0415
+
+        restore_own_slice_pair(slice_dir)
     events = _read_cgroup_counters(slice_dir / "memory.events")
     local = _read_cgroup_counters(slice_dir / "memory.events.local")
     # ``oom_kill`` counts processes killed by ANY OOM killer, the host-wide

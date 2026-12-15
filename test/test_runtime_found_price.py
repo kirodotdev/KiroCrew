@@ -19,8 +19,8 @@ from types import SimpleNamespace
 import pytest
 
 import kiro_crew.runtime_ownership as ro
+import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import agent_budget, cpu_lane
-from kiro_crew import runtime_ownership_leases as leases
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
@@ -72,11 +72,11 @@ class _Budget:
 @pytest.fixture
 def table(monkeypatch):
     clock = [1000.0]
-    monkeypatch.setattr(ro, "_now", lambda: clock[0])
-    monkeypatch.setattr(ro, "burst_processes", lambda: 1000)
+    monkeypatch.setattr(rof, "_now", lambda: clock[0])
+    monkeypatch.setattr(rof, "burst_processes", lambda: 1000)
     # Two starts a founding, nine engines a key: the 8 GB host's ceiling.
-    monkeypatch.setattr(ro, "start_burst", lambda: 2)
-    monkeypatch.setattr(ro, "engine_ceiling", lambda: 9)
+    monkeypatch.setattr(rof, "start_burst", lambda: 2)
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 9)
     ro._reset_for_tests()
     yield
     ro._reset_for_tests()
@@ -103,7 +103,7 @@ def _start(key, session_key: str, spawn, priority=StartPriority.BACKGROUND, clai
         cpu_lane.set_priority(priority)
         if claim:
             await agent_budget.AGENT_BUDGET.acquire(session_key)
-        return await ro.RUNTIME_OWNERSHIP.acquire(key, session_key, spawn, cap=64)
+        return await ro.table().acquire(key, session_key, spawn, cap=64)
 
     return asyncio.get_running_loop().create_task(run(), context=contextvars.copy_context())
 
@@ -125,7 +125,7 @@ async def _place_all(tasks: list[asyncio.Task]) -> list[ro.Acquisition]:
         await _settle()
         for task in tasks:
             if task.done() and task.exception() is None:
-                ro.RUNTIME_OWNERSHIP.mark_started(task.result().lease)
+                ro.table().mark_started(task.result().lease)
     return await finished(asyncio.gather(*tasks), "every start placed")
 
 
@@ -146,12 +146,12 @@ def test_the_8gb_respawn_founds_inside_the_one_room_and_places_every_start(table
         b = budget.budget
         # One room: 3 engines and 9 whole claims are the reading's 21 slots exactly.
         assert len(made) == 3 and b.in_use == 9
-        assert len(made) * leases.ENGINE_FOUND_MB + b.in_use * _MB == EIGHT_GB_FREE_SLOTS * _MB
+        assert len(made) * rof.ENGINE_FOUND_MB + b.in_use * _MB == EIGHT_GB_FREE_SLOTS * _MB
         assert not any(t.done() and t.exception() is not None for t in tasks)
         # The first nine sessions run and end; their slots admit the rest, which join.
         for _ in range(3):
             for task in (t for t in tasks if t.done()):
-                ro.RUNTIME_OWNERSHIP.mark_started(task.result().lease)
+                ro.table().mark_started(task.result().lease)
             await _settle()
         assert sum(t.done() for t in tasks) == 9 and len(made) == 3
         # Sessions that run end and give their slots back; the waiting claims take them
@@ -160,7 +160,7 @@ def test_the_8gb_respawn_founds_inside_the_one_room_and_places_every_start(table
         for _ in range(len(tasks)):
             for i, task in enumerate(tasks):
                 if task.done() and i not in ended:
-                    ro.RUNTIME_OWNERSHIP.mark_started(task.result().lease)
+                    ro.table().mark_started(task.result().lease)
                     b.release(f"subagent:w{i}")
                     ended.add(i)
             await _settle()
@@ -255,7 +255,7 @@ def test_an_engine_ending_wakes_a_held_founding(table, monkeypatch):
         await _settle()
         assert len(made) == 1 and sum(t.done() for t in tasks) == 2
         made[0].alive = False
-        ro.RUNTIME_OWNERSHIP.join_place_free()  # any read that drops the dead engine
+        ro.table().join_place_free()  # any read that drops the dead engine
         await _settle()
         assert len(made) == 2
         for task in tasks:
@@ -281,9 +281,8 @@ def test_with_no_reading_yet_nothing_is_held(table, monkeypatch):
 def test_with_the_budget_off_nothing_is_held(table, monkeypatch):
     budget = _Budget(monkeypatch)
     budget.read(0)
-    monkeypatch.setenv(agent_budget.OFF_ENV, "1")
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")  # the budget runs only with the fabric on
     assert budget.budget.founding_room_mb() is None
-    assert asyncio.run(_founded_by_respawn()) == 10
 
 
 def test_a_persons_start_is_not_held_and_is_charged(table, monkeypatch):
@@ -300,7 +299,7 @@ def test_a_persons_start_is_not_held_and_is_charged(table, monkeypatch):
         # The room is spent and the class has an engine: a worker would wait, a person founds.
         await finished(_start("k", "dashboard:chat-3-1", spawn, fg), "p3")
         assert len(made) == 2
-        assert budget.budget.founding_room_mb() == -leases.ENGINE_FOUND_MB  # still charged
+        assert budget.budget.founding_room_mb() == -rof.ENGINE_FOUND_MB  # still charged
 
     asyncio.run(scenario())
 
@@ -316,7 +315,7 @@ def test_a_founding_that_fails_to_spawn_gives_its_charge_back(table, monkeypatch
             await finished(_start("k", "subagent:w0", spawn), "failed founding")
         assert budget.budget.founding_room_mb() == 8 * _MB
         await finished(_start("k", "subagent:w1", spawn), "next founding")
-        assert budget.budget.founding_room_mb() == 8 * _MB - leases.ENGINE_FOUND_MB
+        assert budget.budget.founding_room_mb() == 8 * _MB - rof.ENGINE_FOUND_MB
 
     asyncio.run(scenario())
 
@@ -333,7 +332,7 @@ def test_a_registration_lease_is_not_a_founding(table, monkeypatch):
             return runtime
 
         placed = await finished(
-            ro.RUNTIME_OWNERSHIP.acquire(runtime, "dashboard:chat-1-1", already_spawned),
+            ro.table().acquire(runtime, "dashboard:chat-1-1", already_spawned),
             "registration lease",
         )
         assert placed.runtime is runtime
@@ -499,7 +498,7 @@ def test_with_the_room_short_one_floor_founding_goes_per_reading(table, monkeypa
         await _settle()
         assert len(made) == 1  # not one per key at once
         budget.read(4)
-        ro.RUNTIME_OWNERSHIP._wake_place_waiters()  # the timed look at the next reading
+        ro.table()._wake_place_waiters()  # the timed look at the next reading
         await _settle()
         assert len(made) == min(2, keys)
         assert not any(t.done() and t.exception() is not None for t in tasks)
@@ -528,7 +527,7 @@ def test_a_persons_start_is_not_held_by_the_one_floor_rule(table, monkeypatch):
 
 
 def test_held_floor_foundings_never_park_for_ever(table, monkeypatch, caplog):
-    """Budget off mid-wait, a cancelled held start, and a frozen reading (P3, P3b, P4)."""
+    """A cancelled held start, and a frozen reading (P3b, P4)."""
     budget = _Budget(monkeypatch)
     budget.read(4)
     clock = _Shifted(monkeypatch, budget)
@@ -546,11 +545,12 @@ def test_held_floor_foundings_never_park_for_ever(table, monkeypatch, caplog):
         tasks[2].cancel()  # a cancelled held start leaves no waiter behind
         await finished(asyncio.gather(tasks[2], return_exceptions=True), "the ended starts")
         await _settle()
-        assert len(ro.RUNTIME_OWNERSHIP._place_waiters) == 1
-        monkeypatch.setenv(agent_budget.OFF_ENV, "1")  # budget off mid-wait
+        assert len(ro.table()._place_waiters) == 1
+        for i in range(4):
+            budget.budget.release(f"subagent:c{i}")
         clock.shift += agent_budget.LIMIT_TTL_SECS + 1
-        await finished(tasks[1], "the held start after the budget went off")
-        assert len(made) == 2 and ro.RUNTIME_OWNERSHIP._place_waiters == []
+        await finished(tasks[1], "the held start once the claims end")
+        assert len(made) == 2 and ro.table()._place_waiters == []
 
     asyncio.run(scenario())
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("founding=")]
@@ -583,7 +583,7 @@ def test_a_held_start_that_joins_through_the_step_pick_logs_its_release(table, m
         third = _start("k", "subagent:s2", spawn)
         await _settle()
         assert not third.done()  # its engine is mid-burst and the room is short
-        ro.RUNTIME_OWNERSHIP.mark_started(first.lease)
+        ro.table().mark_started(first.lease)
         placed = await finished(third, "the held step")
         assert placed.joined and len(made) == 1
 
@@ -607,7 +607,7 @@ def test_a_floor_founding_that_fails_spends_the_readings_floor(table, monkeypatc
         await _settle()
         assert not again.done() and not other.done() and made == []
         budget.read(4)
-        ro.RUNTIME_OWNERSHIP._wake_place_waiters()  # the timed look at the next reading
+        ro.table()._wake_place_waiters()  # the timed look at the next reading
         await _settle()
         assert len(made) == 1 and again.done() != other.done()  # one floor founding again
         for task in (again, other):
@@ -632,7 +632,7 @@ def test_the_founding_line_names_a_key_by_a_stable_digest_only(caplog):
     other = ChatRuntimeKey(**{**fields, "model": "another-model"})
     caplog.set_level("INFO", logger="kiro_crew.runtime_ownership")
     for key in (a, same, other):
-        ro.RuntimeOwnership._log_founding("priced", key, False, 1024.0)
+        rof.FabricRuntimeOwnership._log_founding("priced", key, False, 1024.0)
     digests = [line.split()[1] for line in _founding_lines(caplog)]
     assert digests[0] == digests[1] != digests[2]
     text = "\n".join(_founding_lines(caplog))
@@ -680,17 +680,17 @@ def test_no_wait_in_acquire_outlasts_the_smallest_startup_deadline(
     # Paused on the start clock (test_every_pause_of_the_start_clock_is_resumed_on_every_way_out):
     # the hold past the room, including a no-engine key's floor pacing, a wait for a start
     # place, and the engine-ceiling and mid-burst waits. Bounded under the deadline, not paused:
-    bounded = {"the reap of a dead runtime (_await_reap)": ro.REAP_BOUND_SECS}
+    bounded = {"the reap of a dead runtime (_await_reap)": rof.REAP_BOUND_SECS}
     assert all(bound < deadline for bound in bounded.values()), bounded
     # The floor pacing is paused queue time, so its bound answers to the 1,800 s start-queue cap
     # instead: past it the start would be ended as start_queue_saturated.
     from kiro_crew.subagent_manager.monitoring import _START_QUEUE_MAX_SECS
 
     reading = agent_budget.LIMIT_TTL_SECS + agent_budget._RECHECK_MIN_SECS  # reading_due_in's most
-    assert (ro.RuntimeOwnership.FLOOR_HOLD_READINGS + 1) * reading < _START_QUEUE_MAX_SECS
+    assert (rof.FabricRuntimeOwnership.FLOOR_HOLD_READINGS + 1) * reading < _START_QUEUE_MAX_SECS
     # And it paces up to 40 no-engine kinds one a reading before any founds anyway: a short
     # bound only founds the rest together, the wave that lost the 8 GB host.
-    assert ro.RuntimeOwnership.FLOOR_HOLD_READINGS * agent_budget.LIMIT_TTL_SECS >= 40 * 30
+    assert rof.FabricRuntimeOwnership.FLOOR_HOLD_READINGS * agent_budget.LIMIT_TTL_SECS >= 40 * 30
     # Not paused and not bounded here: waiting on a launch in flight (``founding.done``) is the
     # founder's own spawn, which its own handshake timeouts bound; the joiner runs on that engine.
 
@@ -699,10 +699,10 @@ def test_more_no_engine_keys_than_the_bound_all_found_within_it(table, monkeypat
     budget = _Budget(monkeypatch)
     _room_short(budget)
     caplog.set_level("INFO", logger="kiro_crew.runtime_ownership")
-    keys = ro.RuntimeOwnership.FLOOR_HOLD_READINGS + 10
+    keys = rof.FabricRuntimeOwnership.FLOOR_HOLD_READINGS + 10
     reading = agent_budget.LIMIT_TTL_SECS + 1  # _Budget.read's step
     bound = math.ceil(
-        ro.RuntimeOwnership.FLOOR_HOLD_READINGS * agent_budget.LIMIT_TTL_SECS / reading
+        rof.FabricRuntimeOwnership.FLOOR_HOLD_READINGS * agent_budget.LIMIT_TTL_SECS / reading
     )
 
     async def scenario():
@@ -715,13 +715,13 @@ def test_more_no_engine_keys_than_the_bound_all_found_within_it(table, monkeypat
         founded_by_reading = [sum(t.done() for t in tasks)]
         for _ in range(bound + 1):
             budget.read(4)
-            ro.RUNTIME_OWNERSHIP._wake_place_waiters()  # the timed look at the reading
+            ro.table()._wake_place_waiters()  # the timed look at the reading
             await _settle()
             founded_by_reading.append(sum(t.done() for t in tasks))
         assert founded_by_reading[bound - 1] < keys  # paced while under the bound
         assert founded_by_reading[bound] == keys  # every one founded by the bound, none parks
         assert all(t.exception() is None for t in tasks)
-        assert ro.RUNTIME_OWNERSHIP._place_waiters == []
+        assert ro.table()._place_waiters == []
 
     asyncio.run(scenario())
     outcomes = [line.split()[0] for line in _founding_lines(caplog)]
@@ -750,7 +750,7 @@ def test_a_held_start_that_joins_a_launch_in_flight_logs_joined(table, monkeypat
         await _settle()
         assert not any(t.done() for t in held)  # no engine, the reading's floor spent
         budget.read(0)
-        ro.RUNTIME_OWNERSHIP._wake_place_waiters()  # one founds, the other joins its launch
+        ro.table()._wake_place_waiters()  # one founds, the other joins its launch
         await _settle()
         gate.set()
         placed = await finished(asyncio.gather(*held), "the founder and the joiner")
@@ -776,12 +776,12 @@ def test_a_key_with_an_engine_waits_on_the_room_past_the_hold_bound(table, monke
         held = _start("k", "dashboard:worker-2", spawn)
         for _ in range(10):
             budget.read(0)  # the claims are resident: the host shows nothing more free
-            ro.RUNTIME_OWNERSHIP._wake_place_waiters()
+            ro.table()._wake_place_waiters()
             await _settle()
             assert not held.done() and len(made) == 1  # mid-burst engine, room short: waits
         for i in range(4):
             budget.budget.release(f"subagent:c{i}")  # the room grows
-        ro.RUNTIME_OWNERSHIP._wake_place_waiters()
+        ro.table()._wake_place_waiters()
         placed = await finished(held, "the held start once the room grew")
         assert not placed.joined and len(made) == 2
 
@@ -809,12 +809,12 @@ class _Clock:
 def _clocked(key, session_key: str, spawn, clock, cap: int = 64):
     async def run() -> ro.Acquisition:
         cpu_lane.set_priority(StartPriority.BACKGROUND)
-        return await ro.RUNTIME_OWNERSHIP.acquire(key, session_key, spawn, cap=cap, clock=clock)
+        return await ro.table().acquire(key, session_key, spawn, cap=cap, clock=clock)
 
     return asyncio.get_running_loop().create_task(run(), context=contextvars.copy_context())
 
 
-@pytest.mark.parametrize("way_out", ["founded", "joined", "cancelled", "raised", "budget_off"])
+@pytest.mark.parametrize("way_out", ["founded", "joined", "cancelled", "raised"])
 def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monkeypatch, way_out):
     budget = _Budget(monkeypatch)
     _room_short(budget)
@@ -833,17 +833,14 @@ def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monke
         await _settle()
         assert not held.done() and clock.events[-1] == "q"  # paused while held
         if way_out == "joined":
-            ro.RUNTIME_OWNERSHIP.mark_started(first.lease)
+            ro.table().mark_started(first.lease)
         elif way_out == "cancelled":
             held.cancel()
-        elif way_out == "budget_off":
-            monkeypatch.setenv(agent_budget.OFF_ENV, "1")
-            ro.RUNTIME_OWNERSHIP._wake_place_waiters()
         else:  # founded / raised: the claims end, the charges age out, and it founds
             for i in range(4):
                 budget.budget.release(f"subagent:c{i}")
             budget.read(4, after=agent_budget.WARM_SECS)
-            ro.RUNTIME_OWNERSHIP._wake_place_waiters()
+            ro.table()._wake_place_waiters()
         await finished(asyncio.gather(held, return_exceptions=True), "the ended starts")
         assert clock.balanced(), clock.events
 
@@ -888,7 +885,7 @@ def test_a_sub_agent_held_behind_full_engines_is_not_reaped_and_starts_when_a_le
             manager._is_startup_stalled(info, later, info._exec_started_mono + deadline + 100.0)
             is False
         )
-        await ro.RUNTIME_OWNERSHIP.release(leases[0].lease)  # a lease ends
+        await ro.table().release(leases[0].lease)  # a lease ends
         placed = await finished(held, "the held sub-agent")
         assert placed.joined and len(made) == 1
         assert info._gate_wait_started_mono is None  # the clock runs again past the lease table
@@ -929,10 +926,16 @@ def test_every_start_caller_of_acquire_passes_a_start_clock():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             func = getattr(node, "func", None)
             if isinstance(func, ast.Attribute) and func.attr == "acquire":
-                if getattr(func.value, "id", None) == "RUNTIME_OWNERSHIP":
+                owner = func.value
+                if isinstance(owner, ast.Call):  # ``table().acquire``
+                    owner = owner.func
+                if getattr(owner, "id", None) in ("RUNTIME_OWNERSHIP", "table"):
                     site = f"{path.relative_to(src).as_posix()}:{node.lineno}"
                     calls[site] = any(k.arg == "clock" for k in node.keywords)
     # The registration lease records a session on a runtime already running: it never waits.
     registration = [s for s in calls if s.startswith("acp/session_provider_lifecycle.py")]
+    # Main's preview placement (``providers/chat_share.py``, main's bytes) runs only with
+    # the fabric off, where the lease table has no start clock; the fabric's passes one.
+    mains = [s for s in calls if s.startswith("providers/chat_share.py:")]
     assert calls and len(registration) == 1, calls
-    assert all(calls[s] for s in calls if s not in registration), calls
+    assert all(calls[s] for s in calls if s not in registration + mains), calls

@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import fabric_fields, mcp_dashboard_tool_list, mcp_work_tool_list
+from kiro_crew import fabric_fields, fabric_fields_on
 from kiro_crew import validation as v
 from kiro_crew import work_ledger_records as wl
 from kiro_crew.validation_parts import field_engine
@@ -72,6 +72,8 @@ MAINS_ANSWERS: dict[tuple[str, str], str] = {
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -106,17 +108,18 @@ def test_every_registered_schema_of_a_gated_tool_is_narrowed_off(fabric):
         schemas = obj.values() if isinstance(obj, dict) else [obj]
         for schema in schemas:
             if isinstance(schema, field_engine.ToolSchema):
-                for gated in fabric_fields.FABRIC_FIELDS.get(schema.tool_name, ()):
+                for gated in fabric_fields_on.FABRIC_FIELDS.get(schema.tool_name, ()):
                     seen.add(schema.tool_name)
                     refused = "unknown field" in _answer(schema, {gated: True})
                     assert refused is not fabric, (name, gated)
-    assert seen == set(fabric_fields.FABRIC_FIELDS)
+    assert seen == set(fabric_fields_on.FABRIC_FIELDS)
 
 
 def test_a_cap_past_mains_bound_is_refused_with_mains_text_off(fabric):
     answer = _answer(v.WORK_LEDGER_RECORD_SCHEMA, {"action": "goal", "concurrency_cap": 33})
     assert answer == ("accepted" if fabric else "concurrency_cap: must be <= 32")
-    assert fabric_fields.OFF_CONCURRENCY_CAP == wl.MAX_GOAL_CONCURRENCY_CAP
+    cap = next(f for f in v.WORK_LEDGER_RECORD_SCHEMA.fields if f.name == "concurrency_cap")
+    assert cap.max_val == wl.MAX_GOAL_CONCURRENCY_CAP
 
 
 @pytest.mark.parametrize("count", [50, 51])
@@ -130,10 +133,9 @@ def test_a_broadcast_past_mains_targets_bound_is_refused_with_mains_text_off(fab
 
 
 def test_the_validators_gate_what_the_lists_gate():
-    for module in (mcp_dashboard_tool_list, mcp_work_tool_list):
-        for tool, names in module._FABRIC_ARGS.items():
-            assert fabric_fields.FABRIC_FIELDS[tool] == set(names), tool
-    assert set(mcp_dashboard_tool_list._FABRIC_TOOLS) == fabric_fields.FABRIC_TOOLS
+    for tool, added in fabric_fields_on._ADDED_PROPERTIES.items():
+        assert fabric_fields_on.FABRIC_FIELDS[tool] == {name for _a, name, _s in added}, tool
+    assert {fabric_fields_on.WORK_GRANT_MCP_ROW["name"]} == fabric_fields.FABRIC_TOOLS
 
 
 def test_accept_eval_refuses_settle_off_at_the_work_servers_entry(fabric):
@@ -158,12 +160,14 @@ def test_work_grant_mcp_is_an_unknown_tool_off(fabric):
 
     routes = {"POST /api/work-ledger/grant-mcp": {"ok": True, "servers_added": []}}
     ctx = ToolContext(InMemoryDashboardClient(routes), Caller.strict("dashboard:chat-1-100"))
-    out = TABLE.call("work_grant_mcp", {"item_id": "it_00000000", "servers": ["x"]}, ctx)
+    # The table the server dispatches through: main's off, the fabric's on.
+    table = TABLE
+    out = table.call("work_grant_mcp", {"item_id": "it_00000000", "servers": ["x"]}, ctx)
     assert (out == "Error: unknown tool 'work_grant_mcp'") is not fabric
     # Main has no schema for the name, so even arguments its schema would refuse
     # reach the unknown-tool answer.
     if not fabric:
-        assert TABLE.call("work_grant_mcp", {}, ctx) == "Error: unknown tool 'work_grant_mcp'"
+        assert table.call("work_grant_mcp", {}, ctx) == "Error: unknown tool 'work_grant_mcp'"
 
 
 @pytest.mark.parametrize("bound", [10, 100, None])

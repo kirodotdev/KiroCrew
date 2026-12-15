@@ -37,6 +37,10 @@ from kiro_crew.session import SessionManager, _Session
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager.run_start import KAS_SHARED_CHILDREN_PER_PARENT
 
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 _SID = "sess_5d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 _CLOSE_CAPS = {"sessionCapabilities": {"close": {}, "delete": {}}}
 _PARENT = "dashboard:kas-parent"

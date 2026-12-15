@@ -102,8 +102,8 @@ def test_a_held_engine_claim_that_keeps_every_server_drops_to_two_slots_not_one(
 
 
 def test_the_budget_claim_hands_the_every_server_price_to_the_budget(monkeypatch):
+    from kiro_crew import claims_fabric
     from kiro_crew.agent_budget import AGENT_BUDGET, _engine
-    from kiro_crew.session_parts import claims
     from kiro_crew.start_priority import StartPriority
 
     seen = []
@@ -120,7 +120,7 @@ def test_the_budget_claim_hands_the_every_server_price_to_the_budget(monkeypatch
     monkeypatch.setattr(turn_class, "own_scope", lambda key, override=None: False)
 
     async def run():
-        async with claims._budget_claim(KEY, StartPriority.BACKGROUND, "kas"):
+        async with claims_fabric._budget_claim(KEY, StartPriority.BACKGROUND, "kas"):
             pass
 
     asyncio.run(run())

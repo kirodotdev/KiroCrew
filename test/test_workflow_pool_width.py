@@ -44,11 +44,3 @@ def test_an_unset_concurrency_takes_the_default_width_under_the_budget(monkeypat
 def test_a_set_concurrency_keeps_its_own_width(monkeypatch):
     monkeypatch.setattr(AGENT_BUDGET, "limit", lambda: 99)
     assert _pool_width(monkeypatch, 3) == (3, 2)
-
-
-def test_a_lifted_budget_bounds_no_width(monkeypatch):
-    from kiro_crew import limits_off
-
-    monkeypatch.setenv(limits_off.ENV, "agent_budget")
-    monkeypatch.setattr(AGENT_BUDGET, "limit", lambda: 7)
-    assert _pool_width(monkeypatch, None) == (limits_off.UNLIMITED, 2)

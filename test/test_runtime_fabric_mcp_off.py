@@ -15,7 +15,12 @@ from typing import Any
 import pytest
 
 from kiro_crew import automated_mcp_scope, hooks, worker_mcp_selection
-from kiro_crew.acp import child_spawn_record, kas_mcp_list_ask, runtime_session_setup
+from kiro_crew.acp import (
+    child_spawn_record,
+    fabric_runtime_session_setup,
+    kas_mcp_list_ask,
+    runtime_session_setup,
+)
 from kiro_crew.acp.kas_agents_mcp_servers import _project_mcp_servers
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.config.integration_sections import (
@@ -85,14 +90,23 @@ def test_a_narrowed_records_child_gets_no_note_with_the_fabric_off(monkeypatch, 
 def test_the_mcp_not_given_row_refuses_only_with_the_fabric_on(fabric, monkeypatch) -> None:
     monkeypatch.setattr(worker_mcp_selection, "gate_refusal", lambda key, server: "not given")
     facts: Any = SimpleNamespace(
-        call=SimpleNamespace(mcp_server="slack"), normalized="post", session_key="dashboard:w"
+        call=SimpleNamespace(mcp_server="slack", spec_parent_limits=()),
+        normalized="post",
+        session_key="dashboard:w",
     )
 
-    verdict = hooks._tier_mcp_not_given(facts, None)
+    # Main's table has no such row: the refusal runs where ``spec-parent-limits``
+    # would answer nothing, on only, stamped with the row name the fabric gave it.
+    assert all(t.name != "mcp-not-given" for t in hooks.GATE_TIERS)
+    verdict = hooks._tier_spec_parent_limits(facts, None)
 
     assert (verdict is not None) is fabric
     if fabric:
-        assert verdict == hooks.ToolHookResult.deny_policy("not given")
+        assert (verdict.action, verdict.reason, verdict.tier) == (
+            hooks.ToolHookResult.deny_policy("not given").action,
+            "not given",
+            "mcp-not-given",
+        )
 
 
 # Row 15: Kiro Crew's own servers stubbed through the daemon.
@@ -171,7 +185,7 @@ async def test_a_kas_session_keeps_its_stubs_with_the_fabric_off(fabric, monkeyp
     monkeypatch.setattr(http_session.http_listener, "held_port", lambda sock: 4321)
     monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda sock: 77)
     monkeypatch.setattr(http_session, "build_claim_frame", lambda *a: {"caller": {}, "pid": 1})
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(fabric_runtime_session_setup.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(acp_runtime, "send_claim", noop)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", noop)
     monkeypatch.setattr(acp_runtime, "publish_session_token", lambda *a: None)
@@ -488,10 +502,10 @@ async def _make_child(maker: str, parent, monkeypatch):
     from kiro_crew import execution_context, workflow_memory
     from kiro_crew.cron_service.identity import cron_capture_execution
     from kiro_crew.dashboard import chat_fork
-    from kiro_crew.dashboard.session_control_parts.worker_mcp_servers import (
+    from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
+    from kiro_crew.fabric_worker_mcp_servers import (
         mcp_selection_for_child,
     )
-    from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
 
     scope = automated_mcp_scope
     kwargs: dict[str, Any] = {"template": "kirocrew-worker", "backend": "kas", "spec": None}
@@ -1096,7 +1110,7 @@ from kiro_crew import execution_context
 from kiro_crew.execution_context import (
     ExecutionContext, MemoryStoreRef, bind_session_execution,
 )
-from kiro_crew.workflow_memory import _bind_step
+from kiro_crew.workflow_memory import bind_session_execution as _bind
 
 os.environ["KIROCREW_RUNTIME_FABRIC"] = "1"
 first = ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew", mcp_selection=(), mcp_bare=True)
@@ -1105,7 +1119,7 @@ os.environ["KIROCREW_RUNTIME_FABRIC"] = "0"
 execution_context._LIVE_EXECUTIONS.clear()  # the gateway restarted off
 run = ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew")
 try:
-    _bind_step("wf:run-1:named", run, "kirocrew", ["slack"], None, session="named")
+    _bind("wf:run-1:named", run)  # off: WorkflowScope.prepare binds as main does
     print(json.dumps({"bind_step": "ok"}))
 except Exception as exc:
     print(json.dumps({"bind_step": f"refused: {exc}"}))
@@ -1225,7 +1239,7 @@ def test_no_off_branch_in_src_assigns_drops_or_replaces_the_fields() -> None:
         ("_durable_vouch.py", "_off_form", "filter"): "a compare of the raw file; stores nothing",
         ("_durable_vouch.py", "_off_form", "names"): "the same compare",
         ("execution_context.py", "_compared", "names"): "equality skips them off; stores nothing",
-        ("execution_context.py", "_oversized_retained_field", "names"): "a size check; reads only",
+        ("execution_context_fabric.py", "oversized_servers", "names"): "a size check, on only",
         ("execution_context.py", "execution_from_record", "keyword"): "decodes as stored",
         ("execution_context.py", "to_record", "subscript"): "omits only an empty field",
         ("execution_context.py", "derive_execution", "keyword"): "copies the parent as found",
@@ -1233,7 +1247,7 @@ def test_no_off_branch_in_src_assigns_drops_or_replaces_the_fields() -> None:
         ("dashboard/chat_fork.py", "_bind_fork_execution", "keyword"): "behind selection_of",
         ("dashboard/handlers/work_grant_mcp.py", "_clear", "keyword"): "behind selection_of",
         (
-            "dashboard/session_control_parts/worker_mcp_servers.py",
+            "fabric_worker_mcp_servers.py",
             "mcp_selection_for_child",
             "keyword",
         ): "behind selection_of",

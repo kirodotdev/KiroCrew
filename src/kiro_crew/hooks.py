@@ -86,6 +86,7 @@ from kiro_crew.hook_runtime.denied_commands import (  # noqa: F401
     _governance_pinned_command_ids,
     _last_good_rules,
     _publish_denied_state,
+    _read_denied_commands_state,
     effective_denied_regexes_from_config,
     hooks_config_from_config_dict,
     load_denied_commands_state,
@@ -1608,7 +1609,14 @@ def _tier_spec_parent_limits(facts: GateFacts, tier: GateTier) -> ToolHookResult
     no record refuses and one cannot decide loses the run's own spec grants for the
     rows below (``spec_parent_gate.withhold_undecided``), so it asks as the parent's does.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 - off the listing path
+
     if not facts.call.spec_parent_limits:
+        if runtime_fabric_on():
+            # The fabric's ``mcp-not-given`` refusal runs right after this row (on only).
+            from kiro_crew.hooks_fabric import mcp_not_given  # noqa: PLC0415
+
+            return mcp_not_given(facts)
         return None
     from kiro_crew.platform import spec_parent_gate  # noqa: PLC0415 - rare path
 
@@ -1621,32 +1629,11 @@ def _tier_spec_parent_limits(facts: GateFacts, tier: GateTier) -> ToolHookResult
     verdict = spec_parent_gate.refusal(facts, tier, rows)
     if verdict is None:
         spec_parent_gate.withhold_undecided(facts, _spec_builtin_names(facts.call))
+        if runtime_fabric_on():
+            from kiro_crew.hooks_fabric import mcp_not_given  # noqa: PLC0415
+
+            return mcp_not_given(facts)
     return verdict
-
-
-def _tier_mcp_not_given(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
-    """A call to an MCP server the session's ``mcp_servers`` selection withholds.
-
-    The conditions live in :func:`kiro_crew.worker_mcp_selection.gate_refusal`, which
-    reads the session's execution record, so only a call naming a server pays for it.
-    The server is the ``_meta.kiro`` identity, verified or not, else a
-    ``mcp__<server>__<tool>`` title: like ``mcp-auto-deny``, a row that only refuses.
-    Inactive with the Runtime Fabric off, where main has no such row.
-    """
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 - off the listing path
-
-    if not runtime_fabric_on():
-        return None
-    if facts.call.mcp_server:
-        server = facts.call.mcp_server
-    elif facts.normalized.startswith("mcp__"):
-        server = mcp_title_to_ref(facts.normalized).partition("/")[0].removeprefix("@")
-    else:
-        return None
-    from kiro_crew import worker_mcp_selection  # noqa: PLC0415 - off the listing path
-
-    reason = worker_mcp_selection.gate_refusal(facts.session_key, server)
-    return ToolHookResult.deny_policy(reason) if reason else None
 
 
 # The tool gate, row by row, in the order ``HookManager.judge`` runs it. Built after
@@ -1678,7 +1665,6 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("spec-denies", "deny_policy", _tier_spec_denies),
     GateTier("spec-unjudged-denies", "deny_policy", _tier_spec_unjudged_denies),
     GateTier("spec-parent-limits", "deny_policy", _tier_spec_parent_limits),
-    GateTier("mcp-not-given", "deny_policy", _tier_mcp_not_given),
     GateTier("app-own-server", "grant", _tier_app_own_server),
     GateTier("app-own-tools", "grant", _tier_app_own_tools),
     GateTier("app-browser-sites", "grant", _tier_app_browser_sites),

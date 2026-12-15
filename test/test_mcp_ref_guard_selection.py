@@ -19,7 +19,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from kiro_crew import agent as agent_mod
-from kiro_crew.acp import client_mcp_array, runtime_session_setup, session_mcp
+from kiro_crew import worker_mcp_selection
+from kiro_crew.acp import mcp_array_fabric, runtime_session_setup, session_mcp
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef, bind_session_execution
@@ -160,7 +161,7 @@ def test_the_guard_reads_no_record_and_survives_a_raising_narrowing(
     reads: list[Any] = []
     from kiro_crew import execution_context, worker_mcp_selection
 
-    monkeypatch.setattr(client_mcp_array, "guard_scope", lambda *a: reads.append(a))
+    monkeypatch.setattr(mcp_array_fabric, "guard_scope", lambda *a: reads.append(a))
     monkeypatch.setattr(worker_mcp_selection, "session_scope", lambda *a: reads.append(a))
     monkeypatch.setattr(
         execution_context, "read_session_execution", lambda *a, **k: reads.append(a)
@@ -171,7 +172,7 @@ def test_the_guard_reads_no_record_and_survives_a_raising_narrowing(
     def _boom(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("narrowing exploded")
 
-    monkeypatch.setattr(client_mcp_array, "narrowed_spec", _boom)
+    monkeypatch.setattr(mcp_array_fabric, "narrowed_spec", _boom)
     assert _guard(client, wire) == ()  # the guard is silent; the session goes on
 
 
@@ -180,7 +181,7 @@ def test_the_scope_changes_nothing_but_the_guard(fabric, tmp_path, agents_dir, m
     _bind(_NARROWED, ())
     client = _client(tmp_path, ACP_BACKEND_CLAUDE, _NARROWED)
     first = json.dumps(client._resolve_session_mcp_servers(), sort_keys=True)
-    monkeypatch.setattr(client_mcp_array, "guard_scope", lambda _k: (("other",), True))
+    monkeypatch.setattr(mcp_array_fabric, "guard_scope", lambda _k: (("other",), True))
     second = json.dumps(client._resolve_session_mcp_servers(), sort_keys=True)
     assert first == second and client._mcp_ref_scope == (("other",), True)
 
@@ -227,7 +228,7 @@ def test_two_sessions_on_one_shared_runtime_each_judged_by_their_own_scope(fabri
     assert handle.mcp_session_report.return_value.record_unresolved_refs.call_count == 1
 
 
-def test_the_runtime_scope_rides_the_call_from_the_hop(monkeypatch) -> None:
+def test_the_runtime_scope_rides_the_call_from_the_hop(monkeypatch, runtime_fabric_on) -> None:
     """Read in the to_thread hop beside the projection, carried on ``_MirroredSessionMcp``
     to create and load, never stored on the runtime or the handle."""
     from kiro_crew.acp import runtime_session_create, runtime_session_load
@@ -248,7 +249,7 @@ def test_the_runtime_scope_rides_the_call_from_the_hop(monkeypatch) -> None:
 
     from kiro_crew.acp.runtime import AcpRuntime
 
-    monkeypatch.setattr(runtime_session_setup, "narrowed_spec", _boom)
+    monkeypatch.setattr(worker_mcp_selection, "narrowed_spec", _boom)
     rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_CLAUDE, expect_mcp_reports=False)
     assert _runtime_guard(rt, ((), False)) == ()  # silent, never raised
 

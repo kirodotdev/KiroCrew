@@ -1035,10 +1035,11 @@ async def test_reports_refused_during_a_back_off_reach_the_next_turn(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pressed", [False, True], ids=["tick", "fire-now"])
 async def test_off_a_watched_patrol_with_open_items_stands_down_as_main(
-    svc, _nosleep, _watched_board, caplog, pressed
+    svc, _nosleep, _watched_board, caplog, pressed, monkeypatch
 ):
     """No back-off, no notice, no paid record; a press buys no turn past the bound; and a
     worker's push meets main's refusal, not the back-off's."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     loop = await _armed(svc)
     svc._cancel_timer(loop.id)
     delays, events, fired = _recorded(svc)
@@ -1065,8 +1066,9 @@ async def test_off_a_watched_patrol_with_open_items_stands_down_as_main(
 
 @pytest.mark.asyncio
 async def test_off_a_worker_push_after_a_persons_press_re_arms_as_main(
-    svc, _nosleep, _watched_board
+    svc, _nosleep, _watched_board, monkeypatch
 ):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     loop = await _armed(svc)
     svc._cancel_timer(loop.id)
     delays, _events, _fired = _recorded(svc)
@@ -1101,10 +1103,13 @@ class _FrozenTime:
 def frozen_clock(monkeypatch) -> _FrozenTime:
     import time as real_time
 
+    from kiro_crew import fabric_autonudge_firing as firing_fabric
     from kiro_crew.autonudge_service import firing
 
     clock = _FrozenTime(real_time.time())
     monkeypatch.setattr(firing, "time", clock)
+    # The back-off's deadline is set by the fabric's part (``firing_fabric``).
+    monkeypatch.setattr(firing_fabric, "time", clock)
     return clock
 
 

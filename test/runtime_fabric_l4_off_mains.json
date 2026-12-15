@@ -1,0 +1,781 @@
+{
+ "_source": "main 41b3bb88f3c, a git archive; each scenario of test_runtime_fabric_l4_off_scenarios.py run there",
+ "admission": {
+  "floor": {
+   "done": false,
+   "error": "",
+   "events": [
+    "low_memory"
+   ],
+   "min_gb": [
+    5.0
+   ],
+   "outcomes": [
+    "deferred_low_memory"
+   ],
+   "queue": 0,
+   "queued": true,
+   "reason": "low_memory"
+  },
+  "over_cap": {
+   "done": false,
+   "error": "",
+   "events": [
+    "concurrency_limit"
+   ],
+   "min_gb": [
+    8.0
+   ],
+   "outcomes": [],
+   "queue": 0,
+   "queued": true,
+   "reason": "concurrency_limit"
+  },
+  "pressure_hold": {
+   "done": false,
+   "error": "",
+   "events": [
+    "memory_pressure"
+   ],
+   "min_gb": [
+    6.0
+   ],
+   "outcomes": [
+    "deferred_memory_pressure"
+   ],
+   "queue": 0,
+   "queued": true,
+   "reason": "memory_pressure"
+  },
+  "pressure_nested": {
+   "done": true,
+   "error": "RuntimeError: memory_unavailable: could not persist this run's memory binding",
+   "events": [],
+   "min_gb": [
+    6.0
+   ],
+   "outcomes": [],
+   "queue": 4,
+   "queued": false,
+   "reason": ""
+  },
+  "queued_by_stagger": {
+   "done": false,
+   "error": "",
+   "events": [
+    "concurrency_limit"
+   ],
+   "min_gb": [
+    5.0
+   ],
+   "outcomes": [],
+   "queue": 1,
+   "queued": true,
+   "reason": "concurrency_limit"
+  },
+  "shared": {
+   "kas": [
+    [
+     7,
+     true,
+     true,
+     "",
+     false
+    ],
+    [
+     "spawn",
+     [
+      false,
+      ""
+     ],
+     []
+    ],
+    [
+     8,
+     true,
+     false,
+     "the KAS parent's process is full",
+     true
+    ],
+    [
+     "spawn",
+     [
+      false,
+      ""
+     ],
+     []
+    ]
+   ],
+   "kiro": [
+    [
+     7,
+     true,
+     true,
+     "",
+     false
+    ],
+    [
+     "spawn",
+     [
+      false,
+      ""
+     ],
+     []
+    ],
+    [
+     8,
+     true,
+     true,
+     "",
+     false
+    ],
+    [
+     "spawn",
+     [
+      false,
+      ""
+     ],
+     []
+    ]
+   ]
+  },
+  "spawn_async_queued": {
+   "info": [
+    true,
+    "concurrency_limit",
+    ""
+   ],
+   "store": true
+  },
+  "starts": {
+   "done": true,
+   "error": "RuntimeError: memory_unavailable: could not persist this run's memory binding",
+   "events": [],
+   "min_gb": [
+    5.0
+   ],
+   "outcomes": [],
+   "queue": 0,
+   "queued": false,
+   "reason": ""
+  },
+  "tree": [
+   [
+    "over_cap",
+    "running",
+    "running",
+    "queued"
+   ],
+   [
+    "reserve",
+    "waiting_children",
+    "running",
+    "queued",
+    false,
+    false
+   ],
+   [
+    "resume",
+    "running",
+    false,
+    "queued"
+   ],
+   [
+    "queued_runs",
+    "running"
+   ],
+   [
+    "done",
+    0,
+    {
+     "done": 4
+    }
+   ]
+  ],
+  "turn_seams": {
+   "calls": [
+    [
+     "taken",
+     "info-1"
+    ],
+    [
+     "taken",
+     "info-1"
+    ],
+    [
+     "yield",
+     "info-1",
+     "sig-429"
+    ],
+    [
+     "sleep",
+     2.5
+    ]
+   ],
+   "park": "parked",
+   "shared": [
+    true,
+    false
+   ]
+  },
+  "unmeasurable": {
+   "done": false,
+   "error": "",
+   "events": [
+    "concurrency_limit"
+   ],
+   "min_gb": [
+    5.0
+   ],
+   "outcomes": [
+    "memory_check_unavailable"
+   ],
+   "queue": 0,
+   "queued": true,
+   "reason": "concurrency_limit"
+  }
+ },
+ "rest": {
+  "fields": [
+   "0",
+   "8",
+   "0.0",
+   "20",
+   "0.5",
+   "0"
+  ],
+  "manager": [
+   [
+    [
+     "SubagentManager",
+     [
+      "agent.max_subagents",
+      "agent.subagent_auto_max",
+      "agent.spawn_min_memory_gb",
+      "agent.subagent_mem_buffer_pct",
+      "agent.subagent_cost_gb",
+      "session.pool_size",
+      "agent.subagent_max_turns",
+      "agent.subagent_timeout_secs",
+      "agent.subagent_stall_idle_secs",
+      "agent.subagent_spawn_stagger_secs",
+      "agent.subagent_result_ttl_secs",
+      "agent.completion_keep",
+      "agent.completion_keep_chars",
+      "agent.subagent_queue_max_wait_secs"
+     ]
+    ]
+   ],
+   3
+  ],
+  "record": [
+   "x",
+   false,
+   false,
+   "persistent"
+  ],
+  "sizing": [
+   [
+    8,
+    8
+   ],
+   [
+    8,
+    8
+   ],
+   [
+    8,
+    8
+   ],
+   [
+    8,
+    8
+   ],
+   [
+    3,
+    3
+   ]
+  ],
+  "welcome": [
+   "hi",
+   ""
+  ]
+ },
+ "spawn": {
+  "handlers": {
+   "adaptive": [
+    200,
+    [
+     "adaptive",
+     "throttle"
+    ]
+   ],
+   "continue_none": [
+    429,
+    {
+     "code": "capacity_reached",
+     "error": "capacity reached (4)"
+    },
+    [
+     "_memory_mode",
+     "agent",
+     "cwd",
+     "max_turns",
+     "model",
+     "parent_session_key",
+     "silent"
+    ]
+   ],
+   "continue_ok": [
+    200,
+    {
+     "conversation": "conv1",
+     "id": "run2",
+     "status": "spawned"
+    },
+    [
+     "_memory_mode",
+     "agent",
+     "cwd",
+     "max_turns",
+     "model",
+     "parent_session_key",
+     "silent"
+    ]
+   ],
+   "spawn_none": [
+    429,
+    {
+     "counted": true,
+     "error": "capacity reached (4)"
+    },
+    [
+     "_execution_context",
+     "_memory_mode",
+     "_parent_project_dirs",
+     "_parent_spawn_policy",
+     "agent",
+     "approval_mode",
+     "backend",
+     "batch_id",
+     "batch_total",
+     "crew",
+     "cwd",
+     "include_lessons",
+     "include_memory",
+     "include_project",
+     "keep",
+     "label",
+     "max_turns",
+     "memory_store",
+     "model",
+     "parent_session_key",
+     "reasoning_effort",
+     "silent"
+    ]
+   ],
+   "spawn_ok": [
+    200,
+    {
+     "id": "r1",
+     "parent_work_supported": false,
+     "status": "spawned",
+     "task": "x"
+    },
+    [
+     "_execution_context",
+     "_memory_mode",
+     "_parent_project_dirs",
+     "_parent_spawn_policy",
+     "agent",
+     "approval_mode",
+     "backend",
+     "batch_id",
+     "batch_total",
+     "crew",
+     "cwd",
+     "include_lessons",
+     "include_memory",
+     "include_project",
+     "keep",
+     "label",
+     "max_turns",
+     "memory_store",
+     "model",
+     "parent_session_key",
+     "reasoning_effort",
+     "silent"
+    ]
+   ],
+   "spawn_queued_cap": [
+    200,
+    {
+     "id": "q2",
+     "parent_work_supported": false,
+     "status": "spawned",
+     "task": "x"
+    },
+    [
+     "_execution_context",
+     "_memory_mode",
+     "_parent_project_dirs",
+     "_parent_spawn_policy",
+     "agent",
+     "approval_mode",
+     "backend",
+     "batch_id",
+     "batch_total",
+     "crew",
+     "cwd",
+     "include_lessons",
+     "include_memory",
+     "include_project",
+     "keep",
+     "label",
+     "max_turns",
+     "memory_store",
+     "model",
+     "parent_session_key",
+     "reasoning_effort",
+     "silent"
+    ]
+   ],
+   "spawn_queued_low": [
+    200,
+    {
+     "id": "q1",
+     "parent_work_supported": false,
+     "reason": "low_memory",
+     "reason_detail": "",
+     "status": "queued",
+     "task": "x"
+    },
+    [
+     "_execution_context",
+     "_memory_mode",
+     "_parent_project_dirs",
+     "_parent_spawn_policy",
+     "agent",
+     "approval_mode",
+     "backend",
+     "batch_id",
+     "batch_total",
+     "crew",
+     "cwd",
+     "include_lessons",
+     "include_memory",
+     "include_project",
+     "keep",
+     "label",
+     "max_turns",
+     "memory_store",
+     "model",
+     "parent_session_key",
+     "reasoning_effort",
+     "silent"
+    ]
+   ],
+   "spawn_rejected": [
+    400,
+    {
+     "code": "spawn_rejected",
+     "counted": true,
+     "error": "cwd not allowed"
+    },
+    [
+     "_execution_context",
+     "_memory_mode",
+     "_parent_project_dirs",
+     "_parent_spawn_policy",
+     "agent",
+     "approval_mode",
+     "backend",
+     "batch_id",
+     "batch_total",
+     "crew",
+     "cwd",
+     "include_lessons",
+     "include_memory",
+     "include_project",
+     "keep",
+     "label",
+     "max_turns",
+     "memory_store",
+     "model",
+     "parent_session_key",
+     "reasoning_effort",
+     "silent"
+    ]
+   ],
+   "spawn_stopped": [
+    409,
+    {
+     "code": "stopped_before_start",
+     "counted": true,
+     "error": "the run was stopped before it started; nothing ran"
+    },
+    [
+     "_execution_context",
+     "_memory_mode",
+     "_parent_project_dirs",
+     "_parent_spawn_policy",
+     "agent",
+     "approval_mode",
+     "backend",
+     "batch_id",
+     "batch_total",
+     "crew",
+     "cwd",
+     "include_lessons",
+     "include_memory",
+     "include_project",
+     "keep",
+     "label",
+     "max_turns",
+     "memory_store",
+     "model",
+     "parent_session_key",
+     "reasoning_effort",
+     "silent"
+    ]
+   ]
+  },
+  "tools": {
+   "bodies": [
+    [
+     "/api/spawn",
+     [
+      "agent",
+      "batch_total",
+      "memory_default",
+      "parent_session",
+      "task"
+     ]
+    ],
+    [
+     "/api/spawn",
+     [
+      "agent",
+      "batch_total",
+      "memory_default",
+      "parent_session",
+      "task"
+     ]
+    ],
+    [
+     "/api/spawn/conv1/continue",
+     [
+      "parent_session",
+      "task"
+     ]
+    ]
+   ],
+   "continue_text": "Continued conversation conv1 as run run2. The result will arrive as a [Subagent completion event] \u2014 reply with one line saying what you continued, then END YOUR TURN and wait for it.",
+   "gets": [
+    "/api/spawn/adaptive"
+   ],
+   "run_text": false
+  }
+ },
+ "task": {
+  "bad": [
+   200,
+   {
+    "ok": true,
+    "spec": true,
+    "task_id": "tid-1"
+   },
+   [
+    "agent",
+    "auto_approve",
+    "execution_context",
+    "include_memory",
+    "memory_default",
+    "name",
+    "session_key",
+    "source",
+    "workspace_dir"
+   ]
+  ],
+  "clamp": [
+   4,
+   4,
+   2,
+   4
+  ],
+  "named": [
+   200,
+   {
+    "ok": true,
+    "spec": true,
+    "task_id": "tid-1"
+   },
+   [
+    "agent",
+    "auto_approve",
+    "execution_context",
+    "include_memory",
+    "memory_default",
+    "name",
+    "session_key",
+    "source",
+    "workspace_dir"
+   ]
+  ],
+  "plain": [
+   200,
+   {
+    "ok": true,
+    "spec": true,
+    "task_id": "tid-1"
+   },
+   [
+    "agent",
+    "auto_approve",
+    "execution_context",
+    "include_memory",
+    "memory_default",
+    "name",
+    "session_key",
+    "source",
+    "workspace_dir"
+   ]
+  ]
+ },
+ "workflow": {
+  "cold": [
+   [
+    "get_or_create",
+    "wf",
+    [
+     "agent",
+     "cwd",
+     "extra_env",
+     "model"
+    ]
+   ],
+   [
+    "release",
+    "wf"
+   ]
+  ],
+  "pooled": [
+   [
+    "get_or_create",
+    "wf-pool",
+    [
+     "agent",
+     "cwd",
+     "extra_env",
+     "model"
+    ]
+   ],
+   [
+    "identity_check"
+   ],
+   [
+    "end_children",
+    "wf-pool"
+   ],
+   [
+    "get_or_create",
+    "wf-pool",
+    [
+     "agent",
+     "cwd",
+     "extra_env",
+     "model"
+    ]
+   ],
+   [
+    "get_or_create",
+    "wf-unpooled",
+    [
+     "agent",
+     "cwd",
+     "extra_env",
+     "model"
+    ]
+   ],
+   [
+    "destroy",
+    "wf-unpooled"
+   ],
+   [
+    "release",
+    "wf-pool"
+   ],
+   [
+    "destroy",
+    "wf-pool"
+   ],
+   [
+    "release",
+    "wf-pool"
+   ],
+   [
+    "destroy",
+    "wf-pool"
+   ]
+  ],
+  "replies": [
+   "reply:default",
+   "reply:again",
+   "reply:override",
+   "reply:overflow",
+   "reply:cold"
+  ],
+  "rows": [
+   "wf-pool",
+   "wf-pool",
+   "wf-pool",
+   "wf-unpooled",
+   "wf"
+  ],
+  "run": [
+   true,
+   {
+    "n": 4097,
+    "said": "echo:hello"
+   },
+   [
+    "run_started",
+    "agent_started",
+    "agent_finished",
+    "run_finished"
+   ]
+  ],
+  "service": {
+   "admission": [],
+   "author": [
+    "ValueError",
+    "no session"
+   ],
+   "author_calls": [
+    [
+     "get_or_create",
+     "wf-author",
+     [
+      "agent",
+      "start_priority"
+     ]
+    ],
+    [
+     "destroy",
+     "wf-author"
+    ]
+   ],
+   "pools": [
+    [
+     4,
+     false,
+     0
+    ]
+   ]
+  },
+  "width": [
+   4,
+   3
+  ]
+ }
+}

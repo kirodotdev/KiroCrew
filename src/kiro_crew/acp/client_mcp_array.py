@@ -12,7 +12,7 @@ Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_
 ``_crew_bridge_snapshots``, ``_loaded_capability_template``, ``_mcp_lag_dropped``,
 ``_mcp_mount_opened_at``,
 ``_mcp_mount_servers``, ``_mcp_pruned``, ``_mcp_pruned_names``, ``_mcp_pruned_omitted``,
-``_mcp_ref_scope``, ``_mcp_report_frame_floor``, ``_mcp_stub_lost``, ``_mcp_withheld``,
+``_mcp_report_frame_floor``, ``_mcp_stub_lost``, ``_mcp_withheld``,
 ``_member_dispatch_mounted``,
 ``_member_stub_allowlist``,
 ``_pending_oauth_requests``, ``_pi_mcp_handoff``, ``_pi_worker_stub_names``,
@@ -88,8 +88,8 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.claim import send_claim
-from kiro_crew.mcp_gateway.crew_placement import crew_spec_side_of, drop_crew_spec_side
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway.session_servers import (
     attach_stub_session_token,
@@ -99,7 +99,6 @@ from kiro_crew.mcp_gateway.session_servers import (
 from kiro_crew.providers.mirrors import MIRRORS, ProjectionKind, mirror_for, projection_for
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.session_token_sig import publish_session_token
-from kiro_crew.worker_mcp_selection import guard_scope, narrowed_spec, without_selection_withheld
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -387,12 +386,10 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     that gates natively ignores it. Read here, AFTER the writer has run on the
     spawn path, so the value describes this session's real state.
     """
-    # The selection this array is narrowed by, read in this hop under the same key and
-    # written on every compose, so the unresolved-ref guard judges this array's own.
-    self._mcp_ref_scope = guard_scope(self._session_key or "")
-    # One read for this assembly; both halves take it (``_assembly_spec_side``).
-    spec_side = crew_spec_side_of(self)
-    setattr(self, _SPEC_SIDE_ATTR, spec_side)
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_array_fabric import compose_scope  # noqa: PLC0415
+
+        compose_scope(self)
     try:
         stubbed: Collection[str] = injection_server_names(
             # The same checkout the projection below resolves the agent SPEC
@@ -418,7 +415,10 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
             exc_info=True,
         )
         stubbed = frozenset()
-    stubbed = drop_crew_spec_side(stubbed, spec_side)
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_array_fabric import without_spec_side  # noqa: PLC0415
+
+        stubbed = without_spec_side(self, stubbed)
     # What this array leaves out of the spec, for the report (:meth:`_begin_session_report`):
     # set by the mirror arm below and by pi's (:meth:`_mirrorless_member_mounts`).
     self._mcp_withheld = ()
@@ -980,33 +980,25 @@ def _pooled_broker_stubs(self: AcpClient) -> list[dict[str, Any]]:
     """
     from kiro_crew.mcp_gateway.session_confinement import is_per_chat_env
 
-    return attach_stub_session_token(
-        drop_crew_spec_side(
-            pooled_session_servers(
-                self._mcp_gateway_overlay,
-                self._agent,
-                self._channel_id,
-                **overlay_project_scope(self.backend, self._work_dir),
-                worker_session_key=(
-                    self._session_key if self.backend in MIRRORS or _keyed_pi_worker(self) else None
-                ),
-            ),
-            _assembly_spec_side(self),
+    pooled = pooled_session_servers(
+        self._mcp_gateway_overlay,
+        self._agent,
+        self._channel_id,
+        **overlay_project_scope(self.backend, self._work_dir),
+        worker_session_key=(
+            self._session_key if self.backend in MIRRORS or _keyed_pi_worker(self) else None
         ),
+    )
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_array_fabric import without_spec_side  # noqa: PLC0415
+
+        pooled = without_spec_side(self, pooled)
+    return attach_stub_session_token(
+        pooled,
         self._stub_session_token,
         # Absent on a client built without one (no extra env, so no mark).
         per_chat=is_per_chat_env(getattr(self, "_extra_env", None)),
     )
-
-
-#: Where ``_resolve_session_mcp_servers`` keeps its one ``crew_spec_side_of`` read.
-_SPEC_SIDE_ATTR = "_crew_spec_side"
-
-
-def _assembly_spec_side(client: AcpClient) -> frozenset[str]:
-    """The last assembly's read (``_resolve_session_mcp_servers``), else a fresh one."""
-    kept = getattr(client, _SPEC_SIDE_ATTR, None)
-    return crew_spec_side_of(client) if kept is None else kept
 
 
 def _append_member_dispatch_server(
@@ -1338,9 +1330,14 @@ def _guard_unresolved_mcp_refs(self: AcpClient, wire_servers: Any) -> None:
     if pruned and isinstance(wire_servers, (list, tuple)):
         wire_servers = [*wire_servers, *({"name": name} for name in pruned)]
     try:
-        unresolved = warn_unresolved_server_refs(
+        ref_spec = spec
+        if runtime_fabric_on():
             # A server the selection withheld is not missing: judge the narrowed refs.
-            narrowed_spec(spec, *getattr(self, "_mcp_ref_scope", (None, False))),
+            from kiro_crew.acp.mcp_array_fabric import narrowed_ref_spec  # noqa: PLC0415
+
+            ref_spec = narrowed_ref_spec(self, spec)
+        unresolved = warn_unresolved_server_refs(
+            ref_spec,
             wire_servers,
             backend=self.backend,
             agent=self._agent,
@@ -1708,12 +1705,13 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     # the spec writer's drops: a load that falls back to new keeps the same array.
     from kiro_crew.acp.runtime_session_setup import registry_record_waits
 
+    withheld = (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ()))
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_array_fabric import withheld_kept  # noqa: PLC0415
+
+        withheld = withheld_kept(self, withheld)
     self._mcp_report.record_withheld(
-        without_selection_withheld(
-            (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ())),
-            getattr(self, "_mcp_ref_scope", (None, False)),
-            self._agent,
-        ),
+        withheld,
         wait_for_host=registry_record_waits(self.backend, getattr(self, "_session_key", None)),
     )
 

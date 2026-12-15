@@ -45,13 +45,11 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew import cpu_lane
 from kiro_crew.acp import kas_client_secret
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged
 from kiro_crew.acp.types import ACP_BACKENDS_MCP_WIRE_REINJECT, ACP_BACKENDS_MEMBER_DISPATCH
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.mcp_gateway.http_session import grant_lost
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -300,9 +298,14 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 # closed session, whatever the retry composed.
                 if closed:
                     return True
-                lost = runtime_fabric_on() and grant_lost(getattr(old, "stub_session_token", ""))
-                if fingerprint == recorded and not lost:
-                    return False
+                if fingerprint == recorded:
+                    if not runtime_fabric_on():
+                        return False
+                    # A session whose HTTP front grant was lost reloads to get one.
+                    from kiro_crew.mcp_gateway.http_session import grant_lost  # noqa: PLC0415
+
+                    if not grant_lost(getattr(old, "stub_session_token", "")):
+                        return False
                 # Cleared before the close: after it the engine holds nothing the
                 # old handle records, so a load that then fails must not let a
                 # later equal compose keep the closed session.
@@ -316,6 +319,13 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
             if not comparable:
                 closed = True
                 await runtime.evict_session(sid)
+            priority: dict[str, Any] = {}
+            if runtime_fabric_on():
+                # The turn's own priority: a person's turn waits on this load and
+                # its grant, which a gatewayd restart's re-grant pass serves first.
+                from kiro_crew import cpu_lane  # noqa: PLC0415
+
+                priority["start_priority"] = cpu_lane.PRIORITY.get()
             try:
                 new_handle = await _load_after_the_close(
                     runtime,
@@ -329,10 +339,8 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                     channel_id=self._channel_id or "",
                     kas_memory_mode=self.kas_memory_mode,
                     harness_options=self._harness_options,
-                    # The turn's own priority: a person's turn waits on this load and
-                    # its grant, which a gatewayd restart's re-grant pass serves first.
-                    start_priority=cpu_lane.PRIORITY.get(),
                     **compare,
+                    **priority,
                 )
             except McpProjectionUnchanged as unchanged:
                 await _keep_resident_session(self, old, unchanged)

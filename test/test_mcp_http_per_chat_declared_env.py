@@ -148,6 +148,7 @@ async def _open_virtual(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # a virtual front session is the fabric's
 async def test_a_front_session_of_a_bound_agent_gets_its_declared_env(
     monkeypatch, tmp_path
 ) -> None:
@@ -174,6 +175,7 @@ async def test_a_binding_for_another_runtime_start_gives_no_declared_env(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # a virtual front session is the fabric's
 async def test_a_per_chat_front_session_gets_its_own_backend_even_from_a_pooling_register(
     monkeypatch, tmp_path
 ) -> None:

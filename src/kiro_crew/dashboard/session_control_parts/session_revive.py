@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
@@ -46,13 +47,12 @@ from kiro_crew.dashboard.state import (
     bot_member,
     count_restored_workers,
     creator_slot_cap_refusal,
-    live_slot_cap,
     note_new_worker,
     read_worker_execution,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
 from kiro_crew.sel import sel
-from kiro_crew.worker_mcp_selection import arriving_as
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -617,10 +617,17 @@ async def revive_session(
         raise deny(
             "too many sessions opened recently; retry shortly", "create_rate_limited", status=429
         )
-    if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
-        raise deny(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", status=409)
-    if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
-        raise deny(cap_reason, "creator_slot_cap_reached", status=409)
+    if runtime_fabric_on():  # the ceiling in force, judged for the gateway's backend
+        from kiro_crew import fabric_session_create as fab
+
+        cap = fab.cap_refusal(state, caller_key, contextlib.nullcontext(), MAX_LIVE_SLOTS)
+        if cap is not None:
+            raise deny(cap[0], cap[1], status=409)
+    else:
+        if state.live_slot_count() >= MAX_LIVE_SLOTS:
+            raise deny(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", status=409)
+        if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+            raise deny(cap_reason, "creator_slot_cap_reached", status=409)
 
     def _plain(reason: str, code: str, status: int = 403) -> SessionControlError:
         # A non-auditing denier for the hook: its refusal is audited ONCE, by the
@@ -703,7 +710,13 @@ async def revive_session(
         # ceiling every other allocation path applies; ``creator_slot_count``
         # walks the table only, so the built slot is not in it and the compare
         # is inclusive.
-        if state.live_slot_count() > live_slot_cap(MAX_LIVE_SLOTS):
+        if runtime_fabric_on():
+            from kiro_crew import fabric_session_create as fab
+
+            ceiling = contextlib.nullcontext()
+            cap = fab.cap_refusal(state, caller_key, ceiling, MAX_LIVE_SLOTS, built=True)
+            return None if cap is None else ResumeRefusal(cap[0], cap[1], 409)
+        if state.live_slot_count() > MAX_LIVE_SLOTS:
             return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 409)
         if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             return ResumeRefusal(cap_reason, "creator_slot_cap_reached", 409)
@@ -722,14 +735,17 @@ async def revive_session(
         refusal = _revived_slot_refusal(built, live_caller)
         if refusal is not None:
             return ResumeRefusal(refusal[0], refusal[1], 403)
-        # The last word judges the backend the revived session runs on; the hook's
-        # earlier read of the same caps takes the gateway's, and this one refuses.
-        with arriving_as(built.key, built.backend):
-            over = state.live_slot_count() > live_slot_cap(MAX_LIVE_SLOTS)
-            cap_reason = creator_slot_cap_refusal(state, caller_key)
-        if over:
+        if runtime_fabric_on():  # judged for the backend the revived session runs on
+            from kiro_crew import fabric_session_create as fab
+            from kiro_crew.worker_mcp_selection import arriving_as
+
+            arrive = arriving_as(built.key, built.backend)
+            cap = fab.cap_refusal(state, caller_key, arrive, MAX_LIVE_SLOTS, built=True)
+            if cap is not None:
+                return ResumeRefusal(cap[0], cap[1], 409)
+        elif state.live_slot_count() > MAX_LIVE_SLOTS:
             return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 409)
-        if cap_reason is not None:
+        elif (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             return ResumeRefusal(cap_reason, "creator_slot_cap_reached", 409)
         # A conducting worker that revives keeps the bound its own start gave it.
         caller_conducts = holds_conducting_kit(state, live_caller)

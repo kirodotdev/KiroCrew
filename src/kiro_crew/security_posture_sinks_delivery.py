@@ -95,26 +95,20 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "channel inherits redaction from this one egress.",
     ),
     (
-        "Hook replies (shared channel pipeline)",
-        "messaging/dispatch_admission.py",
+        "Hook replies and memory refusals (shared channel pipeline)",
+        "messaging/dispatch.py",
         "A user-defined `on_message` hook can answer a turn instead of the model, "
         "which SHORT-CIRCUITS the turn and so never reaches the redactor in "
         "messaging/driver.py that every other reply on this pipeline inherits. "
         "The hook's text is arbitrary (it is user code, and it may quote the "
         "inbound message or a command's output back), so it goes through the "
-        "shared credential chain (inside URLs too) here, before the reply leaves "
-        "for a channel.",
-    ),
-    (
-        "Memory refusals (shared channel pipeline)",
-        "messaging/dispatch.py",
-        "Member-memory refusals bypass the streamed reply, so credentials (inside "
-        "URLs too) and local paths are removed here before truncation and channel "
-        "delivery. This module also carries a NON-egress site, the "
-        "session-directive consumer's confirmation log line, which scrubs the same "
-        "LLM-derived text before it reaches the gateway log; it is named here "
+        "shared credential chain (inside URLs too) here, at the one point the "
+        "reply leaves for a channel. This module also carries a NON-egress site, "
+        "the session-directive consumer's confirmation log line, which scrubs the "
+        "same LLM-derived text before it reaches the gateway log; it is named here "
         "rather than allowlisted separately because a module gets one "
-        "classification and the egress one is the load-bearing half.",
+        "classification and the egress one is the load-bearing half. Member-memory "
+        "refusals also remove local paths before truncation and channel delivery.",
     ),
     (
         "Outbound raster payloads",

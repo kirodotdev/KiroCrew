@@ -89,15 +89,17 @@ class TestSchemaShape:
             parsed = ResourceLimitsConfig.from_raw(junk)
             assert parsed == ResourceLimitsConfig(), junk
 
-    def test_the_section_round_trips_through_load_and_to_dict(self):
+    def test_the_section_round_trips_through_load_and_to_dict(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         cfg = _load_from_dict({"resource_limits": {"max_memory_mb": 4096, "cpu_weight": 80}})
         assert cfg.resource_limits.max_memory_mb == 4096
         assert cfg.resource_limits.cpu_weight == 80
         emitted = cfg.to_dict()["resource_limits"]
         assert emitted["max_memory_mb"] == 4096
         assert emitted["cpu_weight"] == 80
-        # Every key is emitted, so a later reader sees the whole domain.
-        assert set(emitted) == set(_ALL_KEYS)
+        # Every key is emitted, so a later reader sees the whole domain; with the
+        # runtime fabric off, its own key at its default is not (B=41b3bb88f3c keys).
+        assert set(emitted) == set(_ALL_KEYS) - {"background_cpu_weight"}
 
     def test_a_fraction_survives_the_FULL_loader_path_and_truncates(self):
         """The truncation rule has to hold through ``KiroCrewConfig.load()``, not

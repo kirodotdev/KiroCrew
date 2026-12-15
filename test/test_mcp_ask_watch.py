@@ -19,7 +19,7 @@ from test_mcp_shared_deferred_tools import _LoopHarness, _tools_call_named
 
 from kiro_crew import mcp_ask_watch, mcp_core
 from kiro_crew.mcp_shared import DeferredTool
-from kiro_crew.mcp_tools import ask_watch, control
+from kiro_crew.mcp_tools import _ask_watch_fabric as ask_watch
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The watch is the runtime fabric's: off, a parked call waits on its own route, as on
@@ -117,7 +117,7 @@ def _park(monkeypatch, gateway: _Gateway, n: int, held: list[_HeldRead] = ()):
 
     monkeypatch.setattr(mcp_core, "_session_token_header", _token)
 
-    class _Step(control._AskStep):
+    class _Step(ask_watch.ask_step_class()):
         def watch_ticket(self):
             local.sk = self.sk
             try:

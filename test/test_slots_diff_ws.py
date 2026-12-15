@@ -45,6 +45,11 @@ def e2e_state(tmp_path, monkeypatch):
     monkeypatch.setattr(revocation_gen, "_gen", 0)
     # Through the facade: every state part that binds the name sees the patch.
     monkeypatch.setattr("kiro_crew.dashboard.state._slots_broadcast_interval_for", lambda *_a: 0.0)
+    # With the fabric on the window also follows the pass's time (slots_push_fabric).
+    monkeypatch.setattr(
+        "kiro_crew.fabric_slots_push.slots_broadcast_interval_for",
+        lambda *_a: 0.0,
+    )
     stopped = asyncio.Event()
     monkeypatch.setattr(updates, "shutdown_event", stopped)
     monkeypatch.setattr("kiro_crew.dashboard.ws.shutdown_event", stopped)

@@ -1,7 +1,7 @@
 /**
- * Settings > Developer > Feature previews > Runtime Fabric: one switch per
+ * Settings > Developer > Feature previews > ACP runtime sharing: one switch per
  * harness whose chats may share an agent process, shown only while that preview
- * is on (`FeaturePreviewsSection.tsx` mounts it under the preview's own switch).
+ * (or Runtime Fabric) is on (`FeaturePreviewsSection.tsx` mounts it under the preview's own switch).
  *
  * Server-side: each switch PATCHes `agent.chat_runtime_sharing_harnesses.<name>`
  * and reads back through the shared `['kirocrewConfig']` query. The gateway reads
@@ -14,8 +14,8 @@
  * and one row here. The default here only fills the gap before the config read
  * answers; the gateway's own config read always carries every row.
  *
- * Shown under the Runtime Fabric switch while it is on: KAS shares by default, and
- * every other harness once its own switch here is on.
+ * With Runtime Fabric on, KAS shares by default, and every other harness once its
+ * own switch here is on.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'

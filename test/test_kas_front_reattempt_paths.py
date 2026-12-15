@@ -13,8 +13,16 @@ import pytest
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 
+from kiro_crew.acp import (
+    fabric_runtime_session_create,
+    fabric_runtime_session_setup,
+)
 from kiro_crew.acp import runtime as acp_runtime
-from kiro_crew.acp import runtime_session_create, runtime_session_load, runtime_session_setup
+from kiro_crew.acp import (
+    runtime_session_create,
+    runtime_session_load,
+    runtime_session_setup,
+)
 from kiro_crew.acp.runtime import AcpSessionHandle
 from kiro_crew.acp.types import METHOD_SESSION_LOAD, METHOD_SESSION_NEW
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -57,7 +65,7 @@ def front(monkeypatch):
     monkeypatch.setattr(http_session, "_grant", fake_grant)
     monkeypatch.setattr(http_session.http_listener, "held_port", lambda sock: _PORT)
     monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda sock: _DAEMON_PID)
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(fabric_runtime_session_setup.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(acp_runtime, "send_claim", noop)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", noop)
     monkeypatch.setattr(acp_runtime, "publish_session_token", lambda *a: None)
@@ -67,7 +75,9 @@ def front(monkeypatch):
             "_pooled_session_servers_and_ref_spec",
             lambda *a, **k: ([_stub(MANAGED_STUB_LEADER)], None, None, []),
         )
-        monkeypatch.setattr(module, "drop_crew_spec_side", lambda pooled, side: pooled)
+    monkeypatch.setattr(
+        fabric_runtime_session_create, "drop_crew_spec_side", lambda pooled, side: pooled
+    )
     yield
     http_session._GRANTED.clear()
 

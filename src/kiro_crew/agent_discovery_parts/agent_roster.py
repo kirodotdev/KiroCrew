@@ -167,12 +167,16 @@ def agent_welcome_message(
         # ``agent.spec_pins`` chose, so the greeting is read from that file through
         # the same resolver. A refusal (no pin, broken pin) starts no session.
         try:
-            # From the directory's parsed snapshot (``parsed_agent_specs``), revalidated
-            # by its signature: every chat start asked twice, and a fresh walk read
-            # every spec in the folder each time. The text is decoration, read only.
-            parsed = parsed_agent_specs(
-                directory, operation="agent_welcome_message", source="unknown"
-            )
+            from kiro_crew.edition_locks import runtime_fabric_on
+
+            parsed = None  # main: a fresh walk of the folder
+            if runtime_fabric_on():
+                # From the directory's parsed snapshot (``parsed_agent_specs``),
+                # revalidated by its signature: every chat start asked twice, and a
+                # fresh walk read every spec in the folder each time. Decoration only.
+                parsed = parsed_agent_specs(
+                    directory, operation="agent_welcome_message", source="unknown"
+                )
             claim = declared_spec_claim(
                 directory,
                 agent,

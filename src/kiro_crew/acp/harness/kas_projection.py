@@ -45,6 +45,8 @@ class ProjectionRequest:
     marks_pointers: bool = False
     #: The run's required harness guarantee (``required_harness.session_pick``), or None.
     required: Any = None
+    #: Off, the harness: the build reads the two fields above off it where main did.
+    harness: Any = None
 
 
 class ProjectionResult(NamedTuple):
@@ -81,8 +83,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     ssh_auth_sock_forwarded = req.ssh_auth_sock_forwarded
     governance_app = req.governance_app
     remote_workspace = req.remote_workspace
-    session_head_sent = req.session_head_sent
-    spawn_sandbox_mode = req.spawn_sandbox_mode
+    live = req if req.harness is None else req.harness
     ACP_BACKEND_KAS = _k.ACP_BACKEND_KAS  # harness-ok: kas.py's binding, read for its patches
     LITE_AGENT_FILENAME = _k.LITE_AGENT_FILENAME
     MATE_WORKER_AGENT = _k.MATE_WORKER_AGENT
@@ -108,8 +109,6 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     logger = _k.logger
     mate_worker_projection = _k.mate_worker_projection
     muted_stubs = _k.muted_stubs
-    narrowed_batch_with = _k.narrowed_batch_with
-    narrowed_spec = _k.narrowed_spec
     name_left_out = _k.name_left_out
     native_batch = _k.native_batch
     partial = _k.partial
@@ -132,7 +131,6 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     unmatched_disabled_globs = _k.unmatched_disabled_globs
     unmatched_globs_notice = _k.unmatched_globs_notice
     use_aws_notice = _k.use_aws_notice
-    with_app_tool_search_loader = _k.with_app_tool_search_loader
     with_kas_steering = _k.with_kas_steering
     with_member_goal_tools = _k.with_member_goal_tools
     with_switched_off_tools = _k.with_switched_off_tools
@@ -184,10 +182,11 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     elif bound is not None:
         from kiro_crew.template_mcp_additions import merge_at_spawn
 
-        spec, prompt_dir = (
-            with_app_tool_search_loader(agent, merge_at_spawn(agent, bound)),
-            agents_dir,
-        )
+        spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
+        if runtime_fabric_on():
+            from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader  # noqa: PLC0415
+
+            spec = with_app_tool_search_loader(agent, spec)
         # No file to name: the app's line names the app instead.
         spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
     else:
@@ -260,8 +259,11 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         except HeldLimitsNotApplied as exc:
             # Refused, never started with its full pre-approvals.
             raise AcpAgentUnavailable(str(exc), agent=agent) from exc
-    # A conductor's ``mcp_servers`` on this session's record (``worker_mcp_selection``).
-    spec = narrowed_spec(spec, *req.mcp_scope)
+    if runtime_fabric_on():
+        # A conductor's ``mcp_servers`` on this session's record (``worker_mcp_selection``).
+        from kiro_crew.worker_mcp_selection import narrowed_spec  # noqa: PLC0415
+
+        spec = narrowed_spec(spec, *req.mcp_scope)
     # KAS loads workspace steering itself, honouring each file's inclusion, from
     # the session's own folder (a subagent's may differ from the runtime's).
     steering_dir = session_cwd or work_dir
@@ -382,8 +384,8 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     # consent revoked since must not reach new servers. The AND only drops.
     forward_ssh_auth_sock = bool(
         ssh_auth_sock_forwarded
-        and spawn_sandbox_mode is not None
-        and sandbox_mod._forward_ssh_auth_sock(spawn_sandbox_mode, ())
+        and live.spawn_sandbox_mode is not None
+        and sandbox_mod._forward_ssh_auth_sock(live.spawn_sandbox_mode, ())
     )
     custom_agents = kas_agents_mod.build_kas_custom_agents(
         prompt_dir,
@@ -540,7 +542,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         if n
     )
     # Only the route the session head was measured on carries it.
-    if session_head_sent:
+    if live.session_head_sent:
         head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
         custom_agents = session_head.with_head(custom_agents, head)
     folder = session_cwd or work_dir
@@ -560,7 +562,10 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         custom_agents = limit_to_founders(custom_agents, agent, spec, founding)
         # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS).
         custom_agents = without_subagent_refused_servers(custom_agents, session_key)
-        custom_agents = narrowed_batch_with(custom_agents, *req.mcp_scope, spec)
+        if runtime_fabric_on():
+            from kiro_crew.worker_mcp_selection import narrowed_batch_with  # noqa: PLC0415
+
+            custom_agents = narrowed_batch_with(custom_agents, *req.mcp_scope, spec)
     except ParentLimitsUnreadable as exc:
         # Refused, never started without its parents' denies.
         raise AcpAgentUnavailable(str(exc), agent=agent) from exc

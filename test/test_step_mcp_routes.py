@@ -103,7 +103,7 @@ def _task_runner(tmp_path):
     ids=["task_run-tool", "cron-turn", "slash-task-run", "tasks-page", "unnamed", "named"],
 )
 async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_default(
-    tmp_path, monkeypatch, source, names, scoped
+    tmp_path, monkeypatch, source, names, scoped, runtime_fabric_on
 ):
     from kiro_crew import automated_mcp_scope
 
@@ -129,7 +129,41 @@ async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_d
 
 
 @pytest.mark.asyncio
-async def test_a_person_started_task_reply_names_nothing_left_out(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "source,names", [("task_run", None), ("dashboard", ["slack"])], ids=["tool", "named"]
+)
+async def test_with_the_fabric_off_no_run_takes_the_step_default(
+    tmp_path, monkeypatch, source, names
+):
+    """Off, ``start_background(mcp_servers=)`` builds main's execution: no step scope."""
+    from kiro_crew import automated_mcp_scope
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    calls: list[object] = []
+
+    def step_execution(execution, mcp_servers, **_kw):
+        calls.append(mcp_servers)
+        return execution
+
+    monkeypatch.setattr(automated_mcp_scope, "step_execution", step_execution)
+    runner = _task_runner(tmp_path)
+
+    async def fake_run(_spec_path, *, task_id, **_kwargs):
+        return None
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Step 1\nsearch the code", encoding="utf-8")
+
+    await runner.start_background(spec, source=source, mcp_servers=names)
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_person_started_task_reply_names_nothing_left_out(
+    tmp_path, monkeypatch, runtime_fabric_on
+):
     from kiro_crew import automated_mcp_scope
 
     monkeypatch.setattr(
@@ -149,7 +183,7 @@ async def test_a_person_started_task_reply_names_nothing_left_out(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_the_task_route_names_a_stale_derived_mirror(tmp_path):
+async def test_the_task_route_names_a_stale_derived_mirror(tmp_path, runtime_fabric_on):
     """H3: a named list on a stale mirror is a 400 worker_spec_stale, not a bare error."""
     from kiro_crew import worker_mcp_selection as sel
     from kiro_crew.agent import DerivedSpecStale
@@ -166,8 +200,9 @@ async def test_the_task_route_names_a_stale_derived_mirror(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raw", [["slack"], "slack", {"slack": True}, [""]])
-async def test_the_task_route_ignores_mcp_servers_with_the_fabric_off(tmp_path, raw):
+async def test_the_task_route_ignores_mcp_servers_with_the_fabric_off(tmp_path, raw, monkeypatch):
     """Off, the route ignores the field, as main does: no refusal, nothing forwarded."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     runner = _runner(tmp_path)
 
     resp = await api_taskrunner_start(
@@ -178,9 +213,11 @@ async def test_the_task_route_ignores_mcp_servers_with_the_fabric_off(tmp_path, 
     assert runner.start_background.await_args.kwargs.get("mcp_servers") is None
 
 
-def test_ctx_agent_refuses_the_keyword_as_main_does_with_the_fabric_off():
+@pytest.mark.parametrize("value", [["x"], [], "x", ("x",)], ids=["list", "empty", "str", "tuple"])
+def test_ctx_agent_refuses_the_keyword_as_main_does_with_the_fabric_off(monkeypatch, value):
     """Off, ``ctx.agent(mcp_servers=...)`` raises the TypeError main's signature raises,
     before the call counts against the budget."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.workflows.runner import _RunContext
 
     class _RunContextOnMain:  # main's signature: no ``mcp_servers``
@@ -188,9 +225,9 @@ def test_ctx_agent_refuses_the_keyword_as_main_does_with_the_fabric_off():
             return None
 
     with pytest.raises(TypeError) as on_main:
-        asyncio.run(_RunContextOnMain().agent("p", mcp_servers=["x"]))
+        asyncio.run(_RunContextOnMain().agent("p", mcp_servers=value))
     ctx = object.__new__(_RunContext)
     with pytest.raises(TypeError) as off:
-        asyncio.run(ctx.agent("p", mcp_servers=["x"]))
+        asyncio.run(ctx.agent("p", mcp_servers=value))
     mains = str(on_main.value).rsplit("<locals>.", 1)[-1]  # a class at module level
     assert str(off.value) == mains.replace("_RunContextOnMain", "_RunContext")

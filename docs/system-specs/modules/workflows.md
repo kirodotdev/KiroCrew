@@ -174,7 +174,10 @@ Semantics, from `runner._RunContext.agent`:
   `build_message`, whose block builder reads the record's own agent when the
   step names none); Crew's gate refuses a withheld server's call. The
   `workflow_run` reply names what a step on the default agent is not given
-  (`automated_mcp_scope.run_reply_keys`, cut by `shown_names` and counted).
+  (`automated_mcp_scope.run_reply_keys`, cut by `shown_names` and counted). This is the
+  runtime fabric's: with it off, `WorkflowScope.prepare` binds the run's record as main does
+  (`bind_session_execution`), a step passes no `step_agent`, and `mcp_servers=` is a
+  `TypeError`; on, `prepare` calls `workflow_memory_fabric.bind_step`.
 
 - **Subagent by default.** Each call gets its own fresh, isolated session, so
   parallel calls share no conversational state. Pass `session=<key>` to run in a
@@ -346,7 +349,7 @@ outside any combinator
 The run-global slot is held only across the model call, so no thunk holds a slot
 while waiting for another to release one.
 
-Above all three sits the gateway's agent budget ([session](session.md) § Agent
+With the runtime fabric on, above all three sits the gateway's agent budget ([session](session.md) § Agent
 budget): `WorkflowRunner.run` takes one slot under `wf-run:{run_id}` before
 anything else. The run is the child of the session that launched it
 (`note_parent`), so a turn that waits on its run lends it its slot instead of both
@@ -363,7 +366,9 @@ unreadable) sizes its warm pool, not a reservation. With the runtime fabric off
 `concurrency` or 4 with no spare worker and no conversation made ahead (main's reset,
 `build_pooled_agent_fn` reads the switch once per run), the shared runner lane (no lane
 of its own), so a run with no `concurrency` is unbounded, and no `MAX_FANOUT_ENTRIES`
-refusal. A pool worker
+refusal. The steps' and pool workers' budget calls live in `workflow_memory_fabric`
+(`note_run_child`, `claim_turn`, `give_back`, `prepare_step`), imported only with the switch on.
+A pool worker
 (`_WorkflowSessionWorker`) holds its slot only while it starts or runs a task: it
 gives it back when the task ends (`AgentBudget.give_back`) and claims it again,
 as the run's child, for its next task. An idle worker that kept its slot could

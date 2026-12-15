@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import mcp_core_tool_list, mcp_dashboard_tool_list, mcp_work_tool_list
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _tools(module: Any) -> dict[str, dict[str, Any]]:
@@ -31,6 +32,8 @@ def _props(tool: dict[str, Any]) -> set[str]:
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -108,11 +111,11 @@ FIVE = [
 
 @pytest.mark.parametrize("module, name, arg", FIVE)
 def test_the_five_descriptions_are_the_trunks_on_and_mains_off(fabric, module, name, arg):
-    from kiro_crew import fabric_texts
+    from kiro_crew import fabric_texts_on
 
     tool = _tools(module)[name]
     text = tool["inputSchema"]["properties"][arg] if arg else tool
-    trunk = fabric_texts.ON_TEXTS[f"desc:{name}" + (f".{arg}" if arg else "")]
+    trunk = fabric_texts_on.ON_TEXTS[f"desc:{name}" + (f".{arg}" if arg else "")]
     assert (text["description"] == trunk) is fabric
 
 
@@ -138,3 +141,50 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
     assert {"items", "retry_unbound", "mcp_servers"} <= _props(dash["work_dispatch"])
     assert {"summary", "limit", "after"} <= _props(work["work_ledger_read"])
     assert {"settle", "close_workers"} <= _props(work["accept_eval"])
+
+
+#: Each server's whole ``tools/list`` with the fabric off, by sha256 of its sorted JSON,
+#: as a fresh process on a fresh home lists it (this suite's own floor changes a list).
+#: The person's home is a fresh one too: the core list names the agents under
+#: ``~/.kiro/agents``, so the real ``HOME`` would make the digest this host's.
+# main 4dc354ab44c value: sha256(json.dumps(<module>._list_tools(), sort_keys=True)) with
+# KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset
+MAINS_LIST_SHAS = {
+    "mcp_core_tool_list": "9453a6e62433956b7a0e55a3a7eb22016ed67f89db585725a5a8295e039d279b",
+    "mcp_dashboard_tool_list": "bd66b6c5da17c182a28bdc784457e36c35ec78652a0aa2a74ac4dda992b03032",
+    "mcp_work_tool_list": "f197169ff5e4552836f363d2161a7cde7e311e901a61d4822c86622a454a45f3",
+}
+_LIST_SHAS_SCRIPT = """
+import hashlib, json, importlib
+for name in ("mcp_core_tool_list", "mcp_dashboard_tool_list", "mcp_work_tool_list"):
+    tools = importlib.import_module("kiro_crew." + name)._list_tools()
+    print(name, hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest())
+"""
+
+
+def test_an_off_list_is_mains_byte_for_byte(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import kiro_crew
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
+    for name in ("KIRO_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+        env.pop(name, None)
+    home = tmp_path / "person"
+    home.mkdir()
+    env["HOME"] = env["USERPROFILE"] = str(home)
+    env["KIROCREW_HOME"] = str(tmp_path / "crew")
+    env["PYTHONPATH"] = str(Path(kiro_crew.__file__).parent.parent)
+    out = subprocess.run(
+        [sys.executable, "-c", _LIST_SHAS_SCRIPT],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=True,
+    ).stdout
+    assert dict(line.split() for line in out.splitlines()) == MAINS_LIST_SHAS

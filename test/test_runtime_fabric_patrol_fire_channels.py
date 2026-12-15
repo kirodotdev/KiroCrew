@@ -22,13 +22,13 @@ from test_channel_wake_prompt_pictures import (  # noqa: F401 - fixtures registe
 )
 from webex_dispatch_helpers import _EMAIL
 
-from kiro_crew import conductor_patrol, fabric_texts
+from kiro_crew import conductor_patrol, fabric_texts_on
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.slack import gateway as gw
 
 pytestmark = pytest.mark.usefixtures("close_skills_loaders")
 
-ON_TEXT = fabric_texts.ON_TEXTS["patrol_message"]
+ON_TEXT = fabric_texts_on.ON_TEXTS["patrol_message"]
 OFF_TEXT = conductor_patrol.PATROL_MESSAGE
 
 
@@ -36,6 +36,8 @@ OFF_TEXT = conductor_patrol.PATROL_MESSAGE
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -97,7 +99,9 @@ async def test_a_fixed_patrol_fires_the_current_switchs_text(
     fabric, path, armed, tmp_path, monkeypatch
 ):
     prompt = await _fire(path, tmp_path, monkeypatch, armed, default_patrol=True)
-    want, other = (ON_TEXT, OFF_TEXT) if fabric else (OFF_TEXT, ON_TEXT)
+    # Off, main's fire paths send the stored text, whichever run armed it.
+    want = ON_TEXT if fabric else armed
+    other = ({ON_TEXT, OFF_TEXT} - {want}).pop()
     assert want in prompt and other not in prompt
 
 

@@ -469,9 +469,14 @@ def _read_workers_locked(slot: str, key: "tuple[str, str]", *, cold: bool = True
     )
     parts = [own_revision]
     workers: dict[str, Any] = {}
-    by_slot = session_units_by_slot()
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    by_slot = session_units_by_slot() if runtime_fabric_on() else None
     for child in workers_children(slot):
-        units = worker_units(child, units_in_succession(child, listing=by_slot.get(child, ())))
+        if by_slot is None:
+            units = worker_units(child, units_in_succession(child))
+        else:
+            units = worker_units(child, units_in_succession(child, listing=by_slot.get(child, ())))
         if not units:
             continue
         cell, revision = fold_slot_warm_revised(WORKER_FOLD_NAME, units, slot=child, cold=cold)

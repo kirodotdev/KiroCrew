@@ -8,11 +8,13 @@ and the sharing plan they follow (``start_kwargs``), the session it runs on, sha
 dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
 at most ``mcp_problems.unattended_mcp_wait``), the cleanup identity of that session (``capture_cleanup_identity``),
-the child's memory, crew activity and folder steering (``prepare_child_context``), the
+the refusal of a run whose model pin that session withheld (``refuse_withheld_pin``), the
+child's memory, crew activity and folder steering (``prepare_child_context``), the
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
 the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 (``fire_prompt_hooks``). Each takes the run's ``RunEventCoordinator`` as ``self``, except
-``restore_memory_mode``, which needs only the run's record, and
+``restore_memory_mode``, which needs only the run's record, ``refuse_withheld_pin``, which
+needs the record and the session, and
 ``spec_builtin_tools_notice``, the line naming a named agent's ``model`` pin a claude
 session does not apply, which needs only the session, and ``harness_servers``, the servers
 a fused-name harness was handed, read at each tool dispatch, which needs only the client.
@@ -289,9 +291,14 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
 async def refuse_unheld_mcp_selection(execution: Any, backend: str | None) -> None:
     """Stop the run when its session's narrowed MCP selection does not hold here.
 
-    Raises ``RuntimeError`` with ``worker_mcp_selection.run_refusal``'s text.
+    Raises ``RuntimeError`` with ``worker_mcp_selection.run_refusal``'s text. A narrowed
+    selection is the runtime fabric's: with it off nothing is read, as on main.
     """
-    from kiro_crew.worker_mcp_selection import run_refusal
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return
+    from kiro_crew.worker_mcp_selection import run_refusal  # noqa: PLC0415 -- on only
 
     if refused := await run_refusal(execution, backend):
         raise RuntimeError(refused)
@@ -632,6 +639,22 @@ def capture_cleanup_identity(
         )
     except Exception:
         _sa.logger.debug("Failed to capture live cleanup identity for %s", info.id, exc_info=True)
+
+
+def refuse_withheld_pin(info: SubagentInfo, client: Any) -> None:
+    """Fail CLOSED on a spawn whose own model pin the session withheld: the backend
+    default would answer in its place, and the parent would read that answer as the
+    named model's."""
+    _sa = _facade()
+    refused_pin = _sa._refused_spawn_pin(info, client)
+    if refused_pin:
+        info.error_code = "model_unavailable"
+        raise RuntimeError(
+            f"model_unavailable: model {_sa._redact(refused_pin)!r} is not served to this "
+            "account on this backend, so the run stopped before its prompt instead of "
+            "running on the backend default. Spawn again with a model from the "
+            "backend's list, or without model."
+        )
 
 
 async def prepare_child_context(
@@ -978,3 +1001,54 @@ def harness_servers(client: Any, fused_names: Any) -> tuple[str, ...]:
         return ()
     found = names()
     return tuple(found) if isinstance(found, (tuple, list)) else ()
+
+
+# The turn body's waits and its shared-slot check. With the runtime fabric on they go
+# through ``turn_off_cap`` (off the agent budget's cap, the lifted parent bound, the
+# learned throttle cap); off, each does what main's turn body did.
+
+
+def may_take_shared_slot(turn: Any, info: Any) -> bool:
+    """Whether a shared start may take its parent's KAS place."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return not turn._kas_shared_slot_taken(info)
+    from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
+
+    return turn_off_cap.may_take_shared_slot(turn, info)
+
+
+def teach_throttle(exc: BaseException, session_key: str, client: Any) -> None:
+    """A throttle teaches the fabric's learned cap; main has none."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
+
+        turn_off_cap.teach_throttle(exc, session_key, client)
+
+
+async def park_for_dependency(session_key: str, manager: Any, info: Any, signal: Any) -> Any:
+    """Park the run on its dependency scope (``_yield_for_dependency``)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return await manager._yield_for_dependency(info, signal)
+    from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
+
+    return await turn_off_cap.park_off_cap(session_key, manager, info, signal)
+
+
+async def sleep_before_retry(session_key: str, delay: float) -> None:
+    """Sleep *delay* seconds before a transient retry."""
+    import asyncio
+
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        await asyncio.sleep(delay)
+        return
+    from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
+
+    await turn_off_cap.sleep_before_retry(session_key, delay)

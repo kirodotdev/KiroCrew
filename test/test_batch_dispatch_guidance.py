@@ -2,7 +2,9 @@
 
 The tool forwards ``guidance``; the gateway judges it once for the batch's one agent
 before any item exists, so a refusal creates nothing and every created item records
-the same guidance. A batch without guidance is unchanged.
+the same guidance. A batch without guidance is unchanged. Each case runs the
+one-item dispatch (``POST /api/work-ledger/record``, ``action: create``) for the
+same input under another conductor and expects the same answer.
 """
 
 from __future__ import annotations
@@ -21,12 +23,14 @@ from kiro_crew import work_ledger as wl
 from kiro_crew import worker_guidance as wg
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
 
 #: The batch route exists only with the runtime fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 CONDUCTOR = "chat-batch-guidance-lead"
+#: The conductor the one-item dispatch of each case runs under.
+ONE_ITEM = "chat-batch-guidance-one"
 _ACCEPT = {"kind": "human_approval"}
 _BODY = "Run the tests."
 
@@ -62,13 +66,13 @@ def on(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(wg, "enabled", lambda cfg=None: True)
 
 
-def _post(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _post(path: str, body: dict[str, Any], key: str = CONDUCTOR) -> tuple[int, dict[str, Any]]:
     app = web.Application()
     state = MagicMock()
     state.get_slot = MagicMock(return_value=None)
     state._slots = {}
     app["state"] = state
-    req = make_mocked_request("POST", path, app=app, headers={"X-Session-Key": CONDUCTOR})
+    req = make_mocked_request("POST", path, app=app, headers={"X-Session-Key": key})
     req["internal_auth"] = True
     req.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
     handler = (
@@ -80,10 +84,29 @@ def _post(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     return resp.status, json.loads(resp.text)
 
 
-def _dispatch(settings: dict[str, Any] | None, **extra: Any) -> tuple[int, dict[str, Any]]:
+def _answer(status: int, body: dict[str, Any]) -> tuple[int, str | None]:
+    return status, body.get("code") if status != 200 else None
+
+
+def _one_item(agent: str, guidance: str | None) -> tuple[int, str | None]:
+    """Main's one-item dispatch of the same input: its status and refusal code."""
+    assert _post("/api/work-ledger/record", {"action": "goal", "goal": "g"}, ONE_ITEM)[0] == 200
+    body = {
+        "action": "create",
+        "title": "w",
+        "acceptance": _ACCEPT,
+        "dispatch": True,
+        "worker_agent": agent,
+        "worker_agent_kind": "template",
+        **({"guidance": guidance} if guidance is not None else {}),
+    }
+    return _answer(*_post("/api/work-ledger/record", body, ONE_ITEM))
+
+
+def _dispatch(**extra: Any) -> tuple[int, dict[str, Any]]:
+    """The batch dispatch; it asserts first that it answers as the one-item one does."""
+    one = _one_item(extra.get("agent", "kirocrew-worker"), extra.get("guidance"))
     assert _post("/api/work-ledger/record", {"action": "goal", "goal": "g"})[0] == 200
-    if settings is not None:
-        wl.set_worker_guidance(CONDUCTOR, settings)
     body = {
         "title": "w {{n}}",
         "acceptance": _ACCEPT,
@@ -92,7 +115,9 @@ def _dispatch(settings: dict[str, Any] | None, **extra: Any) -> tuple[int, dict[
         "items": [{"n": "1"}, {"n": "2"}, {"n": "3"}],
         **extra,
     }
-    return _post("/api/work-ledger/dispatch", body)
+    status, answer = _post("/api/work-ledger/dispatch", body)
+    assert _answer(status, answer) == one, (one, status, answer)
+    return status, answer
 
 
 def _guidance_names() -> list[str | None]:
@@ -101,37 +126,29 @@ def _guidance_names() -> list[str | None]:
 
 
 def test_a_named_guidance_reaches_every_item(on: None) -> None:
-    status, body = _dispatch({"allowed": ["test-writer"], "default": ""}, guidance="test-writer")
+    status, body = _dispatch(guidance="test-writer")
     assert status == 200 and body["created"] == 3, body
     assert _guidance_names() == ["test-writer"] * 3
     digest = wl.list_work_items(CONDUCTOR)[0].guidance["hash"]
     assert wg.kept_body(digest) == _BODY
 
 
-def test_the_chats_default_guidance_reaches_every_item(on: None) -> None:
-    status, body = _dispatch({"allowed": ["test-writer"], "default": "test-writer"})
-    assert status == 200 and body["created"] == 3, body
-    assert _guidance_names() == ["test-writer"] * 3
-
-
-def test_a_refused_guidance_creates_nothing(on: None) -> None:
-    status, body = _dispatch({"allowed": [], "default": ""}, guidance="test-writer")
-    assert (status, body["code"]) == (409, wg.CODE_NOT_ALLOWED)
+def test_an_unknown_guidance_creates_nothing(on: None) -> None:
+    status, body = _dispatch(guidance="gone")
+    assert (status, body["code"]) == (409, wg.CODE_UNRESOLVED)
     assert wl.list_work_items(CONDUCTOR) == []
     assert not (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).exists()
 
 
 def test_guidance_for_another_agent_creates_nothing(on: None) -> None:
     """The guidance is checked against the agent the batch's workers run."""
-    status, body = _dispatch(
-        {"allowed": ["test-writer"], "default": ""}, agent="other-agent", guidance="test-writer"
-    )
+    status, body = _dispatch(agent="other-agent", guidance="test-writer")
     assert (status, body["code"]) == (409, wg.CODE_WRONG_AGENT)
     assert wl.list_work_items(CONDUCTOR) == []
 
 
 def test_guidance_with_its_preview_off_creates_nothing() -> None:
-    status, body = _dispatch(None, guidance="test-writer")
+    status, body = _dispatch(guidance="test-writer")
     assert (status, body["code"]) == (409, wg.CODE_PREVIEW_OFF)
     assert wl.list_work_items(CONDUCTOR) == []
 
@@ -141,7 +158,7 @@ def test_a_batch_without_guidance_is_unchanged(
     preview: bool, _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _floor_monkeypatch.setattr(wg, "enabled", lambda cfg=None: preview)
-    status, body = _dispatch(None)
+    status, body = _dispatch()
     assert status == 200 and body["created"] == 3, body
     assert _guidance_names() == [None] * 3
 

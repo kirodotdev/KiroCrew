@@ -271,16 +271,3 @@ async def test_after_a_channel_persons_turn_each_start_waits_the_hold(monkeypatc
     await finished(_run(2), "the batch")
     assert len(started) == 2
     assert clock.sleeps == [cpu_lane.THREAD_HOLD_MAX_SECS] * 2
-
-
-@pytest.mark.asyncio
-async def test_with_the_cpu_lane_lifted_back_to_back_starts_wait_nothing(monkeypatch, clock):
-    from kiro_crew import limits_off
-
-    monkeypatch.setenv(limits_off.ENV, limits_off.CPU_LANE)
-    assert limits_off.lifted(limits_off.CPU_LANE)
-    _person_turn()
-    cpu_lane.set_priority(StartPriority.BACKGROUND)
-    await finished(cpu_lane.pace_background_start(), "a first start")
-    await finished(cpu_lane.pace_background_start(), "a start right after it")
-    assert clock.sleeps == []

@@ -17,6 +17,7 @@ from chat_test_helpers import _make_app, _make_app_with_agent_routes, _make_stat
 from test_crew_log_previous_latch import PREDECESSOR, SLOT, _Sessions
 from test_crew_log_previous_latch import _store as crew_store  # noqa: F401 -- fixture
 
+from kiro_crew import fabric_slot_directory as slot_directory_fabric
 from kiro_crew.crew_log import session_tree
 from kiro_crew.crew_log.store_paths import crew_log_root
 from kiro_crew.dashboard import chat_runner, create_rate_limit
@@ -24,6 +25,9 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_runner import _slot_predecessor_store
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.state import _ChatSlot
+
+#: The fresh-slot mark is the runtime fabric's: it runs only with the switch on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 def _recording():
@@ -99,10 +103,12 @@ async def test_a_second_claim_after_an_open_answers_from_the_slot_s_own_record(
 def test_only_a_minted_key_is_marked(tmp_path):
     state = _make_state(tmp_path)
 
-    minted = state.get_or_create_slot(None, crew_log_fresh=True)
+    with slot_directory_fabric.fresh_scope():
+        minted = state.get_or_create_slot(None)
     unflagged = state.get_or_create_slot(None)
     # Revive, restore and channel-born slots pass the key they were given.
-    given = state.get_or_create_slot("chat-7-1700000000", crew_log_fresh=True)
+    with slot_directory_fabric.fresh_scope():
+        given = state.get_or_create_slot("chat-7-1700000000")
 
     assert (minted._crew_log_fresh, unflagged._crew_log_fresh, given._crew_log_fresh) == (
         True,

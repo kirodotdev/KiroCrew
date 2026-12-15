@@ -114,9 +114,20 @@ def _served_core_schemas() -> list[ToolSchema]:
 
 
 @pytest.mark.parametrize("schema", _served_core_schemas(), ids=lambda s: s.tool_name)
-def test_a_core_tool_lists_exactly_the_fields_it_serves(schema, runtime_fabric_on) -> None:
+def test_a_core_tool_lists_exactly_the_fields_it_serves(schema) -> None:
     """An unknown-field refusal names what the tool list serves, no more and no less."""
     advertised = {f.name for f in schema.fields if f.advertised}
+    assert advertised == set(_served_props(schema.tool_name))
+
+
+@pytest.mark.parametrize("schema", _served_core_schemas(), ids=lambda s: s.tool_name)
+def test_with_the_fabric_on_a_core_tool_still_lists_exactly_the_fields_it_serves(
+    schema, runtime_fabric_on
+) -> None:
+    """The fabric adds its fields to the schema and the list per call, the same ones."""
+    from kiro_crew.fabric_fields import narrowed
+
+    advertised = {f.name for f in narrowed(schema).fields if f.advertised}
     # Read fresh: the cached list is the one built with the fabric off.
     served = {s["name"]: s["inputSchema"].get("properties", {}) for s in _list_tools()}
     assert advertised == set(served[schema.tool_name])

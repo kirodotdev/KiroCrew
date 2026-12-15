@@ -170,8 +170,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             runtime_ceiling = runtime_ceiling_secs()
         except Exception:
             logger.debug("monitor runtime descriptor unavailable; using default", exc_info=True)
-    # The runtime fabric's ``mcp_servers`` on task_run: off, task_run lists as main's.
-    fabric = runtime_fabric_on()
     tools: list[dict[str, Any]] = [
         {
             "name": "task_run",
@@ -180,12 +178,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "Use when the user provides a task spec or says 'run this task', "
                 "'start a task', or 'run a task'. "
                 "For inline specs, prefix content with __inline__:"
-                + (
-                    ". Name the MCP servers the steps call in mcp_servers: on the "
-                    "default agent a step carries no MCP server it was not named."
-                    if fabric
-                    else ""
-                )
             ),
             "inputSchema": {
                 "type": "object",
@@ -197,15 +189,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "name": {
                         "type": "string",
                         "description": "Human-readable task name (auto-derived from spec if omitted)",
-                    },
-                    "mcp_servers": {
-                        "type": "array",
-                        "items": {"type": "string", "maxLength": 128},
-                        "maxItems": 64,
-                        "description": (
-                            "MCP servers every step carries, by name (kirocrew-core "
-                            "included). Name them here, at the start."
-                        ),
                     },
                     "include_memory": {
                         "type": "boolean",
@@ -466,8 +449,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "a turn the user is waiting on, or "
                 "when work is still unfinished — the host REFUSES it on a turn a person "
                 "opened, unless its own note allows it, and the normal empty-reply "
-                "handling then runs. The optional note is recorded as a quiet transcript "
-                "step the user can inspect; it is not a message to them."
+                "handling then runs. The user can see the optional note in the chat's "
+                "steps pane, not as a chat reply; a linked thread may post it. Write it "
+                "in your reply language."
             ),
             "inputSchema": {
                 "type": "object",
@@ -476,8 +460,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "Optional one-line reason there is nothing to report, "
-                            "e.g. 'patrol: no new activity on the watched PRs'. Recorded "
-                            "on the transcript step only."
+                            "e.g. 'patrol: no new activity on the watched PRs'."
                         ),
                     },
                 },
@@ -1375,7 +1358,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             },
         },
     ]
-    if not fabric:
-        for tool in tools:
-            tool["inputSchema"]["properties"].pop("mcp_servers", None)
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import listed  # noqa: PLC0415 -- on only
+
+        return listed(tools)
     return tools

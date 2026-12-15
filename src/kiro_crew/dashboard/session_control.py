@@ -79,7 +79,6 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.crew_filing",
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
     "kiro_crew.dashboard.session_control_parts.worker_skills",
-    "kiro_crew.dashboard.session_control_parts.worker_mcp_servers",
     "kiro_crew.dashboard.session_control_parts.spawn_edge",
     "kiro_crew.dashboard.session_control_parts.session_create_folder",
     "kiro_crew.dashboard.session_control_parts.session_create",
@@ -111,8 +110,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         prewarm_app_reach,
     )
     from kiro_crew.dashboard.session_control_parts.caller_access import (  # noqa: F401
-        _LEDGER_EXEMPT_CAP,
-        _LEDGER_EXEMPT_USED,
         _SLACK,
         APP_CRON_OWNER_PREFIX,
         CONDUCTOR_AGENTS,
@@ -139,7 +136,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _cron_caller,
         _delegation_lineage_fenced,
         _dispatch_bypass,
-        _ledger_dispatch_exempt,
         _manager_chain_on,
         _member_bypass,
         _member_caller,
@@ -149,7 +145,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _refuse_if_crew_paused,
         _sel_off_loop,
         _slots_sharing_identity,
-        _spend_create_rate,
         _store_is_member_owned,
         caller_slot_key,
         code_channel_binding_of,
@@ -165,7 +160,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         member_owns_slot,
         prewarm_enabled_check,
         refresh_manager_chain,
-        release_ledger_exempt,
         runs_as_bot_of,
         session_control_enabled,
     )
@@ -428,7 +422,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.session_control_parts.session_tree import (  # noqa: F401
         _MAX_FORK_TITLE_CHARS,
         _TREE_APPEND_TIMEOUT,
-        _chain_held,
         _fork_refusal,
         _freshest_sid,
         _live_sid_of,
@@ -463,7 +456,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.session_control_parts.spawn_edge import (  # noqa: F401
         _record_spawn,
         _register_spawn_pending_edge,
-        creator_sid_at_mint,
     )
     from kiro_crew.dashboard.session_control_parts.target_authorization import (  # noqa: F401
         _DENY_CODE_CHANNEL,
@@ -508,11 +500,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         reload_target,
         retry_target,
         stop_target,
-    )
-    from kiro_crew.dashboard.session_control_parts.worker_mcp_servers import (  # noqa: F401
-        _child_spec,
-        _selected,
-        mcp_selection_for_child,
     )
     from kiro_crew.dashboard.session_control_parts.worker_skills import (  # noqa: F401
         trigger_skills_for_child,
@@ -573,7 +560,6 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.chat_utils import _normalize_model  # noqa: F401
     from kiro_crew.dashboard.chat_utils import drained_to_thread  # noqa: F401
     from kiro_crew.dashboard.chat_utils import effective_session_key  # noqa: F401
-    from kiro_crew.dashboard.chat_utils import run_to_completion  # noqa: F401
     from kiro_crew.dashboard.chat_utils import slot_history_key  # noqa: F401
     from kiro_crew.dashboard.create_rate_limit import GENERATE_TITLE  # noqa: F401
     from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE  # noqa: F401
@@ -598,7 +584,6 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.state import bot_member  # noqa: F401
     from kiro_crew.dashboard.state import count_restored_workers  # noqa: F401
     from kiro_crew.dashboard.state import creator_slot_cap_refusal  # noqa: F401
-    from kiro_crew.dashboard.state import live_slot_cap  # noqa: F401
     from kiro_crew.dashboard.state import load_window_off_loop  # noqa: F401
     from kiro_crew.dashboard.state import note_new_worker  # noqa: F401
     from kiro_crew.dashboard.state import read_worker_execution  # noqa: F401
@@ -652,5 +637,3 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.validation import SESSION_COLOR_CHOICES  # noqa: F401
     from kiro_crew.validation import SESSION_PALETTE_SIZE  # noqa: F401
     from kiro_crew.validation_parts.input_bounds import max_broadcast_targets  # noqa: F401
-    from kiro_crew.worker_mcp_selection import arriving_as  # noqa: F401
-    from kiro_crew.worker_mcp_selection import arriving_as_child_of  # noqa: F401

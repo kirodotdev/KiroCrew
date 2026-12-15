@@ -277,16 +277,18 @@ async def test_post_api_chat_streams_with_the_flag_on_and_off(
     assert len(sse_lines) == (1 if enabled else 0)
 
 
-def test_the_line_names_the_engine_process_its_co_tenants_and_its_cpu(timing_on, monkeypatch):
+def test_the_line_names_the_engine_process_its_co_tenants_and_its_cpu(
+    timing_on, monkeypatch, runtime_fabric_on
+):
     """The prompt's hand-off records which engine runs the turn and how many sessions
     lease it, with that process's CPU ticks at the hand-off and the first event."""
     import os
     from types import SimpleNamespace
 
-    from kiro_crew import runtime_ownership
+    from kiro_crew import runtime_ownership, turn_timing_fabric
 
     monkeypatch.setattr(
-        runtime_ownership.RUNTIME_OWNERSHIP,
+        runtime_ownership.table(),
         "lease_keys_on_pid",
         lambda pid: (
             frozenset({"chat-a", "chat-b", "chat-c"}) if pid == os.getpid() else frozenset()
@@ -294,7 +296,7 @@ def test_the_line_names_the_engine_process_its_co_tenants_and_its_cpu(timing_on,
     )
     # The wiring, not procfs: a fixed reading per call, the same on every platform.
     ticks = iter((40, 55))
-    monkeypatch.setattr(turn_timing, "_cpu_ticks", lambda pid: next(ticks))
+    monkeypatch.setattr(turn_timing_fabric, "_cpu_ticks", lambda pid: next(ticks))
 
     async def turn() -> None:
         turn_timing.begin("chat-a", "dashboard")
@@ -330,7 +332,7 @@ _PRE_CLAIM_SPANS = (
 
 @pytest.mark.asyncio
 async def test_a_turn_splits_pre_claim_into_eight_spans_that_add_up(
-    tmp_path, timing_on, monkeypatch
+    tmp_path, timing_on, monkeypatch, runtime_fabric_on
 ):
     state, client = _runner_state(tmp_path)
     _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text="hi"), _complete()])
@@ -430,6 +432,8 @@ async def test_only_a_turn_a_person_sent_arms_the_stack_window(
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/<pid>/stat is Linux's")
 def test_the_cpu_reader_parses_utime_and_stime_from_a_stat_line(tmp_path, monkeypatch):
     """A comm with spaces and a ')' is cut at the LAST ')'; fields 14 and 15 sum."""
+    from kiro_crew import turn_timing_fabric
+
     stat = tmp_path / "stat"
     stat.write_text(
         "4242 (kiro engine (x)) S 1 4242 4242 0 -1 4194560 100 0 0 0 37 5 0 0 20 0 9\n",
@@ -442,8 +446,50 @@ def test_the_cpu_reader_parses_utime_and_stime_from_a_stat_line(tmp_path, monkey
         opened.append(path)
         return real_open(stat, *args, **kwargs)
 
-    monkeypatch.setattr(turn_timing, "open", fake_open, raising=False)
-    assert turn_timing._cpu_ticks(4242) == 42
+    monkeypatch.setattr(turn_timing_fabric, "open", fake_open, raising=False)
+    assert turn_timing_fabric._cpu_ticks(4242) == 42
     assert opened == ["/proc/4242/stat"]
     stat.write_text("4242 (short) S 1\n", encoding="ascii")
-    assert turn_timing._cpu_ticks(4242) == -1
+    assert turn_timing_fabric._cpu_ticks(4242) == -1
+
+
+# B=41b3bb88f3c value: the keys of turn_timing.emit()'s line for the turn below
+_MAIN_LINE_KEYS = ["outcome", "slot", "origin", "total_ms", "exec_q0", "exec_q_claim", "handler_ms", "task_start_ms", "pre_admit_ms", "memory_wait_ms", "admit_prelude_ms", "pre_claim_ms", "claim_ms", "build_prompt_ms", "dispatch_gates_ms", "first_event_ms", "first_visible_ms", "cold_start_wait_ms", "spawn_admission_wait_ms", "session_new_wait_ms", "spawn_init_ms", "session_load_ms", "session_new_ms", "set_model_ms", "is_new", "resumed", "priority"]  # fmt: skip  # noqa: E501
+
+
+@pytest.mark.asyncio
+async def test_off_a_turn_through_the_fabric_s_points_writes_mains_line(timing_on, monkeypatch):
+    """With the switch off, the fabric's marks, phases and start-place wait reach the
+    record and the line keeps main's keys only, in main's order; nothing loads it."""
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+    async def turn() -> None:
+        turn_timing.begin("chat-a", "dashboard")
+        for name in ("dispatched", "runner", "dispatch_lock", "pre_claim_bindings"):
+            turn_timing.mark(name)
+        for name in ("pre_claim_owner", "claim_start", "claim_end", "turn_task_started"):
+            turn_timing.mark(name)
+        for name in ("session_new", "session_prep", "mcp_own_first", "session_new_rpc"):
+            turn_timing.phase(name, 1.0)
+        turn_timing.gate_acquired("start place", 5.0)
+        turn_timing.gate_acquired("cold-start", 5.0)
+        turn_timing.lap_start("prep")
+        turn_timing.lap("prep", "x")
+        turn_timing.note_attended(True)
+        assert turn_timing.prep_window_open() is None
+        assert turn_timing.stage_open() is None
+        turn_timing.emit("visible")
+
+    sys.modules.pop("kiro_crew.turn_timing_probe", None)
+    import kiro_crew
+
+    # Unloaded for this test only: a seam that took the fabric branch would load it again.
+    monkeypatch.delitem(sys.modules, "kiro_crew.turn_timing_fabric", raising=False)
+    monkeypatch.delattr(kiro_crew, "turn_timing_fabric", raising=False)
+    await turn()
+    (line,) = _lines(timing_on)
+    assert [part.split("=", 1)[0] for part in line.split()[1:]] == _MAIN_LINE_KEYS
+    assert "kiro_crew.turn_timing_probe" not in sys.modules
+    assert "kiro_crew.turn_timing_fabric" not in sys.modules
+    assert not hasattr(kiro_crew, "turn_timing_fabric")

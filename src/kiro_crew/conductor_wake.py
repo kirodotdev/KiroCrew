@@ -94,6 +94,7 @@ import time
 from typing import Any, Callable
 
 from kiro_crew import ledger_wake, work_preview
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.work_vocab import WORK_FOLD_NAME, WORK_REMOTE_DISPATCH_STATUSES, wake_statuses
 
 logger = logging.getLogger(__name__)
@@ -269,9 +270,20 @@ def _repeats_status(item: "dict[str, Any]") -> bool:
     rows = [event for event in events if isinstance(event, dict)]
     for index in range(len(rows) - 1, 0, -1):
         if rows[index].get("kind") == "report":
-            b, n = rows[index - 1], rows[index]  # the report before, and this one
+            before = rows[index - 1]
+            if runtime_fabric_on():
+                from kiro_crew.ledger_wake_fabric import repeats_status  # noqa: PLC0415
+
+                now = rows[index]
+                return repeats_status(
+                    before.get("kind"),
+                    before.get("status"),
+                    now.get("status"),
+                    now.get("text"),
+                    before.get("text"),
+                )
             return ledger_wake.repeats_status(
-                b.get("kind"), b.get("status"), n.get("status"), n.get("text"), b.get("text")
+                before.get("kind"), before.get("status"), rows[index].get("status")
             )
     return False
 

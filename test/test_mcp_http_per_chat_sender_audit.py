@@ -68,6 +68,7 @@ def _clean(_floor_monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
 async def test_the_daemon_forwards_as_the_copy_and_names_each_sender(monkeypatch, tmp_path):
     forwarded: list[tuple[Any, str]] = []
     backend = MagicMock()
@@ -198,6 +199,7 @@ def _mock_backend(forward: Any) -> MagicMock:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
 async def test_a_call_resent_to_the_replacement_backend_still_names_its_sender(
     monkeypatch, tmp_path
 ):

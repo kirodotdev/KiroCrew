@@ -220,10 +220,11 @@ class _Record:
 
 
 def test_a_backend_that_cannot_narrow_says_to_leave_the_list_out(builder, home, monkeypatch):
+    from kiro_crew import fabric_worker_mcp as worker_mcp_fabric
     from kiro_crew.context_assembly import worker_mcp
 
     _edit_default(home, _add("standin-a"))
-    monkeypatch.setattr(worker_mcp, "_dispatch_backend", lambda: "")
+    monkeypatch.setattr(worker_mcp_fabric, "_dispatch_backend", lambda: "")
 
     block = worker_mcp.turn_block(builder, SESSION, CONDUCTOR, rebuilt=True)
 
@@ -271,11 +272,12 @@ def test_a_granted_conductors_lists_dispatch_and_grant_agree(builder, monkeypatc
     never reaches a child, by any route."""
     from types import SimpleNamespace
 
-    from kiro_crew import execution_context, mcp_cleanup, mcp_grant_record
+    from kiro_crew import execution_context
+    from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
+    from kiro_crew import mcp_cleanup, mcp_grant_record
     from kiro_crew import worker_mcp_selection as sel
     from kiro_crew.agent_sdk import worker_session_spec as wss
     from kiro_crew.dashboard.handlers import worker_capabilities as route_mod
-    from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
     from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
     def record(template, selection=None, granted=()):

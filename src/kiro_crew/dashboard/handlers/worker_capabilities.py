@@ -23,9 +23,10 @@ Which worker is the one ``session_create`` would open for the same ``agent``:
   resolves it) in the caller's project, as a session on the worker's backend
   reads it (``agent_sdk.worker_session_spec``).
 
-Either way the names are ``worker_mcp_selection.offer``'s over that spec, the list
-the caller's dispatch checks ``mcp_servers`` against (its own narrowing applied, a
-scope-switched-off server left out), plus the servers every worker keeps.
+With the Runtime Fabric on, either way the names are ``worker_mcp_selection.offer``'s
+over that spec, the list the caller's dispatch checks ``mcp_servers`` against (its own
+narrowing applied, a scope-switched-off server left out), plus the servers every
+worker keeps. Off, every server the spec lets its worker call, as on main.
 
 A read: it changes nothing and leads to no card. The caller passes the gates a
 targetless session-control verb passes (``session_status``'s): the internal secret
@@ -46,6 +47,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers.session_control import _counted, _refusal, _require_internal
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -262,13 +264,16 @@ def _answer(
         spec = worker_session_spec(name, runtime, project) if name else None
     if spec is None:
         return None
-    from kiro_crew.dashboard.chat_utils import slot_history_key
-    from kiro_crew.worker_mcp_selection import offer, starter_scope
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.chat_utils import slot_history_key
+        from kiro_crew.worker_mcp_selection import offer, starter_scope  # noqa: PLC0415
 
-    # What this caller's dispatch would accept, its own narrowing applied, plus the
-    # servers every such worker keeps: the list ``session_create`` checks against.
-    servers = offer(spec, *starter_scope(slot_history_key(slot)), keep=True)
-    answer: dict[str, Any] = {"agent": name, **catalog_mod.lookup(spec, query, servers)}
+        # What this caller's dispatch would accept, its own narrowing applied, plus the
+        # servers every such worker keeps: the list ``session_create`` checks against.
+        servers = offer(spec, *starter_scope(slot_history_key(slot)), keep=True)
+        answer: dict[str, Any] = {"agent": name, **catalog_mod.lookup(spec, query, servers)}
+    else:
+        answer = {"agent": name, **catalog_mod.lookup(spec, query)}
     if skills is not None and query.strip():
         answer.update(_skill_answer(skills, _Worker(name, member, project, runtime, spec), query))
     return answer

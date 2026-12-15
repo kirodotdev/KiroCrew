@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import fabric_slots_diff as slots_diff_fabric
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts import slots_diff
 from kiro_crew.dashboard.websocket_hub import (
@@ -461,32 +462,37 @@ def test_delta_full_frame_reasons() -> None:
     texts = [_text({"key": k}) for k in ("a", "b", "c")]
     reordered = [_text({"key": k}) for k in ("b", "a", "c")]
     # A reorder is the rows after the first out-of-place one, removed and added again.
-    assert slots_diff._delta_with_adds(base, ["b", "a", "c"], reordered, env) == (
+    assert slots_diff_fabric._delta_with_adds(base, ["b", "a", "c"], reordered, env) == (
         [],
         ["a", "c"],
         [],
         [("a", reordered[1]), ("c", reordered[2])],
     )
     moved = [_text({"key": k}) for k in ("a", "c", "b")]
-    assert slots_diff._delta_with_adds(base, ["a", "c", "b"], moved, env) == (
+    assert slots_diff_fabric._delta_with_adds(base, ["a", "c", "b"], moved, env) == (
         [],
         ["b"],
         [],
         [("b", moved[2])],
     )
     added = texts + [_text({"key": "d"})]
-    assert slots_diff._delta_with_adds(base, ["a", "b", "c", "d"], added, env) == (
+    assert slots_diff_fabric._delta_with_adds(base, ["a", "b", "c", "d"], added, env) == (
         [],
         [],
         [],
         [("d", added[3])],
     )
-    assert slots_diff._delta_with_adds(base, ["a", "a"], texts[:2], env) == "rows_added_or_moved"
     assert (
-        slots_diff._delta_with_adds(base, ["a", "b", "c"], texts, {**env, "slotsHeldKeys": "[]"})
+        slots_diff_fabric._delta_with_adds(base, ["a", "a"], texts[:2], env)
+        == "rows_added_or_moved"
+    )
+    assert (
+        slots_diff_fabric._delta_with_adds(
+            base, ["a", "b", "c"], texts, {**env, "slotsHeldKeys": "[]"}
+        )
         == "envelope_keys"
     )
-    rows, removed, moved, added = slots_diff._delta_with_adds(  # type: ignore[misc]
+    rows, removed, moved, added = slots_diff_fabric._delta_with_adds(  # type: ignore[misc]
         base, ["a", "c"], [texts[0], _text({"key": "c", "x": 1})], {"yolo": "true"}
     )
     assert rows == [("c", _text({"key": "c", "x": 1}))]

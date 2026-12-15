@@ -35,6 +35,7 @@ from kiro_crew.acp.tool_silence import (
     _bare_tool_name,
     is_unterminated_builtin,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,8 @@ def note_park_state(handle: Any, *, restart: bool = False, parkable: bool | None
     *restart*: the model just ran. *parkable*: the state when the caller already
     knows it (``False`` at the per-prompt clear), else read off the handle.
     """
+    if not runtime_fabric_on():
+        return  # the agent budget runs only with the runtime fabric on
     if parkable is False and not restart and not getattr(handle, "_park_state", False):
         return  # nothing reported to take back: the common frame (the model's text)
     try:

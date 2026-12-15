@@ -245,6 +245,21 @@ class LLMProvider(ABC):
         """
         return False
 
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether this live session's envelope left the folder's ``local`` settings
+        source out because it is held, so Crew carries ``CLAUDE.local.md``. ``None`` is
+        "not recorded": the steering load then reads the folder. Default: ``None``."""
+        return None
+
+    def project_settings_excluded(self) -> bool:
+        """Whether this session leaves every project settings tier out on its own.
+
+        True where the harness left them out for a settings file Crew does not own,
+        so no owner's yes makes the folder's own settings load. Default: False.
+        """
+        return False
+
     @abstractmethod
     async def start(self) -> None:
         """Initialize the provider (spawn process, create client, etc.)."""
@@ -705,33 +720,29 @@ class LLMProvider(ABC):
         default only knows the ``_client`` shape, so an override is how a provider
         with a different one keeps its abort push.
 
-        Scope: the frame names a PROCESS and, when the session carries one, its
-        stub token, so gatewayd cancels only this session's calls on a process
-        several sessions share. The token is read where the provider keeps it: on
-        a shared runtime the client's handle (``_client._handle.stub_session_token``),
-        on a per-session client the client itself (``_client._stub_session_token``),
-        else a handle the provider holds directly.
+        Scope note carried from the wire: the frame names a PROCESS, so aborting
+        it cancels in-flight tool calls for every session on that process. At a
+        runtime cap of 1 the process has one tenant and the two scopes coincide.
+        With the Runtime Fabric on, the frame also names the session's stub token
+        (``providers.base_fabric.abort_token``).
         """
         client = getattr(self, "_client", None)
         if client is None:
             return None
-        from kiro_crew.edition_locks import runtime_fabric_on  # off: main's frame, no token
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-        on = runtime_fabric_on()
-        token = (
-            getattr(getattr(client, "_handle", None), "stub_session_token", "")
-            or getattr(client, "_stub_session_token", "")
-            or getattr(getattr(self, "_handle", None), "stub_session_token", "")
-        )
-        if on and not token and getattr(client, "_shared_runtime", False) is True:
-            # A frame with no token cancels every call of the pid. On a process
-            # several chats share that is the other chats' calls, and a session
-            # with no token has none of its own there, so it sends nothing.
-            return None
+        token = ""
+        if runtime_fabric_on():
+            from kiro_crew.providers.base_fabric import abort_token  # noqa: PLC0415
+
+            found = abort_token(self, client)
+            if found is None:
+                return None
+            token = found
         return RuntimeAbortTarget.build(
             getattr(client, "_pid", None),
             getattr(client, "_mcp_gateway_socket", None),
-            token if on and isinstance(token, str) else "",
+            token,
         )
 
     def billing_stats(self) -> object | None:

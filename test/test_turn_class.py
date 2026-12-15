@@ -121,11 +121,13 @@ def test_a_ledger_owner_on_any_spec_is_a_conductor_to_the_mcp_queue():
 def test_both_session_starts_stamp_the_origin():
     from pathlib import Path
 
+    import kiro_crew.acp.fabric_runtime_session_create as fabric_create
     import kiro_crew.acp.runtime_session_create as create
     import kiro_crew.acp.runtime_session_load as load
 
     for module in (create, load):
-        assert "stamp_session_origin(" in Path(module.__file__).read_text(encoding="utf-8")
+        assert "placed_pooled_servers(" in Path(module.__file__).read_text(encoding="utf-8")
+    assert "stamp_session_origin(" in Path(fabric_create.__file__).read_text(encoding="utf-8")
 
 
 def test_a_conductors_start_goes_to_the_peoples_engines():
@@ -136,7 +138,7 @@ def test_a_conductors_start_goes_to_the_peoples_engines():
 
     from kiro_crew import cpu_lane
     from kiro_crew.acp.mcp_start_wait import person_waits
-    from kiro_crew.session_parts.claims import _budget_claim
+    from kiro_crew.claims_fabric import _budget_claim
     from kiro_crew.start_priority import StartPriority
 
     wl.ensure_conductor(CONDUCTOR, goal="g")

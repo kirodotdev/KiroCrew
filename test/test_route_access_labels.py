@@ -72,11 +72,8 @@ def _malformed(labels: Mapping[Route, RouteAccess]) -> list[Route]:
     )
 
 
-@pytest.mark.asyncio
-async def test_every_registered_route_is_labelled_or_baselined(
-    tmp_path: Path, monkeypatch: Any, runtime_fabric_on: None
-) -> None:
-    """Checked against one live router: ``_dashboard`` runs a full startup per use."""
+async def _live_routes(tmp_path: Path, monkeypatch: Any) -> set[Route]:
+    """The routes one live router registers: ``_dashboard`` runs a full startup per use."""
     from test_dashboard_server_startup_coverage import _dashboard
 
     from kiro_crew.dashboard import server
@@ -92,23 +89,60 @@ async def test_every_registered_route_is_labelled_or_baselined(
             for route in runner.app.router.routes()
             if route.resource is not None
         }
-    live = _without_implied_head(registered)
+    return _without_implied_head(registered)
 
+
+def _labels() -> dict[Route, RouteAccess]:
     # A built-in labels its own in-gateway routes, so the core table names no app.
-    labels = {**route_access.ROUTES, **route_access.builtin_labels()}
-    missing = _unlabelled(live, set(_read_baseline()), labels)
-    assert missing == [], (
+    return {**route_access.ROUTES, **route_access.builtin_labels()}
+
+
+def _missing_message(missing: list[Route]) -> str:
+    return (
         "routes with no entry in kiro_crew.dashboard.route_access.ROUTES "
         "(add one; the baseline only shrinks, see "
         "docs/system-specs/modules/route-access.md):\n"
         + "\n".join(f"{method} {path}" for method, path in missing)
     )
 
+
+#: The runtime fabric's routes: labelled in ROUTES, registered only with the fabric on.
+_FABRIC_ONLY_ROUTES = [
+    ("POST", "/api/agent-ask/watch"),
+    ("POST", "/api/work-ledger/dispatch"),
+    ("POST", "/api/work-ledger/grant-mcp"),
+]
+
+
+@pytest.mark.asyncio
+async def test_every_registered_route_is_labelled_or_baselined(
+    tmp_path: Path, monkeypatch: Any, runtime_fabric_on: None
+) -> None:
+    live = await _live_routes(tmp_path, monkeypatch)
+    labels = _labels()
+    missing = _unlabelled(live, set(_read_baseline()), labels)
+    assert missing == [], _missing_message(missing)
+
     # A label whose key matches no route labels nothing: a typo, or a route that moved.
     orphans = sorted(set(labels) - live, key=_order)
     assert orphans == [], "ROUTES entries that name no registered route:\n" + "\n".join(
         f"{method} {path}" for method, path in orphans
     )
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_the_only_unregistered_labels_are_the_fabrics(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Off, every route is labelled or baselined, and the labels that name no route are
+    exactly the fabric's three: none of them is registered."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    live = await _live_routes(tmp_path, monkeypatch)
+    labels = _labels()
+    missing = _unlabelled(live, set(_read_baseline()), labels)
+    assert missing == [], _missing_message(missing)
+    assert sorted(set(labels) - live, key=_order) == sorted(_FABRIC_ONLY_ROUTES, key=_order)
+    assert not live & set(_FABRIC_ONLY_ROUTES)
 
 
 def test_a_new_route_without_a_label_or_a_baseline_row_is_reported() -> None:

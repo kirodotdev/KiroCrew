@@ -665,6 +665,14 @@ class CallerContext:
             # sessionKey is the only required field — without it the
             # extension is useless and we treat as absent.
             return None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # The origin is the runtime fabric's queue order: off, main's context, with none.
+        fabric: dict[str, Any] = (
+            {"origin": str(block.get("origin")) if block.get("origin") in ORIGINS else ""}
+            if runtime_fabric_on()
+            else {}
+        )
         return cls(
             session_key=session_key,
             session_type=str(block.get("sessionType") or "unknown"),
@@ -675,7 +683,7 @@ class CallerContext:
             session_token=str(block.get("sessionToken") or ""),
             identity_denial=str(block.get("identityDenial") or ""),
             tool_call_id=str(block.get("toolCallId") or ""),
-            origin=str(block.get("origin")) if block.get("origin") in ORIGINS else "",
+            **fabric,
         )
 
     @classmethod
@@ -786,7 +794,11 @@ def build_caller_meta(ctx: CallerContext) -> dict[str, Any]:
         meta[CALLER_META_KEY]["identityDenial"] = ctx.identity_denial
     if ctx.tool_call_id:
         meta[CALLER_META_KEY]["toolCallId"] = ctx.tool_call_id
-    if ctx.origin in ORIGINS:
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    # The queue order is the runtime fabric's: off, a forwarded call carries main's
+    # block, with no origin, whatever the context holds.
+    if runtime_fabric_on() and ctx.origin in ORIGINS:
         meta[CALLER_META_KEY]["origin"] = ctx.origin
     return meta
 

@@ -18,6 +18,7 @@ import os
 import pytest
 
 from kiro_crew import ledger_wake as lw
+from kiro_crew import ledger_wake_fabric
 from kiro_crew import session_ledger as sl
 from kiro_crew import work_ledger
 
@@ -341,8 +342,17 @@ class TestRateLimit:
         assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is False
         assert sorted(p.name for p in path.parent.iterdir()) == before
 
+    @pytest.mark.usefixtures("_runtime_fabric_off")
     def test_the_tracked_set_is_bounded(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         monkeypatch.setattr(lw, "_MAX_TRACKED_ITEMS", 2)
+        for index, item in enumerate(("a", "b", "c")):
+            lw.note_wake(CONDUCTOR, item, now=1000.0 + index)
+        assert len(lw._read_rate(CONDUCTOR)) == 2
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    def test_the_tracked_set_is_bounded_by_the_fabrics_bound_on(self, monkeypatch):
+        monkeypatch.setattr(ledger_wake_fabric, "MAX_TRACKED_ITEMS", 2)
         for index, item in enumerate(("a", "b", "c")):
             lw.note_wake(CONDUCTOR, item, now=1000.0 + index)
         assert len(lw._read_rate(CONDUCTOR)) == 2
@@ -441,8 +451,10 @@ class TestTwoWatchesShareOneRateFile:
         assert not lw._rate_path(CONDUCTOR).parent.exists()
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 class TestRateFileParsedOncePerWrite:
-    """A charge does not re-parse the file its own write just put there."""
+    """A charge does not re-parse the file its own write just put there: the runtime
+    fabric's parse memo (``ledger_wake_fabric``), on only."""
 
     @staticmethod
     def _counting_loads(monkeypatch):
@@ -499,7 +511,7 @@ class TestRateFileParsedOncePerWrite:
 
     def test_a_charge_never_changes_the_shared_map(self):
         lw.note_wake(CONDUCTOR, ITEM, token="first", watcher="w", now=1000.0)
-        shared = lw._read_rate(CONDUCTOR, shared=True)
+        shared = ledger_wake_fabric.read_rate_shared(CONDUCTOR)
         before = json.dumps(shared, sort_keys=True)
         lw.note_wake(CONDUCTOR, ITEM, token="second", watcher="w", now=1001.0)
         assert json.dumps(shared, sort_keys=True) == before

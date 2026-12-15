@@ -814,24 +814,31 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
 
         held = agent_holders(state)
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+        if runtime_fabric_on():
+            from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
+
+            scope = fresh_scope()
         try:
-            slot = state.get_or_create_slot(
-                name,
-                agent=agent,
-                workspace=workspace,
-                model=model,
-                mode=_mode,
-                memory_mode=memory_mode,
-                ephemeral=body.get("ephemeral"),
-                app=request.get("app", ""),
-                origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
-                # Human request-layer path: the dashboard new-chat tab. The
-                # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
-                # A slot an attested cron opens is not a person's and is not
-                # counted.
-                count_user_session=not cron_creator,
-                crew_log_fresh=True,
-            )
+            with scope:
+                slot = state.get_or_create_slot(
+                    name,
+                    agent=agent,
+                    workspace=workspace,
+                    model=model,
+                    mode=_mode,
+                    memory_mode=memory_mode,
+                    ephemeral=body.get("ephemeral"),
+                    app=request.get("app", ""),
+                    origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
+                    # Human request-layer path: the dashboard new-chat tab. The
+                    # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
+                    # A slot an attested cron opens is not a person's and is not
+                    # counted.
+                    count_user_session=not cron_creator,
+                )
         except ValueError as exc:
             if request_app:
                 return _app_acquisition_conflict(

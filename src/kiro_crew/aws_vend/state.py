@@ -396,6 +396,6 @@ def chat_shared(host: Any) -> bool:
     which of its chats asks, so its record could not name the chat. Nothing is
     confirmed or handed out on such a process.
     """
-    from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+    from kiro_crew.runtime_ownership import table
 
-    return RUNTIME_OWNERSHIP.placed_by_sharing(host)
+    return table().placed_by_sharing(host)

@@ -1961,10 +1961,18 @@ file's mtime and reread at most once a minute while the file keeps changing) and
 `prs`, and for the owner `merged`, `unchecked` and `per_merged`. `outcome_scan` on the cost
 block says how many rows were read; a window that delivered nothing returns the block
 unchanged. A row's command is the `command` argument in its `meta.input`, or its title when
-there is none, since a long title can arrive cut short. A commit counts when a shell tool
-row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the line
-after it gives the changed lines). A `git commit -q` prints no summary line, so a quiet
-commit is not counted: nothing else in the row says which commit, if any, that call made.
+there is none, since a long title can arrive cut short; a command that is only the shell
+line that ran a script (`<shell> -c|-lc <script>` for `sh`, `bash` or `zsh`, as codex
+records `/bin/zsh -lc '...'`) is read as that script when the script is quoted so that
+the shell passes it on as written (single quotes, or double quotes holding no `$`,
+backtick or backslash). A commit counts when a shell tool
+row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the
+statistics line under it gives the changed lines, read past any ` Author:` and ` Date:`
+lines and, when git guessed who commits, its ` Committer:` line and the advice under it,
+whose last line, `git commit --amend --reset-author`, is among the first 16 lines after
+` Committer:`, comes below a `git config --global` command and is followed by one blank
+line). A `git commit -q` prints no summary line, so a quiet commit is not counted: nothing
+else in the row says which commit, if any, that call made.
 An amend, a preview (`--dry-run` and the
 formats that imply it: `--short`, `--porcelain`, `--long`, `-z`/`--null`) or any other
 output does not count. Commands are read by the shared shell reader
@@ -2438,7 +2446,9 @@ before the turn binds. No goal, title, acceptance or other ledger text.
 key is the header's `goal_id` (minted with the board and by each `new_goal`) or
 `<generation>.<goal_items_base>` on a header from before it. The conductor's turns join
 the anchor; each item open in the round has a `work_item <item id>` anchor under it,
-keyed `(item id, generation, goal key, round)`, and its worker's turns join that. A
+keyed `(item id, generation, goal key, round)`, and its worker's turns join that; a turn
+taken once the item's `closed_at` is at or before the current round's `round_started_at`
+(both whole seconds) roots itself, as no later round re-emits a closed item. A
 round's anchor links to the previous round's. `bind_turn` finds the anchor by reading
 the board header (the worker's through its binding) on a worker thread, so nothing is
 kept open and a restart re-derives the same ids; a turn a delivered run joins (a
@@ -2574,13 +2584,16 @@ event, first model output (text, thought or tool call), the longest silence whil
 no tool runs and no user ask is open, and the end. A normal turn writes nothing. A
 turn logs one WARNING line, `turn-anomaly <json>`, when its first
 output took over `FIRST_OUTPUT_SLOW_SECS` (30 s) or never came on a turn that ran
-that long, its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
+that long, its first output came in time but its first visible output (a text chunk
+with more than whitespace, or a tool call; a thought does not count) took over that
+or never came on a turn that ran that long (`slow_first_visible`), its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
 stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
 A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
 reasons and records the idle duration, without changing its `end_turn` stop reason. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
-event and tool-call counts, notice counts, the stop reason and the exception class
+event and tool-call counts (`first_output_s` counts a thought, `first_visible_s`
+does not), notice counts, the stop reason and the exception class
 name; never prompt text, tool data or an exception message. The line goes through
 the normal logger, so in the gateway it lands in `gateway.log` (`grep turn-anomaly`
 finds it), and that log's own rollover and owner-only mode bound and guard it; the
@@ -3364,7 +3377,7 @@ Shared attributes (`metrics/usage_attrs.py`):
 | `kirocrew.ui.control.clicked` | counter | `control` (8 values) | `POST /api/telemetry/ui-control`, owner only, from the dashboard's option chips, question card and follow-up card |
 | `kirocrew.onboarding.step` | counter | `step`: `start` / `import` / `tour` / `first_message` / `other`; `action`: `sign_in` / `kiro_cli` / `own_harness` / `skip` / `done` / `other` | one first-run step a person finished. `start` (the first page), `import` and `tour`: `POST /api/telemetry/onboarding-step`, owner only, from the first-run screens; `start` is counted only while `dashboard.onboarded` is false, and the dashboard reports `import` and `tour` only from a first-run chapter, never a replay, and never for an Import setup that passes by itself with nothing to import. `first_message`: `milestones`, when the `turns-sent` counter goes from 0 to 1, so it is not counted where a policy denies `capabilities.milestones` |
 | `kirocrew.tips.feedback` | counter | `action`: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `optout` / `optin` / `other`; `source`: `curated` / `catalog` / `generated` / `exploratory` / `other`; `pick`: `context` / `rotation` / `other` (how the tip was chosen: `other` while `dashboard.tips_contextual` is off, and for a card tip offered before a gateway restart, since the choice is remembered in memory only); `feature`: a curated tip's id when the tip ships in `data/tips_curated.json` or is listed in the edition pool's `TipsPool.metric_tip_ids`, an exploratory tip's id when it ships in `data/tips_exploratory.json`, else the tip's doc when it is in `TIP_DOC_ALLOWLIST`, else `other` | `POST /api/tips/feedback`, after the tips state is saved (`tips_metrics.record_tip_feedback_metric`) |
-| `kirocrew.tips.context_pick` | counter | `placement`: `card` / `thinking` / `other`; `signal`: `first_use` / `not_used` / `rate_limited` / `turn_draft` / `none` / `other`; `result`: `matched` / `no_match` / `other` | one point per NEW tip pick made with `dashboard.tips_contextual` on (not a re-serve): the card in `api_tips_next` (`tips_metrics.record_context_pick`), the Thinking row when its `shown` arrives with a `pick` (`tips_context.note_feedback`); none while the setting is off |
+| `kirocrew.tips.context_pick` | counter | `placement`: `card` / `thinking` / `other`; `signal`: `first_use` / `not_used` / `rate_limited` / `turn_draft` / `none` / `other`; `result`: `matched` / `no_match` / `other` | one point per NEW tip pick made with `dashboard.tips_contextual` on (not a re-serve): the card in `api_tips_next` (`tips_metrics.record_context_pick`), the Thinking row when its `shown` arrives with a `pick` (`tips_context.note_thinking_pick`); none while the setting is off |
 | `kirocrew.feature_video.status` | counter | `status`: `seen` / `dismissed` / `other`; `feature`: the video's feature key when it is an Explore feature id, an allowlisted doc or the stem of one, else `other` | `feature_videos.record_status`, after the status is saved |
 | `kirocrew.milestone.*` (`panel_opened`, `starter_clicked`, `reached`, `skipped`, `mark_all_done`, `notice_shown`, `features_completed`) | counter | `group`, `milestone` (catalog keys, tier keys, `all`), `surface`, `send`, `via`; `reached` adds `recommended_by` | the Explore panel and the milestone hooks (`milestones.py`); every value is checked by `milestones.closed_attrs` at the emit site |
 | `kirocrew.feature.used` | counter | `feature`: `install` or one of 20 counted features (`feature_days.COUNTED_FEATURES`), else `other`; `use`: `first` (the first day this home counted the feature) / `again`; `age`: the home's age at the use, `lt_15m` / `15m_1h` / `1h_1d` / `1d_2d` / `2d_7d` / `7d_30d` / `30d_90d` / `gt_90d` / `unknown`; `days_28`: local days of use in the 28 ending today, `1` / `2_3` / `4_7` / `8_14` / `15_28` / `unknown` | at most once per home, per feature, per local day, from hooks inside existing record helpers, counters and milestone operations (`feature_days.py`); in `PRODUCT_METRICS` and not in `BEHAVIORAL_METRICS`, so the Kiro destination sends it under the `kiro_crew` scope with these attribute names. See [Feature days](#feature-days) |

@@ -16,6 +16,7 @@ import json
 import pytest
 
 from kiro_crew.acp import chat_runtime_sharing as crs
+from kiro_crew.acp import chat_runtime_sharing_fabric as crs_fabric
 from kiro_crew.acp.harness import kas
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings, spec_grants_tool_search
 from kiro_crew.config import paths
@@ -41,7 +42,7 @@ def agents(monkeypatch):
     return write
 
 
-def test_an_app_agent_with_tools_shares_its_person_s_process(agents):
+def test_an_app_agent_with_tools_shares_its_person_s_process(agents, runtime_fabric_on):
     agents(APP_AGENT, tools=TOOLS)
     assert crs.agent_pins_tool_surface(None, APP_AGENT, ON) is False
     spec, _ = kas.resolve_projected_spec(paths.kiro_agents_dir(), APP_AGENT, None)
@@ -59,7 +60,7 @@ def test_what_keeps_its_own_process_still_does(agents):
 
 
 def test_isolating_people_keeps_an_app_turn_apart(monkeypatch):
-    monkeypatch.setattr(crs, "isolates_people", lambda: True)
+    monkeypatch.setattr(crs_fabric, "isolates_people", lambda: True)
     origin = crs.telemetry_channel_of(f"meetings-{APP_AGENT}-abc")
-    assert origin not in crs.SHAREABLE_ORIGINS
-    assert origin in crs.SHAREABLE_ORIGINS_POOLED
+    assert origin not in crs_fabric.SHAREABLE_ORIGINS
+    assert origin in crs_fabric.SHAREABLE_ORIGINS_POOLED

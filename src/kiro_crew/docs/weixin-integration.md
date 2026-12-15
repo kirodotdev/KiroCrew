@@ -38,7 +38,7 @@ are exposed to the dashboard.
 | Value | Behaviour |
 |---|---|
 | `allowlist` | Only user IDs in `weixin.allowed_user_ids` (**default**) |
-| `open` | Anyone who messages the agent. A sender not in `allowed_user_ids` can chat but gets no tools; add your own id to keep yours. Only the default `kiro-cli` backend and `kas` can run such a turn; on any other `agent.acp_backend` that sender is answered "This account cannot answer you on its current setup. Ask its owner." |
+| `open` | Anyone who messages the agent. A sender not in `allowed_user_ids` can chat but gets no tools; add your own id to keep yours. Only the `kiro` (Kiro CLI) backend and the default `kas` backend can run such a turn; on any other `agent.acp_backend` that sender is answered "This account cannot answer you on its current setup. Ask its owner." |
 | `disabled` | All messages ignored |
 
 The default is **`allowlist` with an empty list, which authorizes nobody** — a
@@ -134,7 +134,7 @@ credential store) and overrides `weixin.token`.
 | Bot ignores DMs | Check `dm_policy` — under `allowlist` the sender must be listed by their iLink id (see [Access control](#access-control)), not their WeChat handle |
 | Group messages ignored | Expected: iLink bot identities do not receive group events |
 | An image, voice note or file isn't read | The message arrived but the file was skipped — the security event log (`~/.kiro/crew/security_events.jsonl`) has a `weixin.attachment_skip` event with the file name and the reason. Video is never read; send a screenshot instead |
-| Cannot sign in or connect from a host that needs a forward proxy | Set `HTTPS_PROXY` in the gateway's environment, or a proxy in the OS proxy settings (macOS System Settings, Windows), which is used when no proxy variable is set; the QR sign-in, the long-poll and replies go through it, as do images and files in both directions, and a host in `NO_PROXY` is reached directly |
+| Cannot sign in or connect from a host that needs a forward proxy | Set `HTTPS_PROXY` in the gateway's environment, or a proxy in the OS proxy settings (macOS System Settings, Windows), which is used when no proxy variable is set (`NO_PROXY` alone still uses it); the QR sign-in, the long-poll and replies go through it, as do images and files in both directions, and a host in `NO_PROXY` is reached directly |
 | Startup error about `aiohttp` | `aiohttp` is a core dependency, so the environment is broken; reinstall Kiro Crew |
 
 ## Related docs

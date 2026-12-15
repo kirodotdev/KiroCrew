@@ -17,6 +17,8 @@ from kiro_crew.mcp_gateway.backend import Backend
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.testing.wait import finished
 
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 
 def _wire(mode: str = "standard", **over: Any) -> dict[str, Any]:
     raw: dict[str, Any] = {

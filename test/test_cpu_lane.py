@@ -12,7 +12,7 @@ import contextvars
 
 import pytest
 
-from kiro_crew import cpu_lane, executors, limits_off
+from kiro_crew import cpu_lane, executors
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -80,7 +80,6 @@ def test_the_turn_build_admission_is_person_first():
 
 @pytest.mark.asyncio
 async def test_the_start_build_lane_runs_the_work_and_frees_its_place(monkeypatch):
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     assert await cpu_lane.to_thread(lambda x: x + 1, 1) == 2
     lane = cpu_lane._start_build_lane()
     assert not lane.locked()
@@ -89,7 +88,6 @@ async def test_the_start_build_lane_runs_the_work_and_frees_its_place(monkeypatc
 
 @pytest.mark.asyncio
 async def test_a_persons_start_build_does_not_wait_behind_a_full_lane(monkeypatch):
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     lane = cpu_lane._start_build_lane()
     for _ in range(cpu_lane.START_BUILD_WIDTH):
         await lane.acquire()
@@ -124,7 +122,6 @@ async def _background_build(order: list[str], name: str, gate: asyncio.Event) ->
 
 @pytest.mark.asyncio
 async def test_a_persons_turn_holds_new_background_builds_to_the_width(monkeypatch):
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     started: list[str] = []
     gate = asyncio.Event()
     assert cpu_lane.person_turn_started()
@@ -162,7 +159,6 @@ async def test_a_persons_turn_holds_new_background_builds_to_the_width(monkeypat
 
 @pytest.mark.asyncio
 async def test_with_no_person_background_builds_are_not_held(monkeypatch):
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     started: list[str] = []
     gate = asyncio.Event()
     tasks = [
@@ -177,15 +173,7 @@ async def test_with_no_person_background_builds_are_not_held(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_no_limits_counts_no_person(monkeypatch):
-    monkeypatch.setenv(limits_off.ENV, limits_off.CPU_LANE)
-    assert cpu_lane.person_turn_started() is False
-    assert cpu_lane._background_gate().people == 0
-
-
-@pytest.mark.asyncio
 async def test_a_channel_persons_turn_counts_while_it_runs(monkeypatch):
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     gate = cpu_lane._background_gate()
     before = gate.people
 
@@ -209,7 +197,6 @@ async def test_a_persons_turn_counts_through_its_claim_and_build_and_not_its_str
 
     from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
 
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     counted: list[str] = []
     seen: dict[str, int] = {}
     real_begin = cpu_lane.person_turn_begin

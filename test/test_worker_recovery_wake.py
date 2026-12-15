@@ -2,7 +2,7 @@
 
 A ``blocked`` that follows a ``blocked`` is normally no news (``ledger_wake.repeats_wait``
 and ``repeats_status``). The gateway's report of one death (the switch-off report and
-the give-up, ``work_vocab.is_death_report``) is filed once per death, so each one
+the give-up, ``ledger_wake_fabric.is_death_report``) is filed once per death, so each one
 wakes, even when the worker's own last report was ``blocked``. Read on the real probe
 (``WorkLedgerProbe._item_observations``), through the probe tests' own helpers.
 """
@@ -178,7 +178,7 @@ def test_the_push_path_wakes_as_the_probe_does(tail, wakes) -> None:
 def test_a_workers_own_text_with_the_prefix_second_is_no_death_report() -> None:
     """N2: only the gateway's own shape ("Cause: <why>. Automatic resume gave up ...")
     counts; a worker's sentence naming the words second is the worker's."""
-    from kiro_crew.work_vocab import is_death_report
+    from kiro_crew.ledger_wake_fabric import is_death_report
 
     assert wr.tries_spent(WORKER_TEXT, blocked=True) == 0
     assert not is_death_report(WORKER_TEXT) and is_death_report(GIVE_UP)

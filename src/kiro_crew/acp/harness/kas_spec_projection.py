@@ -23,6 +23,7 @@ from kiro_crew.acp.session_mcp import agent_spec_snapshot, project_agent_spec
 from kiro_crew.agent_discovery import in_agents_dir_revision_scope
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
 # The harness's own logger: these lines are the harness's, and log filters name it.
@@ -166,13 +167,16 @@ def resolve_projected_spec(
     project_hooks: bool = True,
     read_from: list[Path] | None = None,
 ) -> tuple[dict[str, Any], Path]:
-    """:func:`_resolve_projected_spec`, an app's agent given the loader (``kas_app_loader``)."""
-    from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader
-
+    """:func:`_resolve_projected_spec`; with the runtime fabric on, an app's agent is
+    given the loader (``kas_app_loader``)."""
     spec, prompt_dir = _resolve_projected_spec(
         agents_dir, agent, work_dir, notices, project_hooks=project_hooks, read_from=read_from
     )
-    return with_app_tool_search_loader(agent, spec), prompt_dir
+    if runtime_fabric_on():
+        from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader  # noqa: PLC0415
+
+        spec = with_app_tool_search_loader(agent, spec)
+    return spec, prompt_dir
 
 
 def _resolve_projected_spec(

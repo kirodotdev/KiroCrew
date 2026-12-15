@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import quiet_consolidation_fabric
 from kiro_crew.config.loader import KiroCrewConfig, SessionSummaryConfig
 from kiro_crew.dashboard import chat_summary, quiet_workers, slot_retention
 from kiro_crew.dashboard.chat_utils import slot_history_key
@@ -40,7 +41,8 @@ def _consolidator(tmp_path, **kw) -> tuple[ConversationLog, HistoryConsolidator]
     cons = HistoryConsolidator(
         log=log, memory=memory, sessions=sessions, migrated=True, history_idle_secs=3600, **kw
     )
-    cons.worker_check = quiet_workers.has_binding  # what the dashboard installs at startup
+    # What the dashboard installs at startup.
+    quiet_consolidation_fabric.install_worker_check(cons, quiet_workers.has_binding)
     return log, cons
 
 
@@ -62,10 +64,8 @@ class TestConsolidation:
         log, cons = _consolidator(tmp_path)
         _bind(WORKER)
         _rows(log, f"dashboard:{WORKER}")
-        cons.note_person_opened(f"dashboard:{WORKER}")
+        quiet_consolidation_fabric.note_person_opened(cons, f"dashboard:{WORKER}")
         assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
-        _, on = _consolidator(tmp_path, consolidate_dispatched_workers=True)
-        assert on._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
 
     def test_restart_seed_skips_an_unopened_worker(self, tmp_path):
         log, cons = _consolidator(tmp_path)
@@ -82,30 +82,13 @@ class TestConsolidation:
         _rows(log, f"dashboard:{WORKER}", 3)
         assert cons._session_end_eligibility(f"dashboard:{WORKER}")[1] == 0
 
-    def test_the_setting_is_read_on_reconfigure(self, tmp_path):
-        _, cons = _consolidator(tmp_path)
-        cfg = KiroCrewConfig()
-        cfg.memory.consolidate_dispatched_workers = True
-        cons.reconfigure(cfg)
-        assert cons._consolidate_workers is True
-
     def test_opening_drops_the_quiet_clean_stamp_and_tracks_the_key(self, tmp_path):
         _, cons = _consolidator(tmp_path)
         key = f"dashboard:{WORKER}"
         cons._idle_clean[key] = ("stamp", 0)  # recorded from the quiet answer
-        cons.note_person_opened(key)
+        quiet_consolidation_fabric.note_person_opened(cons, key)
         assert key not in cons._idle_clean
         assert key in cons._last_activity
-
-    def test_turning_the_setting_on_drops_the_quiet_clean_stamps(self, tmp_path):
-        _, cons = _consolidator(tmp_path)
-        cons._idle_clean[f"dashboard:{WORKER}"] = ("stamp", 0)
-        cfg = KiroCrewConfig()
-        cons.reconfigure(cfg)  # off stays off: the stamp stays
-        assert cons._idle_clean
-        cfg.memory.consolidate_dispatched_workers = True
-        cons.reconfigure(cfg)
-        assert cons._idle_clean == {}
 
 
 class _State:
@@ -193,7 +176,7 @@ def test_opening_tells_the_consolidator(tmp_path):
     state.consolidator = cons
     state._slots[PERSON] = _ChatSlot(PERSON)
     quiet_workers.note_person_opened(state, PERSON)
-    assert f"dashboard:{PERSON}" in cons._person_opened
+    assert f"dashboard:{PERSON}" in cons._fabric_person_opened
 
 
 def test_a_focus_before_the_restore_built_the_slot_still_reaches_the_consolidator(tmp_path):
@@ -201,7 +184,7 @@ def test_a_focus_before_the_restore_built_the_slot_still_reaches_the_consolidato
     state = _State(ConversationLog(base_dir=tmp_path / "s2"))
     state.consolidator = cons
     quiet_workers.note_person_opened(state, WORKER)  # the restore has not built it yet
-    assert f"dashboard:{WORKER}" in cons._person_opened
+    assert f"dashboard:{WORKER}" in cons._fabric_person_opened
     assert WORKER not in state._person_opened_slots
     state._slots[WORKER] = _ChatSlot(WORKER)
     quiet_workers.note_person_opened(state, WORKER)
@@ -344,16 +327,16 @@ async def test_the_startup_seed_reads_every_binding(tmp_path):
     state = _State(ConversationLog(base_dir=tmp_path / "s"))
     _bind(WORKER)
     _, state.consolidator = _consolidator(tmp_path)
-    state.consolidator.worker_check = None
+    quiet_consolidation_fabric.install_worker_check(state.consolidator, None)  # type: ignore[arg-type]
     await quiet_workers.startup_seed({"state": state})
     await asyncio.gather(*list(state._background_tasks))
     assert state._work_bound_slots == {WORKER}
-    assert state.consolidator.worker_check is quiet_workers.has_binding
+    assert state.consolidator._fabric_worker_check is quiet_workers.has_binding
 
 
 def test_without_a_worker_check_no_session_is_a_worker(tmp_path):
     log, cons = _consolidator(tmp_path)
-    cons.worker_check = None
+    quiet_consolidation_fabric.install_worker_check(cons, None)  # type: ignore[arg-type]
     _bind(WORKER)
     _rows(log, f"dashboard:{WORKER}")
     assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)

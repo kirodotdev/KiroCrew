@@ -416,12 +416,17 @@ async def _start_dashboard_wake_turn(
     # A turn of the conductor's work-ledger watch (tracing: its patrol turn).
     patrol = self._work_ledger_wake_loop(loop, wake_message)
     # Asked again after the last await before the turn is spawned: a Pause all
-    # that landed during the body's ledger read or the admission check holds it,
-    # and a turn that started meanwhile (a person's send) owns the slot, as the
-    # idle check before the hop would have found. This wake has reserved nothing,
-    # so ``running`` is another turn. From here to the spawn nothing suspends, and
-    # a spawned turn is one Pause all sees running and stops.
-    if crew_pause.holds_slot(slot) or slot.running:
+    # that landed during the body's ledger read or the admission check holds it.
+    # From here to the spawn nothing suspends, and a spawned turn is one Pause
+    # all sees running and stops.
+    if crew_pause.holds_slot(slot):
+        return MonitorDispatchResult.BUSY
+    # With the runtime fabric on, a turn that started meanwhile (a person's send)
+    # owns the slot, as the idle check before the hop would have found: this wake
+    # has reserved nothing, so ``running`` is another turn.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and slot.running:
         return MonitorDispatchResult.BUSY
     # Show nudge as a distinct "nudge" role message in the slot history.
     # The structured meta lets the dashboard render a compact cycle chip

@@ -16,7 +16,7 @@ import threading
 import pytest
 
 from kiro_crew import cpu_lane
-from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
 
@@ -42,7 +42,7 @@ def _submit(pool, fn, priority=StartPriority.BACKGROUND):
 
 
 def test_background_calls_run_at_the_narrow_width_while_a_person_waits(gate):
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=8, thread_name_prefix="t-pf", gate=gate)
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=8, thread_name_prefix="t-pf", gate=gate)
     release = threading.Event()
     running = [0]
     peak = [0]
@@ -79,7 +79,7 @@ def test_background_calls_run_at_the_narrow_width_while_a_person_waits(gate):
 def test_an_unmarked_call_a_persons_browser_sent_is_never_held(gate):
     """An HTTP request task from the person's own browser sets no class; its calls
     run at once even while a person's turn holds background work back."""
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=8, thread_name_prefix="t-pf6", gate=gate)
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=8, thread_name_prefix="t-pf6", gate=gate)
     release = threading.Event()
     try:
         gate.person_started()
@@ -95,7 +95,7 @@ def test_an_unmarked_call_a_persons_browser_sent_is_never_held(gate):
 
 
 def test_with_no_person_background_runs_at_the_pools_width(gate):
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=8, thread_name_prefix="t-pf2", gate=gate)
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=8, thread_name_prefix="t-pf2", gate=gate)
     release = threading.Event()
     running = [0]
     lock = threading.Lock()
@@ -117,7 +117,7 @@ def test_with_no_person_background_runs_at_the_pools_width(gate):
 
 
 def test_a_shutdown_runs_the_calls_it_held(gate):
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=4, thread_name_prefix="t-pf3", gate=gate)
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=4, thread_name_prefix="t-pf3", gate=gate)
     release = threading.Event()
     gate.person_started()
     blockers = [_submit(pool, lambda: release.wait(default_timeout())) for _ in range(WIDTH)]
@@ -132,7 +132,7 @@ def test_a_shutdown_runs_the_calls_it_held(gate):
 def test_a_held_call_goes_at_its_bound_even_while_the_person_waits(gate, monkeypatch):
     """A call a person's own work ends up waiting on is late, never stuck."""
     monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", 0.0)
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=4, thread_name_prefix="t-pf4", gate=gate)
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=4, thread_name_prefix="t-pf4", gate=gate)
     release = threading.Event()
     try:
         gate.person_started()
@@ -147,7 +147,7 @@ def test_a_held_call_goes_at_its_bound_even_while_the_person_waits(gate, monkeyp
 
 
 def test_a_call_cancelled_while_held_takes_no_place(gate):
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=4, thread_name_prefix="t-pf5", gate=gate)
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=4, thread_name_prefix="t-pf5", gate=gate)
     release = threading.Event()
     try:
         gate.person_started()
@@ -163,7 +163,7 @@ def test_a_call_cancelled_while_held_takes_no_place(gate):
         pool.shutdown(wait=True)
 
 
-def test_a_call_made_under_the_session_registry_lock_is_not_held(gate):
+def test_a_call_made_under_the_session_registry_lock_is_not_held(gate, runtime_fabric_on):
     """A background start registers its session under the registry lock and awaits
     thread calls inside it; a person's claim takes the same lock. Held at the gate,
     each call made the person's claim wait up to the hold bound (two claims of
@@ -172,7 +172,7 @@ def test_a_call_made_under_the_session_registry_lock_is_not_held(gate):
 
     from kiro_crew.session_allocation import SessionRegistryState
 
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=8, thread_name_prefix="t-pf8", gate=gate)
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=8, thread_name_prefix="t-pf8", gate=gate)
     release = threading.Event()
 
     async def background_start() -> str:

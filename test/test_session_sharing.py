@@ -1042,6 +1042,7 @@ class TestSessionSharingMultiAgent:
         assert sessions.get_or_create.await_count == (0 if second_shares else 1)
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("runtime_fabric_on")  # the guard is the fabric's (row 5.97)
     @pytest.mark.parametrize(
         ("backend", "unconfirmed", "in_flight", "shares"),
         [
@@ -1056,6 +1057,7 @@ class TestSessionSharingMultiAgent:
         ],
         ids=["none", "settled", "in-flight", "one-settled", "kas-settled", "kas-one-settled"],
     )
+    @pytest.mark.usefixtures("runtime_fabric_on")  # the guard is the fabric's; main shares
     async def test_a_process_holding_an_unconfirmed_close_takes_no_subagent(
         self, backend, unconfirmed, in_flight, shares
     ):

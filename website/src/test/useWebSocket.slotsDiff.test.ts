@@ -224,26 +224,3 @@ describe('useWebSocket slots_diff added rows (slot_diff.2)', () => {
     expect(resyncs(ws)).toBe(1)
   })
 })
-
-describe('useWebSocket in the look-preview frame', () => {
-  beforeEach(() => {
-    WS_INSTANCES.length = 0
-    vi.stubGlobal('WebSocket', MockWebSocket)
-    window.history.replaceState(null, '', '/chat?look-preview=1')
-  })
-
-  afterEach(() => {
-    window.history.replaceState(null, '', '/')
-    vi.unstubAllGlobals()
-  })
-
-  it('opens no socket, so the parent tab keeps the only stream socket, and reads as connected', () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    renderHook(() => useWebSocket(), {
-      wrapper: ({ children }: { children: React.ReactNode }) => createElement(Provider, { store: globalStore },
-        createElement(QueryClientProvider, { client: qc }, children)),
-    })
-    expect(WS_INSTANCES).toHaveLength(0)
-    expect(globalStore.getState().dashboard.connected).toBe(true)
-  })
-})

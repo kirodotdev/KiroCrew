@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.crew_log import store, store_units
+from kiro_crew.crew_log import fabric_store_units, store, store_units
 from kiro_crew.crew_log.schema import KIND_SESSION
 from kiro_crew.crew_log.store import CrewLog
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -486,7 +486,7 @@ def _held_first_listing(monkeypatch: pytest.MonkeyPatch, fail: "BaseException | 
     """Hold the first listing inside the gate until released; count every listing."""
     import threading
 
-    real_list = store_units._list_slot_index
+    real_list = fabric_store_units._list_slot_index
     inside, release = threading.Event(), threading.Event()
     listed: list[int] = []
 
@@ -500,7 +500,7 @@ def _held_first_listing(monkeypatch: pytest.MonkeyPatch, fail: "BaseException | 
         return real_list(*args, **kwargs)
 
     gate = _ArrivalCondition(store_units._SLOT_SCAN_DONE)
-    monkeypatch.setattr(store, "_list_slot_index", held_list)
+    monkeypatch.setattr(fabric_store_units, "_list_slot_index", held_list)
     monkeypatch.setattr(store, "_SLOT_SCAN_DONE", gate)
     return inside, release, listed, gate
 
@@ -511,6 +511,7 @@ def _forget_the_map() -> None:
     store_units._PROVED_ROWS[0] = None
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_callers_that_miss_the_cache_together_share_one_scan(
     listings: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -549,6 +550,7 @@ def test_callers_that_miss_the_cache_together_share_one_scan(
         assert {f"acp-late-{index}" for index in range(4)} <= set(answer[SLOT])
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_an_interrupted_listing_is_no_answer_and_its_waiters_list_again(
     listings: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -559,7 +561,7 @@ def test_an_interrupted_listing_is_no_answer_and_its_waiters_list_again(
 
     _create("acp-cut-0")
     _forget_the_map()
-    real_list = store_units._list_slot_index
+    real_list = fabric_store_units._list_slot_index
     inside, release, listed, gate = _held_first_listing(monkeypatch)
     died = threading.Event()
 
@@ -586,7 +588,7 @@ def test_an_interrupted_listing_is_no_answer_and_its_waiters_list_again(
         thread.start()
     for _ in waiters:
         assert gate.waiting.acquire(timeout=FALLBACK_TIMEOUT_SECS)
-    monkeypatch.setattr(store, "_list_slot_index", dies_once)
+    monkeypatch.setattr(fabric_store_units, "_list_slot_index", dies_once)
     release.set()
     for thread in [first, *waiters]:
         thread.join(FALLBACK_TIMEOUT_SECS)
@@ -599,6 +601,7 @@ def test_an_interrupted_listing_is_no_answer_and_its_waiters_list_again(
     assert store_units._SLOT_SCAN_STATE["running"] is False
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_shared_listing_still_refuses_each_strict_caller_an_unprovable_unit(
     listings: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -664,6 +667,7 @@ def restore_modes() -> Iterator[None]:
         request_restore.pop().chmod(0o700)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
 def test_an_oserror_inside_the_unprovable_check_reaches_only_a_strict_caller(
     listings: list[str], monkeypatch: pytest.MonkeyPatch, restore_modes: None
@@ -710,6 +714,7 @@ def test_an_oserror_inside_the_unprovable_check_reaches_only_a_strict_caller(
     assert SLOT in results["reader"]
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_root_that_cannot_be_listed_fails_a_strict_waiter_and_empties_a_reading_one(
     listings: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -787,6 +792,7 @@ def test_a_cache_write_inside_the_window_changes_no_answer(
         store.session_units_by_slot(strict=True)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_the_shared_listing_reads_the_clock_before_the_root_stat(
     listings: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -797,7 +803,7 @@ def test_the_shared_listing_reads_the_clock_before_the_root_stat(
     real_clock, real_stat, real_list = (
         store_units._monotonic_ns,
         store_units._root_stat_key,
-        store_units._list_slot_index,
+        fabric_store_units._list_slot_index,
     )
 
     def clock() -> int:
@@ -814,7 +820,7 @@ def test_the_shared_listing_reads_the_clock_before_the_root_stat(
 
     monkeypatch.setattr(store, "_monotonic_ns", clock)
     monkeypatch.setattr(store, "_root_stat_key", stat)
-    monkeypatch.setattr(store, "_list_slot_index", listing)
+    monkeypatch.setattr(fabric_store_units, "_list_slot_index", listing)
     store.session_units_by_slot()
     at = calls.index("list")
     assert calls[at - 2 : at] == ["clock", "stat"], calls
@@ -828,7 +834,7 @@ def test_a_strict_caller_checks_the_names_its_own_listing_returned(
     _create("acp-own-0")
     stray = _root() / "acp-stray-0"
     _forget_the_map()
-    real_list = store_units._list_slot_index
+    real_list = fabric_store_units._list_slot_index
 
     def listing_then_replaced(*args: Any, **kwargs: Any) -> Any:
         result = real_list(*args, **kwargs)
@@ -839,7 +845,7 @@ def test_a_strict_caller_checks_the_names_its_own_listing_returned(
         store._slot_index = (cached[0], cached[1], ("acp-stray-0",))  # type: ignore[attr-defined]
         return result
 
-    monkeypatch.setattr(store, "_list_slot_index", listing_then_replaced)
+    monkeypatch.setattr(fabric_store_units, "_list_slot_index", listing_then_replaced)
     assert SLOT in store.session_units_by_slot(strict=True)
 
 
@@ -986,6 +992,7 @@ def _step(rng: Any, live: "list[str]", gone: "list[str]", serial: "list[int]") -
     return None
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.parametrize("seed", range(8))
 def test_the_kept_map_equals_a_full_rebuild_after_every_change(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch, seed: int
@@ -1127,6 +1134,7 @@ def test_one_failed_header_read_gives_the_full_rebuilds_answer_and_is_read_again
     assert calls[0] == restored_at
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_an_error_inside_the_kept_path_writes_nothing(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1140,7 +1148,7 @@ def test_an_error_inside_the_kept_path_writes_nothing(
         store, "_proved_header", lambda _d: (_ for _ in ()).throw(RuntimeError("x"))
     )
     with pytest.raises(RuntimeError):
-        store_units._list_slot_index(_root(), store_units._root_stat_key(_root()), clock())
+        fabric_store_units._list_slot_index(_root(), store_units._root_stat_key(_root()), clock())
     assert _state() == before and before[1][1] == memo_copy, "a global moved before the tail"
 
 
@@ -1206,7 +1214,7 @@ def crewmate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_workers_read_after_a_start_lists_the_root_twice(
-    crewmate: None, listings: list[str], clock: _Clock
+    crewmate: None, listings: list[str], clock: _Clock, runtime_fabric_on: None
 ) -> None:
     from kiro_crew.crew_log import projection as crew_log
 
@@ -1218,7 +1226,7 @@ def test_a_workers_read_after_a_start_lists_the_root_twice(
 
 
 def test_a_unit_created_during_a_workers_read_shows_on_the_next_read(
-    crewmate: None, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+    crewmate: None, clock: _Clock, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
 ) -> None:
     from kiro_crew.crew_log import projection as crew_log
     from kiro_crew.crew_log import projection_readers

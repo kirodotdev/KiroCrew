@@ -27,9 +27,12 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures ride a
 
 from kiro_crew import ledger_wake, mcp_work, mcp_work_eval, work_board_summary
 from kiro_crew import work_ledger as wl
+from kiro_crew import work_verify
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.testing.wait import default_timeout
+from kiro_crew.work_vocab import verdict_after_report
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -42,7 +45,8 @@ BOARD = 300
 def _lifted(_floor_monkeypatch: pytest.MonkeyPatch, _clean_slots: None) -> None:  # noqa: F811
     from kiro_crew import limits_off
 
-    _floor_monkeypatch.setenv(limits_off.ENV, "work_ledger")
+    # A gateway whose chats share: the open-item cap is lifted.
+    _floor_monkeypatch.setattr(limits_off, "_shares", lambda: True)
     # The conductor's own tab is open, so no item reads orphaned.
     _dispatched(CONDUCTOR_A, "")
 
@@ -84,7 +88,7 @@ async def test_the_summary_counts_every_item_and_fits_where_the_compact_read_is_
     assert compact["truncated"] and len(compact["items"]) < BOARD
 
     page = await _read("?summary=true")
-    text = mcp_work.fit_summary(page)
+    text = work_board_summary.fit_summary(page)
     assert len(text) <= mcp_work._READ_BUDGET_CHARS
     counts = page["counts"]
     assert counts["items"] == BOARD == sum(counts["state"].values())
@@ -160,7 +164,7 @@ def test_a_summary_page_too_long_moves_its_cursor_back_instead_of_dropping_rows(
         for i in range(200)
     ]
     doc = work_board_summary.build(rows, {}, limit=200)
-    fitted = json.loads(mcp_work.fit_summary(doc, budget=20_000))
+    fitted = json.loads(work_board_summary.fit_summary(doc, budget=20_000))
     kept = fitted["needs_you"]
     assert 0 < len(kept) < 200
     assert fitted["next_after"] == work_board_summary.cursor_of(kept[-1])
@@ -257,8 +261,9 @@ def test_a_long_evaluation_stops_at_its_budget_and_names_what_it_left(tmp_path, 
         now[0] += mcp_work_eval.CALL_BUDGET_SECS / 2 + 1
         return {"id": entry["id"], "verdict": "pending", "evidence": "still running"}
 
+    # Three unjudged items: a ruled fail is named under ``skipped``, not evaluated.
     call = mcp_work_eval.LedgerEval(
-        _settle_board(tmp_path),
+        _settle_board(tmp_path, n=3),
         None,
         screen=lambda entry: (entry, None),
         evaluate_one=_slow,
@@ -418,7 +423,7 @@ async def test_a_batch_hands_its_skills_to_every_items_create(monkeypatch):
 def test_the_batch_tool_sends_skills_to_the_gateway():
     from unittest.mock import MagicMock
 
-    from kiro_crew import mcp_dashboard_dispatch_batch as tool
+    from kiro_crew import dispatch_batch_tool_fabric as tool
 
     ctx = MagicMock()
     ctx.client.post.return_value = {"created": 0, "not_created": []}
@@ -448,7 +453,7 @@ def test_the_rate_file_holds_a_4000_item_board_and_is_parsed_once_per_change(mon
     }
     assert ledger_wake._write_rate(key, current)
     assert ledger_wake._rate_path(key).stat().st_size > 256_000
-    assert len(current) <= ledger_wake._MAX_TRACKED_ITEMS
+    assert len(current) <= ledger_wake._max_tracked_items()
     assert ledger_wake.already_woke(key, "it_00000005", f"report:{5:032x}", watcher="job1")
     calls: list[int] = []
     real = json.loads
@@ -635,22 +640,19 @@ def test_a_report_after_the_fail_verdict_is_read_by_tail_position(monkeypatch, e
         for kind, status, ts in events
     ]
     monkeypatch.setattr(mcp_work, "_get", lambda path, **_: {"items": [{"events": tail}]})
-    call = mcp_work._ledger_eval({"settle": True}, {"items": []}, "chat-c")
+    call = mcp_work_eval.ledger_eval({"settle": True}, {"items": []}, "chat-c")
     assert call._reported_since_fail("it_00000000") is reported
 
 
-def test_held_items_meet_the_step_slice_and_the_call_budget(tmp_path):
-    """Each held item costs a read: a board of them stops at the budget, not past it."""
+def test_ruled_fails_are_named_without_a_read_or_a_slice(tmp_path):
+    """A done ruled ``fail`` is handed back (``work_verify.select_done``): named under
+    ``skipped`` with no hold read, so a board of them answers in one step."""
     now = [0.0]
     board = _settle_board(tmp_path, n=20)
     for row in board["items"]:
         row["verdict"] = "fail"
+    reads: list[str] = []
 
-    def _read_events(item_id: str) -> bool:
-        now[0] += mcp_work_eval.CALL_BUDGET_SECS / 4  # one item's read
-        return False
-
-    steps = []
     call = mcp_work_eval.LedgerEval(
         board,
         None,
@@ -660,14 +662,13 @@ def test_held_items_meet_the_step_slice_and_the_call_budget(tmp_path):
         settle=True,
         record=lambda body: {"ok": True},
         render=lambda doc: json.dumps(doc),
-        reported_since_fail=_read_events,
+        reported_since_fail=lambda item_id: reads.append(item_id) or False,
         clock=lambda: now[0],
     )
-    while (answer := call.step()) is None:
-        steps.append(now[0])
-    assert steps and steps[0] < mcp_work_eval.CALL_BUDGET_SECS  # a slice yielded first
-    assert now[0] <= mcp_work_eval.CALL_BUDGET_SECS + mcp_work_eval.CALL_BUDGET_SECS / 4
-    assert json.loads(answer)["left"] == 16
+    answer = json.loads(call.step())
+    assert reads == []
+    assert answer["left"] == 0 and answer["evaluated"] == 0
+    assert [s["why"] for s in answer["skipped"]] == [work_verify.HANDED_BACK] * 20
 
 
 @pytest.mark.asyncio
@@ -782,12 +783,14 @@ def test_held_fails_go_after_a_newly_done_item(tmp_path):
     assert fresh not in answer.get("not_evaluated", [])
 
 
-def test_a_fail_reported_again_is_still_evaluated_behind_the_new_item(tmp_path):
+def test_a_fail_reported_again_is_evaluated_with_the_new_item(tmp_path):
     from kiro_crew.mcp_shared_calls import drive_deferred
 
     now = [0.0]
     board = _held_fail_board(tmp_path, held=1)
     again = board["items"][0]["item_id"]
+    # The worker's next done clears the fail (``work_vocab.verdict_after_report``).
+    board["items"][0]["verdict"] = verdict_after_report("done", "fail")
     answer = json.loads(drive_deferred(_held_fail_call(board, now, reported={again})))
     assert answer["settled"] == {"accepted": 2}
     assert answer["left"] == 0 and not answer.get("skipped")
@@ -867,7 +870,7 @@ async def test_a_conductor_at_its_own_seat_cap_does_not_hold_the_start_lane(monk
     )
     reached: list[str] = []
     monkeypatch.setattr(
-        routes, "batch_item_unstarted", lambda key, item_id: reached.append(key) and False
+        batch_fabric, "batch_item_unstarted", lambda key, item_id: reached.append(key) and False
     )
 
     def _start(key: str) -> "asyncio.Task[None]":
@@ -911,9 +914,10 @@ class _CountedLane(asyncio.Lock):
 async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeypatch):
     """Cap 1, one seat freed: both batches see it free, one takes it, and the other
     waits for the next seat instead of writing a failed start on its item."""
-    from kiro_crew import cpu_lane, shutdown_event
+    from kiro_crew import cpu_lane
+    from kiro_crew import fabric_session_create as session_create_fabric
+    from kiro_crew import shutdown_event
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import caller_access
     from kiro_crew.testing.wait import async_wait_until, finished
 
     shutdown_event.clear()
@@ -951,9 +955,9 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     monkeypatch.setattr(sc, "create_session", _create)
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
-    monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(routes, "batch_item_unstarted", lambda key, item_id: True)
-    monkeypatch.setattr(routes, "batch_note_start", lambda key, item_id: True)
+    monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     def _start(item_id: str) -> "asyncio.Future[None]":
         return asyncio.ensure_future(
@@ -991,9 +995,10 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
 ):
     """A raise is not a refusal: the create's own gate decides, as it does when the
     check outside the lane raises, and nothing is written as a failed start."""
-    from kiro_crew import cpu_lane, shutdown_event
+    from kiro_crew import cpu_lane
+    from kiro_crew import fabric_session_create as session_create_fabric
+    from kiro_crew import shutdown_event
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import caller_access
     from kiro_crew.testing.wait import finished
 
     shutdown_event.clear()
@@ -1018,9 +1023,9 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
     monkeypatch.setattr(sc, "create_session", _create)
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
-    monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(routes, "batch_item_unstarted", lambda key, item_id: True)
-    monkeypatch.setattr(routes, "batch_note_start", lambda key, item_id: True)
+    monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
     await finished(
         batch.start_items(
             object(),
@@ -1245,7 +1250,10 @@ def _bar_as_written(tmp_path, monkeypatch, written: str) -> dict[str, Any]:
     (real / "x").mkdir(parents=True)
     (real / "notes.md").write_text("ok")
     link.symlink_to(real, target_is_directory=True)
+    # ``~`` is the profile folder: HOME on POSIX, USERPROFILE on Windows
+    # (``os.path.expanduser`` reads that one there).
     monkeypatch.setenv("HOME", str(link))
+    monkeypatch.setenv("USERPROFILE", str(link))
     if written.startswith("file"):
         path = {
             "file ~": "~/notes.md",

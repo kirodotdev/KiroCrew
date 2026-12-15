@@ -760,8 +760,8 @@ def _builtin_adoption_nav(raw: object) -> dict[str, dict[str, str]]:
     }
 
 
-def _build_agent_config(agent_data: dict) -> AgentConfig:
-    agent = _agent_section_fields(agent_data)
+def _build_agent_config(agent_data: dict, document: object = None) -> AgentConfig:
+    agent = _agent_section_fields(agent_data, document)
     mark_member_backend_inherited(agent, member_backend_inherited(agent_data))
     setattr(agent, KIRO_CLI_PICK_STORED_ATTR, agent_data.get("acp_backend") == STORED_BACKEND_KIRO)
     return agent
@@ -798,8 +798,12 @@ def mark_member_backend_inherited(agent: AgentConfig, inherited: bool) -> None:
 KIRO_CLI_PICK_STORED_ATTR = "_kiro_cli_pick_stored"
 
 
-def _agent_section_fields(agent_data: dict) -> AgentConfig:
+def _agent_section_fields(agent_data: dict, document: object = None) -> AgentConfig:
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     section = _sections.SectionReader(AgentConfig, agent_data)
+    # The raw *document* stands in for the freeze in a load that runs before it.
+    fabric = runtime_fabric_on(document)
     return AgentConfig(
         approval_mode=section.get("approval_mode"),
         streaming=section.get("streaming"),
@@ -923,7 +927,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         tool_search_min_tokens=section.read("tool_search_min_tokens", _safe_int),
         session_sharing=bool(section.get("session_sharing")),
         chat_runtime_sharing_max_sessions=section.read(
-            "chat_runtime_sharing_max_sessions", _safe_int, 0, 512
+            "chat_runtime_sharing_max_sessions", _safe_int, *((0, 512) if fabric else (1, 64))
         ),
         chat_runtime_sharing_isolate_people=(
             isolate
@@ -1139,7 +1143,8 @@ def _load_idle_exempt_keys(raw: object) -> list[str]:
         idle_exempt_keys.append(key)
 
     if overlong_count or overflow_count:
-        logger.warning(
+        # Once per disk read of the config files: ``load()`` runs this on every call.
+        _sections._warn_agent_field_once(
             "session.idle_exempt_keys: dropped %d key(s) longer than %d characters "
             "and %d past the %d-key limit; kept %d",
             overlong_count,
@@ -1156,13 +1161,14 @@ def _load_background_hold_secs(section: _sections.SectionReader) -> int:
 
     A value outside the range is not taken as written: a 0 would turn the hold off and
     a huge one would keep a launching session past its idle timeout for days. It is
-    clamped to the nearest bound, like the other session ints, and the log says so.
+    clamped to the nearest bound, like the other session ints, and the log says so once
+    per disk read of the config files, since ``load()`` runs this on every call.
     """
     lo, hi = _sections.HARNESS_BACKGROUND_HOLD_SECS_MIN, _sections.HARNESS_BACKGROUND_HOLD_SECS_MAX
     loaded = section.read("harness_background_hold_secs", _safe_int)
     clamped = min(max(loaded, lo), hi)
     if clamped != loaded:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "session.harness_background_hold_secs=%d is outside %d-%d; using %d",
             loaded,
             lo,
@@ -1694,14 +1700,14 @@ def _jira_custom_field_list(raw: list) -> list[str]:
 
     Only ``customfield_`` and ASCII digits is kept: the ids go into the issue
     request's field list as they are, so nothing else can change what it asks
-    for. Any other entry (a display name, say) is dropped with a warning.
+    for. Any other entry (a display name, say) is dropped, warned once per disk read.
     """
     ids: list[str] = []
     for item in raw:
         text = item.strip() if isinstance(item, str) else ""
         digits = text[len("customfield_") :]
         if not (text.startswith("customfield_") and digits.isascii() and digits.isdigit()):
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "dashboard.jira_auth custom_fields entry %r is not a Jira custom field id "
                 "(customfield_ and digits); it is ignored",
                 item,

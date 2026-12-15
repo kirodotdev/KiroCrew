@@ -49,7 +49,6 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
-from kiro_crew.acp import child_spawn_record
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
@@ -82,7 +81,6 @@ from kiro_crew.sandbox import (
     shielded_prepare_off_loop,
     ssh_auth_sock_consent_notice,
 )
-from kiro_crew.sandbox_slice import scope_slice_of
 
 # The client's logger name, because the helpers below were the client's and every
 # log line they emit has always been filed there. The launch tail itself logs under
@@ -650,26 +648,6 @@ def _sandbox_preflight(backend: str, mode: str) -> tuple[str, ...]:
         # cleanup every other refusal path runs. ``from None`` because the
         # wrapper carries the whole actionable message already.
         raise AcpToolGateUnroutable(str(exc)) from None
-
-
-def _background_scope(scope: Callable[[list[str]], list[str]]) -> Callable[[list[str]], list[str]]:
-    from kiro_crew.sandbox import background_scope_argv
-
-    return lambda argv: background_scope_argv(scope(argv))
-
-
-def _no_person_waits(host: Any) -> bool:
-    """Whether the engine *host* launches serves no person: a runtime built for
-    background work, or a start that is not a person's (``PRIORITY``, ``PERSON_PLACEMENT``)."""
-    from kiro_crew import cpu_lane
-    from kiro_crew.start_priority import StartPriority
-
-    if getattr(host, "_background_qos", False) is True:
-        return True
-    return (
-        cpu_lane.PRIORITY.get() is not StartPriority.FOREGROUND
-        and not cpu_lane.PERSON_PLACEMENT.get()
-    )
 
 
 async def _run_preflight_bounded(
@@ -1507,32 +1485,45 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # floor change racing the wrap cannot record a tier looser than the one it
     # applied.
     tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
-    # One dict, kept as it is in the child spawn record below: a copy of a server
-    # this engine would start is wrapped from these exact arguments.
-    wrap_kwargs: dict[str, Any] = dict(
-        mode=request.sandbox_mode,
-        strip_python_env=True,
-        forward_ssh_auth_sock=forward_ssh_auth_sock,
-        # Credential homes the standard tier exposes for kiro-cli's sake and that
-        # an enforced host has no claim on. Empty for every harness this core does
-        # not enforce, so their spawn arguments are unchanged.
-        extra_hidden_dirs=request.extra_hidden_dirs,
-        extra_private_dirs=scratch_window,
-        extra_readonly_windows=session_readonly,
-        extra_expose_files=request.extra_expose_files,
-        **exec_cwd_options(host),
-        # The session's own folder: its project MCP files are sealed read-only, so
-        # only a ``request_server`` card adds a server there.
-        project_folder=str(getattr(host, "_spawn_work_dir", "") or ""),
-        is_kiro_cli=delegate_internal_sandbox,
-    )
-    argv, host._sandbox_cleanup = await request.wrap_child(
-        tools.wrap_argv_async,
-        argv,
-        **wrap_kwargs,
-        forward_ssh_auth_sock_out=forward_applied,
-        _prepare=tools.wrap_argv,
-    )
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
+
+        argv, host._sandbox_cleanup, wrap_kwargs = await launch_fabric.wrap_child(
+            request,
+            tools,
+            host,
+            argv,
+            forward_ssh_auth_sock=forward_ssh_auth_sock,
+            forward_applied=forward_applied,
+            scratch_window=scratch_window,
+            session_readonly=session_readonly,
+            cwd_options=exec_cwd_options(host),
+            is_kiro_cli=delegate_internal_sandbox,
+        )
+    else:
+        argv, host._sandbox_cleanup = await request.wrap_child(
+            tools.wrap_argv_async,
+            argv,
+            mode=request.sandbox_mode,
+            strip_python_env=True,
+            forward_ssh_auth_sock=forward_ssh_auth_sock,
+            forward_ssh_auth_sock_out=forward_applied,
+            # Credential homes the standard tier exposes for kiro-cli's sake and that
+            # an enforced host has no claim on. Empty for every harness this core does
+            # not enforce, so their spawn arguments are unchanged.
+            extra_hidden_dirs=request.extra_hidden_dirs,
+            extra_private_dirs=scratch_window,
+            extra_readonly_windows=session_readonly,
+            extra_expose_files=request.extra_expose_files,
+            **exec_cwd_options(host),
+            # The session's own folder: its project MCP files are sealed read-only, so
+            # only a ``request_server`` card adds a server there.
+            project_folder=str(getattr(host, "_spawn_work_dir", "") or ""),
+            is_kiro_cli=delegate_internal_sandbox,
+            _prepare=tools.wrap_argv,
+        )
     # Which isolation layer this spawn actually got, recorded HERE from the argv
     # the wrap returned -- the wrap's own record of the branch it took, which no
     # later re-derivation from mode + platform + settings can match (see
@@ -1569,17 +1560,14 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # dir. Guarded: the wrap above allocated the sandbox temp file, so a
     # cancellation here must not orphan it.
     unscoped_argv = argv
-    scope = tools.cgroup_scope_argv
-    background = _no_person_waits(host)
-    if background:
-        # An engine no person waits on takes the lower CPU weight: the same class
-        # its placement used (``runtime_ownership._person_start``).
-        scope = _background_scope(scope)
-    from kiro_crew.limits_off import arriving
+    if runtime_fabric_on():
+        from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
 
-    # The scope's memory ceiling and the xdist cap judge this engine's own backend.
-    with arriving(request.backend):
-        argv = await host._to_thread_guarding_sandbox(scope, argv)
+        argv, background = await launch_fabric.scope_argv(
+            host, request.backend, tools.cgroup_scope_argv, argv
+        )
+    else:
+        argv = await host._to_thread_guarding_sandbox(tools.cgroup_scope_argv, argv)
     # No scope means no memory.max over this tree, so the host OOM killer is its
     # only ceiling: bias the tree so that killer takes an agent, not the gateway.
     # A scope without CPUWeight (cpu controller not delegated) sets no CPU share,
@@ -1612,7 +1600,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # scrub, which still removes any denied name. Off-loop (reads config);
     # guarded because the sandbox launcher above is live. A driver that already
     # read it for this spawn hands that snapshot over instead.
-    if request.agent_env is not None:
+    if runtime_fabric_on():
+        from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
+
+        agent_env = await launch_fabric.agent_env(host, request, tools)
+        env.update(agent_env)
+    elif request.agent_env is not None:
         env.update(request.agent_env)
     else:
         env.update(await host._to_thread_guarding_sandbox(tools.agent_env_overlay))
@@ -1689,28 +1682,29 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # xdist are unaffected. Respects a value already present in the env; see
     # resource_status.inject_xdist_auto_cap. Off-loop: resolving the cap reads the
     # raw config. Guarded: the sandbox temp file is live.
-    with arriving(request.backend):
+    if runtime_fabric_on():
+        from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
+
+        await launch_fabric.inject_xdist_auto_cap(
+            host, request.backend, tools.inject_xdist_auto_cap, env
+        )
+    else:
         await host._to_thread_guarding_sandbox(tools.inject_xdist_auto_cap, env)
     # Names only, never values: what a ``${NAME}`` the child expands itself can
     # resolve to (``mcp_ref_guard.warn_unset_env_placeholders``).
     host._child_env_names = frozenset(env)
-    # What a child of this engine inherits, for a copy started outside it
-    # (``child_spawn_record``). Copies, so a later edit of the spawn's own maps
-    # cannot reach the record.
-    setattr(
-        host,
-        child_spawn_record.HOST_ATTR,
-        child_spawn_record.ChildSpawnRecord(
-            wrap_kwargs=dict(wrap_kwargs),
-            background_scope=background,
-            scoped=session_host_profile == RLIMIT_PROFILE_SESSION_HOST,
-            rlimit_profile=session_host_profile,
-            env=dict(env),
-            cwd=process_directory(host)[0],
-            wrapped_by_crew=bool(host._sandbox_wrapped_by_crew),
-            scope_slice=scope_slice_of(argv),
-        ),
-    )
+    if runtime_fabric_on():
+        from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
+
+        launch_fabric.record_child_spawn(
+            host,
+            wrap_kwargs=wrap_kwargs,
+            background=background,
+            session_host_profile=session_host_profile,
+            env=env,
+            argv=argv,
+            agent_env=agent_env,
+        )
 
     await host._discard_bound_workspace()
     if request.internal_sandbox:

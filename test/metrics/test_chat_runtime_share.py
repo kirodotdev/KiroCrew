@@ -23,6 +23,7 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from session_handle_helpers import bare_session_handle
 
 import kiro_crew.runtime_ownership as ro
+import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew.metrics import chat_runtime_share as crs
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -79,10 +80,10 @@ def _leases(runtime: Any, n: int, *, key: Any = "share-key") -> None:
 
     async def take():
         for i in range(n):
-            await ro.RUNTIME_OWNERSHIP.acquire(key, f"dashboard:chat-{i}-1", spawn, cap=10)
+            await ro.table().acquire(key, f"dashboard:chat-{i}-1", spawn, cap=10)
 
     # Leases placed over time, not as one start burst (``START_BURST``).
-    with patch.object(ro, "START_BURST", n + 1):
+    with patch.object(rof, "START_BURST", n + 1):
         asyncio.run(take())
 
 
@@ -90,9 +91,9 @@ def _leases(runtime: Any, n: int, *, key: Any = "share-key") -> None:
 
 
 def test_refusal_reasons_are_every_branch_the_eligibility_rule_returns():
-    from kiro_crew.acp import chat_runtime_sharing as sharing
+    from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 
-    tree = ast.parse(inspect.getsource(sharing.chat_sharing_ineligible_reason))
+    tree = ast.parse(inspect.getsource(sharing_fabric.chat_sharing_ineligible_reason))
     returned = {
         node.value.value
         for node in ast.walk(tree)
@@ -135,14 +136,20 @@ def test_turn_labels_come_from_the_shared_classifiers():
 
 
 @pytest.mark.parametrize(
-    ("fn", "values"),
+    ("fabric", "fn", "values"),
     [
-        (crs.tenants_bucket, crs.TENANT_BUCKETS),
-        (crs.delay_bucket, crs.DELAY_BUCKETS),
-        (crs.rss_bucket, crs.RSS_BUCKETS),
+        # Off: main's buckets.
+        (False, crs.tenants_bucket, crs.TENANT_BUCKETS),
+        (False, crs.delay_bucket, crs.DELAY_BUCKETS),
+        (False, crs.rss_bucket, crs.RSS_BUCKETS),
+        # On: the fabric's tenant buckets, whose caps reach 64 and more.
+        (True, crs.tenants_bucket, crs.FABRIC_TENANT_BUCKETS),
+        (True, crs.delay_bucket, crs.DELAY_BUCKETS),
+        (True, crs.rss_bucket, crs.RSS_BUCKETS),
     ],
 )
-def test_every_bucket_answers_inside_its_own_set(fn, values):
+def test_every_bucket_answers_inside_its_own_set(monkeypatch, fabric, fn, values):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
     for raw in (
         0,
         1,
@@ -172,6 +179,7 @@ def test_every_bucket_answers_inside_its_own_set(fn, values):
         assert fn(raw) in (*values, crs.OTHER)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 def test_bucket_edges_are_inclusive():
     assert crs.delay_bucket(1.0) == "le_1s"
     assert crs.delay_bucket(1.01) == "le_2s"
@@ -229,16 +237,28 @@ def _toggle_applier():
     return subs["dashboard.chat_runtime_sharing_toggle"].callback()
 
 
-def test_a_flip_of_the_retired_preview_counts_nothing(rec):
-    """Sharing follows the runtime fabric, frozen at gateway start, so no edit of the
-    retired ``chat_runtime_sharing`` preview moves it."""
+def _flip_the_sharing_preview(rec) -> list[dict]:
     from kiro_crew.config.live import ConfigChange
 
     apply = _toggle_applier()
     changed = frozenset({"dashboard.feature_previews.chat_runtime_sharing"})
     for old, new in ((False, True), (True, True), (True, False)):
         apply(ConfigChange(old=_cfg(old), new=_cfg(new), changed=changed))
-    assert _named(rec, crs.TOGGLED) == []
+    return _named(rec, crs.TOGGLED)
+
+
+def test_off_each_flip_of_the_sharing_preview_counts_once_as_on_main(rec, monkeypatch):
+    """Off, the ``chat_runtime_sharing`` preview is main's: each flip counts once and
+    an unchanged value counts nothing."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert _flip_the_sharing_preview(rec) == [{"state": "on"}, {"state": "off"}]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_flip_of_the_retired_preview_counts_nothing(rec):
+    """On, sharing follows the runtime fabric, frozen at gateway start, so no edit of
+    the retired ``chat_runtime_sharing`` preview moves it."""
+    assert _flip_the_sharing_preview(rec) == []
 
 
 def _fabric_cfg(on: bool):
@@ -250,6 +270,7 @@ def _fabric_cfg(on: bool):
     return cfg
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 def test_a_flip_of_the_stored_runtime_fabric_preview_counts_once_each_way(rec):
     """The stored switch changed, though sharing follows it only from the next gateway
     start: each flip counts once, and an unchanged value counts nothing."""
@@ -265,6 +286,7 @@ def test_a_flip_of_the_stored_runtime_fabric_preview_counts_once_each_way(rec):
 # -- placement --------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_founding_and_a_joining_placement_are_counted_with_their_tenants(rec):
     from chat_runtime_sharing_helpers import confirming, make_placement
 
@@ -294,13 +316,13 @@ def test_a_refused_start_is_counted_with_its_reason(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share
-    from kiro_crew.providers.chat_share import resolve_chat_share
+    from kiro_crew.providers import chat_share_fabric
+    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=_cfg(True)),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
         ):
             return await resolve_chat_share(
                 _PlacementProvider(backend=ACP_BACKEND_KAS),
@@ -332,8 +354,8 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share
-    from kiro_crew.providers.chat_share import resolve_chat_share
+    from kiro_crew.providers import chat_share_fabric
+    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     cfg = _cfg(True)
     cfg.agent.chat_runtime_sharing_harnesses = {ACP_BACKEND_KAS: False}
@@ -341,7 +363,7 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=cfg),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
         ):
             return await resolve_chat_share(
                 _PlacementProvider(backend=ACP_BACKEND_KAS),
@@ -368,10 +390,11 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     ]
 
 
-def test_the_preview_off_counts_no_placement(rec):
+def test_the_preview_off_counts_no_placement(rec, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from chat_runtime_sharing_helpers import _PlacementProvider
 
-    from kiro_crew.providers.chat_share import resolve_chat_share
+    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     async def scenario():
         with patch("kiro_crew.config.live.snapshot", return_value=_cfg(False)):
@@ -565,9 +588,9 @@ async def test_a_turn_counts_its_start_delay_and_how_it_ended(
         return runtime
 
     # Leases placed over time, not as one start burst (``START_BURST``).
-    with patch.object(ro, "START_BURST", leases + 1):
+    with patch.object(rof, "START_BURST", leases + 1):
         for i in range(leases):
-            await ro.RUNTIME_OWNERSHIP.acquire("key-a", f"dashboard:chat-{i}-1", spawn, cap=10)
+            await ro.table().acquire("key-a", f"dashboard:chat-{i}-1", spawn, cap=10)
     handle = AcpSessionHandle("sA", queue, runtime, session_key=session_key)
     # Through the facade: it mirrors the patch onto every session_handle owner.
     with patch.object(handle_facade, "time", clock):

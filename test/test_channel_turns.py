@@ -1830,9 +1830,8 @@ def test_a_dispatcher_without_directives_builds_no_consumer(monkeypatch, drift, 
 def test_a_channel_persons_window_closes_before_the_stream(monkeypatch) -> None:
     """The person waits on the claim and the prompt build; the background work the
     turn itself starts while it streams (its sub-agents, its steps) is not held."""
-    from kiro_crew import cpu_lane, limits_off
+    from kiro_crew import cpu_lane
 
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     seen: dict[str, int] = {}
 
     class _Watching(RecordingRenderer):

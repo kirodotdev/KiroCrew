@@ -49,9 +49,10 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import datetime
-from typing import Callable
+from typing import Any, Callable
 
 from kiro_crew import irq, ledger_wake, work_ledger, work_preview
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.probes import ledger_floor_check
 from kiro_crew.session_ledger_layout import ledger_key
 from kiro_crew.work_vocab import (
@@ -174,6 +175,18 @@ def _never_looping(_session_key: str) -> bool:
     stall wake, so an unknown answer must not be able to.
     """
     return False
+
+
+def _repeats_status(previous: Any, event: Any) -> bool:
+    """``ledger_wake.repeats_status`` for two events; with the runtime fabric on, a
+    gateway death report never repeats (``ledger_wake_fabric.repeats_status``)."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import repeats_status  # noqa: PLC0415 -- on only
+
+        return repeats_status(
+            previous.kind, previous.status, event.status, event.text, previous.text
+        )
+    return ledger_wake.repeats_status(previous.kind, previous.status, event.status)
 
 
 class WorkLedgerProbe(irq.Probe):
@@ -502,9 +515,7 @@ class WorkLedgerProbe(irq.Probe):
                     watcher=self._watcher,
                 ):
                     continue
-            elif previous is not None and ledger_wake.repeats_status(
-                previous.kind, previous.status, event.status, event.text, previous.text
-            ):
+            elif previous is not None and _repeats_status(previous, event):
                 # Same status as the report just before: the conductor already woke
                 # on that one (``ledger_wake.repeats_status``).
                 continue

@@ -38,7 +38,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/crew/bots`](public-bots.md#post-v1crewbots) | Create a helper Bot | Planned | stable |
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
-| [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Planned | preview |
+| [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
 | [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
@@ -60,7 +60,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Planned | stable |
 | [`POST /v1/crew/workflows/runs/{run_id}/cancel`](public-workflows.md#post-v1crewworkflowsrunsrun_idcancel) | Cancel a workflow run | Planned | stable |
 | [`POST /v1/crew/memory/recall`](public-memory.md#post-v1crewmemoryrecall) | Memory recall (off by default) | Planned | stable |
-| [`POST /v1/crew/knowledge/search`](public-knowledge.md#post-v1crewknowledgesearch) | Knowledge base search (off by default) | Planned | stable |
+| [`POST /v1/crew/knowledge/search`](public-knowledge.md#post-v1crewknowledgesearch) | Knowledge base search (off by default) | Available now: owner and apps | preview |
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |
 | [`DELETE /v1/crew/webhooks/{webhook_id}`](public-webhooks.md#delete-v1crewwebhookswebhook_id) | Delete a webhook subscription | Planned | stable |

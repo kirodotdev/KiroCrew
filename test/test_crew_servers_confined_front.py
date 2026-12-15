@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.acp import child_spawn_record, runtime_session_setup
+from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.config.integration_sections import MANAGED_STUB_LEADER
 from kiro_crew.mcp_gateway import crew_placement, http_session
@@ -68,7 +68,7 @@ async def test_a_runtime_confined_by_its_tier_keeps_its_user_stubs(granted, monk
     async def noop(*a, **k):
         return True
 
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(fabric_runtime_session_setup.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(acp_runtime, "send_claim", noop)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", noop)
     monkeypatch.setattr(acp_runtime, "publish_session_token", lambda *a: None)
@@ -120,7 +120,7 @@ async def test_an_engine_wrapped_above_standard_grants_no_user_server_so_gets_no
         return True
 
     monkeypatch.setattr(sandbox_facade, "_governance_sandbox_floor", lambda: None)
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(fabric_runtime_session_setup.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(acp_runtime, "send_claim", noop)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", noop)
     monkeypatch.setattr(acp_runtime, "publish_session_token", lambda *a: None)

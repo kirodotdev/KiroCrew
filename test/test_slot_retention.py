@@ -699,6 +699,59 @@ async def test_attached_subagents_keep_the_slot_in_selection_and_recheck(
     never_done.cancel()
 
 
+class _FakeKasRouter:
+    """The router rows ``idle_held_sessions`` reads: one run of the ``idle`` chat."""
+
+    def __init__(self, status: str, attention: list[dict]) -> None:
+        self._row = {
+            "workflowId": "w1",
+            "status": status,
+            "attention": attention,
+            "driven": True,
+            "slotKey": "idle",
+        }
+
+    def rows(self) -> list[dict]:
+        return [dict(self._row)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,attention",
+    [("running", []), ("paused", [{"kind": "question", "nodeId": "ask"}])],
+    ids=["working", "waiting_on_a_person"],
+)
+async def test_a_live_kas_workflows_run_keeps_its_chat_in_selection_and_recheck(
+    tmp_path, monkeypatch, status, attention
+):
+    """The run lives in the chat's process: archiving the chat would end it for good."""
+    from kiro_crew.kas_workflows import router as kas_router
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    assert "idle" in _select(state, skip_busy=True)
+    monkeypatch.setattr(kas_router, "_ROUTER", _FakeKasRouter(status, attention))
+    assert "idle" in _select(state)
+    assert "idle" not in _select(state, skip_busy=True)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
+class _BrokenKasRouter:
+    def rows(self) -> list[dict]:
+        raise RuntimeError("rows gone")
+
+
+@pytest.mark.asyncio
+async def test_unreadable_kas_run_rows_keep_the_chat(tmp_path, monkeypatch):
+    from kiro_crew.kas_workflows import router as kas_router
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    monkeypatch.setattr(kas_router, "_ROUTER", _BrokenKasRouter())
+    assert "idle" not in _select(state, skip_busy=True)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
 @pytest.mark.asyncio
 async def test_a_result_still_delivering_keeps_the_slot(tmp_path, monkeypatch):
     state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
@@ -785,6 +838,35 @@ def test_crew_bound_tab_past_the_budget_is_built(tmp_path, monkeypatch, driver):
     assert {"chat-1-new", "chat-2-worker"} <= set(state._slots)
     assert "chat-3-old" not in state._slots
     _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=1)
+
+
+@pytest.mark.parametrize("driver", ["sync", "async"])
+def test_a_tab_a_restart_record_names_is_built_past_the_budget(tmp_path, monkeypatch, driver):
+    """The resume acts only on built tabs: a recorded chat left in History never resumes."""
+    from kiro_crew.dashboard import restart_resume
+
+    monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.RESTORE_SLOT_BUDGET", 1)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    seed = _make_state(tmp_path / "sessions")
+    log = seed.conversation_log
+    keys = ["chat-1-new", "chat-2-cut", "chat-3-old"]
+    for i, key in enumerate(keys):
+        log.append(_history_key_for(key), "user", "hello")
+        mtime = 1_700_000_000 - i
+        os.utime(log._path(_history_key_for(key)), (mtime, mtime))
+    (tmp_path / "open_slots.json").write_text(json.dumps({"keys": keys, "ts": 0.0}))
+    restart_resume.write_intent(["chat-2-cut"])
+    state = _make_state(tmp_path / "sessions")
+    if driver == "sync":
+        restored = restore_open_slots(state)
+    else:
+        restored = asyncio.run(restore_open_slots_async(state))
+    assert restored == 2
+    assert {"chat-1-new", "chat-2-cut"} <= set(state._slots)
+    assert "chat-3-old" not in state._slots
+    # Read, not taken: the resume still finds its record.
+    assert restart_resume.take_intent() == {"chat-2-cut"}
 
 
 def test_crew_bound_reads_an_open_item_bound_to_the_worker(monkeypatch):
@@ -955,6 +1037,7 @@ async def test_sweep_does_not_count_tabs_kept_for_open_work(tmp_path, monkeypatc
 async def test_with_the_fabric_off_the_sweep_counts_every_tab(tmp_path, monkeypatch):
     """Main counts a tab kept for open work toward the high-water mark too; leaving it
     out of the count is Runtime Fabric behaviour."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
     monkeypatch.setattr(slot_retention, "crew_bound_on_disk", lambda key: key == "filler-0")
     archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())

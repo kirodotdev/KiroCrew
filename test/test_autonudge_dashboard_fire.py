@@ -1174,6 +1174,7 @@ class TestAWakeRechecksTheSlotAfterItsAdmissionHop:
         return result, spawn.calls, slot, person_turn
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's recheck; main spawns
     async def test_a_turn_that_starts_in_the_hop_keeps_the_slot(self) -> None:
         result, spawned, slot, person_turn = await self._fire(a_turn_starts=True)
         assert spawned == [], "the wake started a second turn on a running slot"

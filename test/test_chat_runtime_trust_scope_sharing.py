@@ -27,16 +27,17 @@ from sharing_isolated import _people_isolated  # noqa: F401
 
 from kiro_crew import runtime_ownership as ro
 from kiro_crew.acp import chat_runtime_sharing as sharing
-from kiro_crew.acp.chat_runtime_sharing import ChatRuntimeKey, share_principal_of
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
+from kiro_crew.acp.chat_runtime_sharing_fabric import ChatRuntimeKey, share_principal_of
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
 )
-from kiro_crew.providers import chat_share
-from kiro_crew.providers.chat_share import resolve_chat_share
-from kiro_crew.runtime_ownership import RuntimeOwnership
+from kiro_crew.providers import chat_share, chat_share_fabric
+from kiro_crew.providers.chat_share_fabric import resolve_chat_share
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -98,15 +99,19 @@ def _place_all(
     spawn, made = _spawner()
 
     async def scenario():
-        chat_share.RUNTIME_OWNERSHIP = RuntimeOwnership()
+        # One table for main's inherited methods and the fabric's own.
+        fresh = chat_share.RUNTIME_OWNERSHIP = FabricRuntimeOwnership()
+        on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
+        on_table.start()
         try:
             with (
-                patch.object(chat_share, "agent_spawns_native_subagents", native),
-                patch.object(chat_share, "agent_pins_tool_surface", pins),
+                patch.object(chat_share_fabric, "agent_spawns_native_subagents", native),
+                patch.object(chat_share_fabric, "agent_pins_tool_surface", pins),
             ):
                 return [await p.place(spawn) for p in placements]
         finally:
             chat_share.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+            on_table.stop()
 
     for p in placements:
         p.cap = cap
@@ -262,7 +267,7 @@ def test_an_unreadable_spec_pins_its_process():
         assert sharing.agent_pins_tool_surface("/w", "a", _tool_search(True)) is True
 
 
-@pytest.mark.parametrize("field", sorted(sharing.KAS_PER_SESSION_FIELDS))
+@pytest.mark.parametrize("field", sorted(sharing_fabric.KAS_PER_SESSION_FIELDS))
 def test_kas_leaves_each_per_session_field_out_of_the_key(field):
     base = dict(
         work_dir="/w",
@@ -285,10 +290,17 @@ def test_kas_leaves_each_per_session_field_out_of_the_key(field):
 
 def test_only_listed_harnesses_take_fields_per_session():
     """The one table a harness joins tree sharing through: KAS and claude."""
-    assert set(sharing.PER_SESSION_FIELDS_BY_BACKEND) == {ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE}
-    assert sharing.per_session_fields(ACP_BACKEND_KAS) == sharing.KAS_PER_SESSION_FIELDS
-    assert sharing.per_session_fields(ACP_BACKEND_CLAUDE) == sharing.CLAUDE_PER_SESSION_FIELDS
-    assert sharing.per_session_fields(ACP_BACKEND_KIRO) == frozenset()
+    assert set(sharing_fabric.PER_SESSION_FIELDS_BY_BACKEND) == {
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_CLAUDE,
+    }
+    assert (
+        sharing_fabric.per_session_fields(ACP_BACKEND_KAS) == sharing_fabric.KAS_PER_SESSION_FIELDS
+    )
+    assert (
+        sharing_fabric.per_session_fields(ACP_BACKEND_CLAUDE) == sharing.CLAUDE_PER_SESSION_FIELDS
+    )
+    assert sharing_fabric.per_session_fields(ACP_BACKEND_KIRO) == frozenset()
 
 
 @pytest.mark.parametrize("field", sorted(sharing.CLAUDE_PER_SESSION_FIELDS))
@@ -380,8 +392,8 @@ def test_a_folder_with_sealed_project_mcp_files_keeps_its_own_process(tmp_path):
     (project / ".kiro" / "settings").mkdir(parents=True)
     (project / ".kiro" / "settings" / "mcp.json").write_text("{}", encoding="utf-8")
     plain.mkdir()
-    assert sharing.project_seal_of(plain) == ()
-    seal = sharing.project_seal_of(project)
+    assert sharing_fabric.project_seal_of(plain) == ()
+    seal = sharing_fabric.project_seal_of(project)
     assert seal and all(s.endswith("mcp.json") for s in seal)
     base = dict(
         agent="a",
@@ -448,13 +460,16 @@ def test_a_placement_that_gave_up_takes_a_process_nothing_else_matches():
     )
 
     async def scenario():
-        chat_share.RUNTIME_OWNERSHIP = RuntimeOwnership()
+        fresh = chat_share.RUNTIME_OWNERSHIP = FabricRuntimeOwnership()
+        on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
+        on_table.start()
         try:
             a = await first.place(spawn)
             b = await moving.place(spawn)
             return a, b
         finally:
             chat_share.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+            on_table.stop()
 
     a, b = asyncio.run(scenario())
     assert a is not b
@@ -486,12 +501,12 @@ def _creator_slot(key: str, creator: str | None) -> SimpleNamespace:
 def test_the_gateway_reader_names_the_slot_creator_from_a_prefixed_session_key():
     # The provider hands ``dashboard:<slot>`` while slots are keyed by slot name: an
     # unfolded lookup misses every row and each chat becomes a scope of its own.
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
 
     state = SimpleNamespace(
         _slots={LEAD: _creator_slot(LEAD, ALICE), WORKER_A: _creator_slot(WORKER_A, BOB)}
     )
-    sharing.set_share_principal_reader(lambda key: _share_principal(state, key))
+    sharing_fabric.set_share_principal_reader(lambda key: _share_principal(state, key))
     try:
         assert share_principal_of(f"dashboard:{LEAD}") == ALICE
         assert share_principal_of(f"dashboard:{WORKER_A}") == BOB
@@ -499,7 +514,7 @@ def test_the_gateway_reader_names_the_slot_creator_from_a_prefixed_session_key()
         state._slots[WORKER_B] = _creator_slot(WORKER_B, None)
         assert share_principal_of(f"dashboard:{WORKER_B}") == f"dashboard:{WORKER_B}"
     finally:
-        sharing.set_share_principal_reader(None)
+        sharing_fabric.set_share_principal_reader(None)
 
 
 def test_the_admitted_bucket_splits_a_scope_but_never_joins_two_people():
@@ -507,7 +522,7 @@ def test_the_admitted_bucket_splits_a_scope_but_never_joins_two_people():
     one (``p_unknown``), every unattended run another. Two people's sessions bound to
     one bucket keep two scopes; one person's sessions in two slices keep two."""
     creators = {"dashboard:chat-alice": _person(ALICE), "dashboard:chat-bob": _person(BOB)}
-    sharing.set_share_principal_reader(lambda key: creators[key])
+    sharing_fabric.set_share_principal_reader(lambda key: creators[key])
     try:
         with patch(
             "kiro_crew.shared_crew.admission_gate.scope_principal_for_session",
@@ -525,11 +540,11 @@ def test_the_admitted_bucket_splits_a_scope_but_never_joins_two_people():
         # Admission off: the creator alone.
         assert share_principal_of("dashboard:chat-alice") == ALICE
     finally:
-        sharing.set_share_principal_reader(None)
+        sharing_fabric.set_share_principal_reader(None)
 
 
 def test_an_admitted_session_whose_creator_is_unreadable_shares_with_nobody():
-    sharing.set_share_principal_reader(lambda key: "")
+    sharing_fabric.set_share_principal_reader(lambda key: "")
     try:
         with patch(
             "kiro_crew.shared_crew.admission_gate.scope_principal_for_session",
@@ -538,18 +553,18 @@ def test_an_admitted_session_whose_creator_is_unreadable_shares_with_nobody():
             assert share_principal_of("cron:jobA") == "cron:jobA"
             assert share_principal_of("cron:jobB") == "cron:jobB"
     finally:
-        sharing.set_share_principal_reader(None)
+        sharing_fabric.set_share_principal_reader(None)
 
 
 @pytest.mark.parametrize(
     "reader", [None, lambda key: ("", True), lambda key: (_ for _ in ()).throw(RuntimeError("x"))]
 )
 def test_an_unreadable_person_is_a_scope_of_one(reader):
-    sharing.set_share_principal_reader(reader)
+    sharing_fabric.set_share_principal_reader(reader)
     try:
         assert share_principal_of(WORKER_A) == WORKER_A
     finally:
-        sharing.set_share_principal_reader(None)
+        sharing_fabric.set_share_principal_reader(None)
 
 
 # -- resolve: Bots and the preview ------------------------------------------
@@ -577,14 +592,18 @@ def _resolve(provider, *, on=True, people=None, scopes=None, work_dir="/w"):
     scopes = scopes or {}
 
     async def scenario():
-        sharing.set_share_principal_reader(lambda key: _person(people.get(key, ALICE)))
+        sharing_fabric.set_share_principal_reader(lambda key: _person(people.get(key, ALICE)))
         try:
             with (
                 patch("kiro_crew.config.live.snapshot", return_value=_cfg(on)),
-                patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
-                patch.object(chat_share, "agent_spawns_native_subagents", return_value=False),
+                patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
                 patch.object(
-                    chat_share, "member_scope_of", side_effect=lambda k: scopes.get(k, ("", ""))
+                    chat_share_fabric, "agent_spawns_native_subagents", return_value=False
+                ),
+                patch.object(
+                    chat_share_fabric,
+                    "member_scope_of",
+                    side_effect=lambda k: scopes.get(k, ("", "")),
                 ),
             ):
                 return await resolve_chat_share(
@@ -600,7 +619,7 @@ def _resolve(provider, *, on=True, people=None, scopes=None, work_dir="/w"):
                     remote_workspace=False,
                 )
         finally:
-            sharing.set_share_principal_reader(None)
+            sharing_fabric.set_share_principal_reader(None)
 
     return asyncio.run(scenario())
 
@@ -680,8 +699,10 @@ def test_an_unreadable_execution_record_is_a_store_of_its_own(monkeypatch):
         raise OSError("unreadable")
 
     monkeypatch.setattr(ec, "read_session_execution", boom)
-    assert sharing.member_scope_of("dashboard:a") != sharing.member_scope_of("dashboard:b")
-    assert sharing.member_scope_of("dashboard:a")[0] == ""
+    assert sharing_fabric.member_scope_of("dashboard:a") != sharing_fabric.member_scope_of(
+        "dashboard:b"
+    )
+    assert sharing_fabric.member_scope_of("dashboard:a")[0] == ""
 
 
 def test_a_bot_session_whose_member_record_is_unreadable_is_refused():
@@ -712,7 +733,7 @@ def test_two_bots_share_a_kas_key_under_one_person():
 
 
 def test_a_resolved_loader_free_worker_keys_its_agent():
-    with patch.object(chat_share, "agent_pins_tool_surface", return_value=True):
+    with patch.object(chat_share_fabric, "agent_pins_tool_surface", return_value=True):
         placement = _resolve(_Provider(WORKER_A, member=False))
     assert placement is not None and placement.key.agent == "kirocrew-worker"
 
@@ -723,11 +744,11 @@ def test_a_backend_that_never_shares_reads_no_person_and_no_member_record():
     provider._client.backend = ACP_BACKEND_KIRO
 
     async def scenario():
-        sharing.set_share_principal_reader(lambda key: walked.append(key) or _person(ALICE))
+        sharing_fabric.set_share_principal_reader(lambda key: walked.append(key) or _person(ALICE))
         try:
             with (
                 patch("kiro_crew.config.live.snapshot", return_value=_cfg(True)),
-                patch.object(chat_share, "member_scope_of") as scope,
+                patch.object(chat_share_fabric, "member_scope_of") as scope,
             ):
                 placed = await resolve_chat_share(
                     provider,
@@ -743,7 +764,7 @@ def test_a_backend_that_never_shares_reads_no_person_and_no_member_record():
                 )
                 return placed, scope.call_count
         finally:
-            sharing.set_share_principal_reader(None)
+            sharing_fabric.set_share_principal_reader(None)
 
     placed, scope_reads = asyncio.run(scenario())
     assert placed is None
@@ -762,7 +783,7 @@ def test_the_preview_off_reads_no_person_and_places_nothing(monkeypatch):
     asked: list[str] = []
 
     async def scenario():
-        sharing.set_share_principal_reader(lambda key: asked.append(key) or _person(ALICE))
+        sharing_fabric.set_share_principal_reader(lambda key: asked.append(key) or _person(ALICE))
         try:
             with patch("kiro_crew.config.live.snapshot", return_value=_cfg(False)):
                 return await resolve_chat_share(
@@ -778,7 +799,7 @@ def test_the_preview_off_reads_no_person_and_places_nothing(monkeypatch):
                     remote_workspace=False,
                 )
         finally:
-            sharing.set_share_principal_reader(None)
+            sharing_fabric.set_share_principal_reader(None)
 
     assert asyncio.run(scenario()) is None
     assert asked == []
@@ -786,7 +807,7 @@ def test_the_preview_off_reads_no_person_and_places_nothing(monkeypatch):
 
 def test_a_cron_run_is_shared_for_its_jobs_owner():
     """A cron run's person is the tab ``cron_add`` saw as a live person's."""
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
 
     jobs = {
         "nightly": SimpleNamespace(person_owner_key=f"dashboard:{LEAD}"),

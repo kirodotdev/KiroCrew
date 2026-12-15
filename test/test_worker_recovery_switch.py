@@ -302,7 +302,7 @@ def test_off_two_restarts_file_one_report_and_the_item_comes_back(monkeypatch, s
     from datetime import timedelta
 
     from kiro_crew import work_ledger_rules as rules
-    from kiro_crew.work_vocab import is_recovery_trace
+    from kiro_crew.dashboard.worker_recovery import is_recovery_trace
 
     item_id = _bound_item()
     rec, resumed, filed = _counting_harness(monkeypatch)

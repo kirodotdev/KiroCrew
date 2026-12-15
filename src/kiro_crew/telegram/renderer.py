@@ -123,6 +123,7 @@ from kiro_crew.telegram.renderer_display import (
     _may_exceed_rendered,
     _neutralize_md,
     _shrunk_limit,
+    _stash_fences,
     _utf16_len,
 )
 from kiro_crew.telegram.renderer_tables import (
@@ -350,7 +351,11 @@ def _md_to_telegram_html(text: str) -> str:
             return _keep(f"<code>{html.escape(inner)}</code>") if inner else ""
         return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
 
-    text = TELEGRAM_FALLBACK_FENCE.sub(_keep_fence, text)
+    text = _stash_fences(
+        text,
+        lambda _source, body: _keep(f"<pre>{html.escape(body.rstrip(chr(10)))}</pre>"),
+        _keep_fence,
+    )
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
         lambda m: _keep(f"<code>{html.escape(m.group(1))}</code>"), text
     )
@@ -660,6 +665,13 @@ class TelegramRenderer(Renderer):
         self._buf = []
         if sealed:
             self._open_new_message()
+        else:
+            # Nothing was sealed, so a live bubble here carries only a transient
+            # frame (a "🔧 {tool}…" line). It was posted before the follow-up, so
+            # reusing it would put the answer above the follow-up, edited in
+            # silently. Delete it instead: the answer opens a new message below
+            # the follow-up and no tool-line message is left behind.
+            await self._retire_live_frame()
 
     async def _rotate_on_length(self) -> None:
         """Rotate when the segment exceeds one Telegram message. Uses
@@ -1041,10 +1053,9 @@ class TelegramRenderer(Renderer):
             # belonged to a turn in progress. Leaving it makes that footer the
             # turn's final message, sitting above the picture forever.
             #
-            # Gated on ``files`` deliberately: an empty segment with NOTHING to
-            # ship is the separate case where a tool-footer bubble must be KEPT,
-            # so a steered continuation replaces it in place rather than orphaning
-            # it (pinned by test_tool_only_message_not_orphaned_at_steer_boundary).
+            # Gated on ``files``: an empty segment with NOTHING to ship leaves the
+            # bubble to the caller. At a steer, ``on_steer_consumed`` retires it
+            # (pinned by test_tool_only_message_retired_at_steer_boundary).
             await self._retire_live_frame()
         await self._send_uploads(files)
 

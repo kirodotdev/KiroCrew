@@ -64,9 +64,10 @@ async def test_a_lone_session_still_receives_it():
 
 
 @pytest.mark.asyncio
-async def test_with_the_fabric_off_every_session_receives_it_as_on_main():
+async def test_with_the_fabric_off_every_session_receives_it_as_on_main(monkeypatch):
     """Off, main's answer (a run of 1626585a402): each of the two sessions gets the
     notice, marked as having no owner, then the global one."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     rt, reader, _proc = _make_runtime()
     queues = _register(rt, A, B)
     task = await _start_reader(rt)

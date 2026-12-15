@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew import fabric_texts, work_board_summary
+from kiro_crew import fabric_texts_on, work_board_summary
 
 #: The sum the tool text states, read against :func:`work_board_summary.build`.
 SUM = "closed + open working + open starting + open needing you = on_board"
@@ -58,8 +58,8 @@ def test_a_board_of_only_unbound_and_starting_rows_balances_by_the_same_sum() ->
 
 
 def test_the_tool_text_states_that_sum_and_no_other() -> None:
-    text = fabric_texts.ON_TEXTS["desc:work_ledger_read"]
+    text = fabric_texts_on.ON_TEXTS["desc:work_ledger_read"]
     assert f"({SUM}, unfiltered;" in text
     assert "open unbound =" not in text
-    rule = fabric_texts.ON_TEXTS["act_by_status"]
+    rule = fabric_texts_on.ON_TEXTS["act_by_status"]
     assert "reconciles it (closed + open working, starting or needing you)" in rule

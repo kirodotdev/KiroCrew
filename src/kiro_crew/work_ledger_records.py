@@ -148,10 +148,12 @@ CONDUCTOR_ACTIONS: frozenset[str] = frozenset(
 #: behind it. This cache keeps every record. Main's bound, in force while the runtime
 #: fabric is off; :func:`max_items_per_conductor` gives the one in force now.
 MAX_ITEMS_PER_CONDUCTOR = 32
-#: The open-item cap with the runtime fabric on. Not a store-format bound: each item
-#: is a file of its own (``work_ledger_store.items_dir``). Only a memory guard, so it
-#: is lifted by default there (``limits_off.LEDGER_ITEMS``) and applies with
-#: ``KIROCREW_MEMORY_GUARDS=1``.
+#: The open-item cap with the runtime fabric on, and its goal default. Not a
+#: store-format bound: each item is a file of its own (``work_ledger_store.items_dir``).
+#: Where chats share processes the open cap is lifted (``limits_off.LEDGER_ITEMS``) and
+#: where they do not the unshared 32 applies, so no create is refused at 256 today; it
+#: stays as the default a goal header written on stores, which the lifted admission
+#: reads to tell a default from a cap the user set.
 FABRIC_MAX_ITEMS_PER_CONDUCTOR = 256
 #: The open-item cap where chats share nothing (``limits_off.unless_unshared``); it also
 #: bounds a goal left at its default there, as on a gateway with no shared engines.
@@ -342,6 +344,8 @@ class ConductorRecord:
     #: the runtime fabric on: lifted limits then still enforce it, whatever its number.
     #: Stored only when true, so a header without it reads and writes as on main.
     concurrency_cap_set: bool = False
+    #: Off, a marked cap above main's range an on write stored: re-stored, never shown.
+    kept_cap: int | None = field(default=None, repr=False, compare=False)
     #: :attr:`created_total` when the current goal started, so the goal's own
     #: creates are the difference. Only a goal write with ``new_goal=True`` moves
     #: it: a reworded goal text, a round bump or a cap raise keeps the count.
@@ -358,10 +362,10 @@ class ConductorRecord:
     #: changes the round or starts a new goal. The tracer rolls a round's trace over
     #: by its age. Rides no crew-log entry: a rebuild keeps the cache's.
     round_started_at: str = ""
-    #: The person's worker guidance choice for this conductor chat, ``{"allowed":
-    #: [names], "default": name}`` (:mod:`kiro_crew.worker_guidance`). Written only
-    #: by the dashboard owner's route, never by the conductor; ``None`` until set.
-    #: Rides no crew-log entry: a rebuild keeps the cache's.
+    #: A per-chat worker guidance choice, ``{"allowed": [names], "default": name}``,
+    #: that an older build stored. Nothing reads or writes it now (every usable file
+    #: is offered, :mod:`kiro_crew.worker_guidance`); it is kept as stored so a
+    #: header write never drops it. Rides no crew-log entry: a rebuild keeps the cache's.
     worker_guidance: dict[str, Any] | None = None
 
     @property
@@ -372,6 +376,17 @@ class ConductorRecord:
         return max(0, self.created_total - self.goal_items_base)
 
     def to_dict(self) -> dict[str, Any]:
+        """The record as a reader gets it: the cap mark only with the runtime fabric on."""
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        return self._as_dict(runtime_fabric_on())
+
+    def to_stored_dict(self) -> dict[str, Any]:
+        """The record as the store writes it: the cap mark whenever it is set, so a
+        mark an on write stored survives an off write and binds again once on."""
+        return self._as_dict(True)
+
+    def _as_dict(self, with_mark: bool) -> dict[str, Any]:
         return {
             "schema": self.schema,
             "slot_key": self.slot_key,
@@ -384,13 +399,21 @@ class ConductorRecord:
             "goal_version": self.goal_version,
             "recorded_at": self.recorded_at,
             "created_total": self.created_total,
-            "concurrency_cap": self.concurrency_cap,
-            **({"concurrency_cap_set": True} if self.concurrency_cap_set else {}),
+            "concurrency_cap": (with_mark and self.kept_cap) or self.concurrency_cap,
+            **({"concurrency_cap_set": True} if with_mark and self.concurrency_cap_set else {}),
             "goal_items_base": self.goal_items_base,
             "goal_id": self.goal_id,
             "round_started_at": self.round_started_at,
             **({"worker_guidance": dict(self.worker_guidance)} if self.worker_guidance else {}),
         }
+
+    @staticmethod
+    def _kept_cap(raw: dict[str, Any]) -> int | None:
+        number = _finite_int(raw.get("concurrency_cap"))
+        if raw.get("concurrency_cap_set") is not True or number is None:
+            return None
+        on_range = 1 <= number <= FABRIC_MAX_GOAL_CONCURRENCY_CAP
+        return number if on_range and number != _stored_concurrency_cap(number) else None
 
     @classmethod
     def from_dict(cls, raw: Any) -> ConductorRecord:
@@ -416,6 +439,7 @@ class ConductorRecord:
             created_total=max(0, _as_int(raw.get("created_total"), 0)),
             concurrency_cap=_stored_concurrency_cap(raw.get("concurrency_cap")),
             concurrency_cap_set=raw.get("concurrency_cap_set") is True,
+            kept_cap=cls._kept_cap(raw),
             goal_items_base=(
                 max(0, _as_int(raw.get("goal_items_base"), 0))
                 if "goal_items_base" in raw

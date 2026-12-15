@@ -233,12 +233,12 @@ class TestAcpSessionProviderLifecycle:
         provider = AcpSessionProvider(handle, runtime, owns_runtime=True)
         try:
             await provider.acquire_runtime_lease()
-            assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 1
+            assert ro.table().leases_on_runtime(runtime) == 1
 
             await provider.shutdown()
             # The owner gives up its lease before it kills, so the kill gate lets it through.
             assert provider._runtime_lease is None
-            assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 0
+            assert ro.table().leases_on_runtime(runtime) == 0
         finally:
             ro._reset_for_tests()
         assert runtime.kill.await_args_list == [call(expected=True, reason="provider shutdown")]
@@ -1431,6 +1431,32 @@ class TestNewConversation:
 
         old.destroy.assert_awaited_once()
         assert old.defer_record_delete is False
+
+    @pytest.mark.asyncio
+    async def test_off_the_fresh_conversation_opens_in_the_runtimes_folder(self, monkeypatch):
+        """Off, as on main: the runtime's folder, never the provider's own."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        old = _make_handle(session_id="old-session-1")
+        old._bound_cwd = "/workspaces/b"
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+        monkeypatch.setattr(AcpSessionProvider, "_work_dir", property(lambda _self: "/elsewhere"))
+
+        await provider.new_conversation()
+
+        assert runtime.create_session.await_args.kwargs["cwd"] == "/tmp/ws"
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    async def test_on_the_fresh_conversation_opens_in_the_sessions_folder(self):
+        old = _make_handle(session_id="old-session-1")
+        old._bound_cwd = "/workspaces/b"
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        assert str(runtime.create_session.await_args.kwargs["cwd"]) == str(Path("/workspaces/b"))
 
     @pytest.mark.asyncio
     async def test_a_joiner_on_a_shared_process_keeps_its_own_agent(self):

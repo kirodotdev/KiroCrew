@@ -1339,8 +1339,6 @@ def test_the_scope_and_xdist_hops_judge_the_engines_own_backend(
     engine's read the gateway's lift."""
     from kiro_crew import limits_off
 
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: "kas")
     monkeypatch.setattr(limits_off, "_backend_shares", lambda b: b == "kas")
     _launch_env(monkeypatch)

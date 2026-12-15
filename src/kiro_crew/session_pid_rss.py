@@ -68,14 +68,18 @@ def _build_child_map(
     validates every parent->child edge. *proc_root* overrides the ``/proc``
     mount (test seam only).
     """
-    if session_members:
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on() and session_members:
         # Measurement only, so it shares a recent walk with the other measuring
         # callers (``proc_walk_shared``); the kill paths always walk.
-        from kiro_crew.proc_walk_shared import measured_child_map
+        from kiro_crew.proc_walk_shared import measured_child_map  # noqa: PLC0415 -- on only
 
         child_map = measured_child_map(proc_root=proc_root, session_members=True)
     else:
-        child_map = platform_compat.proc_child_map(proc_root=proc_root)
+        child_map = platform_compat.proc_child_map(
+            proc_root=proc_root, session_members=session_members
+        )
     return {} if child_map is None else child_map
 
 

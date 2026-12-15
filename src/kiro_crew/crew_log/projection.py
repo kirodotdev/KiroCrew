@@ -330,8 +330,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.crew_log.projection_registry import (  # noqa: F401
         _FOLDS,
         _MISKEYED_FOLDS,
-        _OPAQUE_OVERHEAD_BYTES,
-        _OPAQUE_SIZE_FACTOR,
         _ORPHAN_EAGER,
         _UNCOUNTED_SLOT_FOLDS,
         APPROVAL_TYPES,
@@ -348,7 +346,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _flat_copy,
         _ledger_rows,
         _mistakes_copy,
-        _opaque_size,
         _panel_copy,
         _panel_rows,
         _subagents_copy,
@@ -356,7 +353,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tools_copy,
         _usage_copy,
         _work_opaque,
-        _work_opaque_bytes,
         _work_rows,
     )
     from kiro_crew.crew_log.projection_session import (  # noqa: F401
@@ -645,6 +641,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         WORK_EVENT_TEXT_LIMIT,
         WORK_ITEM_LIMIT,
         WORK_PARKED_LIMIT,
+        _item_limit,
         _work_add_event,
         _work_apply,
         _work_apply_event,

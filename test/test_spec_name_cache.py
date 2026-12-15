@@ -1,4 +1,7 @@
-"""The declared-name scan keeps a spec's name across session starts, by file identity."""
+"""The declared-name scan keeps a spec's name across session starts, by file identity.
+
+Only with the runtime fabric on: off every build reads the file again, as on main.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +17,7 @@ from kiro_crew.agent_discovery_parts import dir_revision
 
 
 @pytest.fixture(autouse=True)
-def _fresh_table(_floor_monkeypatch):
+def _fresh_table(_floor_monkeypatch, runtime_fabric_on):
     _floor_monkeypatch.setattr(agent_mod, "_SCANNED_NAMES", {})
 
 
@@ -247,4 +250,17 @@ def test_a_racy_file_is_read_once_inside_a_build_and_again_in_the_next(
     with one_build():
         assert agent_mod._scanned_name(path) == ("alpha",)
     assert len(calls) == 2
+    assert agent_mod._SCANNED_NAMES == {}
+
+
+def test_off_every_build_reads_the_spec_again(tmp_path, monkeypatch, pinned_window):
+    """With the runtime fabric off nothing is kept across builds, as on main."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    path = tmp_path / "a.json"
+    path.write_text(json.dumps({"name": "alpha"}))
+    _held_stat(monkeypatch, path, age_ns=10 * dir_revision._AGENTS_DIR_RACY_WINDOW_NS)
+    monkeypatch.setattr(dir_revision, "_PIN_EVERY_ENTRY_ON_BYTES", False)
+    calls = _count_reads(monkeypatch)
+    assert [agent_mod._scanned_name(path) for _ in range(3)] == [("alpha",)] * 3
+    assert len(calls) == 3
     assert agent_mod._SCANNED_NAMES == {}

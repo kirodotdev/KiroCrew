@@ -335,7 +335,10 @@ async def person_turn_reprojects(
     from kiro_crew.edition_locks import runtime_fabric_on
 
     runtime = getattr(provider, "_client", provider)
-    target_dir = str(cwd) if runtime_fabric_on() else str(getattr(runtime, "_work_dir", "") or cwd)
+    if runtime_fabric_on():
+        target_dir = str(cwd)
+    else:
+        target_dir = str(getattr(runtime, "_work_dir", "") or cwd)
     targets = [
         target
         for a in getattr(provider, "kas_registered_agents", None) or ()

@@ -18,7 +18,7 @@ from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
 )
 
 from kiro_crew import runtime_ownership as ro
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_eager_spawn_fabric, chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.start_priority import PrioritySemaphore
@@ -70,7 +70,7 @@ def _sessions(gate: asyncio.Event, provider_factory=MagicMock) -> MagicMock:
 def _no_debounce(_floor_monkeypatch):
     _floor_monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     _floor_monkeypatch.setattr(
-        chat_runner, "_eager_spawn_sem", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+        chat_eager_spawn_fabric, "_SEM", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
     )
     ro._reset_for_tests()
     yield
@@ -99,7 +99,7 @@ async def test_a_hundred_chats_on_a_shared_runtime_all_start_their_session():
     with (
         patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
         patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
-        patch.object(ro.RUNTIME_OWNERSHIP, "join_place_free", return_value=True),
+        patch.object(ro.table(), "join_place_free", return_value=True),
     ):
         tasks = [
             asyncio.create_task(_eager_spawn(state, slot)) for slot, state in _slots(100, sessions)
@@ -129,7 +129,7 @@ async def test_starts_that_found_a_process_queue_instead_of_being_skipped():
         await async_wait_until(
             lambda: len(sessions.started) == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
         )
-        await async_wait_until(lambda: chat_runner._eager_spawn_sem.queued == 3)
+        await async_wait_until(lambda: chat_eager_spawn_fabric._SEM.queued == 3)
         assert len(sessions.started) == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
         gate.set()
         await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
@@ -168,14 +168,14 @@ async def test_a_queued_start_joins_once_a_shared_place_opens():
         patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
         patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
         patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
-        patch.object(ro.RUNTIME_OWNERSHIP, "join_place_free", side_effect=lambda: free["now"]),
+        patch.object(ro.table(), "join_place_free", side_effect=lambda: free["now"]),
     ):
         tasks = [
             asyncio.create_task(_eager_spawn(state, slot)) for slot, state in _slots(6, sessions)
         ]
         await async_wait_until(lambda: len(sessions.started) == 2)
         free["now"] = True
-        ro.RUNTIME_OWNERSHIP._wake_place_waiters()
+        ro.table()._wake_place_waiters()
         await async_wait_until(lambda: len(sessions.started) == 6)
         gate.set()
         await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
@@ -184,9 +184,14 @@ async def test_a_queued_start_joins_once_a_shared_place_opens():
 # -- the ownership table's answer --
 
 
+def _fresh_table():
+    """A new table of the class the gateway's ``ro.table()`` is, so the switch picks it."""
+    return type(ro.table())()
+
+
 @pytest.mark.asyncio
 async def test_join_place_free_answers_for_a_shared_process_with_room():
-    table = ro.RuntimeOwnership()
+    table = _fresh_table()
     assert table.join_place_free() is False
     got = await table.acquire("k", "s1", AsyncMock(return_value=_Runtime(11)), cap=2)
     assert table.join_place_free() is True
@@ -197,7 +202,7 @@ async def test_join_place_free_answers_for_a_shared_process_with_room():
 
 @pytest.mark.asyncio
 async def test_join_place_free_ignores_a_process_nothing_can_join():
-    table = ro.RuntimeOwnership()
+    table = _fresh_table()
     await table.acquire("k", "s1", AsyncMock(return_value=_Runtime(11)), cap=1)
     assert table.join_place_free() is False, "an unshared process takes no joiner"
     runtime = _Runtime(12)
@@ -208,7 +213,7 @@ async def test_join_place_free_ignores_a_process_nothing_can_join():
 
 @pytest.mark.asyncio
 async def test_join_place_free_counts_a_launch_in_flight_with_room():
-    table = ro.RuntimeOwnership()
+    table = _fresh_table()
     release = asyncio.Event()
 
     async def spawn():

@@ -89,7 +89,8 @@ def _create(state, caller) -> dict:
 # ── the default and the bounds ────────────────────────────────────────────
 
 
-def test_the_default_is_fifty_and_the_range_keeps_a_reserve():
+def test_the_default_is_fifty_and_the_range_keeps_a_reserve(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert (DEFAULT_MAX_PER_CREATOR, MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX) == (50, 10, 450)
     assert MAX_SLOTS_PER_CREATOR == DEFAULT_MAX_PER_CREATOR
     assert KiroCrewConfig.load().session.max_per_creator == 50
@@ -121,7 +122,10 @@ def test_a_value_above_the_range_is_lowered_to_the_ceiling(tmp_path: Path, value
 
 
 @pytest.mark.parametrize("bad", [True, "abc", 2.5, None, [60], {"n": 60}])
-def test_a_value_that_is_not_a_whole_number_loads_as_the_default(tmp_path: Path, bad: object):
+def test_a_value_that_is_not_a_whole_number_loads_as_the_default(
+    tmp_path: Path, bad: object, monkeypatch
+):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _set_cap(tmp_path, bad)
     assert KiroCrewConfig.load().session.max_per_creator == DEFAULT_MAX_PER_CREATOR
     assert max_slots_per_creator() == DEFAULT_MAX_PER_CREATOR
@@ -157,6 +161,7 @@ def test_a_changed_setting_applies_without_a_restart(tmp_path: Path):
 
 
 def test_the_default_still_refuses_the_fifty_first_session(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     lead = _caller(state, monkeypatch)
     _hold(state, lead, DEFAULT_MAX_PER_CREATOR)
@@ -166,19 +171,6 @@ def test_the_default_still_refuses_the_fifty_first_session(tmp_path: Path, monke
 
     assert err.value.code == "creator_slot_cap_reached"
     assert err.value.status == 409
-
-
-@pytest.mark.usefixtures("runtime_fabric_on")
-@pytest.mark.parametrize("raw", ["1", "sessions_per_creator"])
-def test_kirocrew_no_limits_lifts_the_per_creator_cap(tmp_path: Path, monkeypatch, raw):
-    """A conductor dispatching 64 workers had 14 refused at 50 under
-    ``KIROCREW_NO_LIMITS=all``, the switch that lifts every limit for a measuring run."""
-    monkeypatch.setenv("KIROCREW_NO_LIMITS", raw)
-    state = _make_state(tmp_path)
-    lead = _caller(state, monkeypatch)
-    _hold(state, lead, DEFAULT_MAX_PER_CREATOR)
-
-    assert _create(state, lead)["ok"] is True
 
 
 def test_a_raised_cap_admits_a_create_the_default_refuses(tmp_path: Path, monkeypatch):
@@ -218,6 +210,7 @@ def test_a_creator_with_room_gets_no_refusal(tmp_path: Path):
 
 def test_the_global_ceiling_still_refuses_under_the_highest_setting(tmp_path: Path, monkeypatch):
     """The live-session ceiling is tested before the creator's own share."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _set_cap(tmp_path, MAX_PER_CREATOR_MAX)
     state = _make_state(tmp_path)
     lead = _caller(state, monkeypatch)

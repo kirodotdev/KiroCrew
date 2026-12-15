@@ -731,6 +731,15 @@ picked up on its own, so a hook you switched off by naming that script would com
 back as a fresh discovery on autoimport's default event. The script named by a
 hook you switched off is left out of that scan.
 
+On Windows a `.sh` script, found in the hooks directory or named in
+`agent.kiro_hooks`, runs with Git for Windows' bash from its install folder
+(`C:\Program Files\Git` or `C:\Program Files (x86)\Git`), so it reads the event
+on stdin and returns its own exit code. The agent file then holds that bash
+command rather than the script's path, and a policy's `commands` list names it
+as the agent file spells it. Without Git for Windows in one of those folders,
+Windows opens the script by its file association instead: it gets no event, its
+exit code is not read, and the log names the script.
+
 The Hooks page shows each of these hooks. In the **ACP Agent Hooks** table,
 after the hooks kiro-cli was handed, every hook in `agent.kiro_hooks` that was
 accepted but left out gets a row with no order number and the `never fires` mark.

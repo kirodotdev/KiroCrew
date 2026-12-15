@@ -275,6 +275,7 @@ class TestMemberDispatchSessionServer:
         """No ``KIROCREW_HOME`` override on a default install: the env is exactly
         the identity pair plus the bound port — byte-identical to before the
         override was threaded through."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         import kiro_crew.agent as agent_mod
 
         monkeypatch.setattr(agent_mod, "_managed_mcp_env", lambda: {})

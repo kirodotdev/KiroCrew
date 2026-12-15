@@ -13,6 +13,7 @@ import random
 
 import pytest
 
+from kiro_crew import fabric_session_create as fab
 from kiro_crew.crew_log import emit
 from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log.holders import is_ancestor
@@ -124,7 +125,7 @@ def _run(seed: int) -> int:
             target, parent = rng.choice(logged), rng.choice(slots)
             if target == parent:
                 continue
-            known, _prev, nodes = sc._slot_tree_parent(target, parent)
+            known, _prev, nodes = fab.slot_tree_parent(target, parent)
             if known and not is_ancestor(target, parent, nodes):
                 assert not is_ancestor(target, parent, disk.nodes()), (seed, target, parent)
                 tick = next(clock)

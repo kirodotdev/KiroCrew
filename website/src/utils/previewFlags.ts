@@ -218,10 +218,13 @@ export const PREVIEW_SESSION_HARNESS = `${PREVIEW_FLAG_PREFIX}session-harness`
 export const PREVIEW_DASHBOARD_STALE_WAKE = `${PREVIEW_FLAG_PREFIX}dashboard-stale-wake`
 
 /**
- * Chat runtime sharing, retired: chats share agent processes exactly when
- * {@link PREVIEW_RUNTIME_FABRIC} is on, so a stored value of this key has no
- * effect and Settings shows no switch for it. Kept in {@link PREVIEW_FLAGS} so a
- * value stored by an earlier build still loads.
+ * Chat runtime sharing: dashboard chats on kiro-cli or KAS share one agent
+ * process (up to `agent.chat_runtime_sharing_max_sessions` each) instead of
+ * one process per chat. Server-only: the gateway reads
+ * `dashboard.feature_previews.chat_runtime_sharing` at each session start, so
+ * nothing in the dashboard reads this key. Default OFF, and OFF is one process
+ * per chat as before; a change applies to chats started after it. With
+ * {@link PREVIEW_RUNTIME_FABRIC} on, sharing follows that preview instead.
  */
 export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-sharing`
 

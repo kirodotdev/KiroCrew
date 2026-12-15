@@ -51,14 +51,19 @@ from kiro_crew.executors import (
     EmbedAdmissionTimeout,
     run_in_embed_pool,
 )
+from kiro_crew.hooks import (
+    HOOK_REPLY,
+)
 from kiro_crew.llm_helpers import record_interaction_event
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.messaging.dispatch_admission import (
     conversation_is_muted,
     delivery_is_muted,
-    hook_auto_reply,
+    end_person_window,
     inbound_permitted,
+    person_turn_kwargs,
+    person_window,
 )
 from kiro_crew.messaging.dispatch_contract import (
     Approvals,
@@ -87,9 +92,9 @@ from kiro_crew.messaging.dispatch_recovery import (
     _set_replay_gap,
     await_replay_gap,
     charge_turn_failure,
+    conv_gen_at_claim,
     session_conversation_generation,
     session_stop_generation,
-    turn_moved_on,
     turn_still_due,
 )
 from kiro_crew.messaging.dispatch_tools import (
@@ -255,6 +260,41 @@ def build_directive_consumer(
 
     setattr(_consume, "claim_parked", _claim_parked)
     return _consume
+
+
+def hook_auto_reply(ctx_builder: Any, text: str) -> str | None:
+    """The canned answer a user-defined ``on_message`` hook gives *text*, else None.
+
+    ``None`` means no hook claimed the message (passthrough, modify, context
+    injection, or no hooks at all), so the caller runs a normal turn. A string --
+    including an empty one -- means a hook ANSWERED it and the turn must not run:
+    that is the whole point of an auto-reply, and running the model anyway would
+    both contradict the operator's rule and bill them for it.
+
+    The text is redacted here because this path skips :class:`TurnDriver`, which
+    is what redacts everything else on its way to a channel. The pair applied is
+    the driver's own (exfiltration URLs, then credentials); mention syntax is
+    deliberately NOT defanged, because a hook reply is operator-authored config
+    rather than model or remote output, so an ``@name`` in it is intended.
+
+    Every lookup is defensive: the hook manager is optional on this seam, and a
+    channel that supplies a context builder without one must fall through to a
+    normal turn rather than fail the message.
+
+    Asking the hooks here means ``build_message`` asks them again on the turn
+    path, which is what Slack does too and is safe because ``on_message`` is a
+    pure pattern match over the text. The alternative -- reading the hook result
+    ``build_message`` already returns -- is too late: by then the session has been
+    cold-started, which is the cost an auto-reply exists to avoid.
+    """
+    hooks = getattr(ctx_builder, "hooks", None)
+    on_message = getattr(hooks, "on_message", None)
+    if not callable(on_message):
+        return None
+    result = on_message(text)
+    if getattr(result, "action", "") != HOOK_REPLY:
+        return None
+    return redact(str(getattr(result, "text", "") or ""))
 
 
 # Retries granted to a turn abandoned after a TRANSIENT compaction failure (a
@@ -667,18 +707,11 @@ class ChannelTurns:
     async def _run_admitted(
         self, asker: Asker, text: str, source: RendererSource, **kwargs: Any
     ) -> TurnOutcome:
-        """Run one turn through Shared Crew fair admission; :meth:`_run` while it is off.
-
-        A message a person sent runs as a person's turn (``cpu_lane.person_turn``):
-        its builds go first and background builds narrow until its prompt is built.
-        """
-        from kiro_crew import cpu_lane
+        """Run one turn through Shared Crew fair admission; :meth:`_run` while it is off."""
         from kiro_crew.messaging.channel_fair_admission import run_admitted
         from kiro_crew.start_priority import StartPriority  # noqa: F811
 
-        if asker.start_priority is not StartPriority.FOREGROUND:
-            return await run_admitted(self, asker, text, source, **kwargs)
-        with cpu_lane.person_turn():
+        with person_window(asker.start_priority is StartPriority.FOREGROUND):
             return await run_admitted(self, asker, text, source, **kwargs)
 
     async def _run(
@@ -854,7 +887,7 @@ class ChannelTurns:
                 logger.exception("%s monitor session claim failed", channel)
                 return self._outcome(Verdict.FAILED, monitor)
             _acquired = claimed = True
-            conv_gen_at_entry = session_conversation_generation(sessions, session_key)
+            conv_gen_at_entry = conv_gen_at_claim(sessions, session_key)
             bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
             _fence_token = _claim_token
             _turn_provider = provider
@@ -1014,7 +1047,7 @@ class ChannelTurns:
                     )
                     _acquired = True
                     if conv_gen_at_entry is None:
-                        conv_gen_at_entry = session_conversation_generation(sessions, session_key)
+                        conv_gen_at_entry = conv_gen_at_claim(sessions, session_key)
                     # The claim consumed a one-shot resume: owe its re-sent
                     # lessons and steering before any await a Stop can cut.
                     bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
@@ -1058,6 +1091,9 @@ class ChannelTurns:
                         if _claim_token is not None
                         else session_stop_generation(sessions, session_key)
                     )
+                if recovery:
+                    if conv_gen_at_entry is None:
+                        conv_gen_at_entry = session_conversation_generation(sessions, session_key)
                 if turn_is_new is None:
                     turn_is_new = is_new
                 if not deny_all_tools:
@@ -1244,8 +1280,7 @@ class ChannelTurns:
                     minimal_context=minimal_context,
                     blocks_reads=blocks_reads,
                     runtime_source=channel,
-                    person_turn=asker.start_priority is StartPriority.FOREGROUND
-                    and not (replaying or text_injected),
+                    **person_turn_kwargs(asker, replaying, text_injected),
                     context_provider=provider,
                     user_display_name=asker.display_name,
                     skill_trigger_text=skill_trigger_text,
@@ -1255,9 +1290,7 @@ class ChannelTurns:
                     # A wake has nobody waiting on it, and a refused one stops its monitor.
                     _admission_timeout=None if monitor else TURN_BUILD_ADMISSION_TIMEOUT_SECS,
                 )
-                from kiro_crew import cpu_lane
-
-                cpu_lane.end_person_window()  # the person waited on the claim and build only
+                end_person_window()  # the person waited on the claim and build only
                 if text_injected:
                     from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
@@ -1344,19 +1377,16 @@ class ChannelTurns:
                     # completion the guard held is delivered instead, so the channel
                     # finalizes the abandoned reply as a permanent failure would,
                     # less the notices the take-back above removed.
-                    moved_on = turn_moved_on(
-                        sessions, session_key, stop_gen_at_entry, conv_gen_at_entry
+                    stopped = session_stop_generation(sessions, session_key) != stop_gen_at_entry
+                    superseded = (
+                        session_conversation_generation(sessions, session_key) != conv_gen_at_entry
                     )
-                    if moved_on:
+                    if stopped or superseded:
                         logger.info(
-                            "%s: session=%s was %s before the replay -- dropping it",
+                            "%s: session=%s %s before the replay -- dropping it",
                             channel,
                             session_key,
-                            (
-                                "stopped by the user"
-                                if moved_on == "stopped"
-                                else "superseded by /new"
-                            ),
+                            "was stopped by the user" if stopped else "was superseded by /new",
                         )
                         await retry_guard.release_held()
                         # Leave the turn here, not through the post-turn bookkeeping
@@ -1866,9 +1896,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.messaging.dispatch_recovery import (  # noqa: F401
         _breaker_threshold,
-        _sleep,
-        drop_failed_prompt,
-        wait_while_due,
     )
     from kiro_crew.messaging.dispatch_tools import (  # noqa: F401
         _guest_resets_failed,
@@ -1899,7 +1926,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         transcript_stem,
     )
     from kiro_crew.hooks import (  # noqa: F401
-        HOOK_REPLY,
         TOOL_AUTO_APPROVE,
         TOOL_DENY,
         event_is_spawn_run,
@@ -1939,8 +1965,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
 # through it as ``kiro_crew.messaging.dispatch.<name>``: a read is served by the module that
 # binds the name, and a write -- ``monkeypatch.setattr``, ``mock.patch`` -- reaches every
 # module holding it (:mod:`kiro_crew._facade_mirror`). Owners never import this module. The
-# turn loop (``ChannelTurns``, ``drive_turn``), its compaction retry guard and the
-# directive consumer stay here. New work goes to the owner of its
+# turn loop (``ChannelTurns``, ``drive_turn``), its compaction retry guard, the hook
+# auto-reply and the directive consumer stay here. New work goes to the owner of its
 # responsibility:
 #
 #   ``dispatch_contract`` -- what a dispatcher hands the pipeline and what it gets back

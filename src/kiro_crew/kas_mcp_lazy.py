@@ -45,9 +45,9 @@ once, counted with lock files under ``DIR/starts`` (POSIX only). An engine
 process that starts every server of 99 sessions at once otherwise ran out of
 process ids (``spawn ... EAGAIN``).
 
-``npx -y <pkg>`` and ``uvx <pkg>`` are started without their launcher when the
-package is already where that launcher would run it from (:func:`direct_command`),
-since ``npm exec`` and ``uv`` only wait for the server while it lives.
+The server command runs as the declaration names it: an ``npx`` or ``uvx`` server
+starts through its launcher, which picks the package against settings and
+registry state only it reads.
 
 A server that exits on its own ends this launcher with the server's exit status,
 so KAS sees the same failure it saw without it. Only a stop this launcher chose
@@ -158,107 +158,6 @@ try:
     import fcntl
 except ImportError:  # Windows: starts are not taken in turns there.
     fcntl = None  # type: ignore[assignment]
-
-
-def _read_json(path: str) -> Any:
-    try:
-        with open(path, "rb") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
-
-
-def _executable(path: str) -> bool:
-    return os.path.isfile(path) and os.access(path, os.X_OK)
-
-
-def _spec_name(spec: str) -> str:
-    """The package name of an npm *spec*: ``@scope/name@1`` -> ``@scope/name``."""
-    at = spec.find("@", 1 if spec.startswith("@") else 0)
-    return spec if at < 0 else spec[:at]
-
-
-def _launcher_operands(argv: list[str]) -> tuple[str, list[str]] | None:
-    """The package and the server's arguments of ``LAUNCHER [-y|--yes]... PKG ARG...``."""
-    i = 1
-    while i < len(argv) and argv[i] in ("-y", "--yes"):
-        i += 1
-    if i >= len(argv) or argv[i].startswith("-"):
-        return None
-    return argv[i], argv[i + 1 :]
-
-
-def _npx_direct(argv: list[str], env: dict[str, str]) -> tuple[list[str], str] | None:
-    operands = _launcher_operands(argv)
-    if operands is None or operands[0].endswith("@latest"):
-        # ``@latest`` asks npm to look for a newer release on every run.
-        return None
-    spec, rest = operands
-    home = env.get("HOME") or os.path.expanduser("~")
-    cache = env.get("npm_config_cache") or env.get("NPM_CONFIG_CACHE") or os.path.join(home, ".npm")
-    root = os.path.join(cache, "_npx")
-    try:
-        entries = sorted(os.listdir(root))
-    except OSError:
-        return None
-    name = _spec_name(spec)
-    for entry in entries:
-        install = os.path.join(root, entry)
-        manifest = _read_json(os.path.join(install, "package.json"))
-        npx = manifest.get("_npx") if isinstance(manifest, dict) else None
-        if not isinstance(npx, dict) or npx.get("packages") != [spec]:
-            continue
-        package = _read_json(os.path.join(install, "node_modules", name, "package.json"))
-        bins = package.get("bin") if isinstance(package, dict) else None
-        short = name.rsplit("/", 1)[-1]
-        if isinstance(bins, dict) and short not in bins:
-            short = next(iter(bins)) if len(bins) == 1 else ""
-        elif not isinstance(bins, (dict, str)):
-            short = ""
-        bin_dir = os.path.join(install, "node_modules", ".bin")
-        if short and _executable(os.path.join(bin_dir, short)):
-            return [os.path.join(bin_dir, short), *rest], bin_dir
-    return None
-
-
-def _uvx_direct(argv: list[str], env: dict[str, str]) -> tuple[list[str], str] | None:
-    operands = _launcher_operands(argv)
-    if operands is None or not all(c.isalnum() or c in "-_." for c in operands[0]):
-        return None
-    name, rest = operands
-    tools = env.get("UV_TOOL_DIR") or os.path.join(
-        env.get("XDG_DATA_HOME")
-        or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".local", "share"),
-        "uv",
-        "tools",
-    )
-    bin_dir = os.path.join(tools, name, "bin")
-    if _executable(os.path.join(bin_dir, name)):
-        return [os.path.join(bin_dir, name), *rest], bin_dir
-    return None
-
-
-def direct_command(argv: list[str], env: dict[str, str]) -> tuple[list[str], str] | None:
-    """*argv* without its ``npx``/``uvx`` launcher, and the bin dir to put on ``PATH``.
-
-    ``npx -y PKG ARG...`` runs ``PKG``'s bin from the ``_npx`` install npm made for
-    exactly that spec, and ``uvx NAME ARG...`` runs ``NAME`` from a ``uv tool
-    install``, which is what ``uvx`` itself runs when one is there. ``None`` means
-    the launcher must run: any other flag, a spec ending in ``@latest``, nothing
-    installed yet, or Windows.
-
-    shortcut: a ``uvx`` package that is only in uv's ephemeral cache (never
-    ``uv tool install``-ed) still runs through ``uvx``; resolve those archives too
-    if they turn out to be common.
-    """
-    if os.name == "nt" or not argv:
-        return None
-    launcher = os.path.basename(argv[0])
-    if launcher == "npx":
-        return _npx_direct(argv, env)
-    if launcher == "uvx":
-        return _uvx_direct(argv, env)
-    return None
 
 
 class _DiskCache:
@@ -456,6 +355,10 @@ def windows_child_command(command: str, env: dict[str, str]) -> str | None:
     directory first, and so does ``CreateProcess``, so neither is given a bare
     name. ``PATHEXT`` still applies. A command with a directory part is used as
     given. ``None`` means nothing was found, and the caller must not start it.
+
+    A copy of ``kas_env_shim.windows_child_command``: this launcher runs as a file
+    with ``-I -S`` and imports nothing of the package, and main's shim must not
+    import this module. Change both together.
     """
     if os.path.dirname(command):
         return shutil.which(command) or command
@@ -494,12 +397,6 @@ class _Backend:
             argv = [resolved, *argv[1:]]
         else:
             kwargs["process_group"] = 0
-            direct = direct_command(argv, dict(os.environ))
-            if direct is not None:
-                argv, bin_dir = direct
-                env = dict(os.environ)
-                env["PATH"] = os.pathsep.join(p for p in (bin_dir, env.get("PATH", "")) if p)
-                kwargs["env"] = env
         #: The start turn this run holds until its handshake is answered or it ends.
         self.slot = slot
         try:

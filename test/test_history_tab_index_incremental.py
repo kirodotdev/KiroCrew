@@ -14,6 +14,9 @@ import pytest
 from kiro_crew import history_projection_reads as hpr
 from kiro_crew.history import ConversationLog
 
+# The in-place index is Runtime Fabric behaviour; ``test_off_*`` pin main's drops.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 
 def _counting_rebuilds(monkeypatch) -> list[int]:
     count = [0]
@@ -77,7 +80,6 @@ def test_rewriting_a_session_s_own_tab_id_keeps_the_index(tmp_path):
     assert log._tab_id_index is None
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
 def test_the_post_bind_warm_builds_the_index_once(tmp_path):
     """The first chained read after a restart finds the index built."""
     import asyncio
@@ -144,3 +146,22 @@ def test_another_unindexed_transcript_still_drops_the_index(tmp_path):
     log.append("dashboard:chat-r-1", "user", "hi")
     log.note_tab_id("dashboard:chat-r-1", "tab-r")
     assert log._tab_id_index is None
+
+
+def test_off_every_write_naming_a_tab_id_drops_a_built_index(tmp_path, monkeypatch):
+    """Main: a created transcript, a save naming a tab id the index lacks, and a
+    metadata write naming the same tab id each drop the index."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    log = ConversationLog(tmp_path)
+    log.append("dashboard:chat-o-1", "user", "hi", tab_id="tab-o")
+    writes = [
+        lambda: log.append("dashboard:chat-o-2", "user", "hi", tab_id="tab-o"),
+        lambda: log.note_tab_id("dashboard:chat-o-3", "tab-new"),
+        lambda: log.update_metadata("dashboard:chat-o-1", {"tab_id": "tab-o"}),
+        lambda: log.update_metadata_if("dashboard:chat-o-1", {"tab_id": "tab-o"}, lambda _m: True),
+    ]
+    for write in writes:
+        assert log.read_messages_chained("dashboard:chat-o-1")
+        assert log._tab_id_index is not None
+        write()
+        assert log._tab_id_index is None

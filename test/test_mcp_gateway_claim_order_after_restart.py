@@ -26,6 +26,8 @@ from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import http_listener, http_session
 from kiro_crew.mcp_gateway import manager as manager_mod
 
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 ME = os.getpid()
 #: Spelled as the manager reads its socket path (``str(Path)``), so the held listener's
 #: key is the one the restart looks up on every host.

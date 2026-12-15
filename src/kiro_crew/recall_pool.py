@@ -87,7 +87,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from kiro_crew import limits_off, memory_usage
+from kiro_crew import memory_usage
 from kiro_crew.consolidation_write_child import (
     ChildUnavailable,
     _ChildState,
@@ -198,12 +198,22 @@ class RecallPool:
             argv=self._argv,
             env=self._env,
             ready_timeout=self._ready_timeout,
-            free_memory_mb=(
-                (lambda: 0.0) if limits_off.lifted(limits_off.HOST_MEMORY) else self._free_memory_mb
-            ),
+            free_memory_mb=self._free_memory_mb_now(),
         )
         self.spawns += 1
         return conn
+
+    def _free_memory_mb_now(self) -> Callable[[], float] | None:
+        """The free-memory reading a spawn checks: none while memory limits are lifted
+        (``limits_off.HOST_MEMORY``, runtime fabric on only)."""
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+            if limits_off.lifted(limits_off.HOST_MEMORY):
+                return lambda: 0.0
+        return self._free_memory_mb
 
     def _fail(self, slot: _Slot, why: str) -> ChildUnavailable:
         """Kill the slot's child, start the backoff and return the error to raise."""

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -25,6 +26,7 @@ from kiro_crew.config.sections import (
     parse_autocompact_pct,
     worker_session_defaults,
 )
+from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
@@ -36,7 +38,6 @@ from kiro_crew.dashboard.chat_utils import (
     _normalize_model,
     drained_to_thread,
     effective_session_key,
-    run_to_completion,
     slot_history_key,
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
@@ -51,7 +52,6 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     _dispatch_bypass,
     _member_caller,
     _refuse_if_crew_paused,
-    _spend_create_rate,
     caller_slot_key,
     prewarm_enabled_check,
     session_control_enabled,
@@ -73,15 +73,11 @@ from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # n
     _model_pin_refusal,
 )
 from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
-from kiro_crew.dashboard.session_control_parts.spawn_edge import (
-    _record_spawn,
-    creator_sid_at_mint,
-)
+from kiro_crew.dashboard.session_control_parts.spawn_edge import _record_spawn
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _refuse_moved_caller_identity,
 )
-from kiro_crew.dashboard.session_control_parts.worker_mcp_servers import mcp_selection_for_child
 from kiro_crew.dashboard.session_control_parts.worker_skills import trigger_skills_for_child
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
@@ -90,7 +86,6 @@ from kiro_crew.dashboard.state import (
     bot_member,
     count_restored_workers,
     creator_slot_cap_refusal,
-    live_slot_cap,
     note_new_worker,
 )
 from kiro_crew.edition_locks import runtime_fabric_on
@@ -110,6 +105,7 @@ from kiro_crew.history import metadata_now_iso
 from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.security import redact
+from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState
@@ -266,8 +262,11 @@ async def create_session(
     clean_title = _clean_new_session_title(title, cap=200, not_done="session not created")
     # The creator gate below asks whether the caller is a code channel's worker
     # from the code-channel store's loaded snapshot; load it off the loop first.
-    # The RATE window, waited out before the warm-up below (``_spend_create_rate``).
-    rate_spent = await _spend_create_rate(state, caller_session_key, ledger_item_id, dry_run)
+    rate_spent = False
+    if runtime_fabric_on():  # the RATE window, waited out before the warm-up below
+        from kiro_crew import fabric_session_create as fab
+
+        rate_spent = await fab.spend_create_rate(state, caller_session_key, ledger_item_id, dry_run)
     # Loads the code-channel lineage, then warms the config cache as the LAST await
     # before the synchronous gates (see `prewarm_enabled_check`).
     await prewarm_enabled_check()
@@ -825,16 +824,19 @@ async def create_session(
                 getattr(caller_slot, "memory_mode", "persistent"),
                 selection_name=agent_name,
             )
-        # ``mcp_servers`` (``worker_mcp_selection``): narrows the child's servers, on its record.
-        child_execution, mcp_receipt = await mcp_selection_for_child(
-            mcp_servers,
-            child_execution,
-            caller_execution,
-            caller_slot,
-            project_dir,
-            child_backend,
-            crew if own_worker else None,
-        )
+        mcp_receipt: dict[str, Any] = {}
+        if runtime_fabric_on():  # ``mcp_servers`` narrows the child's servers, on its record
+            from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
+
+            child_execution, mcp_receipt = await worker_mcp_servers.mcp_selection_for_child(
+                mcp_servers,
+                child_execution,
+                caller_execution,
+                caller_slot,
+                project_dir,
+                child_backend,
+                crew if own_worker else None,
+            )
         bindings = replace(
             bindings,
             execution_context=child_execution,
@@ -1172,15 +1174,15 @@ async def create_session(
     # Ahead of the rate guard: a conductor mode crew the person paused starts no new
     # member until Resume all, from its root or from any member of its crew.
     _refuse_if_crew_paused(caller_key, live_caller)
-    # Spent or waited out above; a preview is admitted (its create would wait). With
-    # the runtime fabric off nothing was spent above: main's window, refused when full.
-    if not runtime_fabric_on():
-        rate_spent = (
+    if runtime_fabric_on():  # spent or waited out above; a preview is admitted
+        admitted = rate_spent or dry_run
+    else:
+        admitted = (
             has_create_budget(SESSION_CREATE, caller_key)
             if dry_run
             else allow_create(SESSION_CREATE, caller_key)
         )
-    if not (rate_spent or (dry_run and runtime_fabric_on())):
+    if not admitted:
         raise SessionControlError(
             "too many sessions created recently; retry shortly",
             code="create_rate_limited",
@@ -1203,10 +1205,13 @@ async def create_session(
                 code="session_create_rate",
                 status=429,
             )
-    from kiro_crew.limits_off import arriving
+    if runtime_fabric_on():  # both caps judge the backend the child runs on
+        from kiro_crew import fabric_session_create as fab
+        from kiro_crew.limits_off import arriving
 
-    with arriving(child_backend):  # both caps judge the backend the child runs on
-        if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
+        fab.caps(state, caller_key, arriving(child_backend), MAX_LIVE_SLOTS)
+    else:
+        if state.live_slot_count() >= MAX_LIVE_SLOTS:
             raise SessionControlError(
                 f"slot cap reached ({MAX_LIVE_SLOTS})",
                 code="slot_cap_reached",
@@ -1217,9 +1222,7 @@ async def create_session(
         # person's own next chat tab gets the 409 -- the resource is bounded, but not
         # from anyone else's point of view. This is the bound that makes the verb safe
         # to auto-approve: the worst case of an automated creator looping on it is its
-        # own share (``session.max_per_creator``: the owner's number, else no cap
-        # where engines are shared or refused for a structural reason and 50
-        # anywhere else), not
+        # own share (``session.max_per_creator``, 50 unless the owner raised it), not
         # everyone's 500.
         if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
@@ -1249,9 +1252,15 @@ async def create_session(
     # a slot whose birth write fails is never broadcast at all. Same pattern the
     # move path uses ("file the slot before the coalesced broadcast").
     with state.suspend_slots_push():
-        slot = state.get_or_create_slot(
-            None, agent=agent_name, workspace=workspace, origin=child_origin, crew_log_fresh=True
-        )
+        scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+        if runtime_fabric_on():
+            from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
+
+            scope = fresh_scope()
+        with scope:
+            slot = state.get_or_create_slot(
+                None, agent=agent_name, workspace=workspace, origin=child_origin
+            )
         # Attribute the slot to the caller that asked for it, which is what makes the
         # per-creator ceiling above countable. Written here, inside the synchronous
         # window that follows the mint, so no suspension point separates the cap test
@@ -1261,9 +1270,10 @@ async def create_session(
         # unattributed, so ordinary human use never consumes an automated caller's
         # share.
         slot._created_by = caller_key
-        from kiro_crew.shared_crew.attribution import inherit_live_creator  # caller's person
+        if runtime_fabric_on():  # the caller's person
+            from kiro_crew.shared_crew.attribution import inherit_live_creator
 
-        inherit_live_creator(slot, live_caller)
+            inherit_live_creator(slot, live_caller)
         # Counted now, in the cap test's synchronous window, so parallel creates
         # cannot both pass it.
         note_new_worker(slot.key, child_execution)
@@ -1274,10 +1284,19 @@ async def create_session(
         # the id live at emit would then cite the replacement's crew log and corrupt
         # the child's immutable `session/opened` lineage with no recovery path.
         # `live_caller` is the same object the authorization gate above resolved,
-        # so this is the id that was live when the child was made; between the
-        # caller's turns, the id the session map holds for it (`creator_sid_at_mint`
-        # says why, and bounds it). Empty when it has none, recorded as absent.
-        slot._created_by_sid = creator_sid_at_mint(state, live_caller)
+        # so this is the id that was live when the child was made. Empty when the
+        # caller's handle has no ACP session yet, which is recorded as absent.
+        # Bounded HERE, at retention, by the one constant every store of a
+        # backend-authored session id shares: an id past it is dropped, not
+        # truncated, so an oversize backend id can neither grow the slot's
+        # metadata nor make the child's ``session/opened`` entry too large to
+        # land -- the sid is optional, its absence is a legal record.
+        _creator_sid = crew_log_emit.session_id_of(getattr(live_caller, "_acp_client", None))
+        slot._created_by_sid = _creator_sid if len(_creator_sid) <= MAX_ACP_SESSION_ID_LEN else ""
+        if runtime_fabric_on():  # between the caller's turns, the id the map holds for it
+            from kiro_crew import fabric_session_create as fab
+
+            slot._created_by_sid = fab.creator_sid_at_mint(state, live_caller)
         # Witness that THIS process stamped the two fields above at mint. Neither
         # the flag nor the sid is persisted: the transcript is a file an agent's
         # file tools can edit, and the crew log is fenced from those tools exactly
@@ -1437,7 +1456,8 @@ async def create_session(
         )
         birth_persisted = False
 
-        def _check_birth() -> None:
+        def _persist_birth(metadata: dict[str, Any]) -> None:
+            nonlocal birth_persisted
             if read_session_execution(caller_memory_identity[0]) != caller_execution:
                 raise SessionControlError(
                     "caller execution context changed during creation",
@@ -1451,10 +1471,6 @@ async def create_session(
                     from kiro_crew.memory_stores import UnknownMemoryStore
 
                     raise UnknownMemoryStore("Existing session context requires a new conversation")
-
-        def _persist_birth(metadata: dict[str, Any]) -> None:
-            nonlocal birth_persisted
-            _check_birth()
             # Establishing: this child's store came from the authorization above,
             # not from any record the child or its caller can write, so this is one
             # of the few publications entitled to vouch.
@@ -1498,27 +1514,11 @@ async def create_session(
             from kiro_crew.dashboard.chat_handlers import _autocompact_txn_lock
 
             pct_lock = _autocompact_txn_lock(session_key)
-
-        # The creating edge lands BEFORE the birth record, so no transcript names a
-        # creator the crew log cannot confirm after a crash. One unit: a cancel waits
-        # for the birth, so a child whose edge landed is never retracted for it. The
-        # birth's refusals are asked first too, so they rarely leave an edge behind.
-        edge_landed: list[bool] = []
-
-        async def _edge_then_birth(metadata: dict[str, Any]) -> bool:
-            async def _both() -> bool:
-                await drained_to_thread(_check_birth)
-                # A ready worker's edge is written when a create takes it (``ready_worker.take``).
-                landed = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
-                edge_landed.append(landed)
-                await drained_to_thread(_persist_birth, metadata)
-                return landed
-
-            return bool(await run_to_completion(_both()))
-
         async with pct_lock:
             try:
-                lineage_recorded = await _edge_then_birth(
+                birth = functools.partial(
+                    drained_to_thread,
+                    _persist_birth,
                     {
                         "_type": "metadata",
                         # The slot's OWN durable identity, and its origin, both of which
@@ -1596,6 +1596,22 @@ async def create_session(
                         ),
                     },
                 )
+                if runtime_fabric_on():  # the creating edge, BEFORE the birth record
+                    from kiro_crew import fabric_session_create as fab
+
+                    check = functools.partial(
+                        fab.birth_refusals,
+                        caller_memory_identity[0],
+                        caller_execution,
+                        child_execution,
+                        session_key,
+                        native_context,
+                        log,
+                    )
+                    edge = functools.partial(fab.checked_edge, check, caller_key, slot)
+                    lineage_recorded = await fab.birth_and_edge(birth, edge)
+                else:
+                    await birth()
             except (Exception, asyncio.CancelledError):
                 # Retract, but never at the cost of work already in flight. The slot is
                 # addressable from the moment `get_or_create_slot` publishes it, which is
@@ -1615,11 +1631,10 @@ async def create_session(
                     and state._slots.get(slot.key) is slot
                 ):
                     state._slots.pop(slot.key, None)
-                    # No record withdraws the edge (a close writes none for a session
-                    # that never ran), so a creator's workers panel keeps a `starting`
-                    # row for it, the row an unseeded child it closes also leaves.
-                    if any(edge_landed):
-                        logger.warning("create_session: %s withdrawn after its edge", slot.key)
+                    if runtime_fabric_on():  # no record withdraws an edge that landed
+                        from kiro_crew import fabric_session_create as fab
+
+                        fab.withdrawn(slot)
                 if birth_persisted and pct_override is not None:
                     _seed_live_pct()
                 state.push_slots_update()
@@ -1669,6 +1684,8 @@ async def create_session(
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
     schedule_eager_spawn(state, slot)
+    if not runtime_fabric_on():
+        lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,
         operation="create",

@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 
 # ── Exceptions ──
@@ -463,13 +464,11 @@ def _accepted_fields_hint(schema: ToolSchema, others: list[Any] | None = None) -
 
 
 def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
-    """Validate all tool arguments against a schema. Returns cleaned args dict.
+    """Validate all tool arguments against a schema. Returns cleaned args dict."""
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import widened  # noqa: PLC0415 -- on only
 
-    With the runtime fabric off the schema is main's (``kiro_crew.fabric_fields.narrowed``).
-    """
-    from kiro_crew.fabric_fields import narrowed
-
-    schema = narrowed(schema)
+        schema = widened(schema)
     if not isinstance(args, dict):
         raise ValidationError("args", "must be a JSON object")
 

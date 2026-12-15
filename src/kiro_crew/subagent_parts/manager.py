@@ -584,9 +584,15 @@ class SubagentManager:
         # always resolves the cap.
         self._last_sizing_fields: tuple[object, ...] | None = None
         self._config_sub: live.Subscription | None = None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # With the runtime fabric on, these decide whether chats share, and so the
+        # auto bound (``_auto_ceiling``); main's cap reads none of them.
+        shared = ("agent.acp_backend", "agent.chat_runtime_sharing_harnesses")
+        fabric = (*shared, "dashboard.feature_previews") if runtime_fabric_on() else ()
         try:
             self._config_sub = live.watch_object(
-                self, *self.LIVE_CONFIG_PATHS, name="SubagentManager"
+                self, *self.LIVE_CONFIG_PATHS, *fabric, name="SubagentManager"
             )
         except Exception:
             logger.warning("SubagentManager could not subscribe to live config", exc_info=True)
@@ -729,9 +735,6 @@ class SubagentManager:
         "agent.subagent_mem_buffer_pct",
         "agent.subagent_cost_gb",
         "session.pool_size",
-        "agent.acp_backend",
-        "agent.chat_runtime_sharing_harnesses",
-        "dashboard.feature_previews",
         "agent.subagent_max_turns",
         "agent.subagent_timeout_secs",
         "agent.subagent_stall_idle_secs",
@@ -742,8 +745,7 @@ class SubagentManager:
         "agent.subagent_queue_max_wait_secs",
     )
 
-    #: The subset of ``LIVE_CONFIG_PATHS`` that feeds :func:`resolve_max_subagents`; the
-    #: last three decide whether chats share, and so the auto bound (``_auto_ceiling``).
+    #: The subset of ``LIVE_CONFIG_PATHS`` that feeds :func:`resolve_max_subagents`.
     #: A reload touching none of these cannot change the resolved cap, so it skips
     #: that function's memory probe.
     SIZING_CONFIG_PATHS: tuple[str, ...] = (
@@ -753,9 +755,6 @@ class SubagentManager:
         "agent.subagent_mem_buffer_pct",
         "agent.subagent_cost_gb",
         "session.pool_size",
-        "agent.acp_backend",
-        "agent.chat_runtime_sharing_harnesses",
-        "dashboard.feature_previews",
     )
 
     @property

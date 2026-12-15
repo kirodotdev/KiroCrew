@@ -145,6 +145,7 @@ _LINE = (
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the forecast is the fabric's
 async def test_spawn_run_asks_on_its_first_request_and_prints_once(monkeypatch):
     budget = await _budget()
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
@@ -186,6 +187,7 @@ def _fixed_age(budget: AgentBudget):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the forecast is the fabric's
 async def test_spawn_sub_agents_asks_once_and_its_reply_carries_one_forecast(monkeypatch):
     budget = await _budget()
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
@@ -213,7 +215,7 @@ async def test_spawn_sub_agents_asks_once_and_its_reply_carries_one_forecast(mon
 
 
 def test_a_batch_dispatch_always_asks_for_its_own_forecast():
-    from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
 
     sent: list[dict[str, Any]] = []
     forecast = {"asked": 4, "room": 2, "fit": 2, "wait": 2, "read_age_s": 3.0}

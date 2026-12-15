@@ -28,29 +28,27 @@ def worker_session_spec(
     (``acp.session_mcp._session_spec_and_snapshot_for``: a checkout's own spec keeps
     only its switch-off keys, approved template servers are merged, and Crew's
     default servers are added to a user-level spec only, on the backends in
-    ``ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY``). KAS, in a checkout that declares
-    the name, reads in its own order (:func:`_kas_session_spec`). Every other backend
-    (and KAS anywhere else) reads the checkout spec first,
-    then the user's (``acp.session_mcp.agent_spec_snapshot``), then that spawn's own
-    additions (``acp.default_crew_servers.session_spec_on``).
+    ``ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY``). Every other backend reads the
+    checkout spec first, then the user's (``acp.session_mcp.agent_spec_snapshot``),
+    then that spawn's own additions (``acp.default_crew_servers.session_spec_on``).
+    With the Runtime Fabric on, KAS in a checkout that declares the name reads in its
+    own order (:func:`_kas_session_spec`).
     ``None`` when no spec resolves.
     """
     from kiro_crew.acp.default_crew_servers import session_spec_on
-    from kiro_crew.acp.session_mcp import (
-        _session_spec_and_snapshot_for,
-        agent_spec_snapshot,
-        project_agent_spec,
-    )
-    from kiro_crew.agent_sdk.backends import (
-        ACP_BACKEND_KAS,
-        ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
-    )
+    from kiro_crew.acp.session_mcp import _session_spec_and_snapshot_for, agent_spec_snapshot
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.providers.mirrors import has_mirror
 
-    if backend == ACP_BACKEND_KAS and work_dir and project_agent_spec(agent, work_dir)[0]:
-        # Only a checkout spec of the same name makes KAS's order differ from the
-        # checkout-first read below.
-        return _kas_session_spec(agent, work_dir)
+    if runtime_fabric_on():
+        from kiro_crew.acp.session_mcp import project_agent_spec
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+        if backend == ACP_BACKEND_KAS and work_dir and project_agent_spec(agent, work_dir)[0]:
+            # Only a checkout spec of the same name makes KAS's order differ from the
+            # checkout-first read below.
+            return _kas_session_spec(agent, work_dir)
     if has_mirror(backend):
         spec, _snapshot = _session_spec_and_snapshot_for(
             agent,

@@ -45,6 +45,8 @@ def _close(harness) -> None:
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -107,7 +109,9 @@ class _HeldFirstList:
 
 def test_no_call_is_offloaded_off(fabric, monkeypatch):
     built: list[int] = []
-    real = getattr(mcp_shared, "OnStepPool", None)  # main has none
+    from kiro_crew import mcp_shared_dispatch_fabric
+
+    real = mcp_shared_dispatch_fabric.OnStepPool  # main has none: the fabric's own
     if real is not None:
 
         class Counting(real):  # type: ignore[misc, valid-type]
@@ -115,7 +119,7 @@ def test_no_call_is_offloaded_off(fabric, monkeypatch):
                 built.append(1)
                 super().__init__(*a, **k)
 
-        monkeypatch.setattr(mcp_shared, "OnStepPool", Counting)  # the facade reaches the loop
+        monkeypatch.setattr(mcp_shared_dispatch_fabric, "OnStepPool", Counting)
     harness = _offloading(monkeypatch, lambda n, a: "ok")
     try:
         for i in range(3):
@@ -248,3 +252,14 @@ def test_an_ordinary_call_runs_beside_64_parked_waits_and_the_65th_wait_is_refus
         assert answers[65][1]["content"][0]["text"] == "slept"
     else:
         assert answers[65][1] is None and answers[65][2] == MAINS_REFUSAL
+
+
+def test_a_forwarded_caller_block_names_an_origin_only_on(fabric) -> None:
+    """Off, a forwarded call carries main's caller block: no ``origin`` field reaches a
+    server, whatever the context holds. On, a person's call names it."""
+    from kiro_crew.mcp_caller import CALLER_META_KEY
+
+    if not _PERSON:  # main: no origin to send
+        return
+    block = _meta("dashboard:a", _PERSON)["_meta"][CALLER_META_KEY]
+    assert ("origin" in block) is fabric

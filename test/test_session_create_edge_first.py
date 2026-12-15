@@ -121,6 +121,7 @@ def _kept(caller_key: str, restarted, mode: str = "trust") -> tuple:
     return (chat_trust_restart.HeldMode(caller_key, mode, session, True),)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
 def test_the_edge_names_the_creator_when_the_birth_record_is_written(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
     caller = _creator(state, trust=True)
@@ -139,6 +140,7 @@ def test_the_edge_names_the_creator_when_the_birth_record_is_written(tmp_path, m
     assert seen == {child: caller.key}
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
 def test_a_restored_child_takes_its_creators_kept_trust_again(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
     caller = _creator(state, trust=True)
@@ -154,6 +156,7 @@ def test_a_restored_child_takes_its_creators_kept_trust_again(tmp_path, monkeypa
     assert restored._trust is True
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
 def test_a_child_its_creator_revives_after_a_crash_takes_its_trust_again(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
     caller = _creator(state, trust=True)
@@ -195,6 +198,7 @@ def test_a_child_gets_nothing_its_creator_does_not_hold(tmp_path, monkeypatch, r
     assert got._trust is False and got._trust_reads is False
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
 def test_a_cancel_during_the_edge_wait_leaves_a_created_unseeded_child(tmp_path, monkeypatch):
     """A cancelled caller gets the cancel; the child its edge was queued for is created,
     persisted and unseeded, as a cancel during the edge wait left it before."""
@@ -231,6 +235,7 @@ def test_a_cancel_during_the_edge_wait_leaves_a_created_unseeded_child(tmp_path,
     assert stp.creator_of(child) == caller.key
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
 def test_a_birth_write_that_fails_after_the_edge_leaves_the_edge(tmp_path, monkeypatch, caplog):
     """No record withdraws an edge, so the creator's tree still names the child it
     withdrew: the workers panel shows it ``starting``, as it shows an unseeded child
@@ -280,6 +285,7 @@ def test_a_refused_birth_writes_no_edge(tmp_path, monkeypatch):
     assert stp.created_children(caller.key) == ()
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
 def test_a_forks_edge_names_its_creator_when_its_birth_save_runs(tmp_path, monkeypatch):
     """``session_fork`` orders its edge the same way, through ``fork_slot``."""
     from kiro_crew.dashboard import chat_fork
@@ -374,6 +380,7 @@ def _made_by(state, caller, child: str, lineage: set[str]) -> bool:
 def test_off_a_mint_between_turns_stamps_no_creator_session_as_main(tmp_path, monkeypatch):
     """With the Runtime Fabric off no map is read: the stamp is main's empty one, so
     the starter fence answers as main and refuses."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     caller = _creator(state, trust=True)
     _agent_resolves(monkeypatch, "default")
@@ -420,6 +427,7 @@ def _fork(state, caller) -> str:
     ]
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
 def test_a_cancel_during_a_forks_edge_wait_still_saves_the_fork(tmp_path, monkeypatch):
     """The edge and the fork's birth save are one unit: a cancel waits for both, so the
     child whose edge landed has its transcript on disk."""

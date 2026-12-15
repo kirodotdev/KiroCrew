@@ -849,12 +849,13 @@ class AutoNudgeService:
         ``self._store.unparsed_rows``: it arms nothing, but any cause that flags the store dirty would
         otherwise make this write delete a neighbour nobody chose to remove.
 
-        A whole-store refusal covers three causes, and ``_write_state`` honours all of
+        A whole-store refusal covers five causes, and ``_write_state`` honours all of
         them by refusing rather than persisting a payload that is empty because nothing
-        could be vetted: a credential policy this host declares but cannot compose, a
-        ``loops`` value that is present but not a list, and a quarantine sidecar that
-        could not be read. An unusable addressing field is quarantined per row instead,
-        so it is never refused wholesale.
+        could be vetted: a store that does not parse, a root that is not an object, a
+        credential policy this host declares but cannot compose, a ``loops`` value that
+        is present but not a list, and a quarantine sidecar that could not be read. An
+        unusable addressing field is quarantined per row instead, so it is never refused
+        wholesale.
 
         DELIBERATE, and the alternative named: held rows could instead be re-emitted into
         this payload's own ``loops`` and never armed, which would delete the sidecar and its

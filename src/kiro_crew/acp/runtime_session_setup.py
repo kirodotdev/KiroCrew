@@ -35,14 +35,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import kas_registry_loopback, member_essential_context
-from kiro_crew.acp import child_spawn_record, kas_engine_features, kas_env_launch
+from kiro_crew.acp import kas_engine_features, kas_env_launch
 from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_start
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.harness.codex import drop_config_transport_clashes
 from kiro_crew.acp.harness.kas_spec_projection import user_level_ref_spec
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
-from kiro_crew.acp.joined_session_folder import _ensure_joined_session_folder, _may_be_crew_folder
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
 from kiro_crew.acp.mcp_prune import seed_lag_dropped, spec_dropped_servers
 from kiro_crew.acp.mcp_ref_guard import (
@@ -70,7 +69,6 @@ from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
-    ACP_BACKENDS_HTTP_CREW_MCP,
     ACP_BACKENDS_SPEC_FILE_GRANTS,
 )
 from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
@@ -78,19 +76,12 @@ from kiro_crew.agent_sdk.project_mcp_holds import hold_project_servers
 from kiro_crew.agent_sdk.tool_search import spec_grants_tool_search
 from kiro_crew.config import live
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.mcp_gateway import http_listener
 from kiro_crew.mcp_gateway.claim import (
     mint_stub_session_token,
     send_agent_binding,
     send_claim,
     stub_entry_agents,
 )
-from kiro_crew.mcp_gateway.crew_placement import (
-    crew_spec_side_of,
-    drop_crew_spec_side,
-    session_confined,
-)
-from kiro_crew.mcp_gateway.http_session import serve_over_http
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.mcp_gateway.session_servers import (
@@ -101,7 +92,6 @@ from kiro_crew.mcp_gateway.session_servers import (
 from kiro_crew.providers.mirrors.registry import has_mirror, mirror_for
 from kiro_crew.sandbox import BoundWorkspaceMismatch, resolve_bound_session_workspace
 from kiro_crew.session_token_sig import publish_session_token
-from kiro_crew.worker_mcp_selection import guard_scope, narrowed_spec, without_selection_withheld
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -401,15 +391,12 @@ async def _session_work_dir(self: AcpRuntime, cwd: str | Path | None = None) -> 
         # thread hop; every other start reaches the admission gate as before.
         if resolved and _is_disposable_dir_name(Path(resolved).name):
             await asyncio.to_thread(_ensure_unbound_session_workspace, resolved)
-        elif (
-            resolved
-            and runtime_fabric_on()
-            and str(resolved) != str(self._work_dir)
-            and _may_be_crew_folder(resolved)
-        ):
-            # Fabric on: a session joining a process founded elsewhere never had the
-            # spawn make its folder; one under the workspace root is made. Off, as main.
-            await asyncio.to_thread(_ensure_joined_session_folder, resolved)
+        elif resolved and runtime_fabric_on():
+            from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
+                ensure_joined_folder,
+            )
+
+            await ensure_joined_folder(self, resolved)
         return resolved
     requested = cwd if cwd else self._work_dir
     # The shared rule lives in sandbox.resolve_bound_session_workspace; only the
@@ -506,16 +493,20 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     if not (isinstance(wire, dict) and wire.get("enabled")) or not kas_agents:
         return
     # The session's own entry only: a sub-agent registered beside it
-    # (``kas_subagent_targets``) lends the session none of its tools. With the fabric
-    # on, an entry granting nothing (``tools: []``, the background agent) runs here too.
-    own = [a for a in kas_agents if isinstance(a, dict) and a.get("id") == active_agent]
-    free = runtime_fabric_on()  # off, main's answer: a tool-free entry is refused too
+    # (``kas_subagent_targets``) lends the session none of its tools.
     if any(
         spec_grants_tool_search(a)
-        or (free and a.get("tools") == [] and not a.get("mcpServers") and not a.get("allowedTools"))
-        for a in own
+        for a in kas_agents
+        if isinstance(a, dict) and a.get("id") == active_agent
     ):
         return
+    if runtime_fabric_on():
+        from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
+            grants_nothing,
+        )
+
+        if grants_nothing(kas_agents, active_agent):
+            return
     raise AcpToolSurfaceBindingError(
         f"agent {active_agent!r} grants no tool_search loader, but this process "
         f"(spawned for {self._agent!r}) runs with MCP Tool Search deferral on; "
@@ -949,9 +940,12 @@ async def _mirrored_session_mcp(
         # Its by-name lookup above answers nothing; the projection withholds
         # exactly the entries these stubs replace, from this one lookup.
         stubbed = frozenset(str(s["name"]) for s in stubs if s.get("name"))
-    spec_side = await asyncio.to_thread(crew_spec_side_of, self)
-    stubbed = drop_crew_spec_side(stubbed, spec_side)
-    stubs = drop_crew_spec_side(stubs, spec_side)
+    if runtime_fabric_on():
+        from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
+            without_spec_side,
+        )
+
+        stubbed, stubs = await without_spec_side(self, stubbed, stubs)
     stubs, stub_token = await self._own_stub_session(stubs, session_key, work_dir)
 
     def _project_all() -> tuple[Any, Any, frozenset[str], tuple[PrunedServer, ...], Any]:
@@ -996,15 +990,18 @@ async def _mirrored_session_mcp(
             withdrawn = withdrawn_worker_stubs(projection.agent_spec or {}, stubbed)
         snapshot = _ref_spec_snapshot(active_agent, work_dir)
         dropped = spec_dropped_servers(active_agent, snapshot)
-        return projection, snapshot, withdrawn, dropped, guard_scope(session_key)
+        scope: Any = (None, False)
+        if runtime_fabric_on():
+            from kiro_crew.worker_mcp_selection import guard_scope  # noqa: PLC0415 -- on only
+
+            scope = guard_scope(session_key)
+        return projection, snapshot, withdrawn, dropped, scope
 
     projection, ref_spec, withdrawn, spec_dropped, scope = await asyncio.to_thread(_project_all)
-    from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
+    if runtime_fabric_on():
+        from kiro_crew.acp.fabric_runtime_session_setup import note_ref_scope  # noqa: PLC0415
 
-    if isinstance(harness_state, ClaudeSharedSession):
-        # Its envelope reads it as the per-session client's compose writes it. Only
-        # Claude's state declares the field: Goose's and DeepSeek's are slotted.
-        harness_state._mcp_ref_scope = scope
+        note_ref_scope(harness_state, scope)
     servers = projection.params.get("mcpServers") or []
     servers = _drop_withdrawn_stubs(list(servers) if isinstance(servers, list) else [], withdrawn)
     # Before the app-tools and seed-lag steps below, which withhold for reasons of
@@ -1130,8 +1127,23 @@ async def _mirrored_session_mcp(
         builtin_tools=projection.builtin_tools,
         spec_dropped=spec_dropped,
         ref_scope=scope,
-        withheld=without_selection_withheld(withheld, scope, active_agent),
+        withheld=withheld_for_scope(withheld, scope, active_agent),
     )
+
+
+def withheld_for_scope(
+    withheld: tuple[tuple[str, str], ...],
+    scope: tuple[tuple[str, ...] | None, bool],
+    active_agent: str,
+) -> tuple[tuple[str, str], ...]:
+    """*withheld* as it is, or with the switch on less what the worker's selection left out."""
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import (  # noqa: PLC0415 -- on only
+            without_selection_withheld,
+        )
+
+        return without_selection_withheld(withheld, scope, active_agent)
+    return withheld
 
 
 def _with_runtime_ipc_pickups(
@@ -1328,46 +1340,15 @@ async def _own_stub_session(
             acp_backend=getattr(self, "_acp_backend", ""),
             sandbox_mode=confinement_mode(self),
         )
-        if (
-            self.acp_backend in ACP_BACKENDS_HTTP_CREW_MCP
-            and http_listener.SUPPORTED
-            and runtime_fabric_on()
-        ):
-            # KAS speaks Streamable HTTP MCP, so a shared server needs no stub
-            # process; without a grant the stubs stay. Linux and macOS only: the
-            # front's socket is handed to gatewayd by descriptor passing. With the
-            # Runtime Fabric off there is no front and the stubs stay, as on main.
-            entries = await serve_over_http(
-                self._mcp_gateway_socket,
-                self.pid,
-                session_key,
-                token,
-                entries,
-                _per_chat_launch(self, session_key, work_dir),
-                confined=session_confined(self),
-                work_dir=str(work_dir or ""),
+        if runtime_fabric_on():
+            # With the Runtime Fabric off there is no HTTP front and the stubs stay,
+            # as on main.
+            from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
+                served_over_http,
             )
+
+            entries = await served_over_http(self, session_key, token, entries, work_dir)
     return entries, token
-
-
-def _per_chat_launch(
-    runtime: AcpRuntime, session_key: str, work_dir: str | Path
-) -> dict[str, Any] | None:
-    """The engine's launch for gatewayd's per-chat copies, for a backend with the HTTP front.
-
-    The same membership table ``serve_over_http``'s caller asks. ``None`` keeps
-    every stub as it is: another harness, or an engine whose spawn kept no record
-    (``acp.child_spawn_record``).
-    """
-    if runtime.acp_backend not in ACP_BACKENDS_HTTP_CREW_MCP:
-        return None
-    record = child_spawn_record.record_of(runtime)
-    if record is None or not work_dir:
-        return None
-    from kiro_crew.acp.kas_mcp_session_scope import scope_owner
-    from kiro_crew.mcp_gateway.per_chat_copy import launch_wire
-
-    return launch_wire(record, str(work_dir), scope_owner(session_key))
 
 
 def _kiro_native_spec_lookup(
@@ -1558,6 +1539,15 @@ def _spec_limited_to_wire(
     return {"mcpServers": {name: entry for name, entry in servers.items() if name in delivered}}
 
 
+def _narrowed_for_guard(spec: Any, ref_scope: tuple[tuple[str, ...] | None, bool]) -> Any:
+    """*spec* as it is, or with the switch on narrowed to the worker's selection."""
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import narrowed_spec  # noqa: PLC0415 -- on only
+
+        return narrowed_spec(spec, *ref_scope)
+    return spec
+
+
 def _guard_unresolved_mcp_refs(
     self: AcpRuntime,
     handle: AcpSessionHandle,
@@ -1601,7 +1591,7 @@ def _guard_unresolved_mcp_refs(
             configured = [*wire_servers, *({"name": name} for name in left_out)]
         unresolved = warn_unresolved_server_refs(
             # A server the selection withheld is not missing: judge the narrowed refs.
-            narrowed_spec(spec, *ref_scope),
+            _narrowed_for_guard(spec, ref_scope),
             configured,
             backend=self.acp_backend,
             agent=agent or "",

@@ -45,6 +45,7 @@ class TestDeferredSubmission:
         assert audit.log_tool_invocation.call_args.kwargs["outcome"] == "attempt"
 
     def test_each_step_posts_one_member_and_retains_all_outcomes(self, monkeypatch, manual_clock):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         manual_clock.install(monkeypatch, mcp_core)
         responses = iter([{"id": "a1"}, {"id": "a2", "status": "queued"},
                           {"error": "capacity reached"}, {}])
@@ -86,8 +87,6 @@ class TestDeferredSubmission:
                 "parent_session": "dashboard:owner", "cwd": "/workspace/project",
                 "include_memory": False, "include_lessons": False, "include_project": False,
                 "call_id": call_id,
-                # The wave's first request asks the agent budget for its forecast.
-                **({"forecast_n": 4} if index == 0 else {}),
             })
         get.assert_not_called()
         assert step.deadline == manual_clock.monotonic() + step.max_wait

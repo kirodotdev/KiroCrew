@@ -297,7 +297,7 @@ def test_a_step_that_names_servers_runs_unpooled(steps):
 def test_a_worker_never_keeps_its_callers_grants(start_on):
     """The worker route: a granted caller's worker takes the caller's selection
     without its grants (``mcp_selection_for_child``, then ``child_selection``)."""
-    from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
+    from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
 
     caller = _record(template="kirocrew-worker", selection=(), granted=("slack",))
     child = _record(template="kirocrew-worker")

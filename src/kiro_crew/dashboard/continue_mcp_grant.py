@@ -6,7 +6,7 @@ a server its parent lacks. Order: the conversation must be free and its record o
 disk before anything is written; the route puts the record back when the dispatch
 after the write fails. The names last for the conversation (``mcp_granted`` on its
 record, until ``spawn_release`` or prune); a child the run opens takes its
-``mcp_selection`` without them (``worker_mcp_servers.mcp_selection_for_child``).
+``mcp_selection`` without them (``fabric_worker_mcp_servers.mcp_selection_for_child``).
 """
 
 from __future__ import annotations
@@ -187,10 +187,11 @@ async def undo(conv_key: str, done: Any) -> web.Response | None:
     when it could not be, as ``work_grant_mcp`` answers: another write landed on the
     record in between, so it may still hold the servers this continue added.
     """
+    if done is None:
+        # Nothing was written: the off path, where nothing is granted, ends here.
+        return None
     from kiro_crew import mcp_grant_record
 
-    if done is None:
-        return None
     try:
         await asyncio.to_thread(mcp_grant_record.restore, conv_key, done)
     except (OSError, ValueError):

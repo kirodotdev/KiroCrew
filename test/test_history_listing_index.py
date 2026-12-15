@@ -21,7 +21,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from aiohttp import web
 
-from kiro_crew import history_cache, history_listing_index, history_listing_memo
+from kiro_crew import (
+    history_cache,
+    history_listing_index,
+    history_listing_index_fabric,
+    history_listing_memo,
+)
 from kiro_crew.dashboard.handlers import api_sessions
 from kiro_crew.dashboard.handlers.sessions_parts.history_reads import _is_user_listed_row
 from kiro_crew.history import ConversationLog
@@ -36,6 +41,12 @@ from kiro_crew.history_search import SessionCatalogProjection
 _BASE_NS = 1_700_000_000 * 10**9
 _SECOND_NS = 10**9
 _META = {"_type": "metadata", "created_at": "2026-01-01T00:00:00"}
+
+
+def _set_byte_budget(monkeypatch, value: int) -> None:
+    """The index's byte budget, off (main's constant) and on (the fabric's)."""
+    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", value)
+    monkeypatch.setattr(history_listing_index_fabric, "MAX_RETAINED_BYTES", value)
 
 
 def _stamp(seconds: int) -> int:
@@ -647,6 +658,8 @@ def fabric(request) -> bool:
     budget) or on (a 300 s retry, a warning each time it goes off, 512 MiB)."""
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -713,7 +726,7 @@ def test_over_the_byte_budget_the_listing_is_the_direct_scan_and_warns_once_per_
     caplog.set_level(logging.WARNING, logger=history_listing_index.__name__)
     _assert_same(log)
     held = index._bytes
-    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", held + 1000)
+    _set_byte_budget(monkeypatch, held + 1000)
     long_title = "a long title " * 100
 
     # A long title written here moves the running total past the budget.
@@ -731,13 +744,13 @@ def test_over_the_byte_budget_the_listing_is_the_direct_scan_and_warns_once_per_
     assert titles["dashboard_chat-2-2"] == long_title
 
     # Within the budget again, the next retry builds the rows.
-    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", 10**9)
+    _set_byte_budget(monkeypatch, 10**9)
     env.clock.now += _retry_secs(fabric)
     _assert_same(log)
     assert index._built
 
     # Another process's long title passes it again: the reconcile drops every row.
-    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", index._bytes + 1000)
+    _set_byte_budget(monkeypatch, index._bytes + 1000)
     _write(d / "dashboard_chat-3-3.jsonl", [{**_META, "title": long_title}], _stamp(20))
     env.clock.now += RECONCILE_SECS
     log.list_sessions_indexed()
@@ -755,11 +768,7 @@ def test_a_nested_title_is_charged_its_keys_and_containers(tmp_path, monkeypatch
     _assert_same(log)
     assert index._built
     # Room for one more row and 4,000 bytes of its JSON.
-    monkeypatch.setattr(
-        history_listing_index,
-        "MAX_RETAINED_BYTES",
-        index._bytes + history_listing_index._ROW_OVERHEAD + 4000,
-    )
+    _set_byte_budget(monkeypatch, index._bytes + history_listing_index._ROW_OVERHEAD + 4000)
 
     # An imported transcript whose title is an object of long keys and nested
     # containers holding no string: about 9,000 bytes of JSON.
@@ -800,7 +809,7 @@ def test_57000_rows_of_the_box_shape_fit_the_byte_budget(tmp_path) -> None:
     # The measured 268,479,459 bytes over 56,522 rows came to 4,750 a row.
     assert 4_500 < per_row < 5_500, per_row
     assert 57_000 <= history_listing_index.MAX_ROWS
-    assert 57_000 * per_row <= history_listing_index.MAX_RETAINED_BYTES
+    assert 57_000 * per_row <= history_listing_index_fabric.MAX_RETAINED_BYTES
 
 
 def _over_bound(monkeypatch, d, bound: str) -> None:
@@ -809,7 +818,7 @@ def _over_bound(monkeypatch, d, bound: str) -> None:
         monkeypatch.setattr(history_listing_index, "MAX_ROWS", 8)
         return
     one_row = history_listing_index._retained_bytes(ConversationLog(base_dir=d).list_sessions()[0])
-    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", one_row * 17 // 2)
+    _set_byte_budget(monkeypatch, one_row * 17 // 2)
 
 
 @pytest.mark.parametrize("bound", ["rows", "bytes"])
@@ -871,12 +880,12 @@ def test_off_on_off_logs_a_warning_then_info_then_a_warning(
     for _ in range(3):
         _assert_same(env.log)
     # On again past the retry window.
-    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", 10**9)
+    _set_byte_budget(monkeypatch, 10**9)
     env.clock.now += _retry_secs(fabric)
     _assert_same(env.log)
     assert env.index._built
     # Off from the running total, after a long title written here.
-    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", env.index._bytes + 1000)
+    _set_byte_budget(monkeypatch, env.index._bytes + 1000)
     env.log.set_title("dashboard:chat-2-2", "a long title " * 100)
     _assert_same(env.log)
     assert not env.index._built
@@ -898,8 +907,10 @@ def test_the_byte_budget_is_mains_with_the_fabric_off(request, tmp_path, caplog,
     """Off, main's 256 MiB budget, named in the warning; on, 512 MiB."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     held = 300 * 2**20
-    want = history_listing_index.MAX_RETAINED_BYTES if fabric else 256 * 2**20
+    want = 512 * 2**20 if fabric else 256 * 2**20
     assert history_listing_index._over_budget(held).endswith(f"over the {want}-byte budget")
 
 
@@ -989,7 +1000,7 @@ def test_a_build_over_the_byte_budget_stops_before_its_next_read(tmp_path, monke
     d = _plain_dir(tmp_path, 10)
     # Room for two and a half of these rows, so the third read passes the budget.
     one_row = history_listing_index._retained_bytes(ConversationLog(base_dir=d).list_sessions()[0])
-    monkeypatch.setattr(history_listing_index, "MAX_RETAINED_BYTES", one_row * 5 // 2)
+    _set_byte_budget(monkeypatch, one_row * 5 // 2)
     env = _attach(ConversationLog(base_dir=d))
     reads = _Count()
     monkeypatch.setattr(
@@ -1207,6 +1218,7 @@ def test_a_numeric_string_close_time_reads_as_epoch_seconds(tmp_path) -> None:
     assert ConversationLog(base_dir=d).list_sessions()[0]["closed_at"] == 1_700_000_000.0
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the in-place key-map edit is the fabric's
 def test_a_names_pass_moves_only_the_names_that_came_or_went(tmp_path) -> None:
     d = _plain_dir(tmp_path, 200)
     env = _attach(ConversationLog(base_dir=d))

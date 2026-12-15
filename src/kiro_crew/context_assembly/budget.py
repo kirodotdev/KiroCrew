@@ -114,7 +114,7 @@ def _startup_recall_timeout_secs() -> float:
     """``memory.startup_recall_timeout_secs``, read at call time; 0 turns it off."""
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    return (ctx.live.snapshot() or ctx.KiroCrewConfig.load()).memory.startup_recall_timeout_secs
+    return ctx.live.adopted().memory.startup_recall_timeout_secs
 
 
 @contextmanager
@@ -134,8 +134,13 @@ def _prompt_build_embedding_deadline(enabled: bool, *, query: str = "") -> Itera
     # Lazy on purpose: context.py already keeps the embedding backend behind
     # call-time seams so imports that only inspect context do not initialize it.
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
-    from kiro_crew import cpu_lane
-    from kiro_crew.embeddings import EmbeddingWork, embedding_in_flight, embedding_work
+    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.embeddings import (
+        PRIORITY_INTERACTIVE,
+        EmbeddingWork,
+        embedding_in_flight,
+        embedding_work,
+    )
 
     inherited_work = embedding_work.get()
     wait = ctx._PROMPT_BUILD_EMBED_TIMEOUT_SECS
@@ -144,10 +149,15 @@ def _prompt_build_embedding_deadline(enabled: bool, *, query: str = "") -> Itera
     deadline = time.monotonic() + wait
     if inherited_work is not None:
         deadline = min(deadline, inherited_work.deadline)
+    priority = PRIORITY_INTERACTIVE
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+        priority = cpu_lane.embed_priority()
     work = EmbeddingWork(
         deadline=deadline,
         cancelled=(inherited_work.cancelled if inherited_work is not None else threading.Event()),
-        priority=cpu_lane.embed_priority(),
+        priority=priority,
     )
     token = embedding_work.set(work)
     try:

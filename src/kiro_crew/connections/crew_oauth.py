@@ -668,7 +668,16 @@ class TokenStore:
         self._vault = vault
 
     def read(self, slug: str) -> tuple[Tokens, str] | None:
-        held = self._vault.get_with_revision(token_entry_name(slug))
+        from cryptography.exceptions import InvalidTag
+
+        name = token_entry_name(slug)
+        try:
+            held = self._vault.get_with_revision(name)
+        except InvalidTag:
+            # This one entry does not open: nothing usable, like a pair that does not
+            # parse. A vault key that opens no entry at all raises here instead.
+            self._vault.get_items_readable([name])
+            return None
         if held is None:
             return None
         value, revision = held

@@ -110,6 +110,7 @@ from kiro_crew.agent_sdk.tool_search import (  # noqa: F401
 from kiro_crew.atomic_write import atomic_write  # noqa: F401
 from kiro_crew.config.paths import kiro_sessions_dir  # noqa: F401
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS  # noqa: F401
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import (  # noqa: F401
     EFFORT_LEVELS,
     effort_settings_key,
@@ -853,19 +854,24 @@ class AcpProvider(LLMProvider):
         if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
             from kiro_crew.acp.kas_subagent_sharing import runtime_hosts_subagents
 
-            # Deliberate difference from main: a process that serves several chats
-            # (``chat_runtime_sharing``) hosts its chats' sub-agents too. Main
-            # refuses it (``chat_shared``) because there a chat's process is
-            # normally its own; on this line chats share one by default, keyed to
-            # one trust scope (``ChatRuntimeKey``), so the refusal would give every
-            # sub-agent of a pooled chat a process of its own. Every other refusal
-            # of ``runtime_hosts_subagents`` applies unchanged. Two passages of
-            # ``kas_subagent_sharing``'s module docstring, kept as main has them,
-            # are false here: a child joins the chat's user servers through
-            # ``kas_mcp_session_scope.share_parent_scope`` rather than the
-            # engine's dedupe (lines 4-7), and the process may serve other chats
-            # (lines 22-23).
-            return runtime_hosts_subagents(getattr(self._client, "_runtime", None))
+            if runtime_fabric_on():
+                # Deliberate difference from main: a process that serves several chats
+                # (``chat_runtime_sharing``) hosts its chats' sub-agents too. Main
+                # refuses it (``chat_shared``) because there a chat's process is
+                # normally its own; on this line chats share one by default, keyed to
+                # one trust scope (``ChatRuntimeKey``), so the refusal would give every
+                # sub-agent of a pooled chat a process of its own. Every other refusal
+                # of ``runtime_hosts_subagents`` applies unchanged. Two passages of
+                # ``kas_subagent_sharing``'s module docstring, kept as main has them,
+                # are false here: a child joins the chat's user servers through
+                # ``kas_mcp_session_scope.share_parent_scope`` rather than the
+                # engine's dedupe (lines 4-7), and the process may serve other chats
+                # (lines 22-23).
+                return runtime_hosts_subagents(getattr(self._client, "_runtime", None))
+            return runtime_hosts_subagents(
+                getattr(self._client, "_runtime", None),
+                chat_shared=getattr(self._client, "_shared_runtime", False) is True,
+            )
         return backend in ACP_BACKENDS_SESSION_SHARING
 
     @property
@@ -875,10 +881,15 @@ class AcpProvider(LLMProvider):
         if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
             from kiro_crew.acp.kas_subagent_sharing import subagent_host_refusal
 
-            # The same deliberate difference as ``is_session_sharing_eligible``: a
-            # process that serves several chats hosts their sub-agents, so the reason
-            # is asked without ``chat_shared`` and says "" exactly when that says True.
-            return subagent_host_refusal(getattr(self._client, "_runtime", None))
+            if runtime_fabric_on():
+                # The same deliberate difference as ``is_session_sharing_eligible``: a
+                # process that serves several chats hosts their sub-agents, so the reason
+                # is asked without ``chat_shared`` and says "" exactly when that says True.
+                return subagent_host_refusal(getattr(self._client, "_runtime", None))
+            return subagent_host_refusal(
+                getattr(self._client, "_runtime", None),
+                chat_shared=getattr(self._client, "_shared_runtime", False) is True,
+            )
         if backend in ACP_BACKENDS_SESSION_SHARING:
             return ""
         return f"the parent's {backend} harness hosts no sub-agent sessions"
@@ -1170,9 +1181,28 @@ class AcpProvider(LLMProvider):
 
     @property
     def loads_project_memory(self) -> bool:
-        # Only the direct client records what its envelope sent; a shared-runtime
-        # session carries no such record, so Crew keeps its copy there.
-        return isinstance(self._client, AcpClient) and self._client.loads_project_memory
+        # The direct client records what its envelope sent; a shared-runtime session
+        # keeps that record on its harness state (a Claude session's, else none).
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            return bool(client._harness_state_text("project_memory_source"))
+        return isinstance(client, AcpClient) and client.loads_project_memory
+
+    @property
+    def local_memory_held(self) -> bool | None:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            state = client._harness_state_text("local_memory_state")
+            return {"held": True, "loaded": False}.get(state)
+        return client.local_memory_held if isinstance(client, AcpClient) else None
+
+    def project_settings_excluded(self) -> bool:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            # The shared runtime keeps the per-chat client's state on its harness state.
+            return bool(client._harness_state_text("project_settings_excluded_cause"))
+        read = getattr(client, "project_settings_excluded_cause", None)
+        return callable(read) and bool(read())
 
     def note_user_message(self, text: str) -> None:
         # Only the shared runtime's session starts a KAS sign-in; the direct
@@ -1646,6 +1676,7 @@ class AcpProvider(LLMProvider):
     watch_agent_turns = _acp_turns.watch_agent_turns
     agent_turn_pending = _acp_turns.agent_turn_pending
     stream_unsolicited = _acp_turns.stream_unsolicited
+    stream_observe = _acp_turns.stream_observe
     compact = _acp_turns.compact
     cancel = _acp_turns.cancel
     steer = _acp_turns.steer

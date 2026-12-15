@@ -968,8 +968,13 @@ class TestASharedServerOverHttp:
     """With sharing on, the gateway serves a shared stub as an ``http`` element instead.
 
     A start must treat that element exactly as it treats the stub it replaced: the
-    same brief wait, the same servers left to the first turn, for every start.
+    same brief wait, the same servers left to the first turn, for every start. The
+    front runs only with the Runtime Fabric on.
     """
+
+    @pytest.fixture(autouse=True)
+    def _fabric(self, runtime_fabric_on):
+        """The ``http`` element exists only with the Runtime Fabric on."""
 
     @pytest.mark.parametrize("priority", [FOREGROUND, BACKGROUND])
     def test_the_start_answers_as_it_does_for_the_stub(self, priority):
@@ -1186,6 +1191,7 @@ class TestAnAppAgentsOwnServer:
         self, runtime, monkeypatch, tmp_path
     ):
         """No stub: the real owner walk finds the app and the start waits for its server."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from kiro_crew.apps import manager_lookup
 
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
@@ -1219,6 +1225,7 @@ class TestAnAppAgentsOwnServer:
         self, runtime, monkeypatch, tmp_path, where
     ):
         """An agent no sent app declares: the apps after ``pet`` are not read, off the loop."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         import threading
 
         from kiro_crew.apps import manager_lookup

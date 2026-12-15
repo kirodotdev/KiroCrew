@@ -10,8 +10,6 @@ clears it on a delivered turn. Callers import these names from
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import logging
 from typing import Any, Callable
 
@@ -82,28 +80,15 @@ def turn_still_due(
     return due
 
 
-async def wait_while_due(delay: float, still_due: Callable[[], bool]) -> bool:
-    """Sleep *delay* in slices of at most 1 s; False as soon as *still_due* says so."""
-    while delay > 0 and still_due():
-        await _sleep(min(delay, 1.0))
-        delay -= 1.0
-    return still_due()
+def conv_gen_at_claim(sessions: Any, session_key: str) -> int | None:
+    """The conversation's generation read at the claim, for a re-send's due rule
+    (:func:`turn_still_due`); ``None`` with the runtime fabric off, where main reads it
+    on a compaction replay only."""
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-
-_sleep = asyncio.sleep  # the wait before a re-send; tests replace it
-
-
-async def drop_failed_prompt(provider: Any, exc: BaseException, key: str) -> bool:
-    """Before a re-send: *exc* teaches the learned cap (only a throttle can), as each
-    dashboard retry does, then the backend drops the failed prompt. False when it did
-    not: then nothing is re-sent, so the model never reads the prompt twice."""
-    # Read at call time, as its other callers do (``turn_stream``, ``turn_off_cap``).
-    from kiro_crew.learned_throttle_cap import account_of, teach_from_throttle
-
-    teach_from_throttle(exc, key=key, account=account_of(provider))
-    with contextlib.suppress(Exception):  # the dashboard's recovery._discard_unanswered_attempt
-        return await provider.discard_unanswered_prompt() is True
-    return False
+    if not runtime_fabric_on():
+        return None
+    return session_conversation_generation(sessions, session_key)
 
 
 def session_conversation_generation(sessions: Any, session_key: str) -> int:

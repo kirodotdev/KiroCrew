@@ -60,6 +60,10 @@ def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str |
     there would suppress that report. The class is a property of what this
     boundary accepts from a caller, not of what a path can be.
 
+    It also refuses a canonical path at or under ``/proc``, the gateway's own
+    process state, for the same reason: what this boundary serves, not what
+    another caller of ``validate_file_path`` may read.
+
     What it buys at this boundary: the raw path is recorded in the request's audit
     entry and echoed in diagnostics, so CR or LF forges a line and ESC or an 8-bit
     C1 (U+009B CSI, U+0085 NEL) is a terminal escape. No file a dashboard caller
@@ -81,8 +85,23 @@ def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str |
         return None
     # Passed only when set: a default call keeps the one-argument shape stand-ins take.
     if canonical_gate:
-        return validate_file_path(raw, canonical_gate=True)
-    return validate_file_path(raw)
+        validated = validate_file_path(raw, canonical_gate=True)
+    else:
+        validated = validate_file_path(raw)
+    # Refuses procfs. ``/proc/self/environ`` and ``/proc/self/cmdline`` hold the
+    # gateway's own environment and argv, which no sensitive-path row names. Both the
+    # validated spelling and a fresh ``realpath`` of it are matched: when a symlink
+    # loop makes the strict resolution raise, the validated value can keep a link such
+    # as ``d -> /proc/self`` unfollowed, and the later ``O_NOFOLLOW`` open still follows
+    # it. A ``/proc/<pid>/fd`` or ``cwd`` link resolves to its target and is judged as
+    # that target.
+    # shortcut: lexical, so a procfs mounted somewhere other than /proc is not
+    # refused; match the mount's filesystem type if a host is found doing that.
+    if validated:
+        for spelling in (validated, os.path.realpath(validated)):
+            if spelling == "/proc" or spelling.startswith("/proc/"):
+                return None
+    return validated
 
 
 class _PathProbeBusy(Exception):

@@ -8,22 +8,6 @@ open before touching that subsystem: see
 
 ## What this is
 
-Kiro Crew is an open-source personal AI agent: chat from the web dashboard, the
-CLI, or a messaging channel like Slack and Discord; run multi-step tasks
-unattended; schedule cron jobs; keep memory across sessions.
-
-Kiro Crew's sole LLM provider speaks ACP. With no `agent.acp_backend` choice it
-runs KAS, Kiro's agent engine, through `kiro-cli acp --agent-engine v3` or Kiro
-Crew's own bundled copy of that engine (`acp/kas_route.py`), over ACP JSON-RPC;
-Kiro CLI and the other verified ACP harnesses are selected with
-`agent.acp_backend`. MCP tools supply the agent's host capabilities.
-
-- **Backend:** Python package `kiro_crew` in `src/kiro_crew/`. **Frontend:** React
-  + TS + Vite SPA in `website/`, built into `src/kiro_crew/static/dist/` and served
-  by the backend.
-- **Data home:** `~/.kiro/crew`, overridden with `KIROCREW_HOME`.
-- **Distribution:** public GitHub, plain setuptools, public PyPI / public npm.
-
 Full map: [overview](docs/architecture/overview.md). This repo is the de-Amazoned
 public fork of an internal package; what must never come back is
 [oss-fork-boundaries](docs/system-specs/oss-fork-boundaries.md), gated by
@@ -80,7 +64,7 @@ in the **same commit** when you change what it documents.
 | the pipeline conductor agent or its skill | [pipeline-conductor](docs/system-specs/modules/pipeline-conductor.md) |
 | task runner | [task](docs/system-specs/modules/task.md) + [taskrunner](docs/system-specs/modules/taskrunner.md) |
 | `workflows/` (the dynamic-workflow engine) | [workflows](docs/system-specs/modules/workflows.md) |
-| `kas_workflows/`, `acp/workflow_sink.py` (Kiro Agent's own workflow engine) | [kas-workflows](docs/system-specs/modules/kas-workflows.md) |
+| `kas_workflows/`, `acp/workflow_sink.py`, `dashboard/handlers/kas_workflows.py` (Kiro Agent's own workflow engine) | [kas-workflows](docs/system-specs/modules/kas-workflows.md) |
 | themes | [themes](docs/system-specs/modules/themes.md) + [theming-contract](website/docs/theming-contract.md) |
 | anything under `website/` | [`website/AGENTS.md`](website/AGENTS.md) |
 | user-facing strings, dates, numbers, sort order | [UI copy: show, don't describe](website/docs/frontend-conventions.md#ui-copy-show-dont-describe) (no descriptive prose on a screen) + [i18n-catalog](website/docs/i18n-catalog.md) (authoring) + [i18n-gates](docs/ci/i18n-gates.md) (CI) |
@@ -219,10 +203,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   ([2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)).
   A held rule id, held under Trust only, in a category the decisions already hold (a whole-disk or home wipe,
   mkfs, dd onto a device, a refused protected-branch push, a reverse shell), or a scope
-  check that closes a leak to a caller the decision does not name, is allowed. A grant
-  reaching a non-owner, a card turn or a sub-agent, or skipping hooks, the transport
-  floor or the audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in
-  `AUTOSDE.yaml`.
+  check that closes a leak to a caller the decision does not name, is allowed. A live
+  YOLO also answers a sub-agent's call and the chat's own background turns
+  ([2026-12-13](docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md)).
+  A grant reaching a non-owner, a card turn, a turn that does not follow the chat's
+  mode or, under Trust, a sub-agent, or skipping hooks, the transport floor or the
+  audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
 - **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
   ship off; the owner turns each on (`enabled_ids`). Only the floors with no
   toggle, governance pins and the owner's own rules apply with nothing turned on.
@@ -246,7 +232,8 @@ positive: `is_kiro_backend`, `== ACP_BACKEND_KIRO`, or membership in a named
 
 An added harness ADAPTS to the seams the Kiro path already runs through; it never
 moves, widens or generalizes them, and it is selected at `agent.acp_backend` —
-`agent.provider` stays `enum=["acp"]`. Invariant ids (cite them bare, `H7`),
+`agent.provider` stays `enum=["acp"]` (pinned by
+`test/metrics/test_turn_profile.py`). Invariant ids (cite them bare, `H7`),
 capability sets and the CI half:
 [harness-parity](docs/system-specs/modules/harness-parity.md).
 
@@ -287,8 +274,6 @@ seams: [app-kit-platform](docs/system-specs/modules/app-kit-platform.md).
 - Do NOT proactively `git commit`. Commit only when asked.
 - Do NOT `git push` unless the user explicitly says to push. Being asked to commit
   is NOT permission to push.
-- `main` is the default branch; changes land through a GitHub PR. The full flow:
-  [CONTRIBUTING.md](CONTRIBUTING.md).
 - Never `git stash` (every worktree shares one stash list) and never overlay a
   whole tree with `git checkout <ref> -- .`. To bring the main clone current,
   follow the `kirocrew-worktree-dev` skill.
@@ -353,7 +338,6 @@ one needs to approve that. Details:
   section covering everything that shipped.
 - **Never delete or edit a shipped section.** `scripts/check_changelog_history.py`
   fails a PR that does.
-- **A stable release must never ship a version carrying a prerelease suffix.**
 
 When, how, the heading shape and the format budget:
 [changelog](docs/build/changelog.md). Cutting a release, and the one escape hatch
@@ -374,7 +358,8 @@ python3 scripts/local-gate.py
 - Frontend: `cd website && npm run build && npm run test`.
 - A multi-test `--override-ini` MUST keep `-n auto --dist loadgroup
   --max-worker-restart=2`; a bare override silently drops `--dist loadgroup` and
-  scatters `@pytest.mark.xdist_group` tests into flaky races.
+  scatters `@pytest.mark.xdist_group` tests into flaky races. Enforced by
+  `test/test_override_ini_keeps_xdist.py`.
 
 **Two green PRs can merge into a red `main`.** A PR that adds or edits a gate,
 registry, shrink-only baseline or generated file, or adds something one covers (a
@@ -423,8 +408,11 @@ signal, file-lock and metrics changes on macOS + Linux.
 
 A new LLM-facing CLI command MUST also ship as an MCP tool, MCP tools MUST be
 stateless (no module global holds per-caller data), and a skill any shipped
-feature, tool or doc references MUST live in `src/kiro_crew/builtin_skills/` — the
-only tree bundled into the package. Why, plus the session-key gate:
+feature, tool or doc references MUST live in a tree the package bundles and
+installs: `src/kiro_crew/builtin_skills/`, or `src/kiro_crew/deploy/skills/` for the
+deploy skills. `test/test_mcp_tool_modules_stateless.py`
+fails a module global a core or cron tool writes unless its `ALLOWED` table
+says what it holds. Why, plus the session-key gate:
 [mcp](docs/architecture/mcp.md) +
 [memory-skills-hooks](docs/system-specs/modules/memory-skills-hooks.md).
 
@@ -437,6 +425,5 @@ if a human typed them — the user may not be present. Envelopes:
 
 ## Harness safety
 
-`kirocrew gateway --approval yolo` auto-approves ALL tools and refuses to start
-unless `KIROCREW_HOME` is explicitly set to a non-default path. Never point it at
+`kirocrew gateway --approval yolo` auto-approves ALL tools. Never point it at
 `~/.kiro/crew`. All harness flags: [cli](docs/system-specs/modules/cli.md).

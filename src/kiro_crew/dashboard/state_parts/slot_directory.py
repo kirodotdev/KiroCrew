@@ -37,6 +37,7 @@ from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.dashboard_services import _registry_for
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_note
 from kiro_crew.dashboard.system_notices import is_restart_notice
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
     is_channel_session_key,
@@ -67,17 +68,17 @@ MAX_LIVE_SLOTS = 500
 
 
 def live_slot_cap(ceiling: int) -> int:
-    """The live-slot ceiling in force: *ceiling* (a caller's ``MAX_LIVE_SLOTS``), or
-    ``limits_off.UNLIMITED`` while the count is lifted, which it is by default
-    (``limits_off.LIVE_SLOTS``). An idle slot costs megabytes and a running turn is
-    admitted by the agent budget, so the count only guards memory.
+    """The live-slot ceiling in force: *ceiling* (a caller's ``MAX_LIVE_SLOTS``), as
+    on main; with the runtime fabric on, its own (``fabric_slot_directory``).
 
     Takes the ceiling rather than reading the constant, so every caller keeps its own
     module binding as the seam a test patches.
     """
-    from kiro_crew import limits_off
+    if runtime_fabric_on():
+        from kiro_crew import fabric_slot_directory as slot_directory_fabric  # noqa: PLC0415
 
-    return limits_off.UNLIMITED if limits_off.lifted(limits_off.LIVE_SLOTS) else ceiling
+        return slot_directory_fabric.lifted_live_slot_cap(ceiling)
+    return ceiling
 
 
 #: The most live slots ONE creator may hold when ``session.max_per_creator`` is not
@@ -115,10 +116,13 @@ def max_slots_per_creator() -> int:
     the next create with no restart. The loader holds the value inside
     ``[MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX]`` and so does this function. A
     config that cannot be read,
-    or one whose value is not an integer, answers :data:`MAX_SLOTS_PER_CREATOR`, or the
-    runtime fabric's number where that applies: an unreadable cap never refuses a
-    create the default would have admitted.
+    or one whose value is not an integer, answers :data:`MAX_SLOTS_PER_CREATOR`:
+    an unreadable cap never refuses a create the default would have admitted.
     """
+    if runtime_fabric_on():
+        from kiro_crew import fabric_slot_directory as slot_directory_fabric  # noqa: PLC0415
+
+        return slot_directory_fabric.fabric_max_slots_per_creator()
     try:
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
@@ -132,13 +136,9 @@ def max_slots_per_creator() -> int:
             MAX_SLOTS_PER_CREATOR,
             exc_info=True,
         )
-        cap = MAX_SLOTS_PER_CREATOR
+        return MAX_SLOTS_PER_CREATOR
     if isinstance(cap, bool) or not isinstance(cap, int):
-        cap = MAX_SLOTS_PER_CREATOR
-    from kiro_crew import limits_off
-    from kiro_crew.config.sections_defaults import FABRIC_MAX_PER_CREATOR
-
-    cap = limits_off.unless_unshared(MAX_PER_CREATOR_SETTING, FABRIC_MAX_PER_CREATOR, cap)
+        return MAX_SLOTS_PER_CREATOR
     # The loader already holds the range. Held here too, so the reserve under the
     # global ceiling does not depend on where a config object came from.
     return max(MAX_PER_CREATOR_MIN, min(MAX_PER_CREATOR_MAX, cap))
@@ -152,11 +152,11 @@ def creator_slot_cap_refusal(state: "DashboardState", creator_key: str) -> str |
     number and with the same sentence. The sentence says
     how many sessions the creator holds and where the owner changes the limit.
     """
-    from kiro_crew import limits_off
+    if runtime_fabric_on():
+        from kiro_crew import fabric_slot_directory as slot_directory_fabric  # noqa: PLC0415
 
-    # An owner's own number holds even where the default lifts the cap.
-    if limits_off.lifted_unless_set(limits_off.SESSIONS_PER_CREATOR, MAX_PER_CREATOR_SETTING):
-        return None
+        if slot_directory_fabric.creator_cap_lifted():
+            return None
     cap = max_slots_per_creator()
     held = state.creator_slot_count(creator_key)
     if held < cap:
@@ -782,6 +782,34 @@ def _link_slack_persisted(
             self.sessions.set_slack_link(effective_session_key(slot), thread_ts, channel_id)
 
 
+def _share_tree_placement(state: Any, session_key: str) -> tuple[str, bool]:
+    """The session key of *session_key*'s tree root, over this gateway's live slots.
+
+    The provider hands a session key (``dashboard:chat-...``) while the slots, the
+    creator edges and the persisted lineage are all keyed by slot name, so the key
+    is folded to its slot name before the walk and the root slot is mapped back to
+    the session key its turns run on (the member record is read by that key). The
+    flag is :func:`crew_mode.share_tree_placement`'s verdict on the walk. No I/O.
+    """
+    from kiro_crew import crew_mode
+    from kiro_crew.dashboard.chat_utils_slots import _history_key_for, effective_session_key
+    from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
+
+    slot_key = _normalize_slot_key(session_key)
+    root, verified = crew_mode.share_tree_placement(
+        state._slots,
+        slot_key,
+        _frame_parents(state),
+        settled=crew_mode.lineage_is_settled(),
+    )
+    if root == slot_key:
+        return session_key, verified
+    root_slot = state._slots.get(root)
+    if root_slot is not None:
+        return effective_session_key(root_slot), verified
+    return _history_key_for(root), verified
+
+
 def get_or_create_slot(
     self: DashboardState,
     name: str | None = None,
@@ -808,11 +836,6 @@ def get_or_create_slot(
     # delays the survey (lost signal); defaulting to count would let
     # unattended agent activity satisfy the gate (corrupted signal).
     count_user_session: bool = False,
-    # A minted key only: the slot's first predecessor read answers from the
-    # store's empty answer instead of listing it (``_crew_log_fresh``). Only the
-    # new-chat and session-create paths pass True; a path that copies or reuses
-    # history (fork, import, restore) reads the store as before.
-    crew_log_fresh: bool = False,
 ) -> _ChatSlot:
     """Return existing slot or create a new one.
 
@@ -880,7 +903,16 @@ def get_or_create_slot(
         pretty_title, _ = redact_credentials(pretty_title)
         slot.title = pretty_title
     slot._tab_id = uuid.uuid4().hex[:12]
-    slot._crew_log_fresh = minted_new and crew_log_fresh
+    if runtime_fabric_on():
+        # A minted key only: the slot's first predecessor read answers from the
+        # store's empty answer instead of listing it (``_crew_log_fresh``). Only the
+        # new-chat and session-create paths ask (``fabric_slot_directory.fresh_scope``);
+        # a path that copies or reuses history (fork, import, restore) reads the store.
+        from kiro_crew.fabric_slot_directory import (  # noqa: PLC0415 -- on only
+            fresh_requested,
+        )
+
+        slot._crew_log_fresh = minted_new and fresh_requested()
     slot._on_message = self._broadcast_chat_message
     slot._on_row = self._record_member_row
     slot._on_card_event = self.notify_dashboard_card

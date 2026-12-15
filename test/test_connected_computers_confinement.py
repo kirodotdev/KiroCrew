@@ -886,6 +886,35 @@ async def test_a_self_test_cancelled_during_its_probe_kills_and_reaps_it(monkeyp
     assert events == ["kill_and_reap", "cleanup"], "the probe is reaped before the witnesses go"
 
 
+class _SessionReportPlan:
+    """Runs a child that reports the session and process group it was started in."""
+
+    name = "session-report"
+
+    def wrap(self, argv, *, root, scratch, reads=(), env=None):
+        report = "import json, os; print(json.dumps({'sid': os.getsid(0), 'pgrp': os.getpgrp()}))"
+        return confinement.Confined(
+            [sys.executable, "-I", "-c", report], confinement.child_env(scratch), root
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and process groups")
+@pytest.mark.xdist_group(name="subprocess_spawn")
+async def test_the_probe_runs_outside_the_gateways_session_and_group(tmp_path):
+    # A terminal Ctrl+C signals the gateway's whole foreground group: a probe in it
+    # dies, and its empty answer reads as "did not confine".
+    class _Witness:
+        spec: dict = {}
+        scratch = str(tmp_path)
+
+    child = await confinement._run_probe(
+        _SessionReportPlan(), _Witness(), str(tmp_path), _LIVE_PROBE_SECS
+    )
+    assert child, "the reporting child answered"
+    assert child["sid"] != os.getsid(0)
+    assert child["pgrp"] != os.getpgrp()
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux confinement")
 def test_linux_trust_mounts_exclude_private_key_directories(tmp_path):
     confined = LinuxPlan("/usr/bin/bwrap", machine="x86_64").wrap(

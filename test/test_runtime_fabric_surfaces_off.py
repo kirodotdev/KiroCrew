@@ -39,6 +39,7 @@ def _state() -> SimpleNamespace:
 
 def test_off_a_bound_worker_nobody_opened_is_an_ordinary_chat(monkeypatch) -> None:
     """Main summarizes and consolidates every chat: nothing is quiet, nothing is seeded."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _state()
     monkeypatch.setattr(quiet_workers, "has_binding", lambda key: True)
 
@@ -66,7 +67,7 @@ def test_on_a_bound_worker_nobody_opened_is_quiet(monkeypatch) -> None:
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(run())
-    assert state.consolidator.worker_check is quiet_workers.has_binding
+    assert state.consolidator._fabric_worker_check is quiet_workers.has_binding
 
 
 # -- consolidation lanes ---------------------------------------------------------
@@ -76,6 +77,8 @@ def test_on_a_bound_worker_nobody_opened_is_quiet(monkeypatch) -> None:
 def test_the_consolidation_gate_has_main_s_one_lane_off(monkeypatch, fabric) -> None:
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(consolidation_gate, "_GATE", None)
 
     async def run() -> tuple[int, list[str]]:
@@ -101,17 +104,25 @@ def test_the_consolidation_gate_has_main_s_one_lane_off(monkeypatch, fabric) -> 
 def test_a_slot_diff_2_tab_is_served_slot_diff_1_off(monkeypatch, fabric) -> None:
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     ws: dict = {}
     declared = {ws_hub.SLOT_DIFF_CAPABILITY, ws_hub.SLOT_DIFF_ADDS_CAPABILITY}
     ws_slot_diff.set_flags(ws, True, declared)
     assert ws[ws_hub.SLOT_DIFF_WS_FLAG] is True
-    assert ws[ws_hub.SLOT_DIFF_ADDS_WS_FLAG] is fabric
+    # Off the socket carries only main's flag.
+    assert (ws_hub.SLOT_DIFF_ADDS_WS_FLAG in ws) is fabric
+    assert ws.get(ws_hub.SLOT_DIFF_ADDS_WS_FLAG, False) is fabric
 
 
-def test_off_a_long_last_pass_still_broadcasts_inline() -> None:
+def test_off_a_long_last_pass_still_broadcasts_inline(monkeypatch) -> None:
     """Main has no sliced pass: every push builds and sends the list in one step."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    import sys
+
     from kiro_crew.dashboard.state_parts import slots_push
 
+    monkeypatch.delitem(sys.modules, "kiro_crew.fabric_slots_push", raising=False)
     loop = asyncio.new_event_loop()
     try:
         fake = SimpleNamespace(
@@ -120,13 +131,54 @@ def test_off_a_long_last_pass_still_broadcasts_inline() -> None:
             _slots_last_pass_secs=60.0,
             _slots={f"s{i}": object() for i in range(500)},
             _slots_pass_task=None,
+            _slots_push_suspend=False,
+            _slots_broadcast_lock=None,
             _do_slots_broadcast=MagicMock(),
         )
-        slots_push._run_slots_pass(fake)
+        slots_push._trailing_slots_flush(fake)
     finally:
         loop.close()
     fake._do_slots_broadcast.assert_called_once_with()
     assert fake._slots_pass_task is None
+    assert "kiro_crew.fabric_slots_push" not in sys.modules
+
+
+def test_off_a_leading_edge_push_after_a_long_pass_broadcasts_inline(monkeypatch) -> None:
+    """The first push after an idle window sends the list in one step, as on main."""
+    import sys
+    import threading
+
+    from kiro_crew.dashboard.state_parts import slots_push
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    monkeypatch.delitem(sys.modules, "kiro_crew.fabric_slots_push", raising=False)
+    loop = asyncio.new_event_loop()
+    try:
+        fake = SimpleNamespace(
+            _complete_slot_list_rebuild_if_ready=lambda: None,
+            _slots_broadcast_lock=threading.Lock(),
+            _slots_push_suspend=False,
+            _slots_push_all_owed=False,
+            _slots_push_legacy_owed=False,
+            serving_loop=loop,
+            _serving_loop=loop,
+            _running_loop=lambda: loop,
+            _slots_broadcast_interval=0.2,
+            _slots_broadcast_last=float("-inf"),
+            _slots_broadcast_timer=None,
+            _slots_last_pass_secs=60.0,
+            _slots={f"s{i}": object() for i in range(500)},
+            _slots_pass_task=None,
+            _do_slots_broadcast=MagicMock(),
+        )
+        slots_push.push_slots_update(fake)
+    finally:
+        loop.close()
+    fake._do_slots_broadcast.assert_called_once_with()
+    assert fake._slots_broadcast_timer is None
+    assert fake._slots_pass_task is None
+    assert "kiro_crew.fabric_slots_push" not in sys.modules
 
 
 # -- resource_status -------------------------------------------------------------
@@ -139,6 +191,8 @@ def test_the_adaptive_block_carries_no_learned_cap_off(monkeypatch, fabric) -> N
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(controller, "current_state", lambda: {"mode": "adaptive"})
     state = resource_status.adaptive_state()
     assert state is not None
@@ -154,12 +208,15 @@ def test_the_adaptive_block_carries_no_learned_cap_off(monkeypatch, fabric) -> N
 def test_the_listen_backlog_is_aiohttp_s_default_off(monkeypatch, fabric) -> None:
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.listen_backlog import dashboard_listen_backlog
 
     assert dashboard_listen_backlog() == (2048 if fabric else 128)
 
 
-def test_off_the_post_bind_tab_index_warm_starts_nothing() -> None:
+def test_off_the_post_bind_tab_index_warm_starts_nothing(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.server_runtime.maintenance import _kick_tab_index_warm
 
     warm = MagicMock()
@@ -181,6 +238,8 @@ def test_the_default_executor_has_no_thread_gate_off(monkeypatch, fabric) -> Non
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
     async def run() -> object:
         executors.configure_default_executor()
@@ -190,7 +249,8 @@ def test_the_default_executor_has_no_thread_gate_off(monkeypatch, fabric) -> Non
         return gate
 
     gate = asyncio.run(run())
-    assert gate is (cpu_lane.THREAD_GATE if fabric else None)
+    # B=41b3bb88f3c value: getattr(default executor, "_gate", "missing") == "missing"
+    assert gate == (cpu_lane.THREAD_GATE if fabric else "missing")
 
 
 # -- the embed pools and their admission -----------------------------------------
@@ -202,6 +262,8 @@ def test_the_embed_pools_and_admission_are_main_s_eight_off(monkeypatch, fabric)
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(executors, "_embed_pool", None)
     monkeypatch.setattr(executors, "_recall_pool", None)
     # The width the module read from a 32-CPU host, on any host: on a host of 16 CPUs
@@ -235,6 +297,8 @@ def test_the_admission_deadline_raises_at_the_first_timeout_off(monkeypatch, fab
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     windows: list[int] = []
     real_wait = asyncio.wait
 
@@ -253,12 +317,15 @@ def test_the_admission_deadline_raises_at_the_first_timeout_off(monkeypatch, fab
         try:
             with pytest.raises(executors.EmbedAdmissionTimeout):
                 # asyncio.wait is replaced above, so no clock runs.
-                await executors.acquire_embed_admission(timeout=30.0)  # flake-ok: wait faked
+                # Off, main's wait_for ends at 0.05 s; on, asyncio.wait is faked.
+                deadline = 30.0 if fabric else 0.05
+                await executors.acquire_embed_admission(timeout=deadline)  # flake-ok: wait faked
         finally:
             monkeypatch.setattr(asyncio, "wait", real_wait)
 
     asyncio.run(run())
-    assert len(windows) == (2 if fabric else 1)
+    # B=41b3bb88f3c value: main's wait_for calls asyncio.wait 0 times
+    assert len(windows) == (2 if fabric else 0)
 
 
 # -- the listen backlog at each bind site ------------------------------------------
@@ -287,6 +354,8 @@ def test_the_reservation_listens_with_main_s_128_off(monkeypatch, fabric) -> Non
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     listens: list[int] = []
 
     class _Sock:
@@ -320,6 +389,8 @@ def test_each_site_is_built_as_main_built_it_off(monkeypatch, tmp_path, fabric, 
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(_Site, "seen", [])
     monkeypatch.setattr(web, "SockSite", _Site)
     monkeypatch.setattr(web, "UnixSite", _Site)
@@ -349,6 +420,8 @@ def test_the_dashboard_s_own_site_is_built_as_main_built_it_off(
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     seen: list[dict] = []
 
     class _Started(harness._FakeSockSite):
@@ -387,6 +460,8 @@ def test_a_list_after_a_duplicate_keyed_base_is_main_s_delta_off(monkeypatch, fa
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     sent: list[str] = []
     state = SimpleNamespace(
         _slot_diff_bases=None,
@@ -416,6 +491,8 @@ def test_the_consults_run_on_the_subprocess_pool_off(monkeypatch, fabric) -> Non
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(executors, "_liveness_pool", None)
     got = executors.liveness_executor()
     try:
@@ -438,6 +515,8 @@ def test_the_peer_check_runs_on_mains_own_pool_either_way(monkeypatch, fabric) -
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(internal_caller_pool, "_peer_pool", None)
     got = internal_caller_pool.peer_identity_executor()
     try:

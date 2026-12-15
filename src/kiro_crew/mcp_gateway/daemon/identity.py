@@ -10,7 +10,6 @@ gateway can answer instead.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import hashlib
 import time
 from collections import OrderedDict
@@ -18,10 +17,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.call_origin import origin_from_frame
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_caller import CallerContext, new_tenant_nonce
-from kiro_crew.mcp_gateway import live_bound, socketsec
+from kiro_crew.mcp_gateway import socketsec
 from kiro_crew.mcp_gateway.claim import MAX_SESSION_BINDINGS
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.audit import (
@@ -33,7 +32,6 @@ from kiro_crew.mcp_gateway.daemon.audit import (
 from kiro_crew.mcp_gateway.mount_query import MOUNT_NAME_CAP, MOUNT_SERVERS_CAP
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.peer_resolve import resolve_peer_identity
-from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway import gatewayd as facade
@@ -195,9 +193,12 @@ def _conn_index_add(conn: _StubConn) -> None:
         _CONN_INDEX.setdefault(pid, set()).add(conn)
 
 
-#: Bound on remembered token bindings. Past it, only bindings whose runtime is
-#: gone are dropped (``live_bound``): a live session's binding is kept, since a
-#: stub of it that connects later is refused without one.
+#: Cap on remembered token bindings. Each entry is one live-ish ACP session, so
+#: a few hundred covers any real host; the oldest is dropped past the cap rather
+#: than letting a long-running daemon accumulate them without bound. Dropping a
+#: binding only costs a re-claim — the identity itself is never invented here.
+#: With the runtime fabric on, only bindings whose runtime is gone are dropped
+#: (``identity_fabric.drop_gone_over``).
 #: ONE named bound, shared with the gateway-side binding cache
 #: (``mcp_gateway.claim.MAX_SESSION_BINDINGS``), so the gateway never replays a
 #: binding this table has already evicted.
@@ -224,9 +225,13 @@ def _bind_token(
         return
     _TOKEN_BINDINGS.pop(token, None)
     _TOKEN_BINDINGS[token] = (caller, pid, pid_start_id)
-    live_bound.drop_gone_over(
-        _TOKEN_BINDINGS, _MAX_TOKEN_BINDINGS, lambda v: (v[1], v[2]), "token bindings"
-    )
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.identity_fabric import drop_gone_over  # noqa: PLC0415
+
+        drop_gone_over(_TOKEN_BINDINGS, _MAX_TOKEN_BINDINGS, "token bindings")
+        return
+    while len(_TOKEN_BINDINGS) > _MAX_TOKEN_BINDINGS:
+        _TOKEN_BINDINGS.popitem(last=False)
 
 
 def _pid_live_tenants(pid: int, exclude_token: str = "") -> set[str]:
@@ -419,16 +424,37 @@ def _bind_agents(
     Over the cap, entries whose runtime pid is gone are dropped first, the rule
     the gateway's own cache keeps (``claim._evict_dead_bindings_over_cap``): a
     live session's binding outlives newer ones, because losing it leaves a
-    reconnecting stub's private backend with no declared env. When every entry
-    is live, all are kept and the overflow is logged once.
+    reconnecting stub's private backend with no declared env. Only when the
+    table is still over the cap is the oldest entry dropped, with a warning.
+    With the runtime fabric on, every live entry is kept and the overflow is
+    logged once (``identity_fabric.drop_gone_over``).
     """
     if not token:
         return
     _AGENT_BINDINGS.pop(token, None)
     _AGENT_BINDINGS[token] = (agents, pid, pid_start_id)
-    live_bound.drop_gone_over(
-        _AGENT_BINDINGS, _MAX_TOKEN_BINDINGS, lambda v: (v[1], v[2]), "agent bindings"
-    )
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.identity_fabric import drop_gone_over  # noqa: PLC0415
+
+        drop_gone_over(_AGENT_BINDINGS, _MAX_TOKEN_BINDINGS, "agent bindings")
+        return
+    if len(_AGENT_BINDINGS) <= _MAX_TOKEN_BINDINGS:
+        return
+    for old_token, (_agents, old_pid, _start) in list(_AGENT_BINDINGS.items()):
+        if len(_AGENT_BINDINGS) <= _MAX_TOKEN_BINDINGS:
+            return
+        if old_token != token and not platform_compat.pid_exists(old_pid):
+            _AGENT_BINDINGS.pop(old_token, None)
+    while len(_AGENT_BINDINGS) > _MAX_TOKEN_BINDINGS:
+        evicted, (_agents, evicted_pid, _start) = _AGENT_BINDINGS.popitem(last=False)
+        # The key is a bearer token: name it by its hash, never the token itself.
+        logger.warning(
+            "agent-binding table over its %d cap with every entry live; evicted the "
+            "oldest binding (token sha256 %s, pid %d)",
+            _MAX_TOKEN_BINDINGS,
+            _mount_key(evicted)[:16],
+            evicted_pid,
+        )
 
 
 def _refresh_bound_agents(token: str, pid: int) -> int:
@@ -637,18 +663,18 @@ def _caller_from_register(register: dict[str, Any]) -> Optional[CallerContext]:
     session_key = str(src.get("session_key") or src.get("sessionKey") or "")
     if not session_key:
         return None
-    # A stub whose session start a person waited on says so
-    # (``session_servers.attach_stub_start_priority``): its calls go first on a
-    # shared backend's queue.
-    person = register.get("start_priority") == StartPriority.FOREGROUND.value
-    return CallerContext(
+    caller = CallerContext(
         session_key=session_key,
         session_type=str(src.get("session_type") or src.get("sessionType") or "unknown"),
         principal_id=str(src.get("principal_id") or src.get("principalId") or ""),
         channel_id=str(src.get("channel_id") or src.get("channelId") or ""),
         from_gateway=True,
-        origin=origin_from_frame(register, src, person=person),
     )
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.identity_fabric import with_origin  # noqa: PLC0415
+
+        return with_origin(caller, register, src)
+    return caller
 
 
 def _peer_admitted(writer: asyncio.StreamWriter, socket_path: Path) -> bool:
@@ -900,13 +926,10 @@ async def _resolve_register_identity(
             stub_uuid=stub_uuid,
         )
 
-    stub_origin = origin_from_frame(
-        register, {}, person=register.get("start_priority") == StartPriority.FOREGROUND.value
-    )
-    if caller is not None and stub_origin and caller.origin != stub_origin:
-        # The claim that names this session carries no origin; the stub's own
-        # start says who it is for (queue order only).
-        caller = dataclasses.replace(caller, origin=stub_origin)
+    if caller is not None and runtime_fabric_on():
+        from kiro_crew.mcp_gateway.identity_fabric import stub_origin  # noqa: PLC0415
+
+        caller = stub_origin(caller, register)
     conn = _StubConn(
         stub_uuid,
         indexed_pids,

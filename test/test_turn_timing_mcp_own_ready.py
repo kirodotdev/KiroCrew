@@ -16,6 +16,9 @@ from test_kas_mounted_mcp_wait import _CORE, _deliver, _handle, _start, _status
 from kiro_crew import turn_timing
 from kiro_crew.testing.wait import async_wait_until, finished
 
+#: These lines are the runtime fabric's: its timing points run only with the switch on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 
 async def _turn_until_parked(runtime_obj, records: list[dict | None]):  # noqa: F811
     """Start the wait inside a turn record; return the handle and the task, parked on github."""

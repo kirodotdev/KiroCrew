@@ -25,7 +25,7 @@ from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
 
 from kiro_crew import cpu_lane
 from kiro_crew import runtime_ownership as ro
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_eager_spawn_fabric, chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
@@ -52,7 +52,7 @@ class _Runtime:
 def _no_debounce(_floor_monkeypatch):
     _floor_monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     _floor_monkeypatch.setattr(
-        chat_runner, "_eager_spawn_sem", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+        chat_eager_spawn_fabric, "_SEM", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
     )
     ro._reset_for_tests()
     yield
@@ -70,10 +70,10 @@ async def _engine_with_room(person: bool) -> None:
         async def spawn() -> _Runtime:
             return runtime
 
-        placed = await ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-5-5", spawn, cap=16)
+        placed = await ro.table().acquire("k", "dashboard:chat-5-5", spawn, cap=16)
     finally:
         cpu_lane.PRIORITY.set(previous)
-    ro.RUNTIME_OWNERSHIP.mark_started(placed.lease)
+    ro.table().mark_started(placed.lease)
 
 
 def _sessions() -> MagicMock:
@@ -132,7 +132,7 @@ async def test_a_persons_start_beside_a_persons_room_joins_without_a_permit(allo
     start permit, with every permit held, though a person's engine had room."""
     await _engine_with_room(person=True)
     for _ in range(chat_runner._EAGER_SPAWN_MAX_CONCURRENT):
-        await chat_runner._eager_spawn_sem.acquire(StartPriority.BACKGROUND)
+        await chat_eager_spawn_fabric._SEM.acquire(StartPriority.BACKGROUND)
     slot = _ChatSlot("t1")
     state = _mock_state(slot)
     state.sessions = _sessions()
@@ -148,7 +148,7 @@ async def test_a_persons_start_beside_a_persons_room_joins_without_a_permit(allo
             await async_wait_until(lambda: state.sessions.get_or_create.await_count == 1)
         finally:
             for _ in range(chat_runner._EAGER_SPAWN_MAX_CONCURRENT):
-                chat_runner._eager_spawn_sem.release(StartPriority.BACKGROUND)
+                chat_eager_spawn_fabric._SEM.release(StartPriority.BACKGROUND)
             await asyncio.wait_for(task, _BOUND_SECS)
 
 

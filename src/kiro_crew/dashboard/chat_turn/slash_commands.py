@@ -867,11 +867,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         except Exception:
             prompts = []
         if not prompts:
-            _append_command_reply(
-                slot,
-                "No prompts found. Create prompts in `~/.kiro/prompts/` "
-                "(or `~/.kiro/crew/prompts/`).",
-            )
+            where = "`~/.kiro/prompts/`"
+            if project_dir is not None:
+                where += ", or in this project's `.kiro/prompts/`"
+            _append_command_reply(slot, f"No prompts found. Create prompts in {where}.")
             sel().log_tool_invocation(
                 session_key="",
                 agent=slot.agent or "kirocrew",

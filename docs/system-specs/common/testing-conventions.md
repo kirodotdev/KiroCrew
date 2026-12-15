@@ -4407,6 +4407,15 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `time.monotonic()`, so the gap between two timers quantizes too. Two wall-clock stamps
   taken back to back are a tie, not an order: see
   [class 7](#7-data-order-and-timestamp-ties).
+- **Mint an app token the way production mints it.** Creating an install record sets
+  the app's token cutoff to no earlier than `time.time()`, and the auth check admits
+  only `iat > cutoff`. A test that writes the record and then mints with a bare
+  `generate_token(name, app=name)` stamps `iat` from the same ~15.6 ms clock, so on
+  Windows the two often tie and the request is refused as `invalid signature`. Pass
+  `iat_floor=kiro_crew.apps.manager.app_token_iat_floor(name)` (read off the loop), as
+  the exchange route does (`test_app_token_app_name_segment.py`), or drive the record
+  and the mint from one injected clock that the test steps past the cutoff before it
+  mints (`test_app_token_disabled_app.py`).
 - **A console child brings a console host.** A child started with `CREATE_NO_WINDOW`
   gets its own `conhost.exe`, which Toolhelp lists as that child's child, so a
   process-tree discovery from it can return a member the test never spawned. Whether
@@ -5851,6 +5860,19 @@ POSIX it is `Path(a) == Path(b)`. A file already near the line cap can fold in
 place with `platform_compat.strip_extended_length_prefix(str(path))` instead,
 which the ratchet below accepts too. Inside product code the rule is
 `strip_extended_length_prefix` on both sides ([platform-compat](platform-compat.md)).
+A path in a tool's output is a path too: `git worktree list`, plain or `--porcelain`, prints
+`C:/...` with forward slashes, so `str(path) in output` is false on Windows and
+`not in` passes without checking anything. Ask `lists_worktree(porcelain, path)`
+from `test/path_identity.py`, which compares each `worktree` line with `same_path`
+(`test/test_taskrunner_retry_worktree.py`). For other git output, compare each
+printed path with `same_path` (`path.as_posix()` matches only while the drive letter's
+case agrees).
+`test/test_path_text_in_git_output_ratchet.py` fails on an `in` / `not in` whose
+left side spells a path (`str(p)`, `os.fspath(p)`, `p / "x"`, an f-string of one,
+or a name such as `dest`) and whose right side is git's text: a git helper's
+result, `subprocess.run` of a `git` argv, or a name or local helper bound to one.
+A site git cannot reshape says so with `# path-text-ok: <reason>` on one of its
+lines; other tools that print a path are held to this rule by review.
 `shutil` is one module for the whole process, so a fake installed for a plain
 `shutil.rmtree` caller is also what `rmtree_force` reaches: fold in every `rmtree`
 fake, not only in the ones whose caller uses `rmtree_force` today.
@@ -5876,7 +5898,11 @@ module with `write_text`, so the served body carried `\r\n` and the LF swap was 
 than the CRLF original by one byte per line. When the test compares bytes or sizes,
 write the fixture with `write_bytes(text.encode("utf-8"))`, `write_text(text,
 encoding="utf-8", newline="")` or `open(path, "w", encoding="utf-8", newline="")`.
-Keep `write_text` for fixtures the code under test reads back as text.
+The same holds when the reader decodes bytes itself, as `MemoryFiles.read_entry`
+does: the `\r\n` survives into the parsed text, so an assert on that text with an LF
+literal fails on Windows alone
+(`test/test_vector_memory_history_migration_format.py`). Keep `write_text` only for
+fixtures the code under test opens in text mode.
 
 ### A frozen list of a surface other branches keep growing
 

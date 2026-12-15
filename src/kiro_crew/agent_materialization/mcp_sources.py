@@ -926,7 +926,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 if name in _stale:
                     _project_modifier_keys(mcps[name], spec)
                 if answered and _declares_server(spec) and name in _unclaimed - edition_names:
-                    for key in {"command", *_COMMAND_UNIT_KEYS}.difference(spec):
+                    for key in {"command", *_COMMAND_UNIT_KEYS, "url", "headers"}.difference(spec):
                         mcps[name].pop(key, None)
                 # mcps[name] is a private copy (globals were copied in above),
                 # so update() does not mutate any source dict.

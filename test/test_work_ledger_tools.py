@@ -484,7 +484,8 @@ async def test_item_closed_is_409_for_both_halves():
 
 
 @pytest.mark.asyncio
-async def test_item_cap_exceeded_is_409():
+async def test_item_cap_exceeded_is_409(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     await two_by_two()
     # Past the goal's default concurrency cap of 6, so the store's open cap bites.
     status, _ = await _record(
@@ -584,7 +585,8 @@ async def test_the_read_carries_the_goal_total_and_no_item_cap():
 
 
 @pytest.mark.asyncio
-async def test_a_cap_past_its_ceiling_is_refused_400():
+async def test_a_cap_past_its_ceiling_is_refused_400(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     await two_by_two()
     # The removed ``item_cap`` is refused as an unknown field.
     status, body = await _record(CONDUCTOR_A, {"action": "goal", "item_cap": 20})
@@ -595,28 +597,20 @@ async def test_a_cap_past_its_ceiling_is_refused_400():
     assert status == 400
 
 
-@pytest.mark.parametrize("fabric", [False, True])
-def test_the_tool_schemas_spell_the_stores_cap_ceilings(fabric, monkeypatch):
-    """The validator is built at import with the fabric's ceiling and narrowed per call
-    to main's bound with the fabric off (``fabric_fields.narrowed``). The MCP schema is
-    built per list, so it quotes the bound in force: main's off, the fabric's on."""
+def test_the_tool_schemas_spell_the_stores_cap_ceilings(monkeypatch):
+    """The MCP schema and the validator quote the store's own ceilings, so a value the
+    schema admits is never one the store then refuses under a different code."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import mcp_work
-
-    if fabric:
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
-    ceiling = wl.FABRIC_MAX_GOAL_CONCURRENCY_CAP if fabric else wl.MAX_GOAL_CONCURRENCY_CAP
 
     record = validation.WORK_LEDGER_RECORD_SCHEMA
     assert all(f.name != "item_cap" for f in record.fields)
     concurrency = next(f for f in record.fields if f.name == "concurrency_cap")
-    assert (concurrency.min_val, concurrency.max_val) == (1, wl.FABRIC_MAX_GOAL_CONCURRENCY_CAP)
+    assert (concurrency.min_val, concurrency.max_val) == (1, wl.MAX_GOAL_CONCURRENCY_CAP)
     tool = next(t for t in mcp_work._tool_definitions() if t["name"] == "work_ledger_record")
     props = tool["inputSchema"]["properties"]
     assert "item_cap" not in props and "item_cap" not in mcp_work._RECORD_FIELDS
-    assert props["concurrency_cap"]["maximum"] == ceiling == wl.max_goal_concurrency_cap()
-    default = "default none." if fabric else f"default {ceiling}, the store's own bound."
-    assert default in props["concurrency_cap"]["description"]
-    assert wl.MAX_GOAL_CONCURRENCY_CAP == 32
+    assert props["concurrency_cap"]["maximum"] == wl.MAX_GOAL_CONCURRENCY_CAP
     assert "concurrency_cap" in mcp_work._RECORD_FIELDS
 
 

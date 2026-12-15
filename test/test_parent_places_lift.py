@@ -32,11 +32,11 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.fixture
 def lifted(monkeypatch):
     """The default on a gateway whose chats share processes."""
-    monkeypatch.delenv(limits_off.MEMORY_GUARDS_ENV, raising=False)
     monkeypatch.setattr(limits_off, "_shares", lambda: True)
 
 
-def test_the_bound_is_capped_with_the_limits_on() -> None:
+def test_the_bound_is_capped_where_chats_do_not_share(monkeypatch) -> None:
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
     assert parent_places_capped() is True
 
 
@@ -52,9 +52,14 @@ def test_the_bound_comes_back_alone(lifted, monkeypatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
-async def test_lifted_the_ninth_sub_agent_shares_its_parents_process(lifted) -> None:
+async def test_lifted_the_ninth_sub_agent_shares_its_parents_process(lifted, monkeypatch) -> None:
     from test_session_sharing import _cfg_patch, _wait_until_done
 
+    import kiro_crew.subagent as subagent
+
+    # Lifted, the agent budget admits by the host's own free memory, which
+    # ``healthy_host_memory`` does not pin: a runner short of memory holds the start.
+    monkeypatch.setattr(subagent, "_available_memory_gb", lambda *_a, **_k: 8.0)
     manager, sessions, runtime = TestTheRunHonoursTheCap._manager(KAS_SHARED_CHILDREN_PER_PARENT)
     with (
         _cfg_patch() as load,
@@ -99,7 +104,7 @@ def test_lifted_a_ninth_step_still_meets_mains_shared_nodes_bound(lifted) -> Non
     """The lift is for sub-agents only: ``shared_nodes`` refuses a ninth step, so it
     takes the dedicated path. That path's origin is pooled on this line, so the pool
     may still place the step on any of its processes, the chat's own included."""
-    from kiro_crew.acp.chat_runtime_sharing import SHAREABLE_ORIGINS_POOLED
+    from kiro_crew.acp.chat_runtime_sharing_fabric import SHAREABLE_ORIGINS_POOLED
     from kiro_crew.messaging.link import telemetry_channel_of
 
     sessions = _Sessions()

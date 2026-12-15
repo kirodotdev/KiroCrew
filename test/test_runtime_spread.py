@@ -13,6 +13,7 @@ import itertools
 import pytest
 
 import kiro_crew.runtime_ownership as ro
+import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import runtime_spread
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -31,7 +32,7 @@ class _Runtime:
 @pytest.fixture
 def fresh(monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(ro, "_now", lambda: now[0])
+    monkeypatch.setattr(rof, "_now", lambda: now[0])
     monkeypatch.setattr(runtime_spread, "engine_ceiling", lambda: 3)
     ro._reset_for_tests()
     yield now
@@ -53,8 +54,8 @@ def _place_one_by_one(keys, _now):
     async def run():
         out = []
         for key in keys:
-            acq = await ro.RUNTIME_OWNERSHIP.acquire("k", key, spawn, cap=1_000_000)
-            ro.RUNTIME_OWNERSHIP.mark_started(acq.lease)
+            acq = await ro.table().acquire("k", key, spawn, cap=1_000_000)
+            ro.table().mark_started(acq.lease)
             out.append(acq)
         return out
 

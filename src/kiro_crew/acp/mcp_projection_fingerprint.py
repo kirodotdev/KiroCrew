@@ -48,7 +48,6 @@ from typing import Any
 
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
-from kiro_crew.mcp_gateway.http_session import granted_frame
 from kiro_crew.start_priority import START_PRIORITY_ENV
 
 #: Stands in for the session's stub token in the digested text.
@@ -133,10 +132,13 @@ def projection_fingerprint(
         "helperParent": helper_parent,
     }
     text = json.dumps(carried, sort_keys=True, separators=(",", ":"), default=str)
-    grant = granted_frame(stub_token) if stub_token and runtime_fabric_on() else {}
-    if grant:
-        text = text.replace(grant["token"], "<http-grant-token>")
-        text += json.dumps(grant["servers"], sort_keys=True)
+    if stub_token and runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_session import granted_frame  # noqa: PLC0415
+
+        grant = granted_frame(stub_token)
+        if grant:
+            text = text.replace(grant["token"], "<http-grant-token>")
+            text += json.dumps(grant["servers"], sort_keys=True)
     if stub_token:
         text = text.replace(stub_token, _TOKEN_PLACEHOLDER)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()

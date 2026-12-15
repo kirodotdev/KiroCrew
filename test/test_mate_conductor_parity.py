@@ -140,7 +140,8 @@ def test_every_root_charter_section_is_shared_or_allowlisted() -> None:
     )
 
 
-def test_every_shared_rule_reaches_the_crewmate_conductor() -> None:
+def test_every_shared_rule_reaches_the_crewmate_conductor(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     text = _mate_ledger_text()
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in text
@@ -447,6 +448,12 @@ def test_a_mapped_crewmate_conductor_loads_only_its_mapped_skills(
 
 
 @pytest.fixture
+def _fabric_off_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The switch off before a spec is written: requested ahead of the spec fixture."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
+@pytest.fixture
 def specs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
     return _install(tmp_path, monkeypatch)
 
@@ -482,6 +489,7 @@ def test_conductor_mode_runs_the_charter_this_file_compares() -> None:
     )
 
 
+@pytest.mark.usefixtures("_fabric_off_first")
 def test_every_shared_rule_renders_on_both_installed_conductors(specs) -> None:
     """Each shared rule is in the prompt the root's spec file carries AND in the text
     the crewmate's chat is given, so neither side can lose one alone."""
@@ -684,6 +692,7 @@ def test_a_team_lead_carries_every_shared_rule_in_its_prompt(
     restating them, so every agent that conducts from it carries them in its prompt:
     the root charter and a Bot's ``conductor.patrol`` (above), and a team lead set as
     ``agent.crew_mode_agent``, through ``_SHARED_CONDUCTOR_RULES_BLOCK``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     prompt = _team_lead_prompt(tmp_path, monkeypatch)
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in prompt
@@ -823,6 +832,7 @@ def test_a_conducting_worker_carries_every_shared_rule(
     """The piece renders every shared rule the team lead carries, so the three agents
     that conduct from ``goal-conductor`` (the root conductor, a Bot's thread and a
     Bot's conducting worker) are held to one copy of each rule."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     text = _worker_conducts_text()
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in text

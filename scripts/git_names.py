@@ -120,15 +120,16 @@ _LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
 
 def shown(name: str) -> str:
     """*name* for a line of output: C-quoted as git quotes it when it holds a
-    control character or a code point that ends a line (``_LINE_BREAKING``), else
-    as it is.
+    control character or a code point that ends a line (``_LINE_BREAKING``), or
+    starts with a double quote, which a reader would take for a quoted spelling;
+    else as it is.
 
     Every name a script prints goes through this, so a name is never more than
     one line of output and never starts a line of its own; matching keeps the raw
     name. Any other name is printed as it is, so a printed
     test path is still the path pytest is given.
     """
-    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+    if not name.startswith('"') and not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
         return name
     out = []
     for c in name:

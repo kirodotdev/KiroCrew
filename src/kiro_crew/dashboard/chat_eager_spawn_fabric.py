@@ -1,0 +1,89 @@
+"""The runtime fabric's start place for a pre-warm (``chat_turn.eager_spawn._eager_spawn``),
+loaded only with the switch on. It lives outside ``chat_turn``: that package imports
+each of its modules when the runner composes.
+
+With the switch off a pre-warm past main's cap is skipped and one under it takes a
+permit of main's ``asyncio.Semaphore`` (``chat_runner._eager_spawn_sem``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, cast
+
+from kiro_crew.runtime_ownership import table
+from kiro_crew.start_priority import PrioritySemaphore, StartPriority
+
+if TYPE_CHECKING:
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
+
+#: The fabric's permits, built at its first use: a start that founds a process waits
+#: here at its start priority instead of being skipped. One per process, as main's.
+_SEM: PrioritySemaphore | None = None
+
+
+def place_sem() -> PrioritySemaphore:
+    """The fabric's pre-warm permits, ``chat_runner._EAGER_SPAWN_MAX_CONCURRENT`` wide."""
+    global _SEM
+    if _SEM is None:
+        from kiro_crew.dashboard import chat_runner
+
+        _SEM = PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+    return _SEM
+
+
+@contextlib.asynccontextmanager
+async def start_place(priority: StartPriority, focus_resume: bool) -> AsyncIterator[bool]:
+    """Wait for this pre-warm's place; yields True when it joins a shared process, and
+    gives back the permit it took otherwise."""
+    from kiro_crew import cpu_lane
+
+    # This task's own class, as its claim will set it, so the prediction reads the same.
+    cpu_lane.PRIORITY.set(priority)
+    cpu_lane.PERSON_PLACEMENT.set(focus_resume)
+    joins_shared = await _start_place(priority)
+    try:
+        yield joins_shared
+    finally:
+        if not joins_shared:
+            place_sem().release(priority)
+
+
+async def _start_place(priority: StartPriority) -> bool:
+    """Wait until this pre-warm may start; True when it joins a shared process.
+
+    A start that joins a shared process already running or launching takes no
+    permit: with a shared runtime there is no start limit. One that would found a
+    process waits in :func:`place_sem` at *priority* (FIFO, foreground first)
+    rather than being skipped, and goes without a permit the moment a shared place
+    opens while it waits. False means it holds a permit at *priority*, which the
+    caller releases. A person's message does not wait here: their turn starts the
+    session itself, and this start then stands down.
+    """
+    ownership = cast("FabricRuntimeOwnership", table())
+    sem = place_sem()
+    if ownership.join_place_free():
+        return True
+    acquire = asyncio.create_task(sem.acquire(priority))
+    try:
+        while not acquire.done():
+            change = asyncio.create_task(ownership.wait_for_place_change())
+            try:
+                await asyncio.wait({acquire, change}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                change.cancel()
+            if not acquire.done() and ownership.join_place_free():
+                acquire.cancel()
+                try:
+                    await acquire
+                except asyncio.CancelledError:
+                    return True
+    except BaseException:
+        acquire.cancel()
+        if acquire.done() and not acquire.cancelled() and acquire.exception() is None:
+            sem.release(priority)
+        raise
+    acquire.result()
+    return False

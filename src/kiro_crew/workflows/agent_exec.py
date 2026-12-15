@@ -38,7 +38,6 @@ from kiro_crew.acp_backends import (
     selectable_backends,
     selectable_stored_backend_values,
 )
-from kiro_crew.agent_budget import AGENT_BUDGET, workflow_run_key
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_COMPLETE,
@@ -53,6 +52,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
@@ -621,16 +621,18 @@ def build_agent_fn(
         if memory_scope is not None:
             if session is not None:
                 key = memory_scope.worker_key(f"named:{session}")
-            await memory_scope.prepare(
-                context_builder,
-                key,
-                step_agent=opts.get("agent") or default_agent or "",
-                mcp_servers=opts.get("mcp_servers"),
-                backend=backend_kwargs.get("backend_override"),
-                session=session,
-            )
-        # The step runs on a slot its run reserved (``agent_budget.workflow_run_key``).
-        AGENT_BUDGET.note_parent(key, workflow_run_key(run_id))
+            if runtime_fabric_on():
+                from kiro_crew.workflow_memory_fabric import prepare_step
+
+                await prepare_step(
+                    memory_scope, context_builder, key, opts, default_agent, backend_kwargs, session
+                )
+            else:
+                await memory_scope.prepare(context_builder, key)
+        if runtime_fabric_on():  # the step runs on a slot its run reserved
+            from kiro_crew.workflow_memory_fabric import note_run_child
+
+            note_run_child(key, run_id)
 
         # On a KAS chat's own process when it may host the step (shared_nodes),
         # else a process of its own as before.

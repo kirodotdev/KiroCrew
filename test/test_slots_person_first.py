@@ -19,11 +19,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
 
-from kiro_crew import cpu_lane, limits_off
+from kiro_crew import cpu_lane
+from kiro_crew import fabric_slots_push as slots_push_fabric
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_frame, slots_push
+from kiro_crew.dashboard.state_parts import slots_frame
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
@@ -73,9 +74,8 @@ class _Turn:
 @pytest.fixture
 def pass_clock(monkeypatch, tmp_path) -> _Clock:
     fake = _Clock()
-    monkeypatch.setattr(slots_push, "_pass_clock", fake)
+    monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", fake)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     return fake
 
 
@@ -132,9 +132,12 @@ def _lists(monkeypatch, state: DashboardState) -> list[dict]:
     return out
 
 
-def _push(state: DashboardState, **kw: Any) -> None:
+def _push(state: DashboardState, *, inline: bool = False) -> None:
     state._slots_broadcast_last = -1e9
-    state.push_slots_update(**kw)
+    if inline:
+        slots_push_fabric.push_inline(state)
+    else:
+        state.push_slots_update()
 
 
 def _wire(state: DashboardState, key: str) -> dict:
@@ -293,22 +296,6 @@ async def test_a_turn_admitted_mid_pass_holds_its_next_slice_on_the_same_budget(
         assert len(lists) == 1 and len(lists[0]["data"]) == ROWS
     finally:
         cpu_lane.person_frame_close(second)
-
-
-@pytest.mark.asyncio
-async def test_no_limits_cpu_lane_lifts_the_wait(monkeypatch, pass_clock):
-    monkeypatch.setenv(limits_off.ENV, limits_off.CPU_LANE)
-    built: list[str] = []
-    state = _state(monkeypatch, pass_clock, built, n=SOME)
-    lists = _lists(monkeypatch, state)
-    turn = _Turn()
-    cpu_lane.person_frame_open(turn)
-    try:
-        _push(state)
-        await _runs_to_its_end_unheld(state._slots_pass_task)
-        assert len(lists) == 1
-    finally:
-        cpu_lane.person_frame_close(turn)
 
 
 @pytest.mark.asyncio
@@ -492,7 +479,6 @@ def test_a_close_for_a_turn_that_never_waited_wakes_nobody():
 
 @pytest.mark.asyncio
 async def test_a_timed_out_or_cancelled_wait_leaves_no_waiter(monkeypatch):
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", DEFAULT_INTERVAL_SECS)
     gate = cpu_lane._background_gate()
     turn = _Turn()
@@ -541,7 +527,6 @@ class _TickingClock:
 @pytest.mark.asyncio
 async def test_a_rounds_second_wait_times_out_on_what_its_budget_has_left(monkeypatch):
     """The second wait of a round runs its REAL timeout: the budget left, not a whole budget."""
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     clock = _TickingClock()
     monkeypatch.setattr(cpu_lane, "_now", clock)
     monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", FALLBACK_TIMEOUT_SECS)
@@ -646,7 +631,7 @@ async def test_a_send_whose_push_starts_the_pass_before_dispatch_opens_the_gate_
     assert at_gate == [0], (
         f"the pass built {at_gate} rows before the person's turn opened its gate: the dispatch "
         "now takes more task hops than the two (spawn_guarded_turn's wrapper, then the turn) "
-        "that slots_push._sliced_slots_pass yields for before a round's first gate check"
+        "that slots_push_fabric._sliced_slots_pass yields for before a round's first gate check"
     )
     assert at_close == at_gate, (
         f"rows built at the gate's open {at_gate} and close {at_close}: the pass built rows "

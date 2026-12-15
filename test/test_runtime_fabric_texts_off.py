@@ -9,7 +9,9 @@ and member patrol ones are main 7c8d101d998's and this line's on that main, and 
 conductor and team-lead specs' and the member patrol's main add36d38c6d's (its first-step
 paragraph in the conductor's, its time sentence and its wake-check wording in all three,
 carried as written into the on text too), and every hash main 41b3bb88f3c's (one worker
-per independent line, and the plan check when an item closes).
+per independent line, and the plan check when an item closes), and the worker spec's
+and ``crewmate:worker.principles`` main d4fa08b4e84's (report-and-end-the-turn
+rule, carried as written into the on text too).
 """
 
 from __future__ import annotations
@@ -21,21 +23,28 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import agent, edition_locks, fabric_fields, fabric_texts
+from kiro_crew import (
+    agent,
+    edition_locks,
+    fabric_fields,
+    fabric_fields_on,
+    fabric_texts,
+    fabric_texts_on,
+)
 
 #: consumer -> (main's sha256, the trunk's sha256).
 HASHES = {
     "conductor_spec": (
         "8ce231f2958db7706f5219c30a80b4ca6c153040247d01e436ba62173d7c8f3c",
-        "bec268baede4779d1e443010f2fbf45525a239688ca26e69c3c79619551539a1",
+        "c7c9692c9e17608bfe45ff7b9faeb9350b34a1ef4105dff8080d04eadac25888",
     ),
     "team_lead_spec": (
         "385c19fe4bc85a204e06e7cca809ffecd847de3fcbb71e97d28e44e4115895b0",
         "a1c39bbd8ee0f1d3589470ec80ad2b13b4e14b914a27cbe9bcf1dec75df1411d",
     ),
     "worker_spec": (
-        "8e7023576a63cf94097f0a617f8653e58ef2be66a572d567110941346cf7cd65",
-        "2663335889c8e3f1840b601094ba8bb1f0d1bc227ce662ed87ebdf0be2d8b2ad",
+        "d53c60c74d5bb6c92460b82abd044e36c1c8089de54c97b5863566887b001269",
+        "ea6576c2e0ba29f4c8bae06112790c1cc867c5bbf65b5c4f4563bed6bc3707af",
     ),
     "member:conductor.patrol": (
         "f0fa4e9c3874f278b4b2c56d333be793282641fbe0369600cde4af8cfa5a059f",
@@ -58,8 +67,8 @@ HASHES = {
         "a3e9a9cd92aab85695134a7b56436d0b251df8976a6431538474bb94bcdcf966",
     ),
     "crewmate:worker.principles": (
-        "19ac466061c0d166ea1c597a71b107cf7ecb6c51faa1bc16a77c8219ff8181f9",
-        "06ce5e272eeba7270df3dcb21701c5cadda5f4a554b199257f6f7bff3f44a818",
+        "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
+        "c5c0e500bfaa97dd1e47d70b06f5519a9cf1fe3c35bc6b9045a73dc563612818",
     ),
 }
 
@@ -92,7 +101,7 @@ RECORDED = {
 MAINS_TEXT_SHAS = {
     "crewmate:conductor.patrol": "08e2dbe9dd50736fcc6768896fdda24a8f9da65503b0bfc3a3b8a0c1b53a1a2d",
     "crewmate:worker.conducts": "a951ae512063b4505490d83959d115b7abe739eae68d0ac2c7ac80380136c63f",
-    "crewmate:worker.principles": "19ac466061c0d166ea1c597a71b107cf7ecb6c51faa1bc16a77c8219ff8181f9",
+    "crewmate:worker.principles": "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
     "desc:accept_eval": "3c38025179bfe30893705770309575cbee4ae64f3b764bd18e3e5025cc5231ba",
     "desc:accept_eval.items": "2257dd13ccc70a6bf23b1a8a5270dde6e252377d5229ee9f516d5e5e52b3ebf3",
     "desc:work_dispatch": "762803ac730f1f90cd6f76e6aea51e9418b0e567467a621eb66f67a5741da6d5",
@@ -117,6 +126,8 @@ MAINS_TEXT_SHAS = {
 def fabric(request) -> bool:
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     return request.param
 
 
@@ -162,10 +173,11 @@ def test_each_consumer_renders_mains_text_off_and_the_trunks_on(fabric, tmp_path
 def test_only_the_recorded_names_differ_between_the_two_texts(tmp_path, monkeypatch):
     """The on rendering of every consumer is the off one with only the recorded
     blocks swapped (and the one added section inserted)."""
-    names = set(fabric_texts.ON_TEXTS) | {
+    names = set(fabric_texts_on.ON_TEXTS) | {
         f"crewmate:{k}" for k in json.loads(_crewmate_fabric_file()) if not k.startswith("_")
     }
     assert names == RECORDED
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     off = _renderings(tmp_path / "off", monkeypatch)
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     on = _renderings(tmp_path / "on", monkeypatch)
@@ -177,10 +189,10 @@ def test_only_the_recorded_names_differ_between_the_two_texts(tmp_path, monkeypa
     ):
         expected = off[name]
         for section, text in sections:
-            if section in fabric_texts.ON_TEXTS:
-                expected = expected.replace(text, fabric_texts.ON_TEXTS[section], 1)
-            if section in fabric_texts.ON_INSERTS:
-                expected = expected.replace(text, text + fabric_texts.ON_INSERTS[section][1], 1)
+            if section in fabric_texts_on.ON_TEXTS:
+                expected = expected.replace(text, fabric_texts_on.ON_TEXTS[section], 1)
+            if section in fabric_texts_on.ON_INSERTS:
+                expected = expected.replace(text, text + fabric_texts_on.ON_INSERTS[section][1], 1)
         assert expected == on[name], name
     changed = {name for name in off if off[name] != on[name]}
     assert {name for name in changed if name.startswith("crewmate:")} <= RECORDED
@@ -200,13 +212,14 @@ def _crewmate_fabric_file() -> str:
 def _gated_patterns() -> list[re.Pattern[str]]:
     """Derived from the validators' own table: an argument set (``name=``, not a quoted
     attribute such as a code block's ``summary="..."``) or a tool by name."""
-    fields = sorted({f for names in fabric_fields.FABRIC_FIELDS.values() for f in names})
+    fields = sorted({f for names in fabric_fields_on.FABRIC_FIELDS.values() for f in names})
     return [re.compile(rf"\b{re.escape(f)}=(?!\")") for f in fields] + [
         re.compile(rf"\b{re.escape(t)}\b") for t in sorted(fabric_fields.FABRIC_TOOLS)
     ]
 
 
 def test_no_off_text_tells_the_model_to_send_a_gated_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     out: dict[str, Any] = _renderings(tmp_path, monkeypatch)
     hits = {
         name: [p.pattern for p in _gated_patterns() if p.search(text)] for name, text in out.items()
@@ -234,57 +247,50 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
     assert _sha(worker_prompt()) == HASHES["worker_spec"][0]
 
 
-#: Gated names that are also everyday words in other skills (a `settle` animation, an
-#: `items` array field): only their set form (``name=``) or their ``work_dispatch``
-#: forms count as a mention.
-_COMMON_WORDS = {"items", "summary", "limit", "after", "settle"}
+#: The model-read files a person or the Guide reads in either state, by sha256 of
+#: main's copy: a static file cannot follow the switch, so each is main's, byte for
+#: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
+# B=fea283d6d34 value: sha256 of `git show fea283d6d34:src/kiro_crew/<path>`;
+# docs/session-control.md is d4fa08b4e84's; docs/configuration.md and
+# docs/memory-and-learning.md are c42fc83deec's.
+MAINS_STATIC_FILE_SHAS = {
+    "config/prompt.md": "77e0155443fb47f5982d5d175a3d00e0f9aef1409c82a9708b63929e352a68ed",
+    "builtin_skills/goal-conductor/SKILL.md": "e04e9284d59c37af2fa96cb7f10503dab858418d72476d17a1ed560c3a695a9e",
+    "builtin_skills/goal-conductor/references/dispatch.md": "1caa4945b1bf196509e567198f2073824c3d829a299ddb91a9dd3d8e62ee368a",
+    "builtin_skills/goal-conductor/references/patrol-statuses.md": "090323861c2b99d6887d826ad5a898b10efc11e3d3b668c7e7355af8ec71738b",
+    "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
+    "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
+    "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
+    "docs/agent-spec-fields.md": "ba0dc14248c528610f5e57fa83761a1a84ae6009ecfbf483e7c0e58505d13d6a",
+    "docs/configuration.md": "8243f6009fa99a9902c1a787a1237ca2edee6ba3bea6b86256ed0ec0773d950f",
+    "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
+    "docs/memory-and-learning.md": "694846409faee50fe8a657516509e96e317098287817b54d45743bc42bee2d38",
+    "docs/session-control.md": "4ea003355ee8ab6a7b6729ee6769899ec743edfe8f3cee3580925e79b2b71722",
+    "docs/subagents.md": "8c16e441c3f5d3e3d1f7112b95ea314059e04de834015b4344fa3fa3639036b9",
+    "docs/work-ledger.md": "55188d89fb34caaa2b4cb6dcbbae9f8e9d51a4fc2b4d585af0f18fb7a77fbf7d",
+}
 
 
-@pytest.mark.parametrize(
-    "tree, mains_own", [("builtin_skills", set()), ("docs", {"limit"})], ids=["skills", "docs"]
-)
-def test_every_skill_line_naming_a_gated_name_carries_the_on_condition(tree, mains_own):
-    """The skills and the packaged docs are static files: a paragraph that names a fabric
-    argument or tool says it needs the preview (in itself or its section's lead), so off
-    it teaches nothing main refuses. Main's name none of them this way, except the docs'
-    ``spawn_status(limit=...)``, main's own argument (*mains_own*)."""
+@pytest.mark.parametrize("rel", sorted(MAINS_STATIC_FILE_SHAS))
+def test_the_prompt_skills_and_docs_are_mains_byte_for_byte(rel):
     from pathlib import Path
 
-    names = {f for fields in fabric_fields.FABRIC_FIELDS.values() for f in fields}
-    names |= set(fabric_fields.FABRIC_TOOLS) | {"mcp_request"}
-    plain = sorted(names - _COMMON_WORDS)
-    mention = re.compile(
-        r"\b(" + "|".join(map(re.escape, sorted(names - mains_own))) + r")=(?!\")"
-        r"|`(" + "|".join(map(re.escape, plain)) + r")`"
-        r"|\b(" + "|".join(map(re.escape, sorted(fabric_fields.FABRIC_TOOLS))) + r")\b"
-        r"|with `items`|Pass `items`|\(`items`\)|`items` and templates"
-    )
-    condition = re.compile(r"Runtime\s+Fabric")
-    root = Path(fabric_fields.__file__).parent / tree
-    unconditioned, seen = [], 0
-    for path in sorted(root.rglob("*.md")):
-        for section in re.split(r"\n(?=#{1,6} )", path.read_text(encoding="utf-8")):
-            paragraphs = section.split("\n\n")
-            lead = condition.search("\n\n".join(paragraphs[:2]))
-            for paragraph in paragraphs:
-                if mention.search(paragraph):
-                    seen += 1
-                    if not (lead or condition.search(paragraph)):
-                        unconditioned.append(f"{path.relative_to(root)}: {paragraph[:80]}")
-    assert seen and unconditioned == []
+    path = Path(fabric_fields.__file__).parent / rel
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("armed_on", [False, True], ids=["armed-off", "armed-on"])
 async def test_a_stored_patrol_survives_a_switch_flip(fabric, armed_on, tmp_path):
-    """A patrol armed under one state and reloaded under the other keeps firing: both
-    texts are shipped texts (main keeps every earlier text the same way across an
-    upgrade), so the fire-time check (``is_fixed_patrol_payload``) admits either."""
+    """A patrol reloaded after a switch flip: with the fabric on both texts are shipped
+    texts, so the fire-time check (``is_fixed_patrol_payload``) admits either. Off the
+    shipped set is main's, so a row holding the on text is not the fixed patrol, as
+    main answers for any text it never shipped."""
     from kiro_crew import conductor_patrol
     from kiro_crew.autonudge import AutoNudgeService
 
     message = (
-        fabric_texts.ON_TEXTS["patrol_message"] if armed_on else conductor_patrol.PATROL_MESSAGE
+        fabric_texts_on.ON_TEXTS["patrol_message"] if armed_on else conductor_patrol.PATROL_MESSAGE
     )
     svc = AutoNudgeService(base_dir=tmp_path)
     try:
@@ -304,7 +310,10 @@ async def test_a_stored_patrol_survives_a_switch_flip(fabric, armed_on, tmp_path
         reloaded._load()
         stored = reloaded.get_by_slot("dashboard:chat-patrol-1")
         assert stored is not None and stored.message == message
-        assert conductor_patrol.is_fixed_patrol_payload(stored)
+        if armed_on and not fabric:
+            assert not conductor_patrol.is_fixed_patrol_payload(stored)
+        else:
+            assert conductor_patrol.is_fixed_patrol_payload(stored)
     finally:
         reloaded.stop()
 
@@ -314,10 +323,10 @@ def test_rules_block_replaces_each_changed_rule_on(runtime_fabric_on):
     fabric text and not main's, so a rule ``str.replace`` misses goes red by name."""
     rules = agent._LEDGER_CONDUCTOR_RULES
     block = fabric_texts.rules_block(agent._SHARED_CONDUCTOR_RULES_BLOCK, rules)
-    changed = [name for name in rules if name in fabric_texts.ON_TEXTS]
+    changed = [name for name in rules if name in fabric_texts_on.ON_TEXTS]
     assert changed
     for name in changed:
-        on = fabric_texts.ON_TEXTS[name].strip()
+        on = fabric_texts_on.ON_TEXTS[name].strip()
         assert on in block, name
         # Main's text is gone, unless the fabric's only appends to it.
         assert rules[name].strip() in on or rules[name].strip() not in block, name
@@ -387,7 +396,7 @@ def _main_keys(name: str, texts: dict[str, str]) -> list[str]:
 def test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against(monkeypatch):
     """Main's own text of every name the fabric replaces, by sha256, beside the fabric's
     text. A change on main to one of these texts turns this red until someone has
-    carried main's change into the fabric's text (``fabric_texts.ON_TEXTS``,
+    carried main's change into the fabric's text (``fabric_texts_on.ON_TEXTS``,
     ``crewmate_prompts_fabric.json``) and recorded main's new sha here."""
     monkeypatch.delenv(edition_locks.RUNTIME_FABRIC_ENV, raising=False)
     texts = _mains_text_by_name()
@@ -445,4 +454,4 @@ def test_main_rule_is_in_mains_text_and_in_the_fabrics(name, sentence, monkeypat
     texts = _mains_text_by_name()
     keys = _main_keys(name, texts)
     assert keys and all(_words(sentence) in _words(texts[key]) for key in keys)
-    assert _words(sentence) in _words(fabric_texts._on_text(name) or "")
+    assert _words(sentence) in _words(fabric_texts_on.on_text(name) or "")

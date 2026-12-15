@@ -125,10 +125,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         update_app,
     )
     from kiro_crew.apps.manager_lookup import (  # noqa: F401
-        _DECLARED_MEMO,
-        _DECLARED_MEMO_MAX,
-        _RACY_WINDOW_NS,
-        _READS,
         AgentOwner,
         _absence_is_genuine,
         _add_adoption_row,
@@ -139,11 +135,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_display_name,
         _app_registered_agent,
         _declared_agents,
-        _note_read,
+        _declared_reader,
         _owner_json,
-        _remembered_declared_agents,
         _screened_spec_path,
-        _stamps,
         app_agent_backend_refusal,
         app_agent_launch_refusal,
         app_command_agent_refusal,
@@ -171,6 +165,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RECORDED_NAMES_SETTLE_NS,
         _SCOPE_WIDENING,
         _STALE_SIGNATURE,
+        _TOKEN_CUTOFF_STEP,
+        _TOKEN_FLOOR_MAX_LEAD,
         _TREE_SWAP_LAST_CAP,
         _VALID_LIFECYCLE,
         _VALID_ORIGIN,
@@ -186,6 +182,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         InstalledApp,
         InstalledRecordShapeError,
         SessionControlWidening,
+        _approved_grants,
         _approved_grants_after_manifest_change,
         _approved_grants_path,
         _approved_grants_row,
@@ -206,6 +203,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _import_app_tree_grants,
         _import_app_tree_grants_locked,
         _is_sidecar_entry,
+        _known_app_grants,
         _live_manifest,
         _manifest_reader,
         _next_token_cutoff,
@@ -228,6 +226,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _session_approval_consent_unrecorded,
         _session_approval_save_rule,
         _session_control_widening,
+        _staged_app_grants,
         _SwapState,
         _tree_swap,
         _tree_swap_guard,
@@ -251,6 +250,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         app_dir,
         app_record_lock,
         app_token_cutoff,
+        app_token_iat_floor,
         approved_manifest_permissions,
         apps_dir,
         get_app_manifest,
@@ -318,7 +318,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import asyncio  # noqa: F401
     import contextlib  # noqa: F401
-    import contextvars  # noqa: F401
     import errno  # noqa: F401
     import functools  # noqa: F401
     import ipaddress  # noqa: F401
@@ -444,6 +443,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.atomic_write import (  # noqa: F401
         atomic_write,
+        fsync_dir,
         rename_with_retry,
         replace_with_retry,
     )
@@ -455,6 +455,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         read_config_text,
         read_endorsed_config_text,
         update_config_locked,
+    )
+    from kiro_crew.edition_locks import (  # noqa: F401
+        runtime_fabric_on,
     )
     from kiro_crew.jsonl_util import (  # noqa: F401
         open_regular_nofollow,

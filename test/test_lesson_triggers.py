@@ -109,6 +109,45 @@ def test_prefix_matches_the_argv_start_of_any_command_in_the_line() -> None:
     assert not lt.trigger_matches(t, ("shell",), {"command": 'echo "rm -rf build"'})
 
 
+@pytest.mark.parametrize(
+    "pattern, command",
+    [
+        ("npm test", "CI=1 npm test"),
+        ("pytest", "PYTHONPATH=src pytest -x"),
+        ("git push", "A=1 B=2 git push origin main"),
+        ("git push", "TRACE+=verbose git push origin main"),
+        ("git push", "cd repo && GIT_TRACE=1 git push"),
+        ("git push", 'GIT_SSH_COMMAND="ssh -i key" git push'),
+    ],
+)
+def test_prefix_meets_a_command_run_with_variable_assignments_in_front(pattern, command) -> None:
+    t = lt.parse_trigger({"tool": "shell", "command": pattern, "match": "prefix"})
+    assert lt.trigger_matches(t, ("shell",), {"command": command})
+
+
+def test_only_assignments_in_front_of_the_command_word_are_stepped_over() -> None:
+    make = lt.parse_trigger({"tool": "shell", "command": "make", "match": "prefix"})
+    assert not lt.trigger_matches(make, ("shell",), {"command": "echo X=1 make"})
+    assert not lt.trigger_matches(make, ("shell",), {"command": "X=1"})
+    assert not lt.trigger_matches(make, ("shell",), {"command": '"X=1" make'})
+    written = lt.parse_trigger({"tool": "shell", "command": "CI=1 npm", "match": "prefix"})
+    assert lt.trigger_matches(written, ("shell",), {"command": "CI=1 npm test"})
+    assert not lt.trigger_matches(written, ("shell",), {"command": "npm test"})
+
+
+@pytest.mark.parametrize(
+    "pattern, command",
+    [
+        ("rm -rf", "NOTE='never rm -rf here' $EDITOR notes"),
+        ("git push", 'MSG="then git push now" ./x.sh > log'),
+        ("rm -rf", "NOTE='never rm -rf here' vi notes"),
+    ],
+)
+def test_a_quoted_assignment_value_is_never_read_as_the_command(pattern, command) -> None:
+    t = lt.parse_trigger({"tool": "shell", "command": pattern, "match": "prefix"})
+    assert not lt.trigger_matches(t, ("shell",), {"command": command})
+
+
 @pytest.mark.parametrize("command", ["cd build\nrm -rf out", "x;rm -rf out", "true|rm -rf out"])
 def test_prefix_meets_a_command_after_a_newline_or_a_glued_separator(command) -> None:
     t = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
@@ -124,6 +163,74 @@ def test_a_quoted_separator_does_not_start_a_new_command() -> None:
 def test_a_quoted_newline_does_not_start_a_new_command(command) -> None:
     t = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
     assert not lt.trigger_matches(t, ("shell",), {"command": command})
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git log --format='%h; rm -rf x'",
+        'git commit --message="drop it; rm -rf build"',
+        'grep -e"x|rm -rf y" notes.txt',
+    ],
+)
+def test_a_separator_quoted_inside_a_word_does_not_start_a_command(command) -> None:
+    t = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
+    assert not lt.trigger_matches(t, ("shell",), {"command": command})
+
+
+@pytest.mark.parametrize(
+    "command", ["git log --format='%h %s' -3 && rm -rf build", "echo 'a\\';rm -rf build"]
+)
+def test_a_live_separator_after_a_quote_still_splits(command) -> None:
+    t = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
+    assert lt.trigger_matches(t, ("shell",), {"command": command})
+
+
+@pytest.mark.parametrize(
+    "pattern, command, met",
+    [
+        ("rm -rf", "''rm -rf b", True),
+        ("git push", '"git"push x', False),
+        ("echo ab", "echo 'a'b", True),
+    ],
+)
+def test_quoted_and_plain_text_that_touch_make_one_word(pattern, command, met) -> None:
+    t = lt.parse_trigger({"tool": "shell", "command": pattern, "match": "prefix"})
+    assert lt.trigger_matches(t, ("shell",), {"command": command}) is met
+
+
+@pytest.mark.parametrize(
+    "pattern, command",
+    [
+        ("rm -rf", "'$'rm'' -rf build"),
+        ("ls ~/x", "ls '~'/x"),
+        ("ls ~/x", "ls ''~/x"),
+        ("ls ~/x", "ls '$HOME'/x"),
+        ("echo ab", "echo 'a'\"''\"b"),
+    ],
+)
+def test_a_quoted_word_the_normalizer_reads_otherwise_reads_as_on_main(pattern, command) -> None:
+    t = lt.parse_trigger({"tool": "shell", "command": pattern, "match": "prefix"})
+    assert not lt.trigger_matches(t, ("shell",), {"command": command})
+
+
+def test_a_command_outside_the_simple_grammar_reads_as_on_main() -> None:
+    rm_rf = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
+    npm_test = lt.parse_trigger({"tool": "shell", "command": "npm test", "match": "prefix"})
+    wraps = {0: ("x", "y"), 1: ("'x", "y'"), 2: ('"x', 'y"')}  # by quote state, as _LEAVES
+    for state, chars in lt._LEAVES.items():
+        for c in sorted(chars):
+            construct = wraps[state][0] + c + wraps[state][1]
+            # Read by _raw_tokens: a quote inside a word holds no separator...
+            quoted = f"git log --format='%h; rm -rf x' {construct}"
+            assert lt.trigger_matches(rm_rf, ("shell",), {"command": quoted}), construct
+            # ...and nothing in front of the command word is stepped over,
+            prefixed = f"CI=1 npm test {construct}"
+            assert not lt.trigger_matches(npm_test, ("shell",), {"command": prefixed}), construct
+            # ...even when only the pattern holds the character.
+            raw = {"tool": "shell", "command": f"npm test {construct}", "match": "prefix"}
+            fits = f"CI=1 npm test 'x{c}y'"
+            assert not lt.trigger_matches(lt.parse_trigger(raw), ("shell",), {"command": fits}), c
 
 
 def test_the_notice_scrubs_lesson_text_and_frames_it_as_learned() -> None:
@@ -185,6 +292,36 @@ def test_enforce_shows_a_lesson_once_per_session() -> None:
         _lessons(SHELL_WARN), ("shell",), call, session_key="s2", mode="enforce", ledger=ledger
     )
     assert RULE in other.notice
+
+
+@pytest.mark.parametrize("mode", ("enforce", "shadow"))
+def test_a_call_with_an_env_prefix_is_shown_in_enforce_and_counted_in_shadow(mode) -> None:
+    npm_test = {"tool": "shell", "command": "npm test", "match": "prefix"}
+    d = ltr.decide(
+        _lessons(npm_test),
+        ("shell",),
+        {"command": "CI=1 npm test"},
+        session_key="s",
+        mode=mode,
+        ledger=lt.WarnLedger(),
+    )
+    assert d.hits
+    assert (RULE in d.notice) == (mode == "enforce")
+
+
+def test_a_quoted_separator_leaves_the_one_showing_for_the_command_it_is_about() -> None:
+    ledger = lt.WarnLedger()
+    rm_rf = {"tool": "shell", "command": "rm -rf", "match": "prefix"}
+    for command, shown in (("git log --format='%h; rm -rf x'", False), ("rm -rf build", True)):
+        d = ltr.decide(
+            _lessons(rm_rf),
+            ("shell",),
+            {"command": command},
+            session_key="s",
+            mode="enforce",
+            ledger=ledger,
+        )
+        assert (RULE in d.notice) == shown, command
 
 
 @pytest.mark.parametrize("mode", ("shadow", "off"))

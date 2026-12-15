@@ -1475,7 +1475,7 @@ def _launch_hint(folded: str) -> bool:
     """*folded* is a launch hint the runtime fabric reads; off, none is (main's drop)."""
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    return folded in SPEC_ENV_LAUNCH_HINTS and runtime_fabric_on()
+    return runtime_fabric_on() and folded in SPEC_ENV_LAUNCH_HINTS
 
 
 def sanitize_spec_env(

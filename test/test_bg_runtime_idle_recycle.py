@@ -225,7 +225,9 @@ async def test_the_hook_still_reaps_drained_runtimes(cfg):
 
 
 @pytest.mark.asyncio
-async def test_an_empty_kas_runtime_is_parked_after_two_minutes(cfg, monkeypatch):
+async def test_an_empty_kas_runtime_is_parked_after_two_minutes(
+    cfg, monkeypatch, runtime_fabric_on
+):
     """An empty engine still holds ~224 MB: KAS's is parked once empty that long."""
     import kiro_crew.session_background as bg
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -248,7 +250,30 @@ async def test_an_empty_kas_runtime_is_parked_after_two_minutes(cfg, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_session_on_the_runtime_restarts_its_empty_clock(cfg, monkeypatch):
+async def test_off_an_empty_kas_runtime_is_kept_as_on_main(cfg, monkeypatch):
+    """Main keeps an empty background engine until its age or memory ceiling."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    import kiro_crew.session_background as bg
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, bg)
+    mgr = SessionManager(cfg, provider_factory=_provider_factory())
+    rt = _runtime(busy=False, stale=None)
+    rt.acp_backend = ACP_BACKEND_KAS
+    mgr._bg_runtime = rt
+
+    assert await mgr._reap_idle_stale_bg_runtime() is False
+    clock.advance(bg.BG_EMPTY_RETIRE_SECS + 1)
+    assert await mgr._reap_idle_stale_bg_runtime() is False
+    assert mgr._draining_bg_runtimes == []
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_session_on_the_runtime_restarts_its_empty_clock(
+    cfg, monkeypatch, runtime_fabric_on
+):
     import kiro_crew.session_background as bg
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 

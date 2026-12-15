@@ -15,6 +15,9 @@ from typing import Any
 import pytest
 
 from kiro_crew.mcp_gateway import claim as claim_mod
+from kiro_crew.mcp_gateway import claim_fabric
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 _LIVE, _DEAD = 1000, 1001
 
@@ -136,17 +139,17 @@ def test_a_pass_that_stops_at_the_cap_forgets_its_mark(monkeypatch: pytest.Monke
     """The early exit (back at the cap mid-walk) ends the overflow: the next write walks."""
     monkeypatch.setattr(claim_mod.platform_compat, "pid_exists", lambda alive: alive)
     table: "OrderedDict[str, bool]" = OrderedDict((f"t{i:05d}", True) for i in range(1000))
-    claim_mod._drop_dead_over_cap(table, "t", lambda v: v)  # all live: the mark is 2,000
+    claim_fabric._drop_dead_over_cap(table, "t", lambda v: v)  # all live: the mark is 2,000
     for i in range(600):
         table[f"t{i:05d}"] = False  # 600 of them die; 400 stay live
     for i in range(1000, 2001):
         table[f"t{i:05d}"] = False  # 2,001 entries: past the mark, the walk runs
-    claim_mod._drop_dead_over_cap(table, "t", lambda v: v)
+    claim_fabric._drop_dead_over_cap(table, "t", lambda v: v)
     assert len(table) == claim_mod.MAX_SESSION_BINDINGS
-    assert "t" not in claim_mod._NEXT_PASS
+    assert "t" not in claim_fabric._NEXT_PASS
 
     table["late"] = False  # 513: a new overflow, so a dead entry goes at once
-    claim_mod._drop_dead_over_cap(table, "t", lambda v: v)
+    claim_fabric._drop_dead_over_cap(table, "t", lambda v: v)
     assert len(table) == claim_mod.MAX_SESSION_BINDINGS
 
 
@@ -157,10 +160,10 @@ def test_a_walk_that_lands_on_the_cap_logs_nothing(
     _fill(claim_mod.MAX_SESSION_BINDINGS)
     claim_mod._SENT_CLAIMS["last"] = {"pid": _DEAD}
     with caplog.at_level(logging.WARNING, logger=claim_mod.logger.name):
-        claim_mod._drop_dead_over_cap(claim_mod._SENT_CLAIMS, "claim", lambda v: v["pid"])
+        claim_fabric._drop_dead_over_cap(claim_mod._SENT_CLAIMS, "claim", lambda v: v["pid"])
 
     assert len(claim_mod._SENT_CLAIMS) == claim_mod.MAX_SESSION_BINDINGS
-    assert "claim" not in claim_mod._NEXT_PASS
+    assert "claim" not in claim_fabric._NEXT_PASS
     assert _overflow_lines(caplog, "claim") == 0
 
 
@@ -172,7 +175,7 @@ def test_one_overflow_over_two_passes_logs_once(
         for i in range(1100):  # passes at 513 (mark 1,026) and at 1,027 (mark 2,054)
             claim_mod._remember_claim(f"t{i}", {"pid": _LIVE})
 
-    assert claim_mod._NEXT_PASS["claim"] == 2054
+    assert claim_fabric._NEXT_PASS["claim"] == 2054
     assert _overflow_lines(caplog, "claim") == 1
 
 

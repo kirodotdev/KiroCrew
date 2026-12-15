@@ -59,6 +59,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError
 from kiro_crew.acp.transport_errors import is_auth_failure_output
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_registry_loopback import LOOPBACK_HOST
 from kiro_crew.mcp_gateway.backend_handshake import INITIALIZE_DEADLINE_REASON
 
@@ -175,11 +176,14 @@ def is_front_connection_failure(
     writes onto one fails with :data:`_FETCH_FAILED`; the next connect waits on the
     socket the gateway holds and reaches the next daemon. Only for a *server* this
     session (*stub_session_token*) was granted on the front: an engine-run http
-    server's ``fetch failed`` says nothing about gatewayd.
+    server's ``fetch failed`` says nothing about gatewayd. The front runs only with
+    the Runtime Fabric on; off this is always ``False``.
     """
+    if not runtime_fabric_on():
+        return False
     if error_message != _FETCH_FAILED:
         return False
-    from kiro_crew.mcp_gateway import http_session
+    from kiro_crew.mcp_gateway import http_session  # noqa: PLC0415
 
     return http_session.served_on_front(stub_session_token, server)
 
@@ -188,6 +192,8 @@ def start_reattempt_reason(error_message: object, handle: Any, server: str) -> s
     """Why the readiness barrier's one re-attempt may fire, as its log line says, or ``""``."""
     if is_start_timeout_failure(error_message):
         return "timed out starting"
+    if not runtime_fabric_on():
+        return ""
     token = getattr(handle, "stub_session_token", "") or ""
     if is_front_connection_failure(error_message, token, server):
         return "lost its front connection starting"

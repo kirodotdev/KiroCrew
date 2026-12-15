@@ -394,6 +394,24 @@ test("managed check(): overlapping calls share ONE run and emit ONE verdict", as
   assert.strictEqual(states.filter((s) => s.state === "found").length, 1);
 });
 
+test("managed check(): a full check during an installed-only look still runs in full", async (t) => {
+  const { deps, states } = makeDeps({
+    externallyManaged: { managedBy: "m", updateCommand: "apply", checkCommand: "check" },
+  });
+  // The installed-only look finds nothing local (exit 1); the full check that
+  // follows finds a newer version remotely.
+  let runs = 0;
+  const { commands, optsList, restore } = stubSpawn(() => (++runs === 1 ? { code: 1 } : { code: 0, out: "2.0.0" }));
+  t.after(restore);
+  const u = initAutoUpdate(deps);
+  await Promise.all([u.check({ installedOnly: true }), u.check()]);
+  assert.deepStrictEqual(commands, ["check", "check"], "the full check must not join the local-only look");
+  assert.strictEqual(optsList[0].env.KIROCREW_UPDATE_CHECK_SCOPE, "installed");
+  assert.strictEqual(optsList[1].env.KIROCREW_UPDATE_CHECK_SCOPE, undefined);
+  assert.strictEqual(states.at(-1).state, "found");
+  assert.strictEqual(states.at(-1).version, "2.0.0");
+});
+
 test("managed check(): a check finishing after Download keeps the ready state", async (t) => {
   const { deps, states } = makeDeps({
     externallyManaged: { managedBy: "m", updateCommand: "apply", checkCommand: "check" },

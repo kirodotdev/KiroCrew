@@ -344,11 +344,12 @@ def note_foreground(state: "DashboardState", conn: int, slot_key: object) -> Non
     if isinstance(slot_key, str) and slot_key and len(slot_key) <= _MAX_FOREGROUND_KEY:
         slots[conn] = slot_key
         state.last_focused_slot = slot_key
-        # Function-local: quiet_workers reaches chat_summary, which this module's
-        # importers load later.
-        from kiro_crew.dashboard.quiet_workers import note_person_opened
+        if runtime_fabric_on():  # a person opened it: its worker is not quiet
+            # Function-local: quiet_workers reaches chat_summary, which this module's
+            # importers load later.
+            from kiro_crew.dashboard.quiet_workers import note_person_opened
 
-        note_person_opened(state, slot_key)
+            note_person_opened(state, slot_key)
         # A tab the restore still owes moves to the front of what is left of it.
         if (
             getattr(state, "restoring_open_slots", False)
@@ -426,6 +427,28 @@ def subagents_attached_now(state: "DashboardState", slot: "_ChatSlot") -> bool:
     return _attached_verdict(running, 0, slot)
 
 
+def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
+    """Whether a Kiro Workflows run is working or waiting on a person in *slot*'s chat.
+
+    The run lives in the chat's Kiro Agent process, which closing the slot stops,
+    and nothing reconnects a run a teardown the gateway chose ended. The chats
+    are the session manager's idle hold's (``idle_held_sessions``). Run rows
+    that cannot be read keep the slot.
+    """
+    from kiro_crew.dashboard.chat_utils import effective_session_key  # circular
+    from kiro_crew.dashboard.kas_workflow_triggers import idle_held_sessions
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    try:
+        if router is not None:
+            router.rows()
+    except Exception:  # noqa: BLE001 - an unanswerable probe keeps the slot
+        logger.debug("KAS run rows unreadable for %s", slot.key, exc_info=True)
+        return True
+    return effective_session_key(slot) in idle_held_sessions(state)
+
+
 def select_idle_slot_keys(
     state: "DashboardState",
     *,
@@ -448,10 +471,11 @@ def select_idle_slot_keys(
     per-slot checkpoint's rule), slots whose activity is unknown, with
     *skip_running* slots with a turn in flight, with *skip_app_owned* every
     app-owned slot, and with *skip_busy* slots a connected dashboard shows in
-    the foreground, waiting on an approval or with sub-agent work attached
+    the foreground, waiting on an approval, with sub-agent work attached or
+    with a Kiro Workflows run working or waiting on a person
     (:func:`foreground_slot_keys`, :func:`has_pending_approval`,
-    :func:`subagents_attached_now`). *active_slot* is never picked; the second
-    return value says whether it would have been.
+    :func:`subagents_attached_now`, :func:`kas_run_held`). *active_slot* is
+    never picked; the second return value says whether it would have been.
 
     An async caller passes *subscribed* from :func:`resource_subscribed_slot_keys`.
     Without it only memory answers (:func:`live_subscribed_slot_keys`), so where
@@ -484,6 +508,7 @@ def select_idle_slot_keys(
             name in foreground_slot_keys(state)
             or has_pending_approval(state, slot)
             or subagents_attached_now(state, slot)
+            or kas_run_held(state, slot)
         ):
             continue
         if name == active_slot:
@@ -546,6 +571,7 @@ def _still_idle_check(
             or name in foreground_slot_keys(state)
             or has_pending_approval(state, slot)
             or subagents_attached_now(state, slot)
+            or kas_run_held(state, slot)
         ):
             raise SlotCloseError(
                 "the session became active during the idle sweep", code="slot_not_idle"
@@ -594,17 +620,6 @@ def notify_left_in_history(
         logger.warning("Could not publish the History notice for %d tab(s)", count, exc_info=True)
 
 
-def _unheld_reach(names: list[str], mark: int) -> bool:
-    """Whether at least *mark* of *names* hold no open work. BLOCKING; stops at *mark*."""
-    unheld = 0
-    for name in names:
-        if unheld >= mark:
-            break
-        if not crew_bound_on_disk(name):
-            unheld += 1
-    return unheld >= mark
-
-
 async def sweep_idle_slots(
     state: "DashboardState", idle_days: int, *, now: float | None = None
 ) -> list[str]:
@@ -624,7 +639,9 @@ async def sweep_idle_slots(
     that path tells the owning app the person dismissed the tab, which an idle
     tab is not. Neither is a slot with any loop, active or paused, a slot a
     connected dashboard shows in the foreground, a slot waiting on an approval, a slot with sub-agent work attached (running, queued or still
-    delivering; a probe that cannot answer keeps the slot), or a crew worker tab
+    delivering; a probe that cannot answer keeps the slot), a slot whose Kiro
+    Workflows run is working or waiting on a person (or whose run rows cannot
+    be read), or a crew worker tab
     bound to an open work item. The same re-check runs right before
     ``close_slot`` (whose first step retires the slot's loop) and again right
     before the pop, so a slot that started a turn, got pinned, gained a loop, an
@@ -638,17 +655,12 @@ async def sweep_idle_slots(
     expiry = await state.read_folders(lambda folders: folder_expiry_cutoffs(state, folders, now))
     if not high_water and not expiry:
         return []
-    if high_water and runtime_fabric_on():
-        # A worker tab bound to open work is never archived, so it does not count toward
-        # the mark either: a fleet must not archive the person's own idle tabs. Only the
-        # high-water rule is dropped; a folder's own expiry still applies. Runtime
-        # Fabric behaviour: with it off the mark counts every tab.
-        names = list(state._slots)
-        mark = SWEEP_HIGH_WATER - (state.live_slot_count() - len(names))
-        if not await asyncio.to_thread(_unheld_reach, names, mark):
-            high_water = False
-            if not expiry:
-                return []
+    if high_water and runtime_fabric_on():  # tabs bound to open work are not counted
+        from kiro_crew.dashboard.slot_retention_fabric import high_water_held
+
+        high_water = await high_water_held(state)
+        if not high_water and not expiry:
+            return []
     # Each slot is judged by the folder it is filed in now; the re-check keeps one
     # filed elsewhere by the time it would close.
     filed_in = {name: _slot_folder_id(slot) for name, slot in state._slots.items()}

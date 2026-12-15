@@ -20,6 +20,7 @@ the card, off the event loop, the first time it sees a call.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew import web_ask_rule
@@ -91,6 +92,20 @@ def aws_card_mark(term: str) -> dict[str, str]:
 async def soft_card_mark(term: str, event: Any) -> dict[str, str]:
     """The card fields naming a soft-confirm card's row; ``{}`` for any other *term*."""
     return await _soft.card_mark(event) if term == _soft.TERM else {}
+
+
+def soft_card_text(mark: Mapping[str, Any]) -> str:
+    """The high-risk line and the row's reason a Slack or channel card shows, from
+    :func:`soft_card_mark`'s fields; ``""`` when *mark* names no row."""
+    if not mark.get("soft_confirm"):
+        return ""
+    return f"{_soft.HIGH_RISK_LINE} {mark.get('soft_confirm_why', '')}".rstrip()
+
+
+async def soft_card_line(phrases: list[str], event: Any) -> str:
+    """:func:`soft_card_text` for *event* when *phrases* (:func:`held_phrases`) hold
+    it for soft confirm; ``""`` otherwise."""
+    return soft_card_text(await _soft.card_mark(event)) if _soft.HELD_PHRASE in phrases else ""
 
 
 def audit_reason(term: str) -> str:

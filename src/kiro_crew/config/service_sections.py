@@ -46,7 +46,13 @@ class TaskRunnerConfig:
         default=DEFAULT_MAX_PARALLEL_STEPS,
         metadata=_meta(
             "Max Parallel Steps",
-            "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit. With the runtime_fabric feature preview on where this gateway's chats share engines or are refused them for a structural reason, there is no auto cap: 0 sets none, a positive value is the cap, and the agent budget admits each step.",
+            (
+                "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized"
+                " from available memory and agent.subagent_cost_gb, between 3 and "
+                "agent.subagent_auto_max (3 when memory cannot be read). A positive "
+                "value only *lowers* concurrency — it is capped at the auto maximum and"
+                " can never exceed the host-safe limit."
+            ),
         ),
     )
     workspace_dir: str = field(
@@ -121,6 +127,8 @@ class MessagingConfig:
             "DM Daily Reset Hour",
             "Local-time hour (0-23) at which the next DM starts a fresh session "
             "generation once per day. -1 (default) disables daily reset.",
+            min=-1,
+            max=23,
         ),
     )
     queue_mode: str = field(
@@ -493,6 +501,8 @@ class WorkLedgerConfig:
             "is 27), so raise it only where concurrency is already capped per level. "
             "Lowering it does not touch ledgers already open: new ledgers and new items "
             "at the levels it removes are refused.",
+            min=WORK_MAX_DEPTH_MIN,
+            max=WORK_MAX_DEPTH_MAX,
         ),
     )
     auto_resume: bool = field(

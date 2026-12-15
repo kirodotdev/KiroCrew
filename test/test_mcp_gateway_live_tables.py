@@ -24,6 +24,7 @@ from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import backend_caller_scope as caller_scope
 from kiro_crew.mcp_gateway import folder_scope
 from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway.daemon import control
 
 ME = os.getpid()
 START = platform_compat.get_process_start_id(ME)
@@ -74,6 +75,7 @@ async def test_past_the_bound_a_live_sessions_call_still_lands_in_its_own_folder
 
 
 @_POSIX
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_past_the_bound_a_folder_of_a_gone_runtime_is_dropped(tmp_path: Path):
     gone = reaped_pid()  # an exited child's pid
     folder_scope.record_session_folder("live-old", str(tmp_path / "l"), pid=ME, pid_start_id=START)
@@ -88,6 +90,28 @@ def test_past_the_bound_a_folder_of_a_gone_runtime_is_dropped(tmp_path: Path):
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_full_session_table_forgets_its_oldest_gone_runtime_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No pid names no live runtime: such entries go, oldest first (``live_bound``)."""
+    monkeypatch.setattr(folder_scope, "_MAX_SESSIONS", 2)
+    for key in ("s1", "s2", "s3", "s4"):
+        folder_scope.record_session_folder(key, str(tmp_path))
+    assert list(folder_scope._FOLDERS) == ["s3", "s4"]
+    assert folder_scope._EVICTED[0] == 2
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_forget_drops_the_runtimes_too_so_a_later_fill_drops_nothing(tmp_path: Path) -> None:
+    for key in ("g1", "g2"):
+        folder_scope.record_session_folder(key, str(tmp_path))
+    folder_scope.forget_session_folders()
+    for n in range(514):
+        folder_scope.record_session_folder(f"L{n}", str(tmp_path), pid=ME, pid_start_id=START)
+    assert [len(folder_scope._FOLDERS), folder_scope._EVICTED[0]] == [514, 0]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_past_the_bound_a_live_sessions_token_binding_is_kept():
     for n in range(N):
         gw._bind_token(f"tok-{n}", CallerContext(session_key=f"s{n}"), ME, START)
@@ -97,6 +121,7 @@ def test_past_the_bound_a_live_sessions_token_binding_is_kept():
 
 
 @_POSIX
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_past_the_bound_a_token_binding_of_a_gone_runtime_is_dropped():
     gone = reaped_pid()  # an exited child's pid
     gw._bind_token("tok-live-old", CallerContext(session_key="l"), ME, START)
@@ -110,6 +135,7 @@ def test_past_the_bound_a_token_binding_of_a_gone_runtime_is_dropped():
     assert len(gw._TOKEN_BINDINGS) == gw._MAX_TOKEN_BINDINGS
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_pass_that_drops_the_last_gone_entry_back_to_the_bound_says_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):
@@ -191,6 +217,8 @@ def test_with_the_fabric_off_no_table_holds_more_than_its_bound(
     of the three tables and says nothing; on keeps all four, as today."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.mcp_gateway import live_bound
     from kiro_crew.mcp_gateway.daemon import identity
 
@@ -212,3 +240,20 @@ def test_with_the_fabric_off_no_table_holds_more_than_its_bound(
     assert len(said) == (3 if fabric else 0), said
     assert not any("tok-" in m for m in said), "no bearer token is logged"
     gw._AGENT_BINDINGS.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_trusted_claim_keys_its_folder_to_the_claiming_runtime(tmp_path: Path):
+    from kiro_crew.mcp_gateway import folder_scope_fabric
+
+    frame = {
+        "type": "claim",
+        "pid": 4321,
+        "pid_start_id": "st",
+        "caller": {"session_key": "dashboard:chat-z"},
+        "work_dir": str(tmp_path),
+    }
+    await control._apply_claim(frame, folder_trusted=True)
+    assert folder_scope._FOLDERS["dashboard:chat-z"] == str(tmp_path)
+    assert folder_scope_fabric._RUNTIMES["dashboard:chat-z"] == (4321, "st")

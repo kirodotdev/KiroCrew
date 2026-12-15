@@ -28,7 +28,6 @@ import logging
 import math
 import os
 import tempfile
-import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -36,15 +35,16 @@ from typing import Any
 
 from kiro_crew import irq, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
-from kiro_crew.work_vocab import WORK_WAKE_STATUSES, is_death_report, wake_statuses
+from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
 
 logger = logging.getLogger(__name__)
 
 #: Mirrors ``work_ledger.MAX_ITEMS_PER_CONDUCTOR`` as a literal: importing the store
 #: for one integer would spend a ``_PERMITTED_STORE_IMPORTERS`` slot.
 #: ``test_probe_work_ledger.py`` fails if the source cap grows past it.
-_MAX_ITEMS_PER_CONDUCTOR = 256
+_MAX_ITEMS_PER_CONDUCTOR = 32
 
 #: Worker statuses whose ARRIVAL needs the conductor, as this gate reads them.
 #:
@@ -73,15 +73,11 @@ MAX_WAKES_PER_ITEM_PER_HOUR = 12
 
 _RATE_WINDOW_SECS = 3600.0
 
-#: Items one conductor tracks in the rate file. A bound of the FILE, not of the
-#: board: the open-item cap is lifted by default, and the rate file is rewritten
-#: whole on every wake, so its size is what one wake costs. Past it the item woken
-#: least recently loses its seen set, and at worst one report it already delivered
-#: wakes its conductor once more. Sixty-four times the guarded open cap (mirrored as
-#: ``_MAX_ITEMS_PER_CONDUCTOR`` above) covers a board of 16,384 workers: at 4,096 a
-#: 4,000-worker board sat at the edge, and every item past the bound loses its seen
-#: set and wakes its conductor again for a report already delivered.
-_MAX_TRACKED_ITEMS = 64 * _MAX_ITEMS_PER_CONDUCTOR
+#: Items one conductor tracks in the rate file. ``work_ledger`` caps a conductor
+#: at ``MAX_ITEMS_PER_CONDUCTOR`` items, so this is derived from that (mirrored as
+#: ``_MAX_ITEMS_PER_CONDUCTOR`` above) rather than guessed, with room for closed
+#: items still in the window.
+_MAX_TRACKED_ITEMS = 4 * _MAX_ITEMS_PER_CONDUCTOR
 
 #: Tokens remembered per item. They are the item's SEEN set: :func:`already_woke`
 #: answers from them, and the probe never re-reports a token found there. Derived, not
@@ -147,22 +143,8 @@ def _wake_times(entry: Any, *, since: float) -> tuple[float, ...]:
 
 #: Refuse to parse the rate file past this size: it is a bounded map of short ids to
 #: a bounded list of moments and a bounded list of tokens, so anything larger is
-#: damage rather than a record to trust. Derived from the tracked-item bound at 1 KiB
-#: an item (one watcher's entry measures about 110 bytes, four watchers' full seen
-#: sets under 1 KiB). A fixed 256,000 was reached by a real board near 1,700 items,
-#: and an ignored file reads as "nothing seen", so every delivered report woke its
-#: conductor again on every tick.
-_MAX_RATE_BYTES = _MAX_TRACKED_ITEMS * 1024
-
-#: The last parse of each rate file, by path: ``(inode, mtime_ns, size, map)``. The
-#: probe asks :func:`already_woke` once per event of every open item on every tick,
-#: and re-parsing the whole file each time made a quiet tick of a 4,000-item board
-#: take seconds. A writer replaces the file (a new inode), so a stale entry is never
-#: served; readers share the map and must not mutate it. A write stores the map it
-#: wrote, so the next read does not parse it again.
-_RATE_MEMO: dict[str, tuple[int, int, int, dict[str, Any]]] = {}
-_RATE_MEMO_LOCK = threading.Lock()
-_RATE_MEMO_MAX = 256
+#: damage rather than a record to trust.
+_MAX_RATE_BYTES = 256_000
 
 
 def worker_running(slot_table: Any, session_key: str) -> bool:
@@ -496,7 +478,7 @@ _REPEATABLE_STATUSES = frozenset({"blocked", "done"})
 
 
 def repeats_status(
-    previous_kind: str | None, previous_status: str | None, status: str | None, *texts: Any
+    previous_kind: str | None, previous_status: str | None, status: str | None
 ) -> bool:
     """Whether a report says the same status as the event just before it.
 
@@ -510,13 +492,9 @@ def repeats_status(
 
     Only a WAIT repeats (:data:`_REPEATABLE_STATUSES`). A ``question`` or a ``reply``
     is a new answer the conductor must read each time, and a conductor that answers
-    by ``session_send`` writes no ledger event between two of them. Nor does the
-    gateway's report of a worker death (``work_vocab.is_death_report``), nor the report
-    right after one: *texts* is the report's text, then the previous one's. The death
-    report is filed once per death, and what the worker says after it is news. The
-    probe and the push (``conductor_wake``) both ask here.
+    by ``session_send`` writes no ledger event between two of them.
     """
-    if (status or "").strip() not in _REPEATABLE_STATUSES or any(map(is_death_report, texts)):
+    if (status or "").strip() not in _REPEATABLE_STATUSES:
         return False
     if (previous_kind or "").strip() not in WORKER_EVENT_KINDS:
         return False
@@ -563,12 +541,13 @@ def repeats_wait(
     The same status, and for a ``question`` the same summary too: a re-worded
     question is a new ask, while a ``blocked`` re-worded is the same wait. The
     REASON is not on an event, so the caller checks it against the cause it last
-    delivered (:func:`cause_token`) before it treats the newest report as a repeat. The
-    gateway's report of a worker death (``work_vocab.is_death_report``) never repeats,
-    and nothing repeats one: each is filed once per death, and what follows it is news.
+    delivered (:func:`cause_token`) before it treats the newest report as a repeat.
     """
-    if is_death_report(text) or is_death_report(previous_text):
-        return False
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import breaks_repeat  # noqa: PLC0415 -- on only
+
+        if breaks_repeat(text, previous_text):
+            return False
     current = (status or "").strip()
     if current not in _WAIT_STATUSES or (previous_status or "").strip() != current:
         return False
@@ -645,7 +624,7 @@ def _rate_lock(conductor_key: str) -> Iterator[None]:
         yield
 
 
-def _read_rate(conductor_key: str, *, shared: bool = False) -> dict[str, Any]:
+def _read_rate(conductor_key: str) -> dict[str, Any]:
     """The rate map, or empty when there is nothing to trust.
 
     Best-effort by contract: a missing map means nothing has been rate-limited
@@ -658,28 +637,52 @@ def _read_rate(conductor_key: str, *, shared: bool = False) -> dict[str, Any]:
         path = _rate_path(conductor_key)
         if not path.is_file():
             return {}
-        st = path.stat()
-        if st.st_size > _MAX_RATE_BYTES:
+        if path.stat().st_size > _max_rate_bytes():
             logger.warning("wake gate: the rate file is past its own bound; ignoring it")
             return {}
-        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
-        if shared:
-            with _RATE_MEMO_LOCK:
-                kept = _RATE_MEMO.get(str(path))
-            if kept is not None and kept[:3] == stamp:
-                return kept[3]
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         logger.debug("wake gate: reading the rate file failed", exc_info=True)
         return {}
-    if not isinstance(value, dict):
-        return {}
-    if shared:
-        with _RATE_MEMO_LOCK:
-            if len(_RATE_MEMO) >= _RATE_MEMO_MAX:
-                _RATE_MEMO.pop(next(iter(_RATE_MEMO)))
-            _RATE_MEMO[str(path)] = (*stamp, value)
-    return value
+    return value if isinstance(value, dict) else {}
+
+
+def _max_rate_bytes() -> int:
+    """The rate file's size bound: main's, or the runtime fabric's with it on."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import MAX_RATE_BYTES  # noqa: PLC0415 -- on only
+
+        return MAX_RATE_BYTES
+    return _MAX_RATE_BYTES
+
+
+def _max_tracked_items() -> int:
+    """Items one conductor tracks in the rate file: main's, or the fabric's with it on."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import MAX_TRACKED_ITEMS  # noqa: PLC0415
+
+        return MAX_TRACKED_ITEMS
+    return _MAX_TRACKED_ITEMS
+
+
+def _read_shared(conductor_key: str) -> dict[str, Any]:
+    """The rate map for a reader that changes nothing: main's read; with the runtime
+    fabric on, the shared parse (``ledger_wake_fabric.read_rate_shared``)."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import read_rate_shared  # noqa: PLC0415
+
+        return read_rate_shared(conductor_key)
+    return _read_rate(conductor_key)
+
+
+def _read_for_write(conductor_key: str) -> dict[str, Any]:
+    """The rate map :func:`note_wake` changes: main's read; with the fabric on, the
+    shared parse with each entry copied."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import read_rate_for_write  # noqa: PLC0415
+
+        return read_rate_for_write(conductor_key)
+    return _read_rate(conductor_key)
 
 
 def _as_number(value: Any) -> float:
@@ -720,7 +723,7 @@ def within_rate_limit(conductor_key: str, item_id: str, *, now: float | None = N
     unchanged fact cannot spend the hour's allowance.
     """
     moment = time.time() if now is None else now
-    entry = _read_rate(conductor_key, shared=True).get(item_id)
+    entry = _read_shared(conductor_key).get(item_id)
     if not isinstance(entry, dict):
         return True
     charged = _wake_times(entry, since=moment - _RATE_WINDOW_SECS)
@@ -744,7 +747,7 @@ def already_woke(conductor_key: str, item_id: str, token: str, *, watcher: str =
     """
     if not token:
         return False
-    return token in _seen_tokens(_read_rate(conductor_key, shared=True).get(item_id), watcher)
+    return token in _seen_tokens(_read_shared(conductor_key).get(item_id), watcher)
 
 
 def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
@@ -810,12 +813,15 @@ def note_wake(
     moment = time.time() if now is None else now
     try:
         with _rate_lock(conductor_key):
-            # The shared parse, never changed in place: the entry and the map are copied.
-            current = _read_rate(conductor_key, shared=True)
+            if runtime_fabric_on():
+                current = _read_for_write(conductor_key)
+            else:
+                current = _read_rate(conductor_key)
             entry = current.get(item_id)
             remembered = _seen_tokens(entry, watcher)
             charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
-            entry = dict(entry) if isinstance(entry, dict) else {}
+            if not isinstance(entry, dict):
+                entry = {}
             entry["wakes"] = charged[:_MAX_STORED_WAKES]
             entry.pop("window_start", None)
             entry.pop("count", None)
@@ -841,14 +847,15 @@ def note_wake(
                 # Re-inserted last, so dict order is write order and the oldest set goes first.
                 seen[watcher] = head + kept[: _MAX_REMEMBERED_TOKENS - len(head)]
                 entry["seen"] = dict(list(seen.items())[-_MAX_WATCHERS_PER_ITEM:])
-            current = {**current, item_id: entry}
-            if len(current) > _MAX_TRACKED_ITEMS:
+            current[item_id] = entry
+            tracked = _max_tracked_items()
+            if len(current) > tracked:
                 ordered = sorted(
                     current.items(),
                     key=lambda kv: max(_wake_times(kv[1], since=-1.0), default=-1.0),
                     reverse=True,
                 )
-                current = dict(ordered[:_MAX_TRACKED_ITEMS])
+                current = dict(ordered[:tracked])
             return _write_rate(conductor_key, current)
     except OSError:
         logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
@@ -902,16 +909,10 @@ def _write_rate(conductor_key: str, current: dict[str, Any]) -> bool:
             except OSError:
                 pass
             raise
-        # The written map is the next read's answer, keyed on the stamp of the file
-        # this write put there: every writer holds the lock, so no replace lands
-        # between the rename and this stat, and any later replace misses the memo.
-        try:
-            st = path.stat()
-        except OSError:
-            return True
-        with _RATE_MEMO_LOCK:
-            if str(path) in _RATE_MEMO or len(_RATE_MEMO) < _RATE_MEMO_MAX:
-                _RATE_MEMO[str(path)] = (st.st_ino, st.st_mtime_ns, st.st_size, current)
+        if runtime_fabric_on():
+            from kiro_crew.ledger_wake_fabric import remember_written  # noqa: PLC0415
+
+            remember_written(path, current)
     except (OSError, ValueError, TypeError):
         logger.debug("wake gate: writing the rate file failed", exc_info=True)
         return False

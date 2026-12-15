@@ -14,6 +14,7 @@ import itertools
 import pytest
 
 import kiro_crew.runtime_ownership as ro
+import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import cpu_lane
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -50,7 +51,7 @@ def _spawner():
 async def _place(session_key: str, spawn, priority: StartPriority) -> ro.Acquisition:
     async def run() -> ro.Acquisition:
         cpu_lane.set_priority(priority)
-        return await ro.RUNTIME_OWNERSHIP.acquire("k", session_key, spawn, cap=64)
+        return await ro.table().acquire("k", session_key, spawn, cap=64)
 
     return await asyncio.create_task(run(), context=contextvars.copy_context())
 
@@ -99,7 +100,7 @@ async def test_a_worker_does_not_wait_on_a_persons_founding():
     worker = asyncio.ensure_future(_place("subagent:w1", slow_spawn, StartPriority.BACKGROUND))
     for _ in range(5):
         await asyncio.sleep(0)
-    assert len(ro.RUNTIME_OWNERSHIP._foundings) == 2
+    assert len(ro.table()._foundings) == 2
     gate.set()
     p, w = await finished(asyncio.gather(person, worker), "asyncio.gather(person, worker)")
     assert p.runtime is not w.runtime and not w.joined
@@ -107,8 +108,8 @@ async def test_a_worker_does_not_wait_on_a_persons_founding():
 
 @pytest.mark.asyncio
 async def test_a_burst_founds_no_more_engines_than_the_host_ceiling(monkeypatch):
-    monkeypatch.setattr(ro, "start_burst", lambda: 4)
-    monkeypatch.setattr(ro, "engine_ceiling", lambda: 2)
+    monkeypatch.setattr(rof, "start_burst", lambda: 4)
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
     gate = asyncio.Event()
     counter = itertools.count(1)
     spawned: list[int] = []
@@ -136,23 +137,19 @@ async def test_a_burst_founds_no_more_engines_than_the_host_ceiling(monkeypatch)
         assert done, "a start waited without a place ever freeing"
         for task in done:
             placed.append(task)
-            ro.RUNTIME_OWNERSHIP.mark_started(task.result().lease)
+            ro.table().mark_started(task.result().lease)
     assert len({t.result().runtime for t in placed}) == 2 and len(spawned) == 2
 
 
 def test_the_ceiling_follows_host_memory(monkeypatch):
     from kiro_crew import limits_off, platform_compat
 
-    monkeypatch.delenv(limits_off.ENV, raising=False)
     monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 32 * 1024)
-    assert ro.engine_ceiling() == 40
+    assert rof.engine_ceiling() == 40
     monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 1024)
-    assert ro.engine_ceiling() == 4
+    assert rof.engine_ceiling() == 4
     monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 0)
-    assert ro.engine_ceiling() == limits_off.UNLIMITED
-    monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 32 * 1024)
-    monkeypatch.setenv(limits_off.ENV, limits_off.START_BURST)
-    assert ro.engine_ceiling() == limits_off.UNLIMITED
+    assert rof.engine_ceiling() == limits_off.UNLIMITED
 
 
 @pytest.mark.asyncio
@@ -171,6 +168,6 @@ async def test_a_chat_last_on_a_workers_engine_does_not_rejoin_it_as_a_person():
     worker = await _place("subagent:w1", spawn, StartPriority.BACKGROUND)
     chat = await _place("dashboard:chat-1-1", spawn, StartPriority.BACKGROUND)
     assert chat.runtime is worker.runtime
-    await ro.RUNTIME_OWNERSHIP.release(chat.lease)
+    await ro.table().release(chat.lease)
     person = await _place("dashboard:chat-1-1", spawn, StartPriority.FOREGROUND)
     assert person.runtime is not worker.runtime and not person.joined

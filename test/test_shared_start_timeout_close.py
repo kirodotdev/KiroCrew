@@ -9,7 +9,7 @@ turns it red:
 
 * the resumed session and any other start found another engine, the tenant keeps
   its lease and nothing is killed -- drop the ``timed_out`` arm of
-  ``chat_share._close_poisoned``;
+  ``chat_share_fabric._close_poisoned``;
 * a founder's timeout with co-tenants closes the engine too, they keep their leases
   and nothing is killed -- put back ``if not joined:`` in ``_close_poisoned``;
 * a sole holder's timeout still kills its engine (the last-lease path);
@@ -37,6 +37,10 @@ from kiro_crew.acp.session_handle_runtime_contract import AcpFrameTooLarge
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, runtime_fabric_on
 
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 _OK = ("gen-1", "acct-A", "auto", False, True)
 _FOUNDER = "dashboard:chat-1-1790000000"
 _JOINER = "dashboard:chat-2-1790000000"
@@ -60,7 +64,9 @@ def _placement(session_key: str):
     return p
 
 
-@pytest.fixture(params=["0", "1"], ids=["fabric-off", "fabric-on"])
+#: The close is the fabric's (``chat_share_fabric._close_poisoned``); with the fabric off a
+#: stored preview runs main's placement, which has none (main's own tests pin it).
+@pytest.fixture(params=["1"], ids=["fabric-on"])
 def fabric(request, monkeypatch):
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, request.param)
     assert runtime_fabric_on() is (request.param == "1")
@@ -149,8 +155,9 @@ _MCP_FAILURE = "KAS managed MCP initialization failed: kirocrew-core: failed (40
 )
 def test_the_close_line_names_its_cause(fresh_table, fabric, failure, words, monkeypatch, caplog):
     import kiro_crew.providers.chat_share as share_mod
+    from kiro_crew.providers import chat_share_fabric as share_fabric
 
-    monkeypatch.setattr(share_mod, "_FRESH_MCP_FAILURES", {})
+    monkeypatch.setattr(share_fabric, "_FRESH_MCP_FAILURES", {})
     rt = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
     spawn = spawner(rt)
 
@@ -227,7 +234,10 @@ async def test_a_shared_failed_start_says_it_leaves_the_runtime(monkeypatch, cap
     share.place = AsyncMock(return_value=rt)
     share.abandon = AsyncMock()
     with (
-        patch("kiro_crew.providers.chat_share.resolve_chat_share", AsyncMock(return_value=share)),
+        patch(
+            "kiro_crew.providers.chat_share_fabric.resolve_chat_share",
+            AsyncMock(return_value=share),
+        ),
         patch("kiro_crew.providers.acp.AcpSessionProvider"),
         caplog.at_level(logging.WARNING, logger="kiro_crew.providers.acp"),
     ):
@@ -237,3 +247,46 @@ async def test_a_shared_failed_start_says_it_leaves_the_runtime(monkeypatch, cap
     assert len(lines) == 1 and lines[0].endswith("; leaving the shared runtime")
     share.abandon.assert_awaited_once()
     rt.kill.assert_not_awaited()
+
+
+class _SessionUp(Exception):
+    """Raised where the start builds its provider: the session is up by then."""
+
+
+@pytest.mark.asyncio
+async def test_a_shared_start_that_comes_up_marks_its_lease_on_the_gates_table(monkeypatch):
+    from test_chat_runtime_sharing import a_key
+
+    import kiro_crew.runtime_ownership as ro
+
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    ro._reset_for_tests()
+    table = ro.table()
+    assert table is not ro.RUNTIME_OWNERSHIP
+    placed = await table.acquire(
+        a_key(), _JOINER, spawner(_PlacedRuntime(pid=7031, backend=ACP_BACKEND_KAS)), cap=10
+    )
+    entry = table._by_lease[placed.lease]
+    assert placed.lease in entry.minted_at, "a fresh lease is a start in flight"
+    provider = _kiro_provider()
+    rt = _runtime(AsyncMock())
+    rt.create_session = AsyncMock(return_value=MagicMock(session_id="sess-up"))
+    share = MagicMock(lease=placed.lease, joined=True, leases_on_runtime=1)
+    share.place = AsyncMock(return_value=rt)
+    share.abandon = AsyncMock()
+    try:
+        with (
+            patch(
+                "kiro_crew.providers.chat_share_fabric.resolve_chat_share",
+                AsyncMock(return_value=share),
+            ),
+            patch(
+                "kiro_crew.providers.acp.AcpSessionProvider",
+                side_effect=_SessionUp,
+            ),
+        ):
+            with pytest.raises(_SessionUp):
+                await provider._start_kiro_runtime()
+        assert placed.lease not in entry.minted_at, "the start was not marked up"
+    finally:
+        ro._reset_for_tests()

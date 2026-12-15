@@ -655,10 +655,12 @@ def _on_front(monkeypatch, handle: AcpSessionHandle) -> None:
     """Grant *handle*'s required server on Crew's HTTP front, as ``serve_over_http`` does.
 
     The session's element is then an ``http`` element with no argv, so the roster
-    holds only the agent spec's direct launch, never the stub's.
+    holds only the agent spec's direct launch, never the stub's. The front runs only
+    with the Runtime Fabric on.
     """
     from kiro_crew.mcp_gateway import http_session
 
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     handle.stub_session_token = "stub-tok"
     frame = {"token": "front-tok", "servers": [_CORE]}
     granted = http_session._Granted("/run/gw.sock", frame, 40000, 1)

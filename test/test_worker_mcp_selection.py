@@ -33,10 +33,11 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _slot,
 )
 
+from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
 from kiro_crew import worker_mcp_selection as sel
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
-from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.execution_context import (
     ExecutionContext,
     MemoryStoreRef,
@@ -651,11 +652,13 @@ def test_a_remote_crew_is_refused_the_list():
     assert out.startswith("Error: mcp_servers is taken only") and not creates
 
 
-def test_both_schemas_take_the_list():
-    from kiro_crew.mcp_dashboard import TABLE
+def test_both_schemas_take_the_list(runtime_fabric_on):
+    """With the fabric on, the list carries ``mcp_servers`` (main's static rows do not)."""
+    from kiro_crew import mcp_dashboard_tool_list
 
+    tools = {tool["name"]: tool for tool in mcp_dashboard_tool_list._list_tools()}
     for name in ("session_create", "work_dispatch"):
-        schema = next(tool for tool in TABLE if tool.name == name).schema
+        schema = tools[name]["inputSchema"]
         assert schema["properties"]["mcp_servers"]["type"] == "array"
         assert "mcp_servers" not in schema.get("required", [])
 
@@ -865,9 +868,9 @@ def test_a_bots_own_worker_is_told_how_to_ask_for_a_kit_server(monkeypatch):
 
 def test_the_bot_and_its_worker_are_told_to_name_and_grant():
     from kiro_crew import crewmate_prompts
-    from kiro_crew.context_assembly import worker_mcp
+    from kiro_crew import fabric_worker_mcp as worker_mcp_fabric
 
-    rules = " ".join(worker_mcp._BOT_RULES.split())
+    rules = " ".join(worker_mcp_fabric._BOT_RULES.split())
     assert "`mcp_servers`" in rules and "`work_grant_mcp`" in rules
     principles = " ".join(crewmate_prompts.text("worker.principles").split())
     assert "`mcp_request`" in principles
@@ -960,11 +963,9 @@ def test_kas_withholds_crews_other_servers_by_default(selections, kas_agents):
 
 def test_kas_without_a_selection_projects_byte_for_byte(selections, kas_agents, monkeypatch):
     """Golden: the projection with the selection hooks bypassed equals the head's."""
-    from kiro_crew.acp.harness import kas as kas_harness
-
     head = json.dumps(_kas_block("dashboard:plain"), sort_keys=True)
-    monkeypatch.setattr(kas_harness, "narrowed_spec", lambda spec, selection, bare=False: spec)
-    monkeypatch.setattr(kas_harness, "narrowed_batch_with", lambda batch, sel_, bare, spec: batch)
+    monkeypatch.setattr(sel, "narrowed_spec", lambda spec, selection, bare=False: spec)
+    monkeypatch.setattr(sel, "narrowed_batch_with", lambda batch, sel_, bare, spec: batch)
     bypassed = json.dumps(_kas_block("dashboard:plain"), sort_keys=True)
 
     assert head == bypassed
@@ -972,20 +973,16 @@ def test_kas_without_a_selection_projects_byte_for_byte(selections, kas_agents, 
 
 def test_the_texts_say_where_the_default_holds_and_what_a_worker_gets_elsewhere():
     """L5: the default narrows only on SELECTION_BACKENDS; every text says so."""
-    from kiro_crew import fabric_texts
-    from kiro_crew.context_assembly import worker_mcp
+    from kiro_crew import fabric_texts_on
+    from kiro_crew import fabric_worker_mcp as worker_mcp_fabric
 
     names = (
         ", ".join(sorted(sel.SELECTION_BACKENDS)[:-1]) + f" or {sorted(sel.SELECTION_BACKENDS)[-1]}"
     )
-    dispatch = (
-        Path(sel.__file__).parent / "builtin_skills/goal-conductor/references/dispatch.md"
-    ).read_text(encoding="utf-8")
     texts = {
-        "prompt": fabric_texts.ON_INSERTS["bind_before_seed"][1],
-        "dispatch.md": dispatch,
-        "[WORKER MCP]": worker_mcp._PLAIN_RULES,
-        "[WORKER MCP] for a Bot": worker_mcp._BOT_RULES,
+        "prompt": fabric_texts_on.ON_INSERTS["bind_before_seed"][1],
+        "[WORKER MCP]": worker_mcp_fabric._PLAIN_RULES,
+        "[WORKER MCP] for a Bot": worker_mcp_fabric._BOT_RULES,
     }
     for where, text in texts.items():
         flat = " ".join(text.split())
@@ -1148,7 +1145,6 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
     from unittest.mock import AsyncMock
 
     from kiro_crew.dashboard import work_dispatch_batch as batch
-    from kiro_crew.dashboard.handlers import work_ledger as routes
 
     body = {
         "title": "t {{n}}",
@@ -1167,8 +1163,8 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
     )
     monkeypatch.setattr(batch, "_wait_for_a_seat", AsyncMock())
     # The items are not on a board: the start's own re-read of each would refuse them.
-    monkeypatch.setattr(routes, "batch_item_unstarted", lambda key, item_id: True)
-    monkeypatch.setattr(routes, "batch_note_start", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     for spec in specs:
         asyncio.run(
@@ -1190,7 +1186,7 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
 
 
 def test_the_batch_tool_forwards_the_list():
-    from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 
@@ -1367,7 +1363,7 @@ def test_the_session_tools_schema_says_what_an_omitted_list_gives():
     """``session_create`` / ``work_dispatch``'s ``mcp_servers`` text matches the code:
     the kept set is named, and an omitted list on the worker template is not every
     server (``takes_default``)."""
-    from kiro_crew.mcp_dashboard_session_tools import _MCP_SERVERS_PROPERTY
+    from kiro_crew.fabric_fields_on import _MCP_SERVERS_PROPERTY
 
     text = " ".join(_MCP_SERVERS_PROPERTY["description"].split())
 

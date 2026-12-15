@@ -77,7 +77,9 @@ class TestAgentSettingsPut:
         async with TestClient(TestServer(_agent_cfg_app())) as client:
             resp = await _put_agent(client, {"subagent_max_turns": 5})
             assert resp.status == 500
-            assert (await resp.json())["error"] == "config.json is corrupt"
+            answer = await resp.json()
+            assert answer["error"] == "failed to read config file"
+            assert answer["code"] == "config_unreadable"
         assert seeded_config.read_text(encoding="utf-8") == "<<not json>>"
 
     @pytest.mark.asyncio

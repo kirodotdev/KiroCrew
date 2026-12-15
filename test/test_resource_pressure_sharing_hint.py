@@ -71,24 +71,23 @@ class TestWhichSwitchIsOffered:
         assert sharing_hint(_cfg(mcp=False, acp=False)) == SharingHint(MCP_SHARING_URL)
 
     def test_an_mcp_switch_that_cannot_turn_on_falls_through_to_acp(
-        self, unlocked, mcp_can
+        self, unlocked, mcp_can, monkeypatch
     ) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         mcp_can["can"] = False
         assert sharing_hint(_cfg(mcp=False, acp=False)) == SharingHint(ACP_SHARING_URL)
 
-    def test_no_button_when_mcp_cannot_turn_on_and_acp_is_on(
-        self, unlocked, mcp_can, runtime_fabric_on
-    ) -> None:
-        # ACP sharing is on exactly when the runtime fabric is.
+    def test_no_button_when_mcp_cannot_turn_on_and_acp_is_on(self, unlocked, mcp_can) -> None:
         mcp_can["can"] = False
         assert sharing_hint(_cfg(mcp=False, acp=True)) is None
 
-    def test_acp_sharing_is_offered_once_mcp_sharing_is_on(self, unlocked, mcp_can) -> None:
+    def test_acp_sharing_is_offered_once_mcp_sharing_is_on(
+        self, unlocked, mcp_can, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         assert sharing_hint(_cfg(mcp=True, acp=False)) == SharingHint(ACP_SHARING_URL)
 
-    def test_nothing_is_offered_when_both_are_on(
-        self, unlocked, mcp_can, runtime_fabric_on
-    ) -> None:
+    def test_nothing_is_offered_when_both_are_on(self, unlocked, mcp_can) -> None:
         assert sharing_hint(_cfg(mcp=True, acp=True)) is None
 
     def test_a_build_that_locks_previews_never_offers_acp_sharing(

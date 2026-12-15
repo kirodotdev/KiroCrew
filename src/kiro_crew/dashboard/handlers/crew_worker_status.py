@@ -54,7 +54,7 @@ def _group(status: str, progress: str = "", looping: bool = False) -> str:
 
     A tool approval is ``approval``; a running turn or attached sub-agent is
     ``working``; a closed tab, a closed ledger item, or a worker that reported
-    ``done`` is ``done``; a worker
+    ``done`` (not since ruled ``fail``) is ``done``; a worker
     that reported ``blocked`` or ``question`` (whatever its ``reason``) and has not
     been answered since, or one with an open question card, waits on its conductor:
     ``with_conductor``. An idle
@@ -95,9 +95,10 @@ def _progress_of(item: Any, answered: bool = False) -> str:
     ``reason`` says: a ``needs_human`` reason tells the conductor to ask the person
     in its own chat, never the side panel to show the worker as needing them. Once
     that report is *answered* (:func:`_report_answered`) the next move is the
-    worker's again, as the Board and the stale rule read it.
+    worker's again, as the Board and the stale rule read it, as after a ``done`` ruled ``fail``.
     """
-    if getattr(item, "is_terminal", False) or getattr(item, "status", None) == "done":
+    done = getattr(item, "status", None) == "done" and getattr(item, "verdict", None) != "fail"
+    if getattr(item, "is_terminal", False) or done:
         return GROUP_DONE
     if getattr(item, "status", None) in _WAITING_REPORTS and not answered:
         return GROUP_WITH_CONDUCTOR

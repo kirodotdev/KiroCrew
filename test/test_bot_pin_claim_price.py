@@ -28,6 +28,7 @@ import pytest
 from kiro_crew import execution_context, limits_off, members, turn_class
 from kiro_crew import worker_mcp_selection as sel
 from kiro_crew.acp import chat_runtime_sharing as crs
+from kiro_crew.acp import chat_runtime_sharing_fabric as crs_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.agent_budget import EVERY_SERVER_WEIGHT, LEAN_WEIGHT, OWN_ENGINE_WEIGHT, AgentBudget
 from kiro_crew.config import live
@@ -99,20 +100,20 @@ def gateway(monkeypatch):
         bot = SimpleNamespace(acp_backend=state.pin, member_id=BOT)
         return SimpleNamespace(agent=agent, agents={BOT: bot}, mcp_gateway=mcp)
 
-    for env in (limits_off.ENV, limits_off.MEMORY_GUARDS_ENV, limits_off.START_LIMITS_ENV):
-        monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(live, "snapshot", snapshot)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: state.backend)
     monkeypatch.setattr(execution_context, "read_session_execution", lambda k, **_kw: state.record)
     monkeypatch.setattr(crs, "chat_runtime_sharing_enabled", lambda cfg: True)
     monkeypatch.setattr(crs, "chat_runtime_sharing_harness_enabled", lambda cfg, b: True)
-    monkeypatch.setattr(crs, "KAS_PER_SESSION_FIELDS", crs.KAS_PER_SESSION_FIELDS | {"work_dir"})
+    monkeypatch.setattr(
+        crs_fabric, "KAS_PER_SESSION_FIELDS", crs_fabric.KAS_PER_SESSION_FIELDS | {"work_dir"}
+    )
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, "chat-1-1"))
-    crs._LAST_KAS_READY.clear()
+    crs_fabric._LAST_KAS_READY.clear()
     turn_class.forget()
     yield state
     members.forget_crewmate_worker_session(KEY)
-    crs._LAST_KAS_READY.clear()
+    crs_fabric._LAST_KAS_READY.clear()
     turn_class.forget()
 
 
@@ -123,7 +124,7 @@ def _weight(state, gateway_backend: str, session: str, pin: str, notes: dict) ->
     if own_worker:
         members.note_crewmate_worker_session(KEY, BOT)
     for noted_pin, ready in notes.items():
-        crs.note_kas_ready(noted_pin, ready)
+        crs_fabric.note_kas_ready(noted_pin, ready)
     budget = AgentBudget(
         read_free=lambda: 100_000,
         read_machine=lambda: 2032,
@@ -261,7 +262,7 @@ def _live_edit(state, session: str, start: tuple, after: tuple, notes: dict) -> 
     if own_worker:
         members.note_crewmate_worker_session(KEY, BOT)
     for noted_pin, ready in notes.items():
-        crs.note_kas_ready(noted_pin, ready)
+        crs_fabric.note_kas_ready(noted_pin, ready)
 
     async def claim(budget) -> None:
         _priority, _share, price = await turn_class.classify_claim(KEY)

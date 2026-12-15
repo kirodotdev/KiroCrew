@@ -125,7 +125,7 @@
     "workers_search_clear": "검색 지우기",
     "workers_search_empty": "‘{{query}}’와 일치하는 크루가 없습니다.",
     "workers_sort_label": "멤버 정렬",
-    "workers_sort_default": "기본",
+    "workers_sort_default": "미완료 우선",
     "workers_sort_newest": "최신순",
     "workers_sort_oldest": "오래된순",
     "worker_started_at": "{{time}} 시작",
@@ -204,7 +204,9 @@
       "sign_in_url_not_verified_here": "이 {{productName}}이(가) 해당 로그인 URL을 확인할 수 없습니다. 이 주소가 포워딩된 포트 등을 통해 의도한 것과 다른 {{productName}}에 연결될 수 있거나, URL이 전부 복사되지 않았을 수 있습니다. 이 주소가 의도한 {{productName}}에 연결되는지 확인하고, 그곳에서 kirocrew token 을 실행한 뒤 새 로그인 URL을 아래에 붙여넣으세요.",
       "sign_in_page_gateway_id": "이 페이지는 ID가 {{id}}인 {{productName}}에서 제공됩니다. kirocrew token 이 URL과 함께 다른 ID를 출력했다면 그 URL은 다른 {{productName}}용입니다.",
       "token_exchange_unreachable": "게이트웨이에 연결할 수 없어 로그인 URL을 확인하지 못했습니다. 실행 중인지 확인한 뒤 Enter를 다시 누르세요.",
-      "unexpected_server_response": "예기치 않은 서버 응답"
+      "unexpected_server_response": "예기치 않은 서버 응답",
+      "relay_rate_limited_http_429": "잠시 기다려 주세요. Kiro 릴레이가 이 Crew에 대한 요청을 제한하고 있어요 (HTTP 429). 릴레이가 허용하면 대시보드가 다시 시도해요.",
+      "rate_limited_http_429": "잠시 기다려 주세요. Crew 앞에 있는 서버가 요청을 제한하고 있어요 (HTTP 429). 대시보드가 곧 다시 시도해요."
     }
   },
   "app": {
@@ -2509,6 +2511,20 @@
         "crew_api_scope_artifacts_read": "앱 자신의 아티팩트와 그 버전, 달린 댓글 읽기",
         "crew_api_scope_artifacts_write": "앱 자신의 아티팩트 만들기, 바꾸기, 삭제하기, 댓글 달기",
         "crew_api_scope_github_run": "승인한 gh 명령을 내 GitHub 로그인으로 이 컴퓨터에서 실행하게 하기. 앱은 내 GitHub 토큰을 받지 못함",
+        "crew_api_unattended_line": "앱이 시작한 채팅에서 묻지 않고 {{action}}",
+        "crew_api_unattended_fs_read": "이 컴퓨터의 파일 읽기",
+        "crew_api_unattended_fs_write": "이 컴퓨터의 파일 만들기 및 변경",
+        "crew_api_unattended_execute_bash": "이 컴퓨터에서 모든 명령 실행",
+        "crew_api_unattended_grep": "이 컴퓨터의 파일 안에서 검색",
+        "crew_api_unattended_glob": "이 컴퓨터의 파일을 이름으로 찾기",
+        "crew_api_unattended_web_fetch": "웹 페이지 열기",
+        "crew_api_unattended_web_search": "웹 검색",
+        "crew_api_unattended_use_aws": "내 AWS 로그인으로 AWS 명령 실행",
+        "crew_api_unattended_mcp": "애드온 ‘{{server}}’의 ‘{{tool}}’ 사용",
+        "crew_api_unattended_other": "기본 제공 도구 ‘{{tool}}’ 사용",
+        "crew_api_unattended_code": "이 컴퓨터의 코드에서 정의와 참조 찾기",
+        "crew_api_unattended_use_subagent": "작업 일부를 보조 에이전트에게 맡기기",
+        "crew_api_unattended_knowledge": "지식 베이스 검색 및 내용 추가",
         "aws_cli_heading": "이 앱은 AWS 프로필로 AWS 명령도 실행할 수 있습니다",
         "aws_cli_desc": "{{productName}}이(가) 이 앱을 대신해 정해진 S3, Cost Explorer, STS, 태깅 명령만 실행하며 프로필 이름만 넘깁니다. 이 명령들은 AWS 키를 출력하지 않습니다. S3 저장소나 Cost Explorer처럼 비용이 드는 명령은 해당 AWS 계정에서 그 서비스를 확인한 뒤에만 실행됩니다.",
         "workflows_heading": "이 앱이 앱 자신으로 실행하는 워크플로",
@@ -3046,6 +3062,7 @@
       "turn_interrupted_restored_card": "이전 턴이 중단되었습니다. ‘재개’는 그 턴만 다시 실행합니다. 대기 중인 메시지는 자동으로 보내지지 않습니다. ‘지금 보내기’(⚡)로 보내세요.",
       "turn_interrupted_restored_queue_other": "이전 턴이 중단되었습니다. ‘재개’는 그 턴만 다시 실행합니다. 대기 중인 메시지 {{count}}개는 자동으로 보내지지 않습니다. 대기열({{count}}개 대기 중 ^)을 열고 각각 ‘지금 보내기’(⚡)로 보내세요.",
       "upload_file": "파일 업로드",
+      "upload_photo_or_file": "사진 또는 파일",
       "upload_file_title": "파일 업로드 · Ctrl+Shift+U",
       "upload_file_title_mac": "파일 업로드 · ⌘⇧U",
       "use_a_skill": "스킬 사용",
@@ -3117,7 +3134,8 @@
       "composer_action_footer_host": "{{productName}}이(가) 초안을 확인했습니다. {{app}}은(는) 여전히 초안을 볼 수 없습니다.",
       "composer_action_needs_empty": "{{app}}은(는) 빈 메시지에만 넣을 수 있습니다. 먼저 초안을 비우세요.",
       "composer_action_would_resolve": "{{app}}의 텍스트가 /, ! 또는 @로 시작하거나 $skill, 파일, 이미지를 포함해 텍스트로 보내지지 않고 실행됩니다. 넣지 않았습니다.",
-      "composer_action_footer": "{{app}}은(는) 초안을 볼 수 없습니다. 텍스트는 그대로 들어가며, 보낼지는 직접 정합니다."
+      "composer_action_footer": "{{app}}은(는) 초안을 볼 수 없습니다. 텍스트는 그대로 들어가며, 보낼지는 직접 정합니다.",
+      "appSpotLabel": "{{app}} 컨트롤"
     },
     "chatPane": {
       "agent_list": "에이전트 목록",
@@ -3476,7 +3494,8 @@
     "errorNotice": {
       "dismiss": "닫기",
       "review_pending_change": "변경 사항 확인",
-      "open_config_note": "알림에서 안내 열기"
+      "open_config_note": "알림에서 안내 열기",
+      "waiting_for_crew": "Crew의 응답을 기다리고 있어요."
     },
     "excalidrawBlock": {
       "render_failed": "다이어그램을 렌더링할 수 없습니다 — 소스를 표시합니다"
@@ -8257,14 +8276,11 @@
       "load_failed": "이 채팅의 고정 메모리를 불러올 수 없습니다."
     },
     "workerGuidance": {
-      "missing": "현재 이 이름의 파일이 없습니다.",
       "chip": "워커 가이드 · {{n}}",
-      "title": "이 채팅 전용 워커 가이드",
+      "title": "워커 가이드 파일",
       "intro_access": "파일은 메모만 더할 뿐, 워커에게 새 도구나 접근 권한을 줄 수 없습니다.",
       "load_failed": "가이드 파일을 불러올 수 없습니다.",
-      "save_failed": "선택을 저장할 수 없습니다. 다시 시도하세요.",
       "no_files": "아직 가이드 파일이 없습니다. {{global}} 또는 작업 공간의 {{project}} 에 추가하세요.",
-      "layer_project": "프로젝트",
       "layer_global": "전역",
       "ignored": "무시된 설정: {{keys}}",
       "error_unreadable": "파일이 존재하는지, 링크가 아닌 실제 파일인지, 32 KB 미만인지, UTF-8로 저장되었는지 확인하세요.",
@@ -8272,16 +8288,32 @@
       "error_name_mismatch": "`name:` 값을 파일 이름({{stem}})으로 설정하세요.",
       "error_bad_name": "파일 이름과 `name:` 값을 하이픈으로 연결한 소문자 단어로 바꾸세요.",
       "error_no_description": "파일의 front matter에 `description:` 줄을 추가하세요.",
-      "default_when_none": "지정이 없는 작업의 기본값",
-      "default_none": "없음",
       "rules_label": "conductor 규칙",
-      "rules_none": "아직 없습니다. {{global}} 또는 작업 공간의 {{project}} 에 conductor.md 를 추가하세요.",
+      "rules_global": "전역",
+      "rules_project": "이 작업 공간",
+      "rules_global_scope": "기본 제공 conductor 를 쓰는 모든 채팅에 적용됩니다.",
+      "rules_project_scope": "이 작업 공간에서 기본 제공 conductor 를 쓰는 채팅에 적용됩니다.",
+      "rules_found": "찾음",
+      "rules_missing": "아직 파일 없음",
+      "rules_unusable": "읽지 않음. 파일이 비어 있지 않은지, 링크가 아닌 실제 파일인지, 32KB 미만인지, UTF-8 로 저장됐는지, 읽을 수 있는지 확인하세요.",
+      "rules_no_workspace": "이 채팅에는 작업 공간이 없습니다",
       "steering_label": "워크스페이스 스티어링",
       "steering_note": "스티어링 파일도 이 채팅에 적용됩니다.",
       "steering_open": "이 채팅의 스티어링 보기",
-      "edit_by_hand": "가이드 파일과 conductor.md 는 직접 편집하세요. 변경은 conductor 가 다음에 맡기는 작업부터 적용됩니다.",
+      "edit_by_hand": "이 파일들은 위 경로에서 직접 편집하세요. 가이드 변경은 다음에 맡기는 작업부터 적용됩니다. conductor.md 변경은 그 뒤에 시작한 conductor 채팅부터 적용됩니다.",
       "item_chip_hint": "{{path}} 의 워커 가이드",
-      "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다."
+      "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다.",
+      "how_picks": "conductor는 매 턴 아래 이름과 설명을 읽습니다. 작업마다 설명이 그 일에 맞는 파일을 하나 고르고, 맞는 것이 없으면 고르지 않습니다.",
+      "board_label": "보드의 각 작업에는 사용한 가이드를 보여 주는 라벨이 붙습니다.",
+      "layer_workspace": "작업 공간",
+      "hides_global": "같은 이름의 전역 파일을 가립니다."
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "삭제한 기본 제공 스킬",
+      "load_failed": "삭제한 기본 제공 스킬을 불러오지 못했습니다.",
+      "restore": "복원",
+      "restoring": "복원 중…",
+      "restore_failed": "이 스킬을 복원하지 못했습니다. 다시 시도하세요."
     },
     "softConfirm": {
       "high_risk": "높은 위험: 이 클라우드 명령은 되돌릴 수 없습니다. 한 번 허용은 이 호출만 실행합니다.",
@@ -8292,6 +8324,18 @@
       "always_root": "지금 실행하고 이 명령을 인수와 상관없이 항상 허용",
       "always_rule": "지금 실행하고 이 모든 명령을 항상 허용",
       "always_hint": "허용은 나중에 설정에서 제거할 수 있습니다."
+    },
+    "connectionBanner": {
+      "title": "지금은 Crew에 연결할 수 없어요",
+      "cause_relay_rate_limited": "Kiro 릴레이가 이 Crew에 대한 요청을 제한하고 있어요.",
+      "cause_edge_rate_limited": "터널 엣지가 이 Crew에 대한 요청을 제한하고 있어요.",
+      "cause_rate_limited": "Crew 앞에 있는 서버가 요청을 제한하고 있어요 (HTTP 429).",
+      "cause_relay_offline": "Crew의 컴퓨터가 Kiro 릴레이에 연결되어 있지 않아요.",
+      "cause_proxy_unavailable": "Crew 앞에 있는 서버가 HTTP {{status}} 응답을 보냈어요.",
+      "cause_network": "Crew와의 네트워크 연결이 끊겼어요.",
+      "retry_in": "{{wait}} 후에 다시 시도해요.",
+      "retrying_now": "지금 다시 시도하고 있어요.",
+      "retry": "지금 다시 시도"
     }
   },
   "hooks": {
@@ -8625,6 +8669,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "이 앱의 실행을 막는 문제를 해결한 뒤 ‘다시 확인’을 선택하세요.",
+      "unsafe_name_hint": "이 앱 이름은 복사용 명령에 표시할 수 없으므로 시작을 승인하기 전에 {{productName}}을(를) 호스팅하는 컴퓨터의 대시보드 외부 터미널에서 앱을 검토하세요.",
       "title": "대시보드 로드 시 실행",
       "on": "켜짐",
       "needs_approval": "승인 필요",
@@ -9551,10 +9597,12 @@
         "err_changed": "이 목록이 표시된 뒤 이 폴더의 훅이 바뀌어 켜지 않았습니다. 새 목록을 보려면 메시지를 보내세요.",
         "err_config_changed": "이 카드가 표시된 뒤 이 폴더의 구성이 바뀌어 켜지 않았습니다. 이 폴더에서 새 채팅을 시작하면 현재 구성을 확인하고 켤 수 있습니다.",
         "err_blocked": "Crew가 이 폴더의 구성을 승인할 수 없습니다. 자세히를 열어 이유를 확인하고 고친 뒤, 이 폴더에서 새 채팅을 시작하세요.",
+        "err_stale": "이 폴더의 현재 설정을 보려면 새 채팅을 시작하세요. 이 행이 설정을 표시한 뒤에 설정이 바뀌어 아무것도 켜지 않았습니다.",
         "err_other": "Crew가 선택을 저장하지 않았습니다. 페이지를 새로 고친 뒤 다시 시도하세요.",
         "read_failed": "Crew가 프로젝트 훅이 켜져 있는지 확인하지 못했습니다. 현재 상태를 보려면 페이지를 새로 고치세요.",
         "details": "자세히",
         "save_failed": "프로젝트 훅을 변경할 수 없습니다",
+        "save_failed_claude": "Claude Code 설정을 변경할 수 없습니다",
         "show_commands": "명령 보기"
       },
       "activityViewer": {
@@ -10461,6 +10509,7 @@
         "member_rebind_kept_agent": "{{bot}}은(는) 이제 {{agent}}(으)로 설정되어 있지만, 이 채팅은 시작할 때의 에이전트인 {{recorded}}(으)로 계속 실행됩니다. {{agent}}을(를) 사용하려면 {{bot}}와(과) 새 채팅을 시작하세요.",
         "member_harness_elsewhere": "{{bot}}은(는) 자신의 채팅에서는 {{bot_harness}}에서 실행되지만, 이 채팅은 계속 {{chat_harness}}에서 실행됩니다. {{bot_harness}}을(를) 사용하려면 {{bot}} 자신의 채팅을 여세요.",
         "agent_no_tools": "{{agent}}에는 지정된 도구가 없어서 이 채팅에서 명령 실행, 파일 작업, MCP 서버 사용을 할 수 없습니다.",
+        "workflow_no_reply": "Kiro Agent가 이 채팅에서 워크플로에 응답하지 않았습니다.",
         "agent_no_tools_open": "도구 선택",
         "mcp_client_credentials_secret_needed_single": "{{names}}이(가) 연결되지 않았습니다. 이 서버의 OAuth 클라이언트에는 클라이언트 시크릿이 필요한데, {{productName}}에는 보낼 시크릿이 없습니다. MCP 서버 페이지의 해당 서버 행에서 추가한 다음 새 채팅을 시작하세요.",
         "mcp_client_secret_needed_single": "{{names}}이(가) 연결되지 않았습니다. 권한 부여 서버가 이 서버의 OAuth 클라이언트를 거부했습니다. 기밀 클라이언트라면 MCP 서버 페이지의 해당 서버 행에서 클라이언트 시크릿을 추가한 다음 새 채팅을 시작하세요. 그렇지 않다면 클라이언트에 이 로그인 흐름이 허용되어 있는지 확인하세요.",
@@ -10662,6 +10711,8 @@
         "updated": "업데이트",
         "updated_behind": "{{when}} 업데이트 — 대화보다 뒤처져 있음",
         "where_it_stands": "현재 상황",
+        "where_you_left_off": "지난번 진행 상황: {{recap}}",
+        "where_you_left_off_failed": "지난번 진행 상황을 불러오지 못했습니다.",
         "you_asked_for": "요청한 내용"
       },
       "fileBrowserRail": {
@@ -11051,7 +11102,8 @@
       "messageContextMenu": {
         "copy_link_text": "링크 텍스트 복사",
         "copy_link_address": "링크 주소 복사",
-        "open_link_new_tab": "새 탭에서 링크 열기"
+        "open_link_new_tab": "새 탭에서 링크 열기",
+        "search_with_google": "Google에서 검색"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}} (미리보기)",
@@ -12038,6 +12090,8 @@
       "kind_section_normal": "일반",
       "kind_section_mate": "Bot에서",
       "filter_crew_description": "Conductor mode 채팅만 보기",
+      "filter_cron": "예약된 작업",
+      "filter_cron_description": "예약된 작업 채팅만 보기",
       "skip_running_sessions_other": "실행 중인 세션 {{n}}개 건너뛰기",
       "cleanup_move_count_other": "세션 {{n}}개가 이전 세션으로 이동됩니다.",
       "show_sessions_count_other": "세션 {{n}}개 표시",
@@ -12908,6 +12962,7 @@
         "bridge_approvals": "대기 중인 승인을 채팅 앱으로 보내기",
         "bridge_approvals_desc": "도구에 승인이 필요하거나 에이전트가 질문하면 알림 브리지의 채팅 앱으로 메모를 보냅니다. 이때 대시보드 알림 벨은 울리지 않습니다. Slack에서는 메모의 버튼으로 답하세요. Telegram, Discord, Webex에서는 approve, deny 또는 답변 번호로 답장하세요. 그 밖의 답은 대시보드에서 하세요.",
         "chat_runtime_sharing": "ACP 런타임 공유",
+        "chat_runtime_sharing_desc": "아래에서 켠 하네스의 새 채팅은 메모리를 아끼기 위해 백그라운드 프로그램 하나를 공유합니다. 채팅은 동시에 답하며 서로의 메시지를 볼 수 없습니다. 프로그램이 멈추면 그 프로그램의 채팅이 모두 다시 시작됩니다.",
         "chat_runtime_sharing_harness_kas": "Kiro Agent를 쓰는 채팅",
         "chat_runtime_sharing_harness_codex": "OpenAI Codex를 쓰는 채팅",
         "chat_runtime_sharing_harness_claude": "Claude Code를 쓰는 채팅",
@@ -12951,7 +13006,8 @@
         "kas_subagents_permissions": "하위 에이전트는 자기 채팅이 승인 없이 실행하는 것만 승인 없이 실행합니다. 셸이 미리 승인되어 있어도 denyByDefault 목록은 계속 적용됩니다.",
         "chat_runtime_sharing_harness_desc": "켜면 이 하네스의 새 채팅이 백그라운드 프로그램 하나를 공유합니다. 끄면 채팅마다 자체 프로그램을 실행합니다.",
         "conductor_worker_guidance": "conductor 채팅의 워커 가이드",
-        "conductor_worker_guidance_desc": "conductor 채팅이 {{global}} 또는 작업 공간의 {{project}} 파일의 메모를 한 종류의 워커에게 주고, conductor.md 규칙을 conductor 에 더하게 합니다. 파일은 채팅마다 고릅니다. 파일은 메모만 더할 뿐, 워커에게 새 도구나 접근 권한을 줄 수 없습니다."
+        "conductor_worker_guidance_desc": "conductor 채팅은 {{rulesGlobal}} 또는 작업 공간의 {{rulesProject}} 에 있는 conductor.md 를 따르고, {{global}} 또는 작업 공간의 {{project}} 의 메모를 워커에게 줄 수 있습니다. conductor가 설명을 보고 작업마다 하나를 고릅니다. 파일은 메모만 더할 뿐, 도구나 접근 권한은 주지 않습니다.",
+        "conductor_worker_guidance_doc": "conductor.md와 workers/ 폴더가 작동하는 방식"
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",
@@ -14136,7 +14192,7 @@
         "approval_mode": "승인 모드",
         "auto": "자동",
         "auto_size_max": "자동 크기 조정 최대값",
-        "ceiling_on_the_auto_sized_concurrent_subagent_co": "자동 조정되는 동시 서브에이전트 수의 상한입니다 (최대 동시 서브에이전트 수가 0일 때만 적용). 범위: 3–64.",
+        "ceiling_on_the_auto_sized_concurrent_subagent_co": "자동 조정되는 동시 서브에이전트 수의 상한입니다 (최대 동시 서브에이전트 수가 0일 때만 적용). 호스트 메모리/CPU 계산식이 이 값을 넘지 않습니다. 범위: 3–64. 기본값: 32.",
         "config_summary": "설정 요약",
         "controls_how_many_subagents_can_run_concurrently": "동시에 실행할 수 있는 서브에이전트 수와 각 서브에이전트의 도구 호출 수를 설정합니다. 저장을 누르세요. 변경 사항은 다음 서브에이전트부터 적용됩니다.",
         "default": "기본값",
@@ -14699,6 +14755,7 @@
         "saving": "저장 중…",
         "delete_failed_error": "‘{{name}}’을(를) 삭제하지 못했습니다: {{error}}",
         "readonly_skill_error": "이 스킬은 디스크에서 관리되므로 이 페이지에서 변경할 수 없습니다.",
+        "uninstall_not_recorded_error": "스킬 폴더에 쓸 수 있게 되면 다시 삭제하세요. 삭제가 저장되지 않았으며 다음 재시작 때 다시 나타납니다.",
         "disk_conflict_title": "저장되지 않음: 이 스킬의 파일이 연 후에 편집되었습니다",
         "disk_conflict_message": "에이전트나 다른 앱이 이 파일을 변경했습니다. 편집한 내용은 아래 양식에 그대로 있습니다. 유지할 버전을 선택하세요. 선택하면 '저장'을 다시 사용할 수 있습니다.",
         "disk_conflict_list_message": "에이전트나 다른 앱이 ‘{{name}}’의 파일을 변경했습니다. 스킬을 열어 유지할 버전을 선택하세요.",
@@ -15415,7 +15472,6 @@
     "schedulePage": {
       "actions": "작업",
       "add_job": "작업 추가",
-      "agent": "에이전트 ·",
       "ask_in_chat": "채팅으로 요청",
       "batch_delete_failed": "일괄 삭제에 실패했습니다",
       "browse_all_templates": "모든 템플릿 둘러보기",
@@ -15428,7 +15484,6 @@
       "click_again_to_confirm": "다시 클릭하여 확인",
       "collapse": "접기",
       "command_shell": "command · shell",
-      "confirm_delete_job": "삭제?",
       "go_to_chat": "채팅으로 이동",
       "create_your_first_job": "첫 작업 만들기",
       "batchActions": {
@@ -15479,13 +15534,11 @@
       "deleting_2": "삭제 중…",
       "disable_strict_schedule_allow_jitter": "약간의 무작위 지연 허용",
       "enable_strict_schedule_no_jitter": "정확한 시간에 실행",
-      "error": "오류",
       "expand": "펼치기",
       "failed": "실패",
       "failed_to_load_jobs": "작업을 불러오지 못했습니다",
       "filter_jobs": "작업 필터…",
       "hide_message": "메시지 숨기기",
-      "id": "ID",
       "job_could_not_be_deleted_other": "작업 {{count}}개 중 {{failed}}개를 삭제하지 못했습니다",
       "jobs_noun": "작업",
       "just_now": "방금",
@@ -15503,7 +15556,6 @@
       "no_result": "결과 없음",
       "no_scheduled_jobs_yet": "예약된 작업이 아직 없습니다",
       "now": "지금",
-      "ok": "정상",
       "open_chat": "채팅 열기",
       "or": "또는",
       "owning_session_help": "소유 세션이 없는 작업은 채팅의 cron_list에 표시되지 않으며 이 페이지 또는 CLI에서 관리됩니다.",
@@ -15512,7 +15564,6 @@
       "partial": "일부",
       "partial_hint": "실행은 완료되었지만 보안 게이트가 일부 도구 호출을 거부했습니다.",
       "paused": "일시중지됨",
-      "ready": "준비됨",
       "render_in": "표시 기준",
       "resume": "재개",
       "resume_to_run": "재개하여 실행",
@@ -15528,10 +15579,8 @@
       "select_all_jobs": "모든 작업 선택",
       "select_deselect_all_jobs_matching_the_current_fi": "표시된 작업 전체 선택 / 선택 해제 (접힌 폴더 제외)",
       "start_from_a_pre_made_schedule": "미리 만들어진 스케줄로 시작",
-      "status": "상태",
       "this_will_permanently_remove_the_scheduled_job_t": "예약된 작업이 영구히 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
       "try_remind_me_to_check_my_pipeline_every_morning": "— ‘매일 아침 파이프라인을 확인하라고 알려줘’를 입력해 보세요",
-      "type": "유형",
       "view_calendar": "캘린더",
       "view_executions": "실행 기록",
       "strict_badge": "정확한 시간",
@@ -15574,7 +15623,6 @@
       "never_runs_note": "일치하는 날짜 없음 · 일정을 편집하세요",
       "full_run_text_load_failed": "마지막 실행의 전체 텍스트를 불러오지 못해 아래 텍스트가 잘려 있을 수 있습니다. 작업 설정에는 영향이 없습니다.",
       "jobs_table": "예약된 작업",
-      "type_crewmate": "Bot",
       "filter_by_crewmate": "Bot으로 필터",
       "all_crewmates": "모든 Bot",
       "section_yours": "내 일정",
@@ -15596,7 +15644,10 @@
       "waiting_to_start_hint": "이 실행은 아직 시작되지 않았습니다. 반복 작업은 모든 작업이 동시에 시작되지 않도록 예약된 시간 이후의 임의 시점에 시작됩니다.",
       "cancel_waiting_run": "시작 전에 이 실행 취소",
       "waiting_to_start": "대기 중",
-      "starts_by": "{{time}}까지 시작"
+      "starts_by": "{{time}}까지 시작",
+      "last_ran_at": "마지막 실행 {{time}}",
+      "started_at": "{{time}} 시작",
+      "last_run_failed": "실패"
     },
     "servicesTab": {
       "channels": "채팅 플랫폼",
@@ -16035,7 +16086,7 @@
         "armed_why_host": "이 업데이트는 게이트웨이 호스트에 있는 사람만 승인할 수 있습니다. 승인되면 여기에 진행 상황이 표시됩니다.",
         "overnight_update": "밤사이 업데이트",
         "overnight_update_description": "업데이트가 준비되면 {{productName}}이(가) 사용자 시간대의 자정 직후에 새 버전으로 다시 시작합니다. 실행 중이던 채팅은 멈춘 곳에서 이어서 진행되고, 각 채팅은 설정을 유지합니다. 끄면 업데이트는 직접 다시 시작할 때까지 기다립니다.",
-        "overnight_update_did_not_come_in": "버전 {{version}}이(가) 야간에 설치되지 않아 야간에는 다시 시도하지 않습니다. 다음에 {{productName}}을(를) 종료할 때 설치됩니다."
+        "overnight_update_did_not_come_in": "버전 {{version}}이(가) 야간에 설치되지 않았습니다. 다음 날 밤에 다시 시도하거나, 다음에 {{productName}}을(를) 종료할 때 설치됩니다."
       },
       "botChannelPanel": {
         "allowed_user_ids": "허용된 사용자 ID",
@@ -16375,7 +16426,7 @@
         "title_refresh_enabled": "자동 제목 새로 고침",
         "title_refresh_enabled_desc": "대화가 진행되면서 자동 생성된 제목을 다시 확인합니다. 끄면 첫 메시지로 만든 제목이 유지됩니다. 다만 링크나 티켓 키뿐인 제목, 또는 잘린 첫 메시지인 제목은 첫 턴 후에 한 번 고쳐집니다.",
         "sessions_per_creator": "생성자당 세션 수",
-        "sessions_per_creator_hint": "Bot이나 에이전트 하나가 동시에 열 수 있는 최대 세션 수입니다. 10~450, 기본값 50. 직접 연 채팅은 세지 않습니다. 전체 세션은 500개에서 멈춥니다. 채팅이 엔진을 함께 쓰는 곳에서는 런타임 패브릭 미리 보기가 두 한도를 모두 없앱니다.",
+        "sessions_per_creator_hint": "Bot이나 에이전트 하나가 동시에 열 수 있는 최대 세션 수입니다. 10~450, 기본값 50. 직접 연 채팅은 세지 않습니다. 전체 세션은 500개에서 멈춥니다.",
         "failed_to_save_sessions_per_creator": "생성자당 세션 수를 저장하지 못했습니다",
         "failed_to_save_soft_stop_budget": "소프트 중지 예산을 저장하지 못했습니다",
         "failed_to_save_tips_preference": "팁 설정을 저장하지 못했습니다",
@@ -20095,6 +20146,7 @@
       "profile_worker_cap": "동시 워커 수",
       "profile_worker_cap_hint": "{{name}}이(가) 동시에 열어 둘 수 있는 세션의 최대 수입니다. 워커와 그 아래에서 열리는 모든 세션이 포함됩니다. 세션은 작업이 끝나도 닫힐 때까지 포함되며, 한도에 도달하면 하나가 닫힐 때까지 새 세션이 거부됩니다. 사용자가 직접 연 {{name}}과(와)의 채팅과 하위 에이전트 실행은 포함되지 않습니다. {{name}}이(가) 아니라 사용자만 변경할 수 있습니다.",
       "profile_worker_cap_none": "제한 없음",
+      "profile_worker_cap_conducting": "{{limit}} (‘워커가 지휘할 수 있음’ 켜짐)",
       "schedule_up_next": "다음",
       "schedule_in": "{{time}} 후 실행",
       "schedule_none": "아직 이 Bot을 자동으로 깨우는 일정이 없습니다.",
@@ -20519,6 +20571,66 @@
     "layoutEditorHarness": {
       "title": "레이아웃 편집기 하네스",
       "reset": "레이아웃 초기화"
+    },
+    "wrapped": {
+      "wordmark": "{{productName}} 연말 결산",
+      "banner_title": "{{productName}}와(과) 함께한 {{year}}년 연말 결산이 준비되었습니다",
+      "banner_body": "작업 시간, 자율 작업, 가장 많이 쓴 모델, 가장 바빴던 날까지.",
+      "banner_open": "내 연말 결산 보기",
+      "banner_dismiss": "나중에",
+      "intro_body": "올해 크루와 함께 정말 많은 일을 해냈습니다. 함께 돌아볼까요?",
+      "hours_kicker": "크루가 일한 시간",
+      "hours_unit_other": "시간",
+      "hours_body_other": "꼬박 {{days}}일에 해당하는 시간이며, Kiro 크레딧 {{credits}}개를 사용했습니다.",
+      "hours_body_plain_other": "꼬박 {{days}}일에 해당하는 시간입니다.",
+      "hours_body_credits_only": "Kiro 크레딧 {{credits}}개를 사용했습니다.",
+      "weeks_caption": "한 칸이 한 주입니다",
+      "solo_kicker": "에이전트가 스스로 일한 횟수",
+      "solo_unit_other": "번",
+      "solo_body": "아무도 시키지 않았습니다. 전체 작업의 {{percent}}입니다.",
+      "model_kicker": "가장 많이 쓴 모델",
+      "model_body": "전체 턴 중 {{percent}}에 쓰였습니다.",
+      "model_row": "{{model}} · {{percent}}",
+      "model_other": "기타",
+      "model_none": "자동",
+      "busy_kicker": "가장 바빴던 날",
+      "busy_unit_other": "세션",
+      "busy_body": "날짜: {{date}}. 평소에는 하루 {{usual}}입니다.",
+      "busy_value_other": "세션 {{value}}개",
+      "summary_title": "크루와 함께 멋진 한 해를 보냈습니다.",
+      "summary_cta": "나만의 크루 만들기",
+      "stat_hours": "작업 시간",
+      "stat_solo": "자율 작업",
+      "stat_model": "최다 사용 모델",
+      "stat_busy": "가장 바빴던 날",
+      "share_card": "이 카드 공유",
+      "share_year": "내 {{year}}년 공유",
+      "previous": "이전 카드",
+      "next": "다음 카드",
+      "close": "닫기",
+      "sheet_title": "{{year}}년 공유하기",
+      "mode_single": "이미지 한 장",
+      "mode_all_other": "카드 {{count}}장 모두",
+      "pick_summary": "요약",
+      "pick_card": "이 카드 ({{total}}장 중 {{n}}번째)",
+      "note_summary": "공개하고 싶지 않은 항목은 체크를 해제하세요.",
+      "note_card": "카드가 보이는 그대로 저장됩니다.",
+      "download": "PNG 다운로드",
+      "copy": "이미지 복사",
+      "share": "공유",
+      "save_all_other": "{{count}}장 모두 저장",
+      "share_text_other": "{{productName}}와(과) 함께한 나의 {{year}}년: 에이전트 작업 {{hours}}시간. 나만의 크루 만들기: {{url}}",
+      "toast_saved": "저장됨: {{name}}",
+      "toast_saved_all_other": "이미지 {{count}}장을 순서대로 저장했습니다.",
+      "toast_copied": "이미지를 복사했습니다. 원하는 곳에 붙여 넣으세요.",
+      "toast_copy_unsupported": "이 브라우저에서는 이미지를 복사할 수 없어 대신 저장했습니다.",
+      "toast_shared": "공유했습니다.",
+      "toast_site_paste": "{{site}}이(가) 열렸습니다. 게시물에 이미지를 붙여 넣으세요.",
+      "toast_site_saved_other": "저장했습니다. {{site}}이(가) 열렸습니다. 게시물에 이미지를 추가하세요.",
+      "toast_failed": "이미지를 만들지 못했습니다: {{reason}}",
+      "usage_title": "{{year}}년 연말 결산",
+      "share_text_plain": "{{productName}}와(과) 함께한 나의 {{year}}년. 나만의 크루 만들기: {{url}}",
+      "usage_open": "열기"
     }
   },
   "privacyDisclosure": {

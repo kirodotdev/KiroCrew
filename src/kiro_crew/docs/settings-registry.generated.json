@@ -1428,7 +1428,7 @@
       "label": "Sessions per creator",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Asession.max_per_creator",
-      "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500. Runtime Fabric lifts both limits where chats share engines.",
+      "hint": "The most sessions one Bot or agent can keep open at once: 10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at 500.",
       "configKey": "session.max_per_creator",
       "guidable": true
     },
@@ -1815,6 +1815,14 @@
       "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
       "configKey": "agent.kas_persist_mcp_sign_in",
       "guidable": false
+    },
+    {
+      "id": "developer.acp-runtime-sharing",
+      "label": "ACP runtime sharing",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.acp-runtime-sharing",
+      "hint": "New chats on a harness that is on below share one background program to save memory. They reply at the same time and can't see each other's messages. If the program stops, all its chats restart.",
+      "guidable": true
     },
     {
       "id": "developer.agent-harness-for-worker-chats",

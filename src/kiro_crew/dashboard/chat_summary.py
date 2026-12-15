@@ -23,12 +23,12 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew.acp.types import STOP_REASON_END_TURN
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
-from kiro_crew.dashboard import quiet_workers
 from kiro_crew.dashboard.chat_utils import (
     apply_pending_slot_memory_mode,
     effective_session_key,
     slot_history_key,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history import (
     TranscriptBusy,
     TranscriptWithheld,
@@ -36,9 +36,12 @@ from kiro_crew.history import (
     transcript_lock_stems,
     transcript_withholds_derivation,
 )
+from kiro_crew.history_summaries import intent_archive_term
 from kiro_crew.llm_helpers import _extract_json_of_type, run_bg_oneliner
 from kiro_crew.session_summary import (
+    TranscriptTurn,
     count_user_turns,
+    count_user_turns_in_records,
     extract_turns,
     last_activity_ts,
     normalize_payload,
@@ -321,11 +324,14 @@ async def generate_session_summary(
         return False
     # A dispatched worker nobody has opened waits until a person does
     # (``quiet_workers``); the open runs this pass then.
-    if not force and await quiet_workers.unopened_worker(state, slot):
-        logger.debug("Session summary skipped for %s: unopened worker", key)
-        return False
-    if slot._summary_in_flight:  # another pass started during that read
-        return False
+    if runtime_fabric_on() and not force:
+        from kiro_crew.dashboard import quiet_workers  # noqa: PLC0415 -- on only
+
+        if await quiet_workers.unopened_worker(state, slot):
+            logger.debug("Session summary skipped for %s: unopened worker", key)
+            return False
+        if slot._summary_in_flight:  # another pass started during that read
+            return False
 
     # Take the in-flight guard HERE -- immediately after the gate that reads it,
     # and before every remaining await. On-demand generation is a concurrent,
@@ -424,6 +430,10 @@ async def _generate_locked(
     # sidecar -- earlier intents would silently vanish from the panel. Disk is
     # the same source the history endpoint serves. render_bounded_input caps
     # the total and keeps the first user turns that fit, then the newest ones.
+    # Each chain member's size-rotated archive head comes first: past the
+    # rotation size the live file keeps only its newest lines, and reading it
+    # alone would drop the first turns the same way. The turns are extracted
+    # off the loop too, as that work grows with the whole archive.
     #
     # Through the DERIVATION seam, not the plain read: the rows come from disk,
     # so the file's own privacy contract gates them, not only the live slot's
@@ -432,21 +442,50 @@ async def _generate_locked(
     # tightened the line while this slot still reads persistent in memory. The
     # seam validates the line and reads the rows under one lock hold and raises
     # instead of yielding rows a restricted (or unreadable) line governs.
+    #
+    # The archive term is listed before the rows for the reason `sig` is: a sweep
+    # removing a segment moves neither the mtime nor the generation.
+    def _read_turns() -> tuple[list[TranscriptTurn], list[str]]:
+        archive = intent_archive_term(log, key)
+        records, _chain = log.derive_messages_chained_full_with_keys(key)
+        excerpt_chars = cfg.session_summary.assistant_excerpt_chars
+        return extract_turns(records, assistant_excerpt_chars=excerpt_chars), archive
+
+    def _live_user_turns() -> int:
+        return count_user_turns_in_records(log.derive_messages_chained(key))
+
+    def _summarized_from_the_archive_in_this_generation() -> bool:
+        # A summary cut while the live rows held no user turn leaves a mark of 0, so
+        # when they hold fewer user turns than the cadence asks for, fewer than that
+        # were added since any summary cut in this generation.
+        data, _stale = log.read_intent_summary(key)
+        return bool(data and data.get("archive") and data.get("gen", 0) == generation)
+
+    # The mark counts the live rows' user turns. A rewind, edit, Regenerate or
+    # rotation moves the generation and can leave the count at or below the mark, so
+    # a mark from another generation is dropped before the cadence check.
+    if getattr(slot, "_summary_turn_generation", 0) != generation:
+        slot._summary_turn_mark = 0
     try:
-        records = await asyncio.to_thread(log.derive_messages_chained, key)
+        # The cadence is decided here, on the live rows, so a pass after a turn that
+        # added no user turn (an automation wake) ends before the archive is read.
+        # The whole transcript's count below is at least the live one, so the
+        # gates' own cadence check cannot skip a pass this one let through.
+        live_turns = await asyncio.to_thread(_live_user_turns)
+        mark = getattr(slot, "_summary_turn_mark", 0) or 0
+        if not force and live_turns - mark < cfg.session_summary.regenerate_after_turns:
+            # A pass that summarized archived turns while the live rows held none
+            # leaves a mark of 0 too, which reads as no mark; its sidecar tells them
+            # apart, so a pass after an automation wake reads no archive and calls
+            # no model.
+            if mark or await asyncio.to_thread(_summarized_from_the_archive_in_this_generation):
+                logger.debug("Session summary skipped for %s: cadence", key)
+                return False
+        turns, archive = await asyncio.to_thread(_read_turns)
     except TranscriptWithheld:
         logger.debug("Session summary skipped for %s: memory_mode (on-disk line)", key)
         return False
-    turns = extract_turns(
-        records,
-        assistant_excerpt_chars=cfg.session_summary.assistant_excerpt_chars,
-    )
     user_turns = count_user_turns(turns)
-    # The mark counts turns of one transcript. A rewind, edit or Regenerate
-    # moves the generation and can leave the count at or below the mark, so a
-    # mark from another generation is dropped before the cadence check.
-    if getattr(slot, "_summary_turn_generation", 0) != generation:
-        slot._summary_turn_mark = 0
 
     # Re-run the gates now that the turn count is known. This second pass is not
     # redundant: the awaits above (flush, mtime, transcript read) are suspension
@@ -465,7 +504,7 @@ async def _generate_locked(
         # The transcript has not changed since the last pass, so the stored
         # summary is still exactly right and the pass would cost tokens for
         # an identical result.
-        slot._summary_turn_mark = user_turns
+        slot._summary_turn_mark = live_turns
         slot._summary_turn_generation = generation
         return False
 
@@ -525,7 +564,7 @@ async def _generate_locked(
             if still_current is not None and not still_current():
                 return False
             return log.set_cached_intent_summary(
-                key, payload, sig, generation, expected_created_at=transcript
+                key, payload, sig, generation, expected_created_at=transcript, archive=archive
             )
 
     try:
@@ -552,7 +591,7 @@ async def _generate_locked(
         return False
     if still_current is not None and not still_current():
         return False
-    slot._summary_turn_mark = user_turns
+    slot._summary_turn_mark = live_turns
     slot._summary_turn_generation = generation
     logger.info(
         "Session summary stored for %s (%d intents, %d user turns)",

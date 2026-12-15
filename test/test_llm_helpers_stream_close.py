@@ -30,7 +30,7 @@ class _Provider:
 
 
 @pytest.mark.asyncio
-async def test_a_completed_turn_closes_its_stream_before_returning():
+async def test_a_completed_turn_closes_its_stream_before_returning(runtime_fabric_on):
     provider = _Provider()
 
     text = await stream_and_collect(provider, "q", retry_transient=False)  # type: ignore[arg-type]
@@ -80,7 +80,7 @@ async def test_a_wide_fanout_step_outlasts_a_long_throttle(monkeypatch):
     assert len(waits) == backend_errors._TRANSIENT_RETRIES + fails
 
 
-def test_the_retry_wait_is_capped():
+def test_the_retry_wait_is_capped(runtime_fabric_on):
     from kiro_crew.llm_helpers_parts import backend_errors
 
     cap = backend_errors.TRANSIENT_DELAY_CAP
@@ -88,10 +88,18 @@ def test_the_retry_wait_is_capped():
     assert cap <= backend_errors.transient_retry_delay(10) <= cap * 1.25
 
 
-def test_the_throttle_wait_keeps_its_ladder_and_is_capped():
+def test_the_throttle_wait_keeps_its_ladder_and_is_capped(runtime_fabric_on):
     from kiro_crew.llm_helpers_parts import backend_errors
 
     cap = backend_errors.TRANSIENT_DELAY_CAP
     for attempt, base in ((1, 6.0), (2, 12.0), (3, 24.0)):
         assert base <= backend_errors.throttle_retry_delay(attempt) <= base * 1.25
     assert cap <= backend_errors.throttle_retry_delay(10) <= cap * 1.25
+
+
+def test_off_the_retry_waits_keep_mains_uncapped_ladders(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    from kiro_crew.llm_helpers_parts import backend_errors
+
+    assert backend_errors.transient_retry_delay(10) >= 2.0 * 2**9
+    assert backend_errors.throttle_retry_delay(10) >= 6.0 * 2**9

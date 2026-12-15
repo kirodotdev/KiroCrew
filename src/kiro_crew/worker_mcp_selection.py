@@ -208,6 +208,20 @@ def shown_names(names: Iterable[str]) -> tuple[list[str], int]:
     return shown, hidden
 
 
+def lookup_names(key: str, names: list[str]) -> dict[str, Any]:
+    """``mate_capability_catalog._lookup_names`` with the Runtime Fabric on: ``{key:
+    [names]}`` capped, with ``key_more`` counting the rest, a name listed only as
+    :func:`shown_names` allows and any other counted, never shown cut."""
+    from kiro_crew.mate_capability_catalog import LOOKUP_NAMES
+
+    shown, hidden = shown_names(names)
+    out: dict[str, Any] = {key: shown[:LOOKUP_NAMES]}
+    more = max(0, len(shown) - LOOKUP_NAMES) + hidden
+    if more:
+        out[f"{key}_more"] = more
+    return out
+
+
 def left_out(valid: Iterable[str], chosen: tuple[str, ...]) -> tuple[list[str], int]:
     """:func:`shown_names` of the names *valid* holds that *chosen* leaves out, sorted."""
     return shown_names(sorted(n for n in set(valid) if n not in chosen))
@@ -445,7 +459,7 @@ def guard_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
 def starter_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     """``(selection, bare)`` a child *session_key* opens inherits: its record's
     selection without its grants, since a grant never reaches a child
-    (``worker_mcp_servers.mcp_selection_for_child``). ``(None, False)`` for none, or
+    (``fabric_worker_mcp_servers.mcp_selection_for_child``). ``(None, False)`` for none, or
     for a record that cannot be read (logged, as :func:`session_scope`), and with the
     Runtime Fabric off, where nothing is read. Blocking."""
     if not session_key or not runtime_fabric_on():
@@ -691,8 +705,8 @@ def _placement_refuses(session_key: str, execution: Any, cfg: Any, backend: str)
     from kiro_crew.agent_sdk.chat_runtime_sharing import (
         chat_runtime_sharing_enabled,
         chat_runtime_sharing_harness_enabled,
-        chat_sharing_ineligible_reason,
     )
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import chat_sharing_ineligible_reason
     from kiro_crew.coder.session_launch import SessionEnvironmentChoices
     from kiro_crew.session_environment import choices_path, session_environments_enabled
 

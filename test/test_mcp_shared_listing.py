@@ -118,16 +118,20 @@ def test_each_option_adds_only_its_own_part_of_the_initialize_result() -> None:
 
 @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
 def test_a_server_passes_the_loop_only_the_options_it_sets(request, fabric) -> None:
-    """The in-flight report passes for a server other than ``kirocrew-core`` only with
-    the runtime fabric on (``StdioServer.inflight``), as on main."""
+    """A declared in-flight report passes in both states, as on main; with the runtime
+    fabric on a server that offloads its calls reports too (``StdioServer.inflight``)."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert _server().loop_options() == {}
     declared = _server(advertise_caller_identity=True, reports_inflight=True, instructions="i")
     want = {"advertise_caller_identity": True, "reports_inflight": True, "instructions": "i"}
-    if not fabric and declared.name != "kirocrew-core":
-        del want["reports_inflight"]
     assert declared.loop_options() == want
+    offloads = _server(offload_calls=True).loop_options()
+    assert offloads == (
+        {"reports_inflight": True, "offload_calls": True} if fabric else {"offload_calls": True}
+    )
     # The loop takes no ``before_first_request``: the server's own ``run`` owns that step.
     assert "before_first_request" not in _server(before_first_request=lambda: None).loop_options()
 

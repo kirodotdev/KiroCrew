@@ -1195,6 +1195,7 @@ async def test_resumed_session_does_not_surface_duplicate_dashboard_slot(monkeyp
 
 
 @pytest.mark.parametrize("person", [True, False])
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
 async def test_a_channel_turn_is_a_person_turn_only_from_its_person_origin(person) -> None:
     """The shared pipeline (``messaging/dispatch``) reads the asker's start priority,

@@ -488,11 +488,13 @@ def non_default_settings() -> list[dict[str, Any]]:
     ``config.json`` falls back to, compared with the loaded configuration.
     """
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.resolution import drop_unserved_fabric_keys
 
+    loaded = KiroCrewConfig.load().to_dict()
+    # Off, a stored fabric setting main's loader dropped is not listed, as on main.
+    drop_unserved_fabric_keys(loaded, main_kept=False)
     pairs: dict[str, tuple[Any, Any]] = {}
-    _flatten_like(
-        _jsonable(KiroCrewConfig().to_dict()), _jsonable(KiroCrewConfig.load().to_dict()), "", pairs
-    )
+    _flatten_like(_jsonable(KiroCrewConfig().to_dict()), _jsonable(loaded), "", pairs)
     registry = _registry_by_config_key()
     rows = []
     for key, (default, current) in pairs.items():

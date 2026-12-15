@@ -309,7 +309,7 @@ def test_an_idle_expiry_of_a_turn_that_may_still_start_adds_nothing(
     ] == []
 
 
-def test_turn_waiting_names_only_the_session_a_turn_is_admitting_onto(wired):
+def test_turn_waiting_names_only_the_session_a_turn_is_admitting_onto(runtime_fabric_on, wired):
     """The sweep's ``turn_waiting`` reads the marker the runner publishes at
     admission and clears when the turn ends, so it is true only in between."""
     state, slot, _on_recycled, _on_stuck, _banners = wired

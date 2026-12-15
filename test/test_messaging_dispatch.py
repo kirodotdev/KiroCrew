@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
-from kiro_crew.consolidation_gate import CONSOLIDATE_KEYS
+from kiro_crew.consolidation_gate import keys as consolidation_keys
 from kiro_crew.messaging import dispatch as D
 from kiro_crew.messaging.dispatch import ChannelTurn, drive_turn
 from kiro_crew.session_allocation import SessionClosingError
@@ -990,12 +990,12 @@ class TestBackgroundTurnRefusesATooledLiteSpec:
         with pytest.raises(RuntimeError, match="not acquired"):
             asyncio.run(self._run(warm))
         assert warm.calls == [
-            *["reset"] * (1 + len(CONSOLIDATE_KEYS)),
+            *["reset"] * (1 + len(consolidation_keys())),
             "get_or_create",
             "reset",
             "release",
         ]
-        assert warm.reset_keys == ["_bg", *CONSOLIDATE_KEYS, "_bg"]
+        assert warm.reset_keys == ["_bg", *consolidation_keys(), "_bg"]
         assert json.loads(path.read_text()) == template
         sessions = self._Sessions(self._provider(), new=True)
         assert asyncio.run(self._run(sessions)) is True
@@ -1014,7 +1014,7 @@ class TestBackgroundTurnRefusesATooledLiteSpec:
         sessions = self._Sessions(self._provider(), new=True)
         with pytest.raises(RuntimeError, match="not acquired"):
             asyncio.run(self._run(sessions, session_key=turn_key))
-        assert sessions.reset_keys == ["_bg", *CONSOLIDATE_KEYS, turn_key]
+        assert sessions.reset_keys == ["_bg", *consolidation_keys(), turn_key]
         assert json.loads(path.read_text()) == spec
 
     def test_a_turn_reading_the_file_while_a_rewrite_resets_is_refused(self, monkeypatch) -> None:
@@ -1107,7 +1107,7 @@ class TestBackgroundTurnRefusesATooledLiteSpec:
             return [*seen, llm_helpers._lite_rewrites["running"]]
 
         assert asyncio.run(asyncio.wait_for(main(), FALLBACK_TIMEOUT_SECS)) == [1, 0]
-        assert sessions.reset_keys == ["_bg", *CONSOLIDATE_KEYS]
+        assert sessions.reset_keys == ["_bg", *consolidation_keys()]
         assert json.loads(path.read_text()) == spec
 
     def test_a_hung_reset_does_not_hold_the_rewrite(self, monkeypatch) -> None:

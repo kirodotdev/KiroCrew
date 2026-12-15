@@ -557,8 +557,6 @@ def test_each_runtime_has_its_own_session_new_gate(monkeypatch: pytest.MonkeyPat
         lambda: SimpleNamespace(agent=SimpleNamespace(session_start_concurrency=3)),
     )
     assert runtime_start.runtime_session_start_gate(_Runtime()).limit == 3
-    monkeypatch.setenv(limits_off.ENV, "start_gates")
-    assert runtime_start.runtime_session_start_gate(_Runtime()).limit == U
 
 
 @pytest.mark.parametrize(("shares", "cold"), [(False, 8), (True, U)])
@@ -568,6 +566,9 @@ def test_only_a_sharing_backend_lifts_the_cold_start_width(
     """A Kiro CLI or Claude gateway starts a full process per chat, so its
     ``auto`` cold-start width stays main's (here 8 at a start width of 8). Only a
     backend whose chats share processes, by positive identity, lifts it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")  # off, main's width whatever shares
     _pin_auto_width(monkeypatch, 8)
+    if shares:  # chats share processes only with the runtime fabric on
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     monkeypatch.setattr(limits_off, "_shares", lambda: shares)
     assert _widths(_agent(session_start_concurrency="auto")) == (cold, 4)
