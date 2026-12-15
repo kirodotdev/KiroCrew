@@ -58,7 +58,10 @@ def schemas() -> list[dict[str, Any]]:
                 "that moment, including facts whose validity window has since closed). "
                 "Time filters apply to facts and episodes, not lessons. "
                 "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
-                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns."
+                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns. "
+                "To send memories to another bot from a chat the user is in, pass their "
+                "ids to propose_change with kind memory.send (a lesson's kind there is "
+                "directive)."
             ),
             "inputSchema": {
                 "type": "object",
