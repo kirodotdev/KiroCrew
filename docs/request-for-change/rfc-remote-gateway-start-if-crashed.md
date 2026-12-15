@@ -14,24 +14,25 @@ superseded-by: []
 
 # RFC: Remote gateway start after a crash
 
-**Status:** `draft`. Nothing here is built. Measured against main `241e41efc2`.
+**Status:** `draft`. Nothing here is built. Measured against main `241e41efc2`, except the user-stop mark (§2, §5.3), which landed after it in #40978 and is measured against `358c27f629`.
 
 ## 1. Summary
 
 When a remote crew's gateway dies and its host stays up, the hub's self-heal rebuilds the tunnel, re-mints the token, gives up after about six minutes and reports "SSH works but the remote Kiro Crew dashboard isn't responding (is the remote gateway running?)". Nothing starts the gateway again. A gateway under systemd or launchd is started again by its service manager. One run in the foreground, under `nohup` or `tmux`, or in a container with no init system stays down until a person logs in.
 
-This RFC adds a per-crew opt-in, off by default, for that second case. When self-heal gives up and the diagnosis says the transport works but the dashboard does not answer, the hub sends one fixed command, `kirocrew start --if-crashed`, at most once per outage. The command runs on the remote and starts a gateway only when no service manager owns it, nothing is running, and the newest crash dump shows a crash or a loop stall. It never stops anything. Every other case, including a clean stop, a gateway that is running but hung, and a remote too old to know the command, starts nothing and says why in the tunnel status.
+This RFC adds a per-crew opt-in, off by default, for that second case. When self-heal gives up and the diagnosis says the transport works but the dashboard does not answer, the hub sends one fixed command, `kirocrew start --if-crashed`, at most once per outage. The command runs on the remote and starts a gateway only when no service manager owns it, nothing is running, no user-stop mark is present, and the newest crash dump shows a crash or a loop stall. It never stops anything. Every other case, including a clean stop, a gateway that is running but hung, and a remote too old to know the command, starts nothing and says why in the tunnel status.
 
 The maintainer accepted this direction on [#39180](https://github.com/kirodotdev/KiroCrew/issues/39180) and asked the RFC to cover two things: how a remote too old to report its last exit fails closed (§5.6, §7), and what the tunnel status shows for each outcome (§5.7).
 
 ## 2. Motivation
 
-### Current state (at `241e41efc2`)
+### Current state (at `241e41efc2`, except where noted)
 
 - Self-heal starts nothing on the remote. `_recover` in `instances/ssh_tunnel_manager_self_heal.py` rebuilds the tunnel (tier 1) and re-mints the token (tier 2). After `max_recovery_attempts` (default 8, `DEFAULT_MAX_RECOVERY_ATTEMPTS` in `instances/constants.py`) it logs "Giving up self-heal", calls `_schedule_diagnosis` and tries again every `_GIVE_UP_RETRY_SECS` (300 s) until `_RECOVER_WINDOW_SECS` (one hour) has passed since `_recover_since` was set. `docs/system-specs/modules/instances.md` §4 puts the handoff to diagnosis at about six minutes at the defaults. `_on_tunnel_healthy` clears `_recover_attempts` and `_recover_since` when a probe answers end to end.
 - The diagnosis already names this case. `diagnose` in `instances/ssh_tunnel_manager_remote_ops.py` stores its result on `TunnelStatus.diagnosis`. For a dead gateway on a reachable host the code is `REMOTE_DOWN` (`instances/diagnostics.py`), with the reason quoted above.
 - A service manager already starts a managed gateway again. The systemd unit from `render_unit` (`service/linux_unit.py`) has `Restart=always`, `RestartSec=10` and a start limit (`StartLimitBurst`, `StartLimitIntervalSec`). The launchd plist from `render_plist` (`service/macos.py`) has `KeepAlive`. The gap is only gateways no manager owns.
 - Main can tell a clean stop from a crash. Every dashboard start pre-creates a header-only dump in `<data home>/logs/crash-dumps/` (`open_dump_file` in `dashboard/crash_dump_store.py`). Every orderly exit leaves an empty `<dump>.clean` beside it as its last step (`record_clean_exit`, reached through `mark_clean_exit` from `_shutdown_and_exit` in `slack/gateway_runtime/exit_path.py`, from the update restart in `dashboard/handlers/updates_apply.py` and from the Slack restart in `slack/events_slash.py`). `kirocrew stop` only sends SIGTERM (`_stop` in `cli_server_stop.py`), which runs that shutdown. The loop-stall watchdog writes thread stacks into the same file and then ends the process (`dashboard/loop_watchdog.py`). `unexplained_exits` already reads these files for `kirocrew doctor`.
+- At `358c27f629`, main also records a stop the user chose. `mark_user_stop` in `kept_grants.py` writes `<data home>/kept-grants/user-stop` before the process goes, and no other exit writes it. Its callers are `kirocrew stop` without `--expect-pid` or `--keeps-grants` (through `run_user_stop`), the desktop Quit (through `POST /api/shutdown` with `user_stop`) and Ctrl-C on a foreground gateway (`_mark_ctrl_c` in `slack/gateway_runtime/exit_path.py`). Ctrl-C writes it on the first signal and again before a forced exit. `kirocrew stop` writes it before it signals anything, and `run_user_stop` takes it back only when the stop exits non-zero. On POSIX `_stop` returns normally once it has sent SIGTERM and no pid refused the signal, so the mark stays even when the shutdown wedges and a person then runs `kill -9`. A stop that signals one pid but is refused on another exits 1, and the mark it just wrote is taken back, unless an earlier unread mark was already there. The write is best-effort: `mark_user_stop` never raises and returns false when it can't write. The next boot consumes it (`boot_verdict`). The sandbox hides `kept-grants` (`_CREW_HIDDEN_LEAVES` in `sandbox_leaves.py`) and the file tools refuse it (`_CREW_SECRET_LEAVES` in `security/paths_lists.py`).
 - Neither existing remote verb is safe to send unattended. Bare `kirocrew restart` (`_restart` in `cli_server_restart.py`) stops whatever listens and then spawns, so on a hung but live gateway it is the restart the [2026-11-10 ruling](../decisions/2026-11-10-updates-never-restart-a-running-gateway.md) forbids. `RESTART_WHEN_IDLE_SUBCOMMAND` (`instances/remote_update.py`) restarts a gateway that is up and idle, which a tunnel-only fault would trigger.
 - `kirocrew restart` already has the refusals this needs. It refuses an active or installed-but-stopped service, a unit name that is an alias (`_refuse_service_alias`), a desktop-supervised gateway (`_refuse_desktop_supervised`), a live or indeterminate lock holder (`_refuse_lock_holder`, `_refuse_if_lock_held`), and it waits for the new gateway to answer `/api/ready` before it reports success (`_wait_gateway_ready`).
 - The crash dumps are not fenced from agents. `logs/crash-dumps` is in neither `_CREW_SECRET_LEAVES` nor `_WRITE_PROTECTED_HOME_PATHS` (`security/paths_lists.py`), nor in the sandbox's `_CREW_READONLY_LEAVES` (`sandbox_leaves.py`). The store's own comments say so: `_DUMP_READ_MAX_BYTES` notes that "the dump directory is not agent-fenced", and `_read_healthy_marker` hardens its reader for the same reason.
@@ -53,7 +54,7 @@ A remote gateway with no service manager that crashes stays down until someone n
 - Restarting a hung gateway. That needs a decision about cutting live work, and the 2026-11-10 ruling covers it.
 - Replacing a service manager. Installing the gateway as a service stays the recommended setup.
 - Chained, Fargate and headless crews. `_remote_command_target` already refuses every remote verb for them, and this one is no different.
-- Telling a deliberate `kill -9` or a double Ctrl-C from a crash (§8.3).
+- Telling a bare `kill -9`, or a closed terminal, from a crash when no stop the user chose came first (§8.3).
 - Fencing the hub's own `instances.json` from agent file tools (§8.2).
 - A notification channel. Self-heal adds none today, and this adds none.
 
@@ -97,8 +98,9 @@ In one process, in this order, it:
 
 1. **Refuses a managed gateway.** If `service_controller.installed_unit_path()` names a unit, or `service_controller.is_service_active()` is true, it answers `managed`, whether the unit is running, stopped or failed after its start limit. A stopped or failed unit means the manager or a person decided, so starting a gateway beside it is the thing `_restart` already refuses. An alias (`_refuse_service_alias`) and a desktop-supervised gateway (`_refuse_desktop_supervised`) answer `managed` too.
 2. **Refuses when anything is running.** `lock_holder(config_dir())` naming a live pid, or `platform_compat.find_listening_pids(port)` naming any listener, answers `running`. A `LockProbeError` answers `lock_unknown`. The home's lock decides whether this home's gateway is running, as it does for `_restart`, which calls it "the oracle for is something running". The port lookup only adds a check. When `listening_pid_tool_available()` is false (no `lsof` in the trusted system directories, common in a slim container), the lookup is skipped. A foreign process on the port can then go unseen, but the new gateway can't bind a taken port, so that case ends as `start_failed` and nothing is stopped. Refusing whenever `lsof` is missing would turn the feature off in the containers it is for.
-3. **Reads the newest crash dump** with `last_exit_verdict` (§5.4). Only `crashed` and `stalled` continue. Every other verdict is the answer.
-4. **Starts the gateway** the way `_restart` does after a crash: `_refuse_if_lock_held` once more, then `_spawn_detached_gateway(port)`, then `_wait_gateway_ready`. A ready gateway answers `started` with its pid. A gateway that died answers `start_failed` with `died`, one that did not become ready answers `start_failed` with `not_ready`, and one restart could not confirm answers `start_failed` with `unconfirmed`.
+3. **Refuses a stop the user chose.** If the user-stop mark exists, it answers `user_stop`. A new read-only `kept_grants.user_stop_marked()` checks it with `os.lstat` on `kept_dir() / USER_STOP_FILE`. Only `FileNotFoundError` (the file or its folder is missing) means no mark. Any other error, including a path part that is not a folder, answers `not_started` with reason `error`. A symlink, or a mark whose content can't be read, still counts, as it does for `boot_verdict`. It never deletes the mark, so the next boot's `boot_verdict` still consumes it and ends the kept grants.
+4. **Reads the newest crash dump** with `last_exit_verdict` (§5.4). Only `crashed` and `stalled` continue. Every other verdict is the answer.
+5. **Starts the gateway** the way `_restart` does after a crash: `_refuse_if_lock_held` once more, then `_spawn_detached_gateway(port)`, then `_wait_gateway_ready`. A ready gateway answers `started` with its pid. A gateway that died answers `start_failed` with `died`, one that did not become ready answers `start_failed` with `not_ready`, and one restart could not confirm answers `start_failed` with `unconfirmed`.
 
 It never signals a process. A gateway that comes up between the hub's diagnosis and step 2 is seen as `running`. One that comes up between step 2 and the spawn holds the home's lock, so `_refuse_if_lock_held` or the new gateway's own lock refusal ends it, and the answer is `running` or `start_failed`.
 
@@ -128,11 +130,11 @@ The rows are checked in this order, so `crashed` and `stalled` both require a he
 
 ### 5.5 What counts as a crash
 
-`crashed` covers every death that skipped the orderly exit: a Python crash, an OOM kill, `kill -9`, a SIGHUP when a foreground gateway's terminal closed (the gateway handles only SIGINT and SIGTERM), and a forced exit after a second signal, whose `_force_exit` path does not call `mark_clean_exit`. A host shutdown that sends SIGTERM runs the orderly exit, so it reads as `clean_exit` and starts nothing. The documented stop is `kirocrew stop`, which never escalates past SIGTERM: `_stop` in `cli_server_stop.py` signals only SIGTERM, and for a gateway that won't exit it prints the `kill -9` command (`_force_stop_command`) for a person to run rather than running it.
+`crashed` covers every death that skipped the orderly exit, when no stop the user chose came first: a Python crash, an OOM kill, a bare `kill -9`, and a SIGHUP when a foreground gateway's terminal closed (the gateway handles only SIGINT and SIGTERM). A forced exit after a second Ctrl-C runs `_force_exit`, which does not call `mark_clean_exit`, but `_mark_ctrl_c` writes the user-stop mark first, so step 3 of §5.3 answers `user_stop`. A host shutdown that sends SIGTERM runs the orderly exit, so it reads as `clean_exit` and starts nothing. The documented stop is `kirocrew stop`, which on POSIX never escalates past SIGTERM: `_stop` in `cli_server_stop.py` sends SIGTERM, waits up to a second and returns when no pid refused the signal. It never sends SIGKILL. A person who then kills a wedged gateway with `kill -9` finds the mark `kirocrew stop` wrote still there, so that exit also reads as `user_stop`.
 
 ### 5.6 Fail-closed matrix
 
-Each row is one combination of remote version, gateway state and newest dump. "Start" is yes in exactly two rows.
+Each row is one combination of remote version, gateway state, user-stop mark and newest dump. "Start" is yes in exactly two rows. Step 3 of §5.3 decides the user-stop row before the dump is read, so a present mark answers `user_stop` even when a later row also matches.
 
 | Remote version | Gateway state on the remote | Newest crash dump | Answer | Start? |
 |---|---|---|---|---|
@@ -146,16 +148,17 @@ Each row is one combination of remote version, gateway state and newest dump. "S
 | New | Live lock holder (a hung gateway, or one starting) | Any | `running` | No |
 | New | Something listens on the port | Any | `running` | No |
 | New | Lock probe indeterminate | Any | `lock_unknown` | No |
+| New | Nothing running | Any, with the user-stop mark present (`kirocrew stop`, Ctrl-C, desktop Quit) | `user_stop` | No |
 | New | Nothing running | None | `no_record` | No |
 | New | Nothing running | Unreadable | `unreadable` | No |
 | New | Nothing running | Owner in another PID domain | `foreign_owner` | No |
 | New | Nothing running | No parseable PID line, or no PID domain | `unattributable` | No |
 | New | Nothing running | Owner reads alive (recycled PID, no start identity) | `owner_alive` | No |
-| New | Nothing running | `.clean` present (`kirocrew stop`, SIGTERM, in-place restart) | `clean_exit` | No |
+| New | Nothing running | `.clean` present (SIGTERM from a host shutdown, an in-place restart, or a `kirocrew stop` that left no mark: `--expect-pid`, `--keeps-grants`, a refused pid or a failed write) | `clean_exit` | No |
 | New | Nothing running | Written before the marker existed | `predates_marker` | No |
 | New | Nothing running | The dump directory can't be listed | `error` | No |
-| New | Nothing running | Token in header, header-only, owner dead, no marker | `crashed`, then start | **Yes** |
-| New | Nothing running | Token in header, stacks, owner dead, no marker | `stalled`, then start | **Yes** |
+| New | Nothing running | Token in header, header-only, owner dead, no marker, no user-stop mark | `crashed`, then start | **Yes** |
+| New | Nothing running | Token in header, stacks, owner dead, no marker, no user-stop mark | `stalled`, then start | **Yes** |
 | New | A gateway takes the lock after step 2 | Crash or stall | `running` or `start_failed` | No second start |
 | New | The new gateway dies or never becomes ready | Crash or stall | `start_failed` | Not again this outage |
 | New | The transport times out during the command | Crash or stall | `command_failed` | Not again this outage |
@@ -170,7 +173,7 @@ A remote too old to report its last exit fails closed. The CLI's root parser is 
 |---|---|---|---|
 | (none) | Flag off, or nothing sent | Field is `null`. Only today's diagnosis shows. | `error`, as today |
 | `started` | The gateway answered `/api/ready` | "Self-heal started the remote gateway after it crashed or stalled." | An immediate recovery cycle runs, and the tunnel returns to `connected` once a probe answers |
-| `not_crashed` | `clean_exit` | "Not started: the remote gateway's last exit was a clean stop. Start it on the remote when you want it back." | `error` |
+| `not_crashed` | `clean_exit` or `user_stop` | "Not started: the remote gateway was stopped, not crashed. Start it on the remote when you want it back." | `error` |
 | `gateway_running` | `running` (a live lock holder or a listener on the port) | "Not started: a gateway is running on the remote but its dashboard isn't answering. It may be hung. Restart it from the remote." | `error` |
 | `lock_unknown` | `lock_unknown` | "Not started: the remote couldn't tell whether its gateway is still running." | `error` |
 | `exit_unknown` | `no_record`, `unreadable`, `foreign_owner`, `unattributable`, `owner_alive`, `predates_marker` | "Not started: the remote can't tell how its gateway last exited." | `error` |
@@ -198,12 +201,13 @@ The read-only mount covers only `logs/crash-dumps`, nested under a `logs/` that 
 
 ## 6. Migration plan
 
-**Phase 1: remote side.** `last_exit_verdict`, `kirocrew start --if-crashed` with its answer contract and SEL event, and the two protected-path entries. Nothing calls the command yet.
+**Phase 1: remote side.** `last_exit_verdict`, `kept_grants.user_stop_marked`, `kirocrew start --if-crashed` with its answer contract and SEL event, and the two protected-path entries. Nothing calls the command yet.
 
 Exit criteria:
 - Each row of the §5.4 table has a test that builds the dump state and asserts the verdict.
 - Each "New" row of the §5.6 matrix has a test of the command that asserts its answer, its exit status, that only the two "Yes" rows reach `_spawn_detached_gateway`, and that no row signals a process.
 - `kirocrew start` without `--if-crashed` exits 2 and starts nothing.
+- With the user-stop mark present and a crash- or stall-shaped newest dump, the command answers `user_stop`, starts nothing and leaves the mark in place.
 - `is_sensitive_write_path` refuses a write and a delete under both prefixes' `logs/crash-dumps`, and still allows a read.
 - The sandbox plan mounts `logs/crash-dumps` read-only, and a sandboxed `rm` of a `.clean` marker fails, at the default data home and at a `KIROCREW_HOME` override, on each platform the OS sandbox supports.
 - On macOS, a host with the launchd plist installed answers `managed` (`installed_unit_path` returns `PLIST_PATH` there).
@@ -239,8 +243,8 @@ The phases can ship in either order. Phase 2 against a remote without Phase 1 is
 
 An agent with file tools or a shell on the remote, running as the same user, is the case the maintainer raised.
 
-- With the §5.8 fence, agent file tools and sandboxed commands cannot plant or delete a marker or a dump.
-- Without the OS sandbox (`agent.sandbox: "off"`, or a platform with no backend), a shell command can still delete a `.clean` marker. That is the same residual `config.json` has. What it buys: a gateway someone stopped is started once, only with the flag on, only when nothing is running, and only after self-heal gave up. An agent with an unsandboxed shell can already run `kirocrew gateway` itself, so forging the evidence gives it nothing new. Planting a marker only stops a start, which is what happens today.
+- With the §5.8 fence, agent file tools and sandboxed commands cannot plant or delete a marker or a dump. The user-stop mark already has stronger protection: `kept-grants` is hidden and refused, not only read-only (§2).
+- Without the OS sandbox (`agent.sandbox: "off"`, or a platform with no backend), a shell command can still delete a `.clean` marker or the user-stop mark. That is the same residual `config.json` has. What it buys: a gateway someone stopped is started once, only with the flag on, only when nothing is running, and only after self-heal gave up. An agent with an unsandboxed shell can already run `kirocrew gateway` itself, so forging the evidence gives it nothing new. Planting a `.clean` marker or the user-stop mark only stops a start, which is what happens today. The mark also ends the kept grants at the next boot.
 - The hub never reads the evidence. It sends a fixed literal and reads back one outcome from a closed set. The dump is parsed only on the remote, in the remote user's own process, by the store's existing header reader. `_read_dump_head` opens with a link refusal (`ELOOP`), non-blocking on POSIX, requires a regular file after the open, and reads at most `_HEADER_SCAN_BYTES` (8 KB). `_dump_owner` and `_is_header_only` both go through it. `_list_dumps` ranks entries by `stat`, which follows a link, so a link named `loopstall-*.txt` can rank newest. The header reader then refuses it, and the verdict is `unreadable`, which starts nothing. A FIFO can't block the open, and an oversized file is never read whole.
 
 ### 8.2 The hub side
@@ -251,7 +255,7 @@ An agent with file tools or a shell on the remote, running as the same user, is 
 
 ### 8.3 A deliberate hard stop
 
-A `kill -9`, a double Ctrl-C, or closing the terminal of a foreground gateway reads as a crash (§5.5), so with the flag on that gateway is started once. An uncatchable signal can't record intent, and a forced exit skips the orderly path that would. The documented stop is `kirocrew stop`, and the Settings help for the switch says so.
+A bare `kill -9` or a closed terminal on a foreground gateway reads as a crash when no stop the user chose came first (§5.5). With the flag on, that gateway is started once. Neither leaves a record: an uncatchable signal runs no code, and the gateway doesn't handle SIGHUP. A stop the user chose writes the user-stop mark before the process goes, so a double Ctrl-C, or `kirocrew stop` followed by a `kill -9`, stays stopped (§5.3, step 3). The mark is best-effort, so a hard stop whose mark could not be written still reads as a crash. A mark that no boot has consumed blocks a start even when the later exit was a real crash. One way to get such a mark is `kirocrew stop --port` on a gateway in another data home, which still writes the mark in this one. That fails closed: nothing starts, and the tunnel status reports a stop although this gateway crashed. A stop that signals one pid but is refused on another takes its mark back (§2), so if that gateway then needs a `kill -9`, the exit reads as a crash. That case goes against Goal 2, and §11 leaves it open. The documented stop is `kirocrew stop`, and the Settings help for the switch says so.
 
 ## 9. Testing
 
@@ -261,7 +265,7 @@ A `kill -9`, a double Ctrl-C, or closing the terminal of a foreground gateway re
 - Self-heal tests for once per outage, the `REMOTE_DOWN` gate, and the immediate recovery cycle after `started`.
 - Path-gate and sandbox-plan tests for §5.8.
 - Frontend tests that each `gateway_start.code` renders its notice in both surfaces.
-- One end-to-end check on a throwaway remote with no service manager: kill the gateway with SIGKILL and see it come back once; stop it with `kirocrew stop` and see it stay down with the `not_crashed` notice.
+- One end-to-end check on a throwaway remote with no service manager: kill the gateway with SIGKILL and see it come back once; stop it with `kirocrew stop`, and separately with a double Ctrl-C on a foreground gateway, and see it stay down with the `not_crashed` notice.
 
 ## 10. Alternatives considered
 
@@ -271,9 +275,9 @@ A `kill -9`, a double Ctrl-C, or closing the terminal of a foreground gateway re
 - **A global `instances.*` setting.** The global settings tune timeouts and retry counts. Starting a gateway acts on one host, and intent about one host is per-record.
 - **Retry the start with backoff.** A gateway that crashes on boot would loop. The outage latch (§5.2) bounds it to one start per outage.
 - **Write the `.clean` marker on a forced exit too.** A forced exit usually follows a teardown that wedged, and the header-only dump is `kirocrew doctor`'s only trace of it. Marking it clean would hide that.
-- **A new stop-intent marker written when the first signal arrives.** It would cover the double Ctrl-C, but it is a second record of how the gateway ended beside `.clean`, and every reader would have to agree on which one wins. `kirocrew stop` already records intent.
+- **A new stop-intent marker written when the first signal arrives.** Main already has one, the user-stop mark (§2), and the design reads it instead of adding another. The mark is checked before the dump, so it wins over it.
 - **Only tell people to install a service.** Still the recommendation, but a container with no init system, or a host where the user can't install units, has no service to install.
 
 ## 11. Open questions
 
-None blocking. The switch's label and the §5.7 copy can change in review without changing the design.
+One non-blocking question, about Goal 2. A `kirocrew stop` that signals the gateway but is refused on another pid exits 1, and `run_user_stop` then takes back the mark it wrote. If that gateway later needs a `kill -9`, its exit reads as `crashed` and the flag starts it again. Whether `run_user_stop` should keep the mark once any pid was signalled is a change to main's stop path, outside this RFC. Until it is settled, this case is a known gap in Goal 2. The switch's label and the §5.7 copy can change in review without changing the design.
