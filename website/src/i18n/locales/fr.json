@@ -17945,7 +17945,7 @@
         "terminal_ctrl_copy_paste": "Copier et coller avec Ctrl+C et Ctrl+V",
         "terminal_ctrl_copy_paste_desc": "Ctrl+C copie le texte sélectionné ; sans sélection, il continue d’interrompre la commande en cours. Ctrl+V colle au lieu d’être envoyé à ton shell.",
         "terminal_shell": "Shell par défaut",
-        "terminal_shell_hint": "Le shell que lance le terminal intégré : un chemin absolu ou une commande du PATH. Vide utilise la valeur système ($SHELL).",
+        "terminal_shell_hint": "Le shell que lance le terminal intégré : un chemin absolu ou une commande du PATH. Vide utilise $SHELL sous macOS et Linux, et Windows PowerShell sous Windows.",
         "terminal_shell_not_executable": "Ce n'est pas un shell exécutable — saisissez un chemin absolu ou une commande du PATH, ou laissez vide pour la valeur par défaut du système.",
         "terminal_shell_save_failed": "Impossible d'enregistrer le paramètre du shell",
         "terminal_completion": "Complétion des commandes",

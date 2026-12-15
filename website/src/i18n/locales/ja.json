@@ -17053,7 +17053,7 @@
         "terminal_ctrl_copy_paste": "Ctrl+C と Ctrl+V でコピーと貼り付け",
         "terminal_ctrl_copy_paste_desc": "Ctrl+C は選択したテキストをコピーします。何も選択していないときは、これまでどおり実行中のコマンドを中断します。Ctrl+V はシェルに送られず、貼り付けを行います。",
         "terminal_shell": "デフォルトシェル",
-        "terminal_shell_hint": "内蔵ターミナルが起動するシェルです。絶対パスか PATH 上のコマンドを指定します。空ならシステム既定（$SHELL）です。",
+        "terminal_shell_hint": "内蔵ターミナルが起動するシェルです。絶対パスか PATH 上のコマンドを指定します。空なら macOS と Linux では $SHELL、Windows では Windows PowerShell です。",
         "terminal_shell_not_executable": "実行可能なシェルではありません。絶対パスまたは PATH 上のコマンドを入力するか、空欄にしてシステムのデフォルトを使用してください。",
         "terminal_shell_save_failed": "シェル設定を保存できませんでした",
         "terminal_completion": "コマンド補完",

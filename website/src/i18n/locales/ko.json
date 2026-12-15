@@ -17053,7 +17053,7 @@
         "terminal_ctrl_copy_paste": "Ctrl+C와 Ctrl+V로 복사 및 붙여넣기",
         "terminal_ctrl_copy_paste_desc": "Ctrl+C는 선택한 텍스트를 복사하며, 선택한 내용이 없으면 이전처럼 실행 중인 명령을 중단합니다. Ctrl+V는 셸로 전달되지 않고 붙여넣습니다.",
         "terminal_shell": "기본 셸",
-        "terminal_shell_hint": "내장 터미널이 실행하는 셸입니다. 절대 경로나 PATH의 명령을 넣으세요. 비우면 시스템 기본값($SHELL)을 씁니다.",
+        "terminal_shell_hint": "내장 터미널이 실행하는 셸입니다. 절대 경로나 PATH의 명령을 넣으세요. 비우면 macOS와 Linux에서는 $SHELL, Windows에서는 Windows PowerShell을 씁니다.",
         "terminal_shell_not_executable": "실행 가능한 셸이 아닙니다. 절대 경로 또는 PATH에 있는 명령을 입력하거나, 비워 두면 시스템 기본값을 사용합니다.",
         "terminal_shell_save_failed": "셸 설정을 저장하지 못했습니다",
         "terminal_completion": "명령 자동 완성",
