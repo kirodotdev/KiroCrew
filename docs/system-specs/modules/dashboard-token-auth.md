@@ -552,6 +552,31 @@ Request flow:
    capability the admission grants. Consulting the registry first changes what is
    recorded, never what is admitted; a registry that raises names no app and
    leaves the host-process leg to decide as before.
+
+   **What the Windows leg admits.** Windows has no positive host-process check,
+   so `win32-unverified` admits every caller whose process the gateway can
+   identify: any process of the owner's account that holds the local secret
+   (`.local_secret` or a `run/gateway-<port>.secret` file) is minted an owner
+   token. That includes the shell of an agent on the default KAS harness, which
+   runs unconfined on Windows and can read those files. None of these opt-in
+   stops is on by default:
+
+   - Turn on the built-in rule `credential-exfil-kirocrew-token` in Settings →
+     Security. It is a command check on what an agent's shell runs, not a fence
+     around the files.
+   - Use a masked harness (OpenAI Codex, OpenCode or GitHub Copilot CLI): the
+     Windows harness mask keeps the data folder's secrets, the local secret
+     included, unreadable to it. One gap remains open while a script cron runs.
+   - Declare `agent.sandbox_allow_unsandboxed_exec=false`. KAS chat is then
+     refused on Windows, and MCP servers, app backends, script crons and hooks
+     report a sandbox error: the setting refuses these spawns, it does not
+     confine them.
+   - Run Kiro Crew in a Linux VM, or in WSL 2 with Windows interop turned off
+     for the distro
+     ([windows-install](../../guides/windows-install.md#windows-interop-in-the-wsl-install)),
+     where the Linux sandbox confines the agent and the Linux leg checks the
+     caller.
+
    `POST /api/relay-viewer/browser-open` is an ordinary owner-only dashboard
    route: it answers only a URL, never the token, and refuses any request that
    is not straight from this machine. On loopback TCP the caller's

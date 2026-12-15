@@ -306,6 +306,13 @@ write them could set `disable_all: true` and neuter the deny gate after a
 restart. Every legitimate reader and writer opens these paths directly rather
 than through the shared gate, so real functionality is unaffected.
 
+**On Windows, an unconfined harness meets this block at the tool gate alone.**
+Windows has no Kiro Crew OS sandbox, and a shell command is not path-matched
+(Layer 2), so the shell of a harness that runs unconfined there (KAS, the
+default, among them) can open these files as the owner can. The Windows harness
+mask covers Codex, OpenCode and Copilot CLI. The opt-ins that narrow this are in
+[windows-install](../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in).
+
 Each leaf is registered under every known data-home prefix, so a not-yet-migrated
 legacy home is fenced identically to the current `~/.kiro/crew`.
 
