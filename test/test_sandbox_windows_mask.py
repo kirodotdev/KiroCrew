@@ -515,6 +515,7 @@ def _plan(tmp_path: Path, **over: object) -> str:
         {"hide": ["relative"]},
         {"write": ["relative"]},
         {"program": ["relative"]},
+        {"ceiling": ["relative"]},
         {"home": "relative"},
         {"project": "relative"},
         {"state": [{"env": "X", "home": ["..", "up"], "leaf": ""}]},

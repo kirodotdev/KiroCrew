@@ -8,6 +8,7 @@ second pool at this base.
 from __future__ import annotations
 
 from kiro_crew.subprocess_pool.executor import (
+    OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
     SubprocessPoolExecutor,
@@ -19,6 +20,7 @@ from kiro_crew.subprocess_pool.executor import (
 )
 
 __all__ = [
+    "OP_REALPATH_FILE_IN_FOLDER",
     "OP_REALPATH_MANY",
     "OP_REALPATH_SPELLINGS",
     "SubprocessPoolLastChildHeld",

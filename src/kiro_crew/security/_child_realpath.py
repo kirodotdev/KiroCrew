@@ -1,7 +1,7 @@
 """Symlink-resolution worker, run as a SCRIPT in its own interpreter.
 
 NOT PART OF THE POOL. This is :mod:`kiro_crew.subprocess_pool`'s first consumer:
-the pool is a general primitive for syscall-shaped work, and this file is the two
+the pool is a general primitive for syscall-shaped work, and this file is the three
 ops the sensitive-path resolver (:mod:`kiro_crew.security.paths_resolver`) asks of it.  It
 lives beside that resolver because the resolver is the only thing that knows what
 its answers mean.  Read the pool's own contract as the generic thing, and read this
@@ -18,15 +18,16 @@ cost seconds instead of milliseconds.  The gateway's resolver does import ONE na
 from here, :func:`realpaths_sharing_folders`, so a batch resolved in the gateway and
 one resolved in the child are read by the same walk.
 
-It answers exactly one kind of question, in two shapes: "what are the
-symlink-resolved spellings of this path" (one candidate), and "what is the
+It answers exactly one kind of question, in three shapes: "what are the
+symlink-resolved spellings of this path" (one candidate), "what is the
 ``realpath`` of each of these paths" (the anchor rebuild, a few hundred paths in
-one frame so the parent pays one round trip rather than one per anchor).  It does not
+one frame so the parent pays one round trip rather than one per anchor), and the
+same for files a loader opens as written (a named policy file).  It does not
 execute, compile, import or evaluate anything derived from the request; the only
-thing it does with the bytes it is handed is hand them to ``os.path.realpath`` and
-``pathlib.Path.resolve``.  That is the trust boundary: the child is strictly less
-capable than its parent, so a malicious path cannot do more here than it could in
-the thread this replaces.
+thing it does with the bytes it is handed is hand them to ``os.path.realpath``,
+``os.path.isdir`` and ``pathlib.Path.resolve``.  That is the trust boundary: the
+child is strictly less capable than its parent, so a malicious path cannot do more
+here than it could in the thread this replaces.
 
 Framing is a 4-byte big-endian length prefix in both directions, NEVER a newline
 terminator: a POSIX filename may contain ``\\n``, and a newline-framed protocol
@@ -52,6 +53,7 @@ _REQ_HEADER = struct.Struct(">IB")  # request id, op code
 
 OP_REALPATH_SPELLINGS = 1
 OP_REALPATH_MANY = 2
+OP_REALPATH_FILE_IN_FOLDER = 3
 
 STATUS_OK = 0
 STATUS_ERROR = 1
@@ -256,6 +258,24 @@ def realpath_many(raw_paths: list[bytes]) -> list[bytes]:
     return out
 
 
+def realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
+    """``os.path.realpath`` of each path, in order, where its folder exists as written and
+    it names no folder; ``None`` otherwise, or where it raised.
+
+    ``isdir`` walks the path as an ``open`` of it does, a ``..`` after a missing name
+    included; ``realpath`` alone would fold that ``..`` onto whatever its text reaches.
+    A missing leaf is still answered.
+    """
+    out: list[str | None] = []
+    for path in paths:
+        try:
+            walked = os.path.isdir(os.path.dirname(path)) and not os.path.isdir(path)
+            out.append(os.path.realpath(path) if walked else None)
+        except (OSError, ValueError):
+            out.append(None)
+    return out
+
+
 def _handle(body: bytes) -> bytes:
     """One response body for one request body.
 
@@ -278,6 +298,10 @@ def _handle(body: bytes) -> bytes:
             answer = _pack_strings(realpath_spellings(payload))
         elif op == OP_REALPATH_MANY:
             answer = _pack_strings(realpath_many(_unpack_strings(payload)))
+        elif op == OP_REALPATH_FILE_IN_FOLDER:
+            paths = [os.fsdecode(raw) for raw in _unpack_strings(payload)]
+            found = realpaths_of_files_in_folders(paths)
+            answer = _pack_strings([os.fsencode(path) if path else b"" for path in found])
         else:
             raise ValueError("unknown op")
     except BaseException as exc:  # noqa: BLE001 - a child that dies is a wedge

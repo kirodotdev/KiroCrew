@@ -154,8 +154,13 @@ def _grep_sensitive_globs(root: str) -> list[str]:
         # project's `.ssh` several levels down. Forward slashes on every platform;
         # ripgrep does not read a Windows `relpath`'s backslashes as separators.
         # `--iglob` because ripgrep globs are case-sensitive and `.AWS` is the
-        # same directory on a case-insensitive volume.
-        args += ["--iglob", "!/" + PurePath(inside).as_posix()]
+        # same directory on a case-insensitive volume. Each glob character is a
+        # one-character class and a POSIX `\` is doubled, so it names this path alone.
+        literal = "".join(
+            f"[{c}]" if c in "[*?{}" else "\\\\" if c == "\\" else c
+            for c in PurePath(inside).as_posix()
+        )
+        args += ["--iglob", "!/" + literal]
     return args
 
 

@@ -215,11 +215,12 @@ class PlanHost:
     #: registry (``settings/mcp.json``), the user's hooks directory and every installed
     #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
-    #: The project MCP files of :attr:`SandboxRequest.project_folder`, and the files and
-    #: folders a hook link reaches outside the hooks folder, sealed read-only. Names in
-    #: the person's own folders, so unlike the other seals they
-    #: never refuse a writable exception, window or carve-out that holds the folder:
-    #: the seal is applied after those and lands on top of them.
+    #: The project MCP files of :attr:`SandboxRequest.project_folder`, the files and
+    #: folders a hook link reaches outside the hooks folder and the policy files the
+    #: governance variables name, sealed read-only. Names in the person's own folders,
+    #: so unlike the other seals they never refuse a writable exception, window or
+    #: carve-out that holds the folder: the seal is applied after those and lands on
+    #: top of them.
     project_mcp_targets: tuple[str, ...] = ()
     #: The existing folders above :attr:`project_mcp_targets` and above the gateway
     #: checkouts' git control files (:attr:`git_control_readonly`), guarded against rename
@@ -1390,12 +1391,14 @@ def _namespace_plan(
         + list(host.installer_canonical_parents),
     )
     # The operator's layer, checked against every crew rule this plan emits. The
-    # launcher applies it before them all, so each crew rule lands on top of it.
+    # launcher applies it before them all, so each crew rule lands on top of it. A file
+    # the project seal holds refuses no exception, masked or not (a policy file an
+    # enforced harness's mask also hides): its mask, like its seal, lands on top.
+    sealed_files = set(host.project_mcp_targets)
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=kept
-        + unhidden
+        crew_subtree_guards=[path for path in kept + unhidden if path not in sealed_files]
         + exception_guards
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
         crew_literal_guards=[fold(os.path.join(home, f)) for f in files],
@@ -1690,16 +1693,30 @@ def _seatbelt_plan(
     )
     # The operator's layer is rendered FIRST and the crew rules after it, so on every
     # path both match, the later crew rule decides. Its exceptions are still checked
-    # against every crew rule, including the runtime parent's write seal.
+    # against every crew rule, including the runtime parent's write seal. A caller mask
+    # on a file the project seal holds refuses none, as on the namespace plan, and nor do
+    # the guards above it that only that mask needs.
+    sealed_files = set(host.project_mcp_targets)
+    crew_ancestors = {*host.voice_runtime_ancestor_guards, *host.readonly_ancestor_guards}
+    operator_ancestor_guards = [
+        guard
+        for guard in ancestor_guards
+        if guard in crew_ancestors
+        or any(
+            path.startswith(guard.rstrip("/") + "/")
+            for path in live_caller
+            if path not in sealed_files
+        )
+    ]
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
         crew_subtree_guards=masked_targets
         + exception_guards
-        + caller_targets
+        + [path for path in caller_targets if path not in sealed_files]
         + runtime_parents
         + ([ssh_dir] if hide_ssh else []),
-        crew_literal_guards=ancestor_guards + home_files,
+        crew_literal_guards=operator_ancestor_guards + home_files,
         protected_roots=[],
         canonical_only=False,
     )
