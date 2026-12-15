@@ -32,7 +32,9 @@ from kiro_crew import (
     fabric_texts_on,
 )
 
-#: consumer -> (main's sha256, the trunk's sha256).
+#: consumer -> (main's sha256, the trunk's sha256). Every main column equals main
+#: a0c32180523's; in CI's merge into main the off side is compared with main's rendering
+#: at that first parent instead (``_mains_rendering_shas``).
 HASHES = {
     "conductor_spec": (
         "9ee9a019577842b61dff7f7521dbff53b43ccfeca71ff431b3a21aad4b006403",
@@ -164,10 +166,56 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+#: Main's renderings of ``_renderings``' consumers, by sha256, run as a fresh process on a
+#: fresh home (main has no ``fabric_texts``: its patrol message is the constant itself).
+_MAINS_RENDERINGS_SCRIPT = """
+import hashlib, json, sys
+from pathlib import Path
+from kiro_crew import agent, conductor_patrol, crewmate_prompts, ledger_wake
+from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME, TEAM_LEAD_AGENT_FILENAME
+from kiro_crew.agent_materialization import service_agents
+from kiro_crew.agent_materialization.worker_agent import worker_prompt
+from kiro_crew.context_assembly import member
+specs = Path(sys.argv[1])
+specs.mkdir(parents=True)
+agent.kiro_agents_dir_path = lambda: specs
+agent._install_conductor_agent()
+service_agents._install_team_lead_agent()
+def prompt(name):
+    return json.loads((specs / name).read_text(encoding="utf-8"))["prompt"]
+out = {
+    "conductor_spec": prompt(CONDUCTOR_AGENT_FILENAME),
+    "team_lead_spec": prompt(TEAM_LEAD_AGENT_FILENAME),
+    "worker_spec": worker_prompt(),
+    "member:conductor.patrol": member.ledger_rules_block("conductor.patrol"),
+    "patrol_message": conductor_patrol.PATROL_MESSAGE,
+    "wake_line": ledger_wake.wake_turn_text("brief"),
+}
+for key in crewmate_prompts.keys():
+    out[f"crewmate:{key}"] = crewmate_prompts.text(key)
+for k, v in sorted(out.items()):
+    print(k, hashlib.sha256(v.encode("utf-8")).hexdigest())
+"""
+
+
+def _mains_rendering_shas(tmp_path) -> dict[str, str] | None:
+    """Main's off column read live in CI's merge into main; None elsewhere (the pins)."""
+    from runtime_fabric_main_parent import main_parent, main_src, run_python
+
+    rev = main_parent()
+    if rev is None:
+        return None
+    src = main_src(rev, tmp_path / "main_tree")
+    out = run_python(src, tmp_path / "main", _MAINS_RENDERINGS_SCRIPT, str(tmp_path / "specs"))
+    return dict(line.split() for line in out.splitlines())
+
+
 def test_each_consumer_renders_mains_text_off_and_the_trunks_on(fabric, tmp_path, monkeypatch):
     out = _renderings(tmp_path, monkeypatch)
+    live = None if fabric else _mains_rendering_shas(tmp_path / "live")
     for name, (main, trunk) in HASHES.items():
-        assert _sha(out[name]) == (trunk if fabric else main), name
+        expected = trunk if fabric else (live[name] if live else main)
+        assert _sha(out[name]) == expected, name
 
 
 def test_only_the_recorded_names_differ_between_the_two_texts(tmp_path, monkeypatch):
@@ -250,12 +298,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
 #: The model-read files a person or the Guide reads in either state, by sha256 of
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
-# B=fea283d6d34 value: sha256 of `git show fea283d6d34:src/kiro_crew/<path>`;
-# docs/session-control.md is d4fa08b4e84's; docs/agent-spec-fields.md,
-# docs/memory-and-learning.md and docs/subagents.md are f5378967686's;
-# config/prompt.md, builtin_skills/goal-conductor/SKILL.md,
-# references/patrol-statuses.md and docs/configuration.md are ff2251e2cd2's;
-# docs/work-ledger.md is 3597e7e9c98's.
+# main a0c32180523 value: sha256 of `git show a0c32180523:src/kiro_crew/<path>`.
+# In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "9e61ad30d689e78b326ae9e00a01056df32ba494e80c58504ec31288f2133c64",
     "builtin_skills/goal-conductor/SKILL.md": "8e0b16aaf09d23e6ec7208f65dfbd2a36f04799f21e912261861e46668161a4c",
@@ -264,7 +308,7 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "029e651d784867b9eafd9f36943dca32af7621b7bfec576601e5e5192b1cb7d3",
+    "docs/agent-spec-fields.md": "82ebe9db3575d17466141779a45e3d842eaf61cce102abbe141337e5a5552949",
     "docs/configuration.md": "1874fcca4eeca5f2d3acde053b5b419238ce3abf627a3c3770b9da15c1690175",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
@@ -282,7 +326,13 @@ def test_the_prompt_skills_and_docs_are_mains_byte_for_byte(rel):
     # A Windows checkout writes these with CRLF (no ``.gitattributes`` row keeps them LF);
     # the digest is of git's LF bytes, which every other byte must still match.
     data = path.read_bytes().replace(b"\r\n", b"\n")
-    assert hashlib.sha256(data).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
+    from runtime_fabric_main_parent import main_file, main_parent
+
+    rev = main_parent()
+    if rev is None:
+        assert hashlib.sha256(data).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
+    else:
+        assert data == main_file(rev, f"src/kiro_crew/{rel}"), rev
 
 
 @pytest.mark.asyncio

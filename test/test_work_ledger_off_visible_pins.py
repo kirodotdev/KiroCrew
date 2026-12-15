@@ -202,15 +202,26 @@ _MARKED_HEADER = {
 }
 
 
-def test_off_the_welcome_digest_of_a_marked_header_is_mains(monkeypatch):
+_MAINS_LEDGER_DIGEST_SCRIPT = """
+import json, sys
+from kiro_crew import work_ledger as wl
+from kiro_crew.dashboard.warm_task_brief_inputs import ledger_digest
+print(ledger_digest(wl.ConductorRecord.from_dict(json.loads(sys.argv[1])), [], {}))
+"""
+
+
+def test_off_the_welcome_digest_of_a_marked_header_is_mains(monkeypatch, tmp_path):
     """The warm brief hashes the header as a reader gets it; off, the mark is not in it."""
+    from runtime_fabric_main_parent import main_value
+
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.warm_task_brief_inputs import ledger_digest
 
     record = wl.ConductorRecord.from_dict(_MARKED_HEADER)
-    # B=41b3bb88f3c value: ledger_digest of this header, the mark dropped by from_dict
-    assert (
-        ledger_digest(record, [], {})
-        == "8570b73f223410aa35ab487b08c0b5b99cc684dcfcab7d6776190f10fcec6ccb"
+    # main a0c32180523 value: ledger_digest of this header, the mark dropped by from_dict
+    pin = "8570b73f223410aa35ab487b08c0b5b99cc684dcfcab7d6776190f10fcec6ccb"
+    header = json.dumps(_MARKED_HEADER)
+    assert ledger_digest(record, [], {}) == main_value(
+        tmp_path, _MAINS_LEDGER_DIGEST_SCRIPT, pin, header
     )
     assert "concurrency_cap_set" not in record.to_dict()
