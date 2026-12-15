@@ -1797,6 +1797,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         generate_app_secret,
         is_consumed,
         issue_in_process_app_token,
+        issued_after_cutoff,
         mark_consumed,
         owner_mint_extra,
         parse_duration,
