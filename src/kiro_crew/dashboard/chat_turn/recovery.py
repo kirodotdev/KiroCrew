@@ -435,18 +435,27 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
 
 
 def _limit_reset_meta(exc: BaseException) -> dict[str, object]:
-    """``reset_at``, the ISO instant a usage limit opens again, for the card to show.
+    """``reset_at``, the ISO instant a usage limit opens again, for the card to show,
+    and ``window``, the Kiro window it is (``five_hour``, ``weekly``, ``monthly``).
 
     Empty unless the error read one (``AcpError.usage_limit_reset_at``), so a
-    limit row with no readable reset clause keeps exactly ``{"kind": ...}``.
+    limit row with no readable reset clause keeps exactly ``{"kind": ...}``. The
+    window is only ever set while the ``usage_limit_windows`` preview is on, and an
+    ``unknown`` one is left out.
     """
+    from kiro_crew.usage_limit_contract import UsageWindow
+
+    meta: dict[str, object] = {}
+    window = getattr(exc, "usage_limit_window", None)
+    if isinstance(window, UsageWindow) and window is not UsageWindow.UNKNOWN:
+        meta["window"] = window.value
     at = getattr(exc, "usage_limit_reset_at", None)
     if isinstance(at, bool) or not isinstance(at, (int, float)):
-        return {}
+        return meta
     try:
-        return {"reset_at": datetime.fromtimestamp(at, tz=timezone.utc).isoformat()}
+        return {"reset_at": datetime.fromtimestamp(at, tz=timezone.utc).isoformat(), **meta}
     except (OverflowError, OSError, ValueError):
-        return {}
+        return meta
 
 
 def _relay_takes_crew_sign_in(text: str) -> bool | None:
