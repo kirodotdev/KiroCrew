@@ -25,6 +25,7 @@ import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
 import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
+import { endBootChat, isBootChat } from './bootChat'
 import {
   bumpRunEpoch,
   enterActiveSlot,
@@ -279,15 +280,18 @@ export const switchSlot = createAsyncThunk<
     //
     // Coming back means from another chat. Two switches are not that, and
     // leave the mark where the reader put it: one to the chat that is already
-    // open (the chat page mounting again), and the first chat a page load
-    // opens (a reload putting its chat back). `pending` has already made *key*
-    // the active slot and counted the move, so both are read from what it
-    // recorded: the origin it saved, and one entry so far with no origin.
+    // open (the chat page mounting again; `pending` saved it as the origin),
+    // and the document putting back the chat it was reloaded on (`bootChat`),
+    // which comes from no chat at all. `gesture` and `pick` say the reader
+    // asked for this chat, which a put-back never is. Any other first open is
+    // a return: a load on a page with no chat (Settings, say) has none to put
+    // back.
     const atDispatch = getState() as RootState
     const markedReply = atDispatch.dashboard?.unreadFrom?.[key]
     const from = atDispatch.chat?.slotSwitchOrigin
-    const entries = (atDispatch.chat?.activeSlotMoves ?? 0) + (atDispatch.chat?.activeSlotAutoMoves ?? 0) + (atDispatch.chat?.activeSlotRequestMoves ?? 0)
-    const keepsMark = !!markedReply && (from ? from.key === key : entries <= 1)
+    const asked = typeof arg === 'object' && arg !== null && (arg.gesture === true || arg.pick === true)
+    const putBack = isBootChat(key) && !from && !asked
+    const keepsMark = !!markedReply && (from?.key === key || putBack)
     if (markedReply && !keepsMark) requestMessageJump({ slotKey: key, ...markedReply })
     if (!keepsMark) dispatch(markSlotRead(key))
     void dispatch(confirmOrphanUnread(key))
@@ -330,6 +334,7 @@ export const switchSlot = createAsyncThunk<
       // Inside `asFrontRead`: the person is waiting on this page, so it takes the
       // next free place among the reads (api/readGate).
       const first = await asFrontRead(() => fetchSlotDetail(key, limit))
+      endBootChat()
       // Coverage, MEASURED from the rows the window returned against the rows this
       // tab already holds. The older count-based check had to assume a hole whenever
       // it had no earlier server total to subtract -- true on every first visit to a
