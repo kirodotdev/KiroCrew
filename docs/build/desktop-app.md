@@ -2386,8 +2386,19 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   install's updates, the marker's `updateCommand` is never run for it**, whatever
   was armed before governance began. The quit is not held, the arm stays for the
   day governance lifts, and governance that arrives while the gateway is
-  stopping skips the apply too. If a gateway from this bundle is still running,
-  nothing is applied and the arm stays. An arm made from the dashboard
+  stopping skips the apply too. **A quit the OS sends while it ends the session
+  runs no `updateCommand` either**: a macOS restart, shutdown or logout, or a
+  Linux reboot or shutdown, which is when powerMonitor's `shutdown` fires. The OS
+  would wait on the app for as long as the command runs, and a command it cuts
+  short can leave a half-installed app. That quit is not held, the arm stays for
+  the start-time apply below, and a session end that begins while the gateway is
+  stopping skips the apply the same way. As on Windows (below), an update that
+  was found but not armed is not armed then: a later check offers it again (pinned by
+  `website/electron/test/managed-apply-session-end.test.js`). An apply already
+  running when the session ends is not stopped. Electron reports no cancelled
+  shutdown, so after one, a later quit in the same run also leaves the update to
+  the next start. If a gateway from this bundle is still running, nothing is
+  applied and the arm stays. An arm made from the dashboard
   (`POST /api/update`) is adopted into the desktop's record by a 30 second poll
   that runs whether or not main discovered a version; a governed install adopts
   nothing, because main would never apply it. Every live governance verdict is
@@ -2405,7 +2416,7 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `app.exit` is the only exit. The feed lane holds quits for its gateway stop
   the same way. Pinned by `website/electron/test/update-second-quit-keeps-apply.test.js`.
 - **An apply the quit left behind is finished at the next app start.** If the
-  quit-time apply was interrupted or failed, or a Windows session end left the
+  quit-time apply was interrupted or failed, or an OS session end left the
   update unapplied, the arm stays. The next start runs
   it in Electron main (`startup-apply.js`) before the gateway spawns and before
   the main window opens, clears the arm, and relaunches once into the new bundle.
