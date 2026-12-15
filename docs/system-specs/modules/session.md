@@ -5725,17 +5725,31 @@ so absence clears it.
   Nothing in the
   process visits that slot again, the same position the held `/note` lines are in.
 - Bounds: `MAX_DURABLE_QUEUE_ENTRIES` entries and `MAX_DURABLE_QUEUE_BYTES` of
-  serialized value, admitted front-first because the front runs first. An
-  over-budget prompt is DROPPED, never truncated — a shortened prompt replayed
-  as the user's own words is worse than one reported as not carried. The SAME
-  two ceilings gate the restore, costed against the SAME key projection, because
-  the writer's bounds bound only what this gateway wrote and the line can be
-  edited outside it, while whatever the restore admits is retained live and
-  re-serialized by every later save. The projection matters: the restore adds
-  `kind: ""` to keep a restored entry out of the system-injection paths, and
-  billing itself for that key would make the reader's budget the smaller of the
-  two, so a queue written just under the ceiling would drop its tail on the way
-  back in — losing a prompt that WAS durably written.
+  serialized value, admitted front-first because the front runs first. The byte
+  budget is `TRANSCRIPT_HEADER_MAX_BYTES` less 16 KiB, because the value rides the
+  one metadata line that export, pins and `/note` read only up to that ceiling: it
+  keeps the queue ALONE under the ceiling, with 16 KiB left for the line's other
+  fields and a pin, the reserve the in-flight prompt copy (`turn_in_flight_prompt`)
+  also keeps. The two fields together, or a queue with large pins, can still pass
+  the ceiling while they last, which the readers refuse (fail closed) until enough
+  of those fields clears. A prompt past the budget is
+  reported (the accept warning, the card's label) rather than written past the
+  ceiling. An over-budget prompt is DROPPED, never truncated — a shortened
+  prompt replayed as the user's own words is worse than one reported as not
+  carried. The restore keeps the same count cap and the wider
+  `MAX_RESTORED_QUEUE_BYTES` byte ceiling, costed against the same key
+  projection, because the writer's bounds bound only what this gateway wrote and
+  the line can be edited outside it, while whatever the restore admits is
+  retained live and re-serialized by every later save. It is wider because a
+  line can carry a queue saved under a larger budget: an entry past the writer's
+  budget comes back live, its card marked as not surviving a restart, and the
+  restore leaves the slot owing the save that keeps what fits
+  (`restored_queue_signature`), so the first flush writes it. The projection
+  matters: the restore adds `kind: ""` to keep a restored entry out of the
+  system-injection paths, and billing itself for that key would make the
+  reader's budget the smaller of the two, so a queue written just under the
+  restore's ceiling would drop its tail on the way back in — losing a prompt that
+  WAS durably written.
   `MAX_DURABLE_QUEUE_SCAN` bounds how much of the raw value is INSPECTED, which
   the retention cap does not: the apply phase reading it is loop-affine, so a
   hand-edited line must not buy startup work proportional to its own length.
