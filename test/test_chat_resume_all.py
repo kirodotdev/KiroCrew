@@ -460,6 +460,42 @@ def test_a_refused_slot_is_reported_by_code_and_the_rest_resume(tmp_path, dispat
     dispatched.started.assert_awaited_once()
 
 
+def test_on_resumed_names_each_resumed_slot_and_never_a_refused_or_failed_one(
+    tmp_path, dispatched, monkeypatch
+):
+    """The boot's loop guard learns which chats the run resumed from ``on_resumed``:
+    a slot ``continue_slot_turn`` dispatched is named, one it refused or that failed
+    to dispatch is not."""
+    state = _make_state(tmp_path)
+    _interrupted(state.get_or_create_slot("fine"))
+    queued = state.get_or_create_slot("queued")
+    _interrupted(queued)
+    queued.queue_insert(0, "next thing")
+    _interrupted(state.get_or_create_slot("boom"))
+
+    async def start(_state, slot):
+        if slot.key == "boom":
+            raise RuntimeError("provider shutdown")
+        return True
+
+    monkeypatch.setattr(ch, "_start_next_queued_turn", start)
+    named: list[str] = []
+
+    async def press() -> dict:
+        frames = _frames(state)
+        status, _body = mod.start_resume_all(state, {"app": ""}, on_resumed=named.append)
+        assert status == 202
+        await _drain(state)
+        ((_event, outcome),) = [c.args for c in frames.call_args_list]
+        return outcome
+
+    out = asyncio.run(press())
+
+    assert out["skipped"] == [{"slot": "queued", "code": "slot_queue_pending"}]
+    assert out["failed"] == [{"slot": "boom", "error": "RuntimeError"}]
+    assert named == ["fine"]
+
+
 def test_a_slot_that_fails_to_dispatch_does_not_stop_the_others(tmp_path, dispatched, monkeypatch):
     state = _make_state(tmp_path)
     _interrupted(state.get_or_create_slot("ok1"))

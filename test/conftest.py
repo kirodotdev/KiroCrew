@@ -612,6 +612,7 @@ from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for p
     _reset_required_harness_session_picks,
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_loop_guard_resumes,
     _forget_running_build,
     _reset_restart_pending_holds,
 )

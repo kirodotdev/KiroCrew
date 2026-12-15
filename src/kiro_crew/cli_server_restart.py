@@ -1028,8 +1028,11 @@ _now = time.time
 
 
 def _print_resume_hint(started: float, cli_port: int | None, port: int) -> None:
-    """Name ``kirocrew resume`` when this restart's stop recorded cut chats. Never resumes them.
+    """Say what happens to the chats this restart's stop recorded as cut. Never resumes them.
 
+    The boot after the stop resumes them on its own, and ``kirocrew resume`` is
+    named for a chat that boot leaves interrupted: one the loop guard holds, or
+    one its resume run refuses.
     Only a record written at or after *started* is this restart's: a crash, or a
     restart with no gateway running, runs no graceful stop, and an older record
     names another stop's chats. On a coarse-mtime filesystem that can drop a
@@ -1044,7 +1047,10 @@ def _print_resume_hint(started: float, cli_port: int | None, port: int) -> None:
     if record is None or record[0] < started or not record[1]:
         return
     command = "kirocrew resume" if cli_port is None else f"kirocrew resume --port {port}"
-    print(f"   {len(record[1])} chat(s) were cut by the stop. To resume them, run: {command}")
+    print(
+        f"   {len(record[1])} chat(s) were cut by the stop. The gateway resumes them on its own. "
+        f"For any it leaves interrupted, run: {command}"
+    )
 
 
 def _restart(cli_port: int | None = None) -> None:
@@ -1088,10 +1094,13 @@ def _restart(cli_port: int | None = None) -> None:
     bypassed: the systemd unit name is not bound to a specific port, so
     short-circuiting through it would target the wrong gateway.
 
-    After either path succeeds it names ``kirocrew resume`` when the
-    gateway's stop during this restart recorded cut chats (:func:`_print_resume_hint`).
-    It resumes nothing itself: a stop may have been the way to end those
-    turns, so resuming them is the operator's call.
+    It resumes nothing itself and writes no user-stop mark, so the boot after
+    its stop resumes the chats that stop cut, as after any stop the user did not
+    choose, except a chat the loop guard holds
+    (:func:`kiro_crew.dashboard.restart_resume.take_stop_cut_by_update_ordered`).
+    After either path succeeds, when the gateway's stop during this restart
+    recorded cut chats, it says so and names ``kirocrew resume`` for any the
+    boot leaves interrupted (:func:`_print_resume_hint`).
     """
     from kiro_crew.cli_restart_headless import live_gateway_headless
     from kiro_crew.cli_restart_in_place import restart_in_place

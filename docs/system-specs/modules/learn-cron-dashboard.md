@@ -458,13 +458,14 @@ can write. So an operation only a person's turn may run refuses inside a resumed
 turn, as in a loop wake. A crash writes no file, so its chats keep the
 interruption row and the manual Resume. Errors are logged, never raised.
 
-**A stop records the chats it cuts, and a boot resumes them only after an update.** The
+**A stop records the chats it cuts, and a boot resumes them unless the user chose the stop.** The
 gateway's graceful shutdown (`_shutdown`: `kirocrew stop`, a service stop or
 restart, Ctrl-C, a desktop quit) calls `record_running_slots(stop=True)` as its
 first awaited step, before the memory stop can fail a turn in flight. It writes
 the same names, with the stopping gateway's build, to
-`<data home>/resume-after-stop.json` (`{"names": [...], "build": ...}`), or
-removes that file when no chat runs, so the file always describes the last stop.
+`<data home>/resume-after-stop.json` (`{"names": [...], "build": ...}`, plus
+`"user_stop": true` when the user-stop mark is on disk as the record is written),
+or removes that file when no chat runs, so the file always describes the last stop.
 The build (`running_build`) is `__version__`, plus `+<commit>` on a source
 checkout, where a pull keeps the version; it is read once per process, first by
 the boot's resume step, so a pull while the gateway runs does not change it.
@@ -484,26 +485,33 @@ boot-time apply re-execs onto the new install. So the first dashboard boot after
 a stop decides once, in the same `resume_after_restart` step as the planned
 restart's record (`take_stop_cut_by_update`): it resumes the stop's chats when it
 runs another build than the record names. A record written as a bare list
-predates the build field, so it reads as another build. The 30-minute bound of
+predates the build field, so it reads as another build. On the same build it
+resumes them when the stop left no user-stop mark (`kept_grants`): a service
+manager's stop or restart, a host reboot or a bare SIGTERM, exits the user did not
+choose, which keep YOLO and chat trust too. A stop the user chose (`kirocrew stop`,
+the desktop Quit, Ctrl+C, `POST /api/shutdown` with `user_stop`) writes the mark,
+and the boot reads it once per process (`kept_grants.boot_verdict`), or from the
+record's `user_stop` field, so a boot that consumed the mark and died before this
+step still leaves the next boot nothing to resume. The 30-minute bound of
 the planned restart's record applies, counted from the stop (the rewrite keeps
 the file's mtime). Before acting, the boot rewrites the record with `boot_seen`,
 whatever it decides; a seen record is never acted on again, so a crash mid-resume
 or a later update never re-runs those chats, and a mark that cannot be written
 resumes none of the stop's chats. Both records go to one
-`start_resume_all(only=...)` run, with its bound, order and refusals. A stop and
-start on the same build resumes nothing, so a stop that ends runaway turns keeps
-them ended unless an update ran in between. The same call records the sub-agent
+`start_resume_all(only=...)` run, with its bound, order and refusals. A stop the
+user chose and a start on the same build resumes nothing, so such a stop that ends
+runaway turns keeps them ended unless an update ran in between. The same call records the sub-agent
 runs it cuts, with the same kind and build, and the next start resumes them by the
 same rules (see [subagent](subagent.md), "A run a restart cut off continues on its
 own").
 
-When that step resumes none of the stop's chats (the same build, a record past
-the bound or already seen, a mark that cannot be written), it logs them instead
+When that step resumes none of the stop's chats (a stop the user chose on the same
+build, a record past the bound or already seen, a mark that cannot be written), it logs them instead
 (`log_last_stop`, off the loop): when the record names chats, one WARNING line,
 the level the default `agent.log_level` keeps: "N chat(s) were cut by the last
 stop (<the record's mtime, local time>). To resume them, run: kirocrew resume".
-That reaches an operator whose service manager or a script stopped the gateway,
-which `kirocrew restart`'s hint never does. The line carries the stop's time
+That reaches an operator whose script ran `kirocrew stop` and started the gateway
+again, which `kirocrew restart`'s hint never does. The line carries the stop's time
 because `kirocrew resume` leaves the record in place and only the next graceful
 stop replaces its names: a boot after a crash or an in-app restart finds that
 older stop's record and names it again, even when its chats were resumed since. A
@@ -544,23 +552,50 @@ gateway answers, it never becomes ready (it does not press then), or Resume-all
 refuses; with `SESSION...` a per-session refusal exits 0 and a request the
 gateway never answered exits 1. `kirocrew restart`
 (`cli_server_restart._restart`, which restarts the service or stops and
-respawns the gateway) resumes nothing: once it succeeds it
+respawns the gateway) resumes nothing itself and writes no user-stop mark, so
+the boot after its stop resumes the chats that stop cut by the rule above for a
+stop with no mark, except those the loop guard below holds. Once it succeeds it
 reads the record and, when its mtime is at or after the moment the restart began
 (`time.time()` before the stop) and it names any chat, prints "N chat(s) were
-cut by the stop. To resume them, run: kirocrew resume", with `--port N` appended
-when `--port N` was passed. An older record is another stop's (a crash runs no
+cut by the stop. The gateway resumes them on its own. For any it leaves
+interrupted, run: kirocrew resume", with `--port N` appended when `--port N` was
+passed; a chat the loop guard holds, or one the boot's resume run refuses, is
+left interrupted, and so is every chat when a user-stop mark was on disk as the
+gateway stopped (the record's `user_stop`) or `boot_seen` cannot be written: the
+hint reads only the record's mtime and names. An older record is another stop's (a crash runs no
 `_shutdown`, and a restart with no gateway running stops nothing), so it prints
 no hint; a coarse-mtime filesystem can drop a real hint; on a local filesystem it cannot print a wrong one.
 With no record it prints no hint, and its exit code and other output are
 unchanged; it never presses Resume-all.
 
-Only the in-app restarts resume on their own (the boot resume above, which this
-record never feeds). A turn whose own command runs `kirocrew stop` or `kirocrew
-restart` is therefore cut once and then waits for the owner: its tab keeps the
-interruption row and the manual Resume, and the record names it until the next
-stop. Nothing here can loop, because no stop and no CLI restart presses
-Resume-all, and a person who runs `kirocrew resume` twice starts each recorded
-chat at most once.
+The in-app restarts resume on their own (the planned restart's record above), and
+so does a stop that left no user-stop mark (this record, at the boot after it). A
+turn whose own command runs `kirocrew stop` is therefore cut once and then waits
+for the owner: its tab keeps the interruption row and the manual Resume, and the
+record names it until the next stop. A turn whose own command runs `kirocrew
+restart` or restarts the service (a SIGTERM; neither writes a mark) is cut, and
+the boot after that stop resumes it; it would restart the gateway again, so a loop
+guard holds it the second time: the boot that resumes the stop's chats after a stop with no mark
+(`restart_resume._guard_resumed`) reads each chat's turn count (`_turns_started`,
+the count `limit_continue` reads) on the loop before the run dispatches, and
+keeps, in memory, the chat's slot, that count and the task of its resumed turn
+once the run reports the chat (`start_resume_all`'s `on_resumed`, called with
+each name as it joins the run's `resumed`) and the slot holds a live turn task:
+each queued turn runs as a task of its own. A chat the run skips or refuses (not
+interrupted, a queued message, a pending approval, running sub-agents, two failed
+starts, a run already in flight), or whose dispatch started no turn, is not kept.
+The next graceful stop writes the chats it cuts that still run that task and
+whose count rose past the one kept (the resumed turn was counted), on the same
+slot, as `"held"` in `resume-after-stop.json`. A resumed turn that ended before
+it was counted (a failed session start, a Stop during its cold start) is not
+held, and neither is a chat whose person sent a turn since, which runs as another
+task. Held chats stay in `"names"`, so `kirocrew resume` still has them. The boot after that stop, on the same build and with no mark,
+resumes the other chats and not the held ones, and logs one WARNING for them
+instead of the line above: "N chat(s) were cut by the last stop (<the record's
+mtime, local time>) before the turn a boot resumed them into had ended, so they
+were not resumed again. To resume them, run: kirocrew resume". A boot on another build
+resumes held chats as after any update. A person who runs `kirocrew resume` twice
+starts each recorded chat at most once.
 
 **A planned restart stops the cron service first** (`cron.stop_cron_before_restart`).
 The planned restarts end in an exec or a hard exit, so the gateway's
