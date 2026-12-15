@@ -47,6 +47,8 @@ _REDIRECT_RE = re.compile(r"[0-9]*>&[0-9]*|&>>?")
 _COMMAND_SPLIT_RE = re.compile(r"[ \t]*(?:\|\||&&|;|&|\n|\|)[ \t]*")
 _GRANT_SPLIT_RE = re.compile(r"\s*(?:\|\||&&|;|\|)\s*")
 _COMMAND_SUBSTITUTION_RE = re.compile(r"\$\(|`|<\(|>\(")
+#: U+2018 to U+201E: PowerShell reads these as quotes, the splitter as text.
+_POWERSHELL_TYPOGRAPHIC_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
 
 
 def extract_bash_command(tool_input: str) -> str:
@@ -408,8 +410,14 @@ def matches_trusted_pattern(command: str, patterns: set[str]) -> str | None:
     prefixes are never stripped here: they are ordinary executable text at this
     boundary, not UI decoration.
     """
+    from kiro_crew import platform_compat
+
     split = split_command_segments(command)
-    if split is None:
+    # A typographic quote can end a PowerShell string the splitter reads as open,
+    # so on Windows no grant covers it. Checked here: the confirm patterns keep the split.
+    if split is None or (
+        platform_compat.IS_WINDOWS and not _POWERSHELL_TYPOGRAPHIC_QUOTES.isdisjoint(command)
+    ):
         return None
     normalized, segments = split
     if len(segments) > 1:

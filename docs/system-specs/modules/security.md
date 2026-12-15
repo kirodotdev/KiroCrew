@@ -8307,7 +8307,10 @@ tool runs bash). When the two readings mask different characters, as in
 command gets no segments, so no grant covers it and it asks
 (`split_command_segments`). A command holding a carriage return that does not
 start a CRLF line ending gets no segments either: PowerShell ends a statement
-there, and bash reads it as part of a word.
+there, and bash reads it as part of a word. A command holding a typographic quote
+(U+2018 to U+201E), which PowerShell reads as a quote and the splitter as text,
+matches no grant (`matches_trusted_pattern`); it keeps its segments, so a
+`confirm_tools` pattern is still matched against each one.
 
 **Child-fidelity split: identity vs arguments.** A backend-subagent permission
 event whose structured params never reached the tool_call cache is low-fidelity
