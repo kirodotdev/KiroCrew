@@ -42,6 +42,7 @@ import threading
 import time
 from typing import Any, Mapping, NoReturn
 
+from kiro_crew import inherited_signal_ignores
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
 from kiro_crew.program_resolution import VIA_GIVEN, VIA_NOT_FOUND, resolution_record
@@ -445,6 +446,7 @@ def main(argv: list[str] | None = None) -> NoReturn:
     launch, env = _stdio_launch(server, doc, environ)
     if os.name == "nt":
         _spawn_child(launch, env)
+    inherited_signal_ignores.default_interpreter_ignores()
     try:
         # The recorded command is the operator's own server from their agent file,
         # read back from the snapshot the gateway wrote; nothing here comes from a peer.
