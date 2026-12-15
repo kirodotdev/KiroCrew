@@ -102,9 +102,11 @@ def switched_off_text(config: Any) -> str:
 
     agent = getattr(config, "agent", None)
     if backend_brings_kas_workflows(getattr(agent, "acp_backend", "")):
-        from kiro_crew.kas_workflows.router import get_router
+        from kiro_crew.acp.workflow_sink import existing_router
 
-        if get_router().rows():
+        # A router nothing built holds no run, so this builds none.
+        router = existing_router()
+        if router is not None and router.rows():
             return _OFF_WITH_HELD_RUNS
     return "Kiro Agent is not the selected agent, so its workflows are unavailable"
 

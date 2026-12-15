@@ -111,8 +111,12 @@ router module another thread is still importing counts as no router
 to a switched-on dashboard chat, and only on a runtime whose sink routes runs
 (`workflow_sink.routes_runs`): not with no sink, and not with a stand-in whose
 router cannot be imported or built at that start, which is logged and tried again
-at the next one. Nothing builds the router with the switch off or on another
-harness. The router is kept only once its turn starter and hooks are set, and a
+at the next one. With the switch off or on another harness no runtime start,
+session start, ordinary chat turn or workflow route builds the router: a route's
+switched-off answer reads `workflow_sink.existing_router`, since a router nothing
+built holds no run. A reconnect or observe marker answered there, and a stand-in's
+first `_kiro/workflow/*` notification, still build it. A router build that fails
+is logged at warning once per stand-in and at debug after that. The router is kept only once its turn starter and hooks are set, and a
 runtime the router gives no sink stays waiting. The reader loop
 (`src/kiro_crew/acp/runtime_reader_loop.py`) offers the sink three kinds of frame:
 

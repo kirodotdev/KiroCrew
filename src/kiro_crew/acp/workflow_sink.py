@@ -107,6 +107,8 @@ class _SinkUntilRouter:
     def __init__(self, runtime: Any) -> None:
         self._runtime = weakref.ref(runtime)
         self._sink: WorkflowFrameSink | None = None
+        #: Whether a failed router build was already logged at warning for this runtime.
+        self._failure_logged = False
         _WAITING.add(self)
 
     def bind(self, router: Any) -> None:
@@ -119,8 +121,8 @@ class _SinkUntilRouter:
     def bind_router(self) -> bool:
         """Bind to the gateway's router, building it if none exists; whether that worked.
 
-        A router that cannot be imported or built is logged and leaves this unbound,
-        so the next call tries again.
+        A router that cannot be imported or built leaves this unbound, so the next call
+        tries again; the first failure is logged at warning, later ones at debug.
         """
         if self._sink is None:
             try:
@@ -128,9 +130,9 @@ class _SinkUntilRouter:
 
                 self.bind(get_router())
             except Exception:  # noqa: BLE001 -- the caller goes on without a router
-                logger.warning(
-                    "KAS workflow router unavailable; runtime has no sink", exc_info=True
-                )
+                log = logger.debug if self._failure_logged else logger.warning
+                self._failure_logged = True
+                log("KAS workflow router unavailable; runtime has no sink", exc_info=True)
         return self._sink is not None
 
     def claims_notification(self, method: Any) -> bool:

@@ -287,6 +287,39 @@ def test_a_kas_runtime_builds_the_router_only_at_its_first_workflow_frame():
     assert router_mod._ROUTER is not None and rt in set(router_mod._ROUTER._runtimes)
 
 
+def test_a_router_that_cannot_be_built_is_logged_once_per_runtime_and_tried_again(
+    monkeypatch, caplog
+):
+    import logging
+
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: a Kiro Agent runtime started with no router, whose router cannot be built
+    rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KAS)
+    sink = rt._workflow_sink
+    built = router_mod.KasWorkflowRouter
+
+    def _broken(*_args, **_kwargs):
+        raise RuntimeError("router constructor failed")
+
+    monkeypatch.setattr(router_mod, "KasWorkflowRouter", _broken)
+    # When: two workflow notifications arrive, then a third once the router can be built
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp.workflow_sink"):
+        assert not sink.claims_notification("_kiro/workflow/run_start")
+        assert not sink.claims_notification("_kiro/workflow/run_start")
+        monkeypatch.setattr(router_mod, "KasWorkflowRouter", built)
+        assert sink.claims_notification("_kiro/workflow/run_start")
+    # Then: the two failures gave one warning with its traceback, and the third bound the router
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "kiro_crew.acp.workflow_sink" and record.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == 1 and warnings[0].exc_info is not None
+    assert rt in set(router_mod._ROUTER._runtimes)
+
+
 def test_a_kas_runtime_started_while_the_router_module_imports_gets_the_stand_in(monkeypatch):
     import sys
     import types
