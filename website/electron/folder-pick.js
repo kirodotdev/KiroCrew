@@ -1,7 +1,7 @@
 // The OS-native folder chooser behind `dashboard:pick-folder`. Electron's own
 // dialog draws it from the main process, so it spawns nothing and needs no
 // sandbox allowance. The local-dashboard gate stays with the channel in
-// ipc-registrar.js; this module owns what happens once a window passed it.
+// runtime/ipc/shell.js; this module owns what happens once a window passed it.
 "use strict";
 
 const fsPromises = require("fs").promises;
