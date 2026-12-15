@@ -26,6 +26,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_KIRO,
     ACP_BACKEND_OPENCODE,
 )
+from kiro_crew.config.section_builders import _build_knowledge_config
 from kiro_crew.knowledge.llm_pool import (
     DEFAULT_EXTRACTION_EFFORT,
     AcpWorker,
@@ -393,6 +394,27 @@ class TestLLMPoolEffort:
 
         assert pool._pool_size == 2
         assert len(created) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw, width", [(0, 1), (11, 10), (-1, 3), ("2", 2), (True, 3)])
+    async def test_bound_key_starts_at_the_config_layers_width(self, raw, width):
+        # Built as the knowledge routes build it, from cfg.knowledge; start()
+        # re-reads the same document and must keep that width.
+        doc = {"knowledge": {"extraction_pool_size": raw}}
+        assert _build_knowledge_config(doc["knowledge"]).extraction_pool_size == width
+        pool = LLMPool(pool_size=width, config_pool_size_key="extraction_pool_size")
+        created: list[FakeWorker] = []
+
+        async def _mock_create():
+            worker = FakeWorker()
+            created.append(worker)
+            return worker
+
+        pool._create_worker = _mock_create  # type: ignore[assignment]
+        with patch("kiro_crew.knowledge.llm_pool._read_config", return_value=doc):
+            await pool.start()
+
+        assert (len(created), pool._semaphore._value) == (width, width)
 
 
 class TestLLMPoolEffortResolution:
