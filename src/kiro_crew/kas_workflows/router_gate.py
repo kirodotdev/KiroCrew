@@ -189,6 +189,7 @@ async def _step_refusal(
             chat=chat[:2] if chat else None,
             step_session=step_session if isinstance(step_session, str) else "",
             fire_hooks=fire_hooks,
+            soft_confirm_asks=_soft_confirm_asks(self, owner[0]),
         )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
@@ -196,6 +197,24 @@ async def _step_refusal(
     if verdict.refusal:
         return f"tool gate: {verdict.refusal}", False, event
     return None, verdict.held, event
+
+
+def _soft_confirm_asks(self: KasWorkflowRouter, workflow_id: str) -> bool:
+    """Whether a step of *workflow_id* asks its person before a cloud command that cannot be undone.
+
+    As the chat's own turn asks (``tool_approval``'s soft confirm): yes unless a live
+    YOLO reaches the chat for this run, read from the chat's mode reader. A chat with
+    no reader, or one that raises, asks.
+    """
+    slot_key = self.slot_of(workflow_id)
+    reader = self._slot_mode.get(slot_key) if slot_key else None
+    if reader is None:
+        return True
+    try:
+        return reader(_from_channel(self, workflow_id))[1] != "yolo"
+    except Exception:  # noqa: BLE001 -- an unreadable mode asks
+        logger.debug("chat approval mode unreadable for %s", slot_key, exc_info=True)
+        return True
 
 
 async def _recheck_refusal(

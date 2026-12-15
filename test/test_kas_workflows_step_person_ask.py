@@ -8,6 +8,8 @@ either waits for a person.
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 from test_kas_workflows_step_gate import _OPTIONS, _ask_framed, _real_identity_router, _sent
 
@@ -37,6 +39,55 @@ _AWS_REQ = {
         }
     },
 }
+
+
+async def _cloud_step(reason: str):
+    """A trusted step's irreversible cloud command, the chat's Trust coming from *reason*."""
+    from test_kas_workflows_step_gate import PERM, _no_name_refusal, _router, _shell
+
+    router, rt, sink, _mode, _ = await _router("trust", name_grant=_no_name_refusal)
+    router.note_chat_session(
+        "chat-1",
+        None,
+        mode=lambda _: ("trust", reason),
+        identity=lambda: ("", "", "dashboard:chat-1"),
+    )
+    # Not an aws command: the AWS access hold would hold its first use whatever the mode.
+    sink.on_step_request(1, "s0", PERM, _shell("gcloud compute instances delete vm-1"))
+    await async_wait_until(lambda: router.approvals() or rt.responses)
+    return router, rt
+
+
+@pytest.mark.asyncio
+async def test_an_irreversible_cloud_command_holds_a_trusted_step_for_a_person():
+    from test_soft_confirm import _off
+
+    from kiro_crew.security import soft_confirm
+
+    # Given: the chat's owner-set Trust, and soft confirm on for the command's row
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        # When: a step asks to run a command that cannot be undone
+        router, rt = await _cloud_step("trust")
+
+    # Then: no Trust sweep approves it; it waits for the person, as the chat's turn asks
+    assert _sent(rt) == [] and len(router.approvals()) == 1
+    assert await router.recheck_pending({"chat-1"}) == 0
+    assert _sent(rt) == []
+
+
+@pytest.mark.asyncio
+async def test_under_yolo_an_irreversible_cloud_command_runs_as_before():
+    from test_soft_confirm import _off
+
+    from kiro_crew.security import soft_confirm
+
+    # Given: a live YOLO reaching the chat, under which the chat's own turn does not ask
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        # When: a step asks to run a command that cannot be undone
+        router, rt = await _cloud_step("yolo")
+
+    # Then: it is approved, as on main
+    assert _sent(rt) == ["yes"] and router.approvals() == []
 
 
 @pytest.mark.asyncio

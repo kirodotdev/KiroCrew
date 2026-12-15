@@ -292,6 +292,7 @@ async def step_gate(
     chat: tuple[str, str] | None,
     step_session: str,
     fire_hooks: bool = True,
+    soft_confirm_asks: bool = False,
 ) -> StepGate:
     """The tool gate a chat turn runs before any approval path, over a step's event.
 
@@ -314,7 +315,9 @@ async def step_gate(
     A *chat* of None (no reader, or one that raised) refuses. A re-judgement
     passes ``fire_hooks=False``: the hooks fired once for the request, as the chat
     path fires them once and re-judges an overridden call on the gate alone, and
-    the unattended audit row was written once with them.
+    the unattended audit row was written once with them. With *soft_confirm_asks* (the
+    router passes it unless a live YOLO reaches the chat) a cloud command that
+    cannot be undone holds the call for a person too, as on the chat's own turn.
     Fails closed: a gate that cannot be built and a hook fire that raises both
     refuse.
     """
@@ -349,15 +352,16 @@ async def step_gate(
     from kiro_crew import person_ask
     from kiro_crew.security import soft_confirm
 
-    # A cloud command that cannot be undone is not a call a step holds for a
-    # person: it runs as before and leaves an audit row (``security.soft_confirm``).
+    # A cloud command that cannot be undone leaves an audit row
+    # (``security.soft_confirm``), and with *soft_confirm_asks* waits for the person.
     # Written at admission only: a re-judgement gets a fresh copy of the event, so
     # the row's own once-per-call mark would not stop a second row.
     if fire_hooks:
         await soft_confirm.audit_unattended(
             event, session_key=session_key, agent=agent, surface="workflow"
         )
-    return StepGate(held=held or bool(await person_ask.held_phrases(copy.copy(event))))
+    phrases = await person_ask.held_phrases(copy.copy(event), soft_confirm=soft_confirm_asks)
+    return StepGate(held=held or bool(phrases))
 
 
 def deny_reason(command: str) -> str | None:

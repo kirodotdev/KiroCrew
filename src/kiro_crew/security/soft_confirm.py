@@ -15,9 +15,10 @@ with any arguments (:data:`SCOPE_ROOT`, ``aws s3 rb``); those live under
 :data:`ALLOWS_KEY` in the same file. Both compare parsed words, never raw text,
 and a global option that takes a value (``--region``, ``--profile``) is not part
 of either. A surface
-with nobody to ask (a headless sub-agent, the task runner, a cron agent turn, a
-workflow step) runs the call as before and writes one audit row
-(:func:`audit_unattended`).
+with nobody to ask (a headless sub-agent, the task runner, a cron agent turn) runs
+the call as before and writes one audit row (:func:`audit_unattended`). A Kiro
+Workflows step asks the person of its chat, as that chat's turn does, and writes
+the row too.
 
 Matching reads the parsed command (``shell_commands.read_commands``), never the raw
 text, so a command that only mentions another (``echo``, ``grep``, a commit
