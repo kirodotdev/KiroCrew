@@ -6,7 +6,7 @@ created: 2026-12-15
 last-audited: 2026-12-15
 audited-at: c97315ecdd
 doc-pr:
-implementation-prs: []
+implementation-prs: [53343]
 tracking-issues: [53259]
 supersedes: []
 superseded-by: []
@@ -19,7 +19,8 @@ superseded-by: []
   this document writes down: reuse the Memory page graph's drawing, keep the
   Knowledge data. Claims about today's code were checked at `c97315ecdd` (main).
 - Tracking: [#53259](https://github.com/kirodotdev/KiroCrew/issues/53259).
-- Implementation: one PR against main, built at the same time as this document.
+- Implementation: [#53343](https://github.com/kirodotdev/KiroCrew/pull/53343), one PR
+  against main, built at the same time as this document.
 
 ## 1. Summary
 
