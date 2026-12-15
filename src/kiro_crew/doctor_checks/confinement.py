@@ -116,6 +116,28 @@ def _doctor_vantage_confined() -> bool:
     return _process_userns_vantage_confined() is True
 
 
+def _crew_vault_hidden() -> str | None:
+    """The sign-in vault file a sandbox keeps this shell from reading, else ``None``.
+
+    The agent sandbox hides the data home's ``kas`` leaf, and on macOS that is a
+    refused read. The vault then fails closed as a sign-in that may not be usable, so
+    the sign-in rows would tell the user to sign in again or sign out of a sign-in
+    that is fine. Only a refused read from a confined shell
+    (:func:`_doctor_vantage_confined`) answers: a vault read and found empty or
+    lapsed, and an unreadable vault outside a sandbox, keep their rows.
+    """
+    try:
+        from kiro_crew.auth.bridge import default_token_store
+
+        default_token_store().holds_no_identity()
+    except PermissionError as exc:
+        if render._known_confined(_doctor_vantage_confined):
+            return render._safe_display(os.fsdecode(exc.filename or "the sign-in vault"))
+    except Exception:  # noqa: BLE001 - any other failure keeps the row's own verdict
+        return None
+    return None
+
+
 def _service_profile_applies(profile_path: Path, profile_name: str) -> bool:
     """True when the installed profile is ATTACHED to the launcher script this
     host currently resolves, and no ``AppArmorProfile=`` directive overrides it.

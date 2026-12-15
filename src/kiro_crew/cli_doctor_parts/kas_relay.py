@@ -247,14 +247,23 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
         _report_kas_bundle_spec_permissions(installed.version, issues)
         return
     print("  auth owner:  Kiro Crew vault (the only owner on this route)")
+    # Ownership and health are separate facts: vault_holds_identity reads only
+    # the token; the describe verdict is the only read that sees issuer rejection.
+    healthy = identity_line is not None and identity_line.endswith("-> usable")
+    from kiro_crew.doctor_checks import confinement, render
+
+    hidden = confinement._crew_vault_hidden() if signed_in and not healthy else None
+    if hidden:
+        # As on the relay route: from this shell the vault says nothing about the
+        # sign-in, so no verdict, no remedy and no sign-out note.
+        render._print_confined_skip("crew vault", hidden)
+        _report_kas_bundle_spec_permissions(installed.version, issues)
+        return
     key_waits_note = kas_key_waits_note(quoted=True) if key_waits else ""
     if key_waits_note:
         print(f"               {key_waits_note}")
     if identity_line:
         print(f"  crew vault:  {identity_line}")
-    # Ownership and health are separate facts: vault_holds_identity reads only
-    # the token; the describe verdict is the only read that sees issuer rejection.
-    healthy = identity_line is not None and identity_line.endswith("-> usable")
     if signed_in and healthy:
         print("  crew vault:  ✅ signed in through Kiro Crew")
     elif signed_in:
@@ -413,15 +422,24 @@ def _report_kas_backend(issues: list[str]) -> None:
     # callback (expired, nothing to renew it) is visible here rather than as a
     # broken spawn. Printed whenever something is stored, including the case the
     # probe rejected -- that is exactly the one worth seeing.
-    if identity_line:
-        print(f"  crew vault:  {identity_line}")
-    if host_auth and not (identity_line or "").endswith("-> usable"):
-        # A stored vault entry is the sign-in even when it cannot be used: the
-        # spawn never falls back to kiro-cli's, so say how to get out of it.
-        print(
-            "               Sign in again with `kirocrew kas login --provider idc ...`, or"
-            " remove it with `kirocrew kas logout` to use kiro-cli's sign-in."
-        )
+    from kiro_crew.doctor_checks import confinement, render
+
+    unusable = host_auth and not (identity_line or "").endswith("-> usable")
+    hidden = confinement._crew_vault_hidden() if unusable else None
+    if hidden:
+        # The sandbox hides the vault from this shell, so its verdict and remedy
+        # would be about the sandbox, not the sign-in.
+        render._print_confined_skip("crew vault", hidden)
+    else:
+        if identity_line:
+            print(f"  crew vault:  {identity_line}")
+        if unusable:
+            # A stored vault entry is the sign-in even when it cannot be used: the
+            # spawn never falls back to kiro-cli's, so say how to get out of it.
+            print(
+                "               Sign in again with `kirocrew kas login --provider idc ...`, or"
+                " remove it with `kirocrew kas logout` to use kiro-cli's sign-in."
+            )
     # Before the help probe, not after: the row reads ``--version``, which is a
     # different spawn from ``acp --help``, so a failed help probe establishes
     # nothing about it. The early ``return`` below is for the ENGINE rows alone;
