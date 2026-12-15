@@ -305,7 +305,7 @@ def test_a_persons_edit_of_the_routers_queued_marker_reaches_the_model():
             config=SWITCHED_ON,
         )
     )
-    # Then: the entry no longer carries the router's mark, and the model gets the text
+    # Then: the edited entry carries no router mark, and the model gets the text
     assert DRAINS_ALONE_META not in entry["meta"]
     assert any(pasted in call.args[0] for call in record.calls("stream"))
 
