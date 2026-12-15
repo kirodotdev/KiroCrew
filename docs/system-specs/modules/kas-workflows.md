@@ -101,16 +101,19 @@ frame carried.
 Every runtime whose backend is in `ACP_BACKENDS_NATIVE_WORKFLOWS` gets a sink at
 construction (`workflow_sink.sink_for`), bound to the router; a runtime on any other
 backend has none and its reader loop is unchanged. A runtime started while no router
-exists gets a stand-in (`_SinkUntilRouter`) that builds none: the runtime's first
-`_kiro/workflow/*` notification builds the router and binds it, and a router built
+exists gets a stand-in (`_SinkUntilRouter`) that builds none: a switched-on chat's
+session start on the runtime, or its first `_kiro/workflow/*` notification, builds
+the router and binds it (`_SinkUntilRouter.bind_router`), and a router built
 first by anything else binds every waiting stand-in (`bind_waiting_sinks`), so a
 runtime's start builds no router and turning the switch on finds every process. A
 router module another thread is still importing counts as no router
 (`workflow_sink.existing_router`). A session start offers the workflow tools only
-on a runtime whose sink routes runs (`workflow_sink.routes_runs`): not with no sink,
-and not with a stand-in whose router could not be built, at the runtime's first
-frame or by a failed `get_router()` anywhere, which marks every waiting stand-in
-(`mark_waiting_unavailable`). The reader loop
+to a switched-on dashboard chat, and only on a runtime whose sink routes runs
+(`workflow_sink.routes_runs`): not with no sink, and not with a stand-in whose
+router cannot be imported or built at that start, which is logged and tried again
+at the next one. Nothing builds the router with the switch off or on another
+harness. The router is kept only once its turn starter and hooks are set, and a
+runtime the router gives no sink stays waiting. The reader loop
 (`src/kiro_crew/acp/runtime_reader_loop.py`) offers the sink three kinds of frame:
 
 - Run notifications (`wire.NOTIFICATION_METHODS`) are claimed: they go to the router
