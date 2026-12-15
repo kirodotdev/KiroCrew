@@ -466,8 +466,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         #   * ``supervisor.py::_spawn`` starts three children of the gateway: Kiro's
         #     Chromium (the downloaded binary under the sealed prefix, flags from
         #     ``_CHROMIUM_ARGS``, the profile path under the data home), the Harness
-        #     daemon (``<prefix>/bin/python -m browser_harness.daemon``) and the
-        #     helper worker (``<prefix>/bin/python -I helper_worker.py``), each in
+        #     daemon (``<prefix>/bin/python -I daemon_launch.py`` on Linux,
+        #     ``-I -m browser_harness.daemon`` elsewhere) and the helper worker
+        #     (``<prefix>/bin/python -I helper_worker.py``), each in
         #     the fenced environment ``env.daemon_env`` builds. The agent's browser
         #     ops reach these children only through ``HarnessSupervisor.call``'s
         #     helper allowlist, never through argv; the children must reach the

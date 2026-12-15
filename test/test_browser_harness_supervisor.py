@@ -294,7 +294,11 @@ async def test_the_daemon_is_started_in_isolated_mode(
     monkeypatch.setattr(sup, "_ipc_ping", _no_ping)
     with pytest.raises(supervisor.BrowserUnavailable):
         await sup._start_daemon(Path(sys.executable), "http://127.0.0.1:1/s")
-    assert seen[0][1:] == ["-I", "-m", "browser_harness.daemon"]
+    if supervisor.platform_compat.IS_LINUX:
+        launcher = Path(supervisor.__file__).with_name("daemon_launch.py")
+        assert seen[0][1:] == ["-I", str(launcher)]
+    else:
+        assert seen[0][1:] == ["-I", "-m", "browser_harness.daemon"]
 
 
 def test_get_supervisor_is_one_per_home(tmp_path: Path) -> None:
@@ -310,9 +314,9 @@ def test_get_supervisor_is_one_per_home(tmp_path: Path) -> None:
 def test_the_daemon_env_pins_name_and_hidden_roots(short_home: Path) -> None:
     tmp_path = short_home
     sup = HarnessSupervisor(tmp_path, base_env={"PATH": "/usr/bin", "BU_CDP_WS": "ws://evil"})
-    env = sup._daemon_env("http://127.0.0.1:9999")
+    env = sup._daemon_env()
     assert env["BU_NAME"] == supervisor.DAEMON_NAME != "default"
-    assert env["BU_CDP_URL"] == "http://127.0.0.1:9999"
+    assert "BU_CDP_URL" not in env
     assert "BU_CDP_WS" not in env
     assert Path(env["BH_HOME"]) == tmp_path / supervisor.IPC_LEAF
     assert Path(env["BH_RUNTIME_DIR"]) == sup.runtime_dir()
@@ -1204,7 +1208,7 @@ async def test_a_launch_cancelled_mid_start_stops_the_child_it_spawned(
         task = asyncio.ensure_future(sup._launch_chromium_port(["chromium"], tmp_path))
     else:
         sup._shutdown_stray_daemon = lambda: asyncio.sleep(0)  # type: ignore[method-assign]
-        sup._daemon_env = lambda _url: {}  # type: ignore[method-assign]
+        sup._daemon_env = lambda: {}  # type: ignore[method-assign]
         sup._ipc_ping = _never  # type: ignore[method-assign]
         task = asyncio.ensure_future(sup._start_daemon(Path("python"), "ws://relay"))
     await await_until(waiting, what="the launcher to reach its wait")
