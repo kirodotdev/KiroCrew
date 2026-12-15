@@ -64,7 +64,6 @@ from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
-from kiro_crew.messaging.dispatch_recovery import resent
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE,
@@ -778,6 +777,7 @@ class TurnDriver:
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
         from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
+        from kiro_crew.messaging.dispatch import resent
 
         accumulated = ""
         self.empty_turn_notice = ""
