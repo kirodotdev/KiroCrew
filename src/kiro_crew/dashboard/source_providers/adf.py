@@ -545,16 +545,51 @@ def _md_wrap_emphasis(mark: str, inner: str, before: str, after: str) -> str:
     neither is safe at both ends the mark is dropped and the text kept: that
     loses an italic, where emitting the delimiter anyway would show it as
     content and lose the italic as well.
+
+    Whitespace at either edge of *inner* is emitted outside the delimiters (see
+    :func:`_md_edge_whitespace`), so it is the character the rules above read.
     """
     if not inner:
         return ""
+    head, inner, tail = _md_edge_whitespace(inner)
+    if not inner:
+        return head
+    before, after = head[-1:] or before, tail[:1] or after
     if mark == "strong":
-        return f"**{inner}**"
+        return f"{head}**{inner}**{tail}"
     if before != "*" and after != "*":
-        return f"*{inner}*"
+        return f"{head}*{inner}*{tail}"
     if not before.isalnum() and not after.isalnum():
-        return f"_{inner}_"
-    return inner
+        return f"{head}_{inner}_{tail}"
+    return f"{head}{inner}{tail}"
+
+
+# The characters the panel's parser counts as whitespace beside a delimiter run:
+# micromark tests the JavaScript ``\s`` class. Python's own whitespace set is not
+# the same (it lacks U+FEFF and adds U+001C-U+001F and U+0085), and an edge split
+# on a character the parser reads as text breaks a mark that rendered unsplit.
+_MD_EDGE_WHITESPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def _md_edge_whitespace(text: str) -> tuple[str, str, str]:
+    """Split *text* into (leading whitespace, core, trailing whitespace).
+
+    CommonMark will not open an emphasis or strikethrough delimiter that is
+    followed by whitespace, nor close one that follows it, so a mark wrapped
+    around ``Note: `` renders as the literal ``**Note: **``. A space typed after
+    a bolded label while bold is still on sits inside the mark, so callers wrap
+    only the core and emit the edges outside the delimiters. Text that is only
+    whitespace comes back whole as the leading part, with an empty core, and
+    gets no delimiters at all. Whitespace here is :data:`_MD_EDGE_WHITESPACE`.
+    """
+    core = text.strip(_MD_EDGE_WHITESPACE)
+    if not core:
+        return text, "", ""
+    start = len(text) - len(text.lstrip(_MD_EDGE_WHITESPACE))
+    return text[:start], core, text[start + len(core) :]
 
 
 def _md_emit_emphasis(items: list[tuple[str, frozenset[str]]], *, before: str = "") -> str:
@@ -599,9 +634,11 @@ def _md_emit_emphasis(items: list[tuple[str, frozenset[str]]], *, before: str = 
         )
         if best_end < len(items):
             next_text, next_marks = items[best_end]
+            lead = next_text[:1]
             # A marked neighbour opens with a delimiter, which is punctuation for
-            # the underscore rule and an asterisk for the run-merging one.
-            following = "*" if next_marks else next_text[:1]
+            # the underscore rule and an asterisk for the run-merging one, unless
+            # it opens with whitespace: that is emitted ahead of its delimiter.
+            following = lead if not next_marks or (lead and lead in _MD_EDGE_WHITESPACE) else "*"
         else:
             following = ""
         piece = _md_wrap_emphasis(best_mark, inner, last, following)
@@ -625,18 +662,21 @@ def _adf_apply_marks(text: str, marks: list[dict[str, Any]]) -> str:
     elif "code" in kinds:
         out = _md_inline_code(text)
     else:
-        out = _md_escape_inline(text)
-        if "strong" in kinds:
+        # The delimiters wrap only the core. Its edge whitespace goes outside
+        # them, as in _md_wrap_emphasis, and still sits inside a link's label.
+        head, out, tail = _md_edge_whitespace(_md_escape_inline(text))
+        if out and "strong" in kinds:
             out = f"**{out}**"
-        if "em" in kinds:
+        if out and "em" in kinds:
             # Asterisk, not underscore: CommonMark refuses to open or close an
             # underscore emphasis INTRAWORD, so an italic node between two plain
             # ones would render as `a_b_c` with the underscores visible and the
             # italic lost. Asterisk has no such restriction, and `***x***` still
             # nests correctly when a strong mark wraps the same text.
             out = f"*{out}*"
-        if "strike" in kinds:
+        if out and "strike" in kinds:
             out = f"~~{out}~~"
+        out = f"{head}{out}{tail}"
     for mark in marks:
         if str(mark.get("type") or "") != "link":
             continue
