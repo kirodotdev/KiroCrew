@@ -251,6 +251,13 @@ async def _feishu_config_save_locked(request: web.Request) -> web.Response:
         _audit_denial(msg)
         return web.json_response({"error": msg, "code": code}, status=400)
 
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "feishu.config.update")
+    if owner_denied is not None:
+        return owner_denied
+
     # Remote sessions are read-only: config writes are accepted only from the
     # machine running the gateway, so a remote or tunneled session (even with a
     # valid dashboard token) cannot widen Feishu access or plant credentials.

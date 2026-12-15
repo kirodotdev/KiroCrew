@@ -4038,7 +4038,11 @@ The extraction is gated by a **golden-transcript** harness (`test/test_slack_gol
 
 ## Channel settings reads
 
-Every channel settings read answers only the Crew's owner and admitted Shared Crew teammates: `GET /api/<channel>/config` for Slack, Discord, Telegram, Webex, iMessage, WeCom, Feishu, Teams, WhatsApp and Weixin, `GET /api/slack/manifest`, `/api/slack/manifest/status`, `/api/slack/code-channel-agents` and `/api/slack/channels`, and WhatsApp's `GET /api/whatsapp/groups` and `/api/channels/whatsapp/qr/status`. Each handler asks `require_owner_for_dashboard_caller` first, so any other dashboard session (a messaging allow-list link whose subject is neither) gets 403 `owner_only`, while an app token or internal caller stays under the controls that already govern it. These reads name who may talk to the Crew and how the owner's accounts are set up. The writes stay direct-local only, as each section below says. `test/test_channel_settings_read_gate.py` walks the registered route table (the messaging slice, the WhatsApp and Weixin setups, and the sessions and taskrunner slices, which register `/api/slack/channels`), so a read added to these families later is checked too.
+Every channel settings read answers only the Crew's owner and admitted Shared Crew teammates: `GET /api/<channel>/config` for Slack, Discord, Telegram, Webex, iMessage, WeCom, Feishu, Teams, WhatsApp and Weixin, `GET /api/slack/manifest`, `/api/slack/manifest/status`, `/api/slack/code-channel-agents` and `/api/slack/channels`, and WhatsApp's `GET /api/whatsapp/groups` and `/api/channels/whatsapp/qr/status`. Each handler asks `require_owner_for_dashboard_caller` first, so any other dashboard session (a messaging allow-list link whose subject is neither) gets 403 `owner_only`, while an app token or internal caller stays under the controls that already govern it. These reads name who may talk to the Crew and how the owner's accounts are set up. `test/test_channel_settings_read_gate.py` walks the registered route table (the messaging slice, the WhatsApp and Weixin setups, and the sessions and taskrunner slices, which register `/api/slack/channels`), so a read added to these families later is checked too.
+
+## Channel settings writes
+
+Every channel connection write is the machine owner's: `PUT /api/<channel>/config` for the same ten channels, `POST /api/slack/reconnect`, the four Slack owner-claim routes, and linking WhatsApp or Weixin (`POST /api/channels/whatsapp/qr/start`, `/api/channels/whatsapp/unlink` and `/api/channels/weixin/qr/start`). Each handler asks `require_owner_for_dashboard_caller` before its direct-local check, so a dashboard session that is neither the owner nor a teammate gets 403 `owner_only` from a browser on the gateway's own machine too, and a teammate is refused the paths in `teammate_access.CHANNEL_CONNECTION_WRITES`. An app token or internal caller stays under the controls that already govern it, and every write still needs a direct-local request, as each section below says. Teams' inbound Bot Framework webhook (`POST /api/messaging/teams`) and the Feishu SDK install keep their own gates. `test/test_channel_settings_write_gate.py` walks the same route table for these writes.
 
 ## Slack settings API
 
@@ -4052,7 +4056,7 @@ dashboard token auth.
   status: `connected` (recorded socket connect outcome), `connect_error`
   (short reason, e.g. `invalid_auth`), `read_only` (true unless the request
   is direct-local). Never returns a raw secret.
-- `PUT /api/slack/config` — requires a direct-local request (loopback peer
+- `PUT /api/slack/config` — requires the owner and a direct-local request (loopback peer
   AND no `Forwarded`/`X-Forwarded-*`/`X-Real-IP` headers); remote gets 403.
   Validate-first/commit-last. New tokens are verified against Slack before
   storage (`auth.test` for bot, `apps.connections.open` for app tokens);
@@ -4068,7 +4072,7 @@ dashboard token auth.
   `allowed_enterprise_ids`, which is re-read through the validated
   `enterprise.reload_allowed_team_ids`.
   An empty `command` resets the slash command to the default.
-- `POST /api/slack/reconnect` — direct-local only, like the PUT (remote 403
+- `POST /api/slack/reconnect` — the owner's and direct-local only, like the PUT (remote 403
   `remote_read_only`). Runs `slack.reconnect.reconnect_slack`: reads the
   credential store under the dashboard config lock (unreadable, or a Slack
   credential whose raw value, environment first then `.env`, is a
@@ -4179,7 +4183,7 @@ dashboard token auth.
 - `GET /api/slack/owner-claim`, `POST /api/slack/owner-claim/start`,
   `/cancel` and `/confirm` (`{"user_id"}`) — the owner-claim window
   (`slack.owner_claim.OwnerClaim`, published as `DashboardState.slack_owner_claim`
-  beside `slack_reconnect`). All four, the GET included, are direct-local only
+  beside `slack_reconnect`). All four, the GET included, are the owner's and direct-local only
   (remote 403 `remote_read_only`; 503 `slack_reconnect_unavailable` with no
   socket owner), because the GET lists candidates' names and message text. No
   other surface (`GET /api/slack/config`, page pushes, audit bodies) carries a
@@ -4847,7 +4851,7 @@ re-link carrying a refreshed admission is left in place.
   Settings panel shows the state, and when the saved allow-lists name a server
   thread or channel and the intent is off, how to turn it on. Never returns the
   token.
-- `PUT /api/discord/config` — requires a direct-local request (loopback peer
+- `PUT /api/discord/config` — requires the owner and a direct-local request (loopback peer
   AND no forwarding headers); remote gets 403. Validate-first/commit-last.
   New tokens must match the three-segment bot-token shape (an accidental
   `Bot ` Authorization prefix or `DISCORD_BOT_TOKEN=` env line is stripped)
@@ -5279,7 +5283,7 @@ Slack settings API they are registered in the dashboard route block (NOT
   Never returns a raw secret. Token presence considers both the
   `TELEGRAM_BOT_TOKEN` credential and the legacy `telegram.bot_token` config
   fallback.
-- `PUT /api/telegram/config` — requires a direct-local request (same gate as
+- `PUT /api/telegram/config` — requires the owner and a direct-local request (same gate as
   the Slack save); remote gets 403. Validate-first/commit-last. Pasted tokens
   are shape-checked (`<bot_id>:<secret>`) and verified against Telegram
   `getMe` (through the same `_api_base` resolver and forward-proxy rule the Telegram client uses, the proxy bypassed for a loopback base, with redirects refused) before storage; rejection returns 400 and writes nothing, network
@@ -5663,7 +5667,7 @@ holds the facade to the mirror's contract.
   `allow_group_rooms`, `allowed_room_ids`, `reply_in_thread`,
   `soft_threshold_pct`, `hard_threshold_pct` and `session_folder`. Never returns a
   raw secret.
-- `PUT /api/webex/config` — requires a direct-local request (loopback peer
+- `PUT /api/webex/config` — requires the owner and a direct-local request (loopback peer
   AND no forwarding headers); remote gets 403. Validate-first/commit-last.
   New tokens (an accidental `WEBEX_BOT_TOKEN=` env line is stripped) are
   verified against Webex `GET /v1/people/me` (through the client's own proxy
@@ -6369,7 +6373,7 @@ earlier single 20 MiB ceiling that every type shared.
   allow-everyone opt-in (default false) — it is a deliberate toggle, never
   inferred from an empty allow-list, and the transport still denies frames
   without a userid under it. Never returns a raw secret.
-- `PUT /api/wecom/config` — requires a direct-local request (loopback peer
+- `PUT /api/wecom/config` — requires the owner and a direct-local request (loopback peer
   AND no forwarding headers); remote gets 403. Validate-first/commit-last.
   Each credential slot has independent set/clear fields (`bot_token`/
   `bot_token_clear`, `bot_id`/`bot_id_clear`; clear flags must be strict
@@ -7203,7 +7207,7 @@ actual Messages.app and reply to real people.
   direct-local), plus `enabled`, `cli_path`, `db_path`, `allowed_handles`,
   `service` and `session_folder`. **There is no credential in this payload** —
   no mask, no presence boolean, nothing to rotate.
-- `PUT /api/imessage/config` — requires a direct-local request (loopback peer
+- `PUT /api/imessage/config` — requires the owner and a direct-local request (loopback peer
   AND no forwarding headers); remote gets 403. Validate-first/commit-last.
   `allowed_handles` accepts an Apple Account email or a phone-shaped handle
   (linear string checks, no regex, so an operator-supplied list cannot trigger
