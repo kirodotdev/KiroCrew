@@ -195,6 +195,92 @@ def test_an_older_block_in_a_kept_log_does_not_replace_a_newer_reading(codex_hom
     assert read_codex_rate_limits()["five_hour"]["used_percent"] == 95
 
 
+def _two_codex_sessions(home: Path) -> None:
+    """Chat B ended a turn at 10:05; chat A, whose newest block is from 09:00, wrote last.
+
+    A was resumed at 10:06 after its 5-hour window reset and is mid-turn: its user message
+    and tool call carry no block, but they make A's log the most recently written one.
+    """
+    _rollout(
+        home,
+        "2026/11/06",
+        "chat-a",
+        [
+            _token_count("2026-11-06T09:00:00Z", 97, 40, resets_at=1),
+            {"timestamp": "2026-11-06T10:06:00Z", "type": "event_msg", "payload": {}},
+            {"timestamp": "2026-11-06T10:06:05Z", "type": "response_item", "payload": {}},
+        ],
+        3000,
+    )
+    _rollout(home, "2026/11/06", "chat-b", [_token_count("2026-11-06T10:05:00Z", 12, 41)], 2000)
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["nothing-kept", "an-older-reading-kept"])
+def test_the_newest_block_wins_over_the_most_recently_written_log(
+    codex_home: Path, kept: bool
+) -> None:
+    if kept:
+        # A reading kept from a log since deleted, older than both sessions' blocks.
+        gone = _rollout(
+            codex_home,
+            "2026/11/06",
+            "incognito",
+            [_token_count("2026-11-06T08:00:00Z", 50, 39)],
+            1000,
+        )
+        assert read_codex_rate_limits()["captured_at"] == "2026-11-06T08:00:00Z"
+        gone.unlink()
+    _two_codex_sessions(codex_home)
+
+    reading = read_codex_rate_limits()
+
+    assert reading is not None
+    assert reading["captured_at"] == "2026-11-06T10:05:00Z"
+    assert reading["five_hour"] == {
+        "used_percent": 12,
+        "resets_at": _FUTURE,
+        "window_minutes": 300,
+        "stale": False,
+    }
+
+
+def test_a_tie_between_two_logs_goes_to_the_most_recently_written_one(codex_home: Path) -> None:
+    stamp = "2026-11-06T10:05:00Z"
+    _rollout(codex_home, "2026/11/06", "older", [_token_count(stamp, 30, 50)], 2000)
+    _rollout(codex_home, "2026/11/06", "newer", [_token_count(stamp, 31, 51)], 3000)
+
+    reading = read_codex_rate_limits()
+
+    assert reading is not None
+    assert reading["five_hour"]["used_percent"] == 31
+
+
+def test_the_newest_block_wins_past_a_log_with_no_block_or_an_unreadable_tail(
+    codex_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.dashboard.handlers.codex_usage as codex_usage
+
+    _two_codex_sessions(codex_home)
+    no_block = {"timestamp": "2026-11-06T10:07:00Z", "type": "event_msg", "payload": {}}
+    _rollout(codex_home, "2026/11/06", "no-block", [no_block], 4000)
+    unreadable = _rollout(
+        codex_home, "2026/11/06", "unreadable", [_token_count("2026-11-06T11:00:00Z", 99, 99)], 5000
+    )
+    tail_lines = codex_usage._tail_lines
+
+    def _tail_or_refuse(path: Path) -> list[bytes]:
+        if path == unreadable:
+            raise PermissionError(str(path))
+        return tail_lines(path)
+
+    monkeypatch.setattr(codex_usage, "_tail_lines", _tail_or_refuse)
+
+    reading = read_codex_rate_limits()
+
+    assert reading is not None
+    assert reading["captured_at"] == "2026-11-06T10:05:00Z"
+
+
 def test_a_windowless_block_that_names_a_plan_does_not_hide_an_older_reading(
     codex_home: Path,
 ) -> None:

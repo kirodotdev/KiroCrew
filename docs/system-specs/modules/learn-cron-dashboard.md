@@ -84,7 +84,9 @@ from the record, whole, as a kiro-cli transcript is. Every ACP harness other tha
 records `provider: acp`, the same value kiro-cli does, so it is the row's
 `harness` that tells their turns apart. A row is parsed only when its text holds
 one of those providers or a counted `"harness": "<id>"` member, so on an install
-where none ran the pass costs a substring test per row. A
+where none ran the pass costs a substring test per row. A `provider` or `harness`
+that is not a string (a list, an object) reads as a missing one: the row counts
+by the other field alone, and the parse does not fail on it. A
 session is the row's `acp_session_id` (one per ACP session, as kiro-cli writes
 one transcript per session, so each run of a cron job, a heartbeat or a channel
 thread on one slot is its own session), else its `transcript` key, else its
