@@ -360,3 +360,8 @@ NotifyGrab
 
 # Win32 memory API (memory-skills-hooks.md)
 PrefetchVirtualMemory
+
+# llama.cpp model hyperparameter (the KV head count), cited in the KV-size
+# formula (memory-skills-hooks.md); only the vendored llama_model_n_head_kv
+# binding names it here
+n_head_kv
