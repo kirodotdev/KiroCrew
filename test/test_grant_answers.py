@@ -236,18 +236,35 @@ def test_the_same_turn_without_the_mark_is_still_answered(state, trust, answer):
     assert elicitation_answered_by(state, slot, turn, _CONFIRM, "tool-1") == answer
 
 
-def test_the_override_is_still_offered_on_a_turn_reading_a_channel_runs_end():
-    """Only the grant stops answering: the owner still gets the override request."""
-    from kiro_crew.dashboard.deny_override import slot_may_override
+def test_no_override_is_offered_on_a_turn_reading_a_channel_runs_end(monkeypatch):
+    """As on a turn a channel narrowed: no override request, and no stored session
+    override applies, on the owner's turn that read a channel-started run's end."""
+    from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard.deny_override import slot_deny_waivers, slot_may_override
 
+    # Given: the owner's turn under Trust, with a stored "Allow for this session" override
+    monkeypatch.setattr(deny_override, "deny_override_enabled", lambda: True)
     event = SimpleNamespace(
         child_calls_marked=True,
         sub_session_id="",
         is_shell=True,
         tool_input=json.dumps({"command": "chmod 777 ./build"}),
     )
-    slot = _owner_slot(_turn_run_from_channel=True, _trust=True, _trust_owner_set=True)
-    assert slot_may_override(slot, event) is True
+    clean = _owner_slot(_trust=True, _trust_owner_set=True, _deny_waivers={_CHMOD_777})
+    assert slot_may_override(clean, event) is True
+    assert slot_deny_waivers(clean, event) == {_CHMOD_777}
+
+    # When: the turn read the end of a run channel content started
+    slot = _owner_slot(
+        _turn_run_from_channel=True,
+        _trust=True,
+        _trust_owner_set=True,
+        _deny_waivers={_CHMOD_777},
+    )
+
+    # Then: no override is offered and the stored override does not apply
+    assert slot_may_override(slot, event) is False
+    assert slot_deny_waivers(slot, event) == frozenset()
 
 
 @pytest.mark.parametrize("key", [_RM_ROOT, "git-publish-push-protected-branch-name"])

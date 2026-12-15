@@ -289,17 +289,19 @@ Every run has a visible parent, the chat it belongs to:
   the turn carries the slot's `_turn_run_from_channel` mark, so neither its own
   calls nor the steps of a run its model starts take the `gateway --approval yolo`
   grant. Only the grant's reach (`yolo_reaches`), the origin reader of a run the
-  turn's model starts, `grant_answers.grant_answering`, `yolo_would_answer` and
-  the YOLO sweep's override check (`slot_approval._sweep_pending_approvals`)
-  read that mark: on that
+  turn's model starts, `grant_answers.grant_answering`, `yolo_would_answer`,
+  the YOLO sweep's override check (`slot_approval._sweep_pending_approvals`) and
+  `deny_override.turn_is_owners` read that mark: on that
   turn neither a live YOLO nor the owner's "Trust all tools" answers a deny-rules
-  override or a confirm-only MCP ask, which wait for the owner's click. Setting
+  override or a confirm-only MCP ask, and, as on a turn a channel narrowed, no
+  deny-rules override is offered, no stored "Allow for this session" override
+  applies, approve-for-me's owner check answers no, and a soft-confirm request
+  offers no Always allow. Setting
   the mark also sets the chat's `_others_wrote`, so its sub-agents get no YOLO
   pass of a deny rule (`deny_override`). Nothing
-  else about the turn changes (a quiet end, a directive's producer, the guide
-  routes, the offer of the deny-rules override and approve-for-me's owner check
-  read the channel marks of a channel message or steer only). The turn's start and end
-  clear it. A chat whose turn runs when the run ends gets no observe turn: Kiro
+  else about the turn changes (a quiet end, a directive's producer and the guide
+  routes read the channel marks of a channel message or steer only). The turn's
+  start and end clear it. A chat whose turn runs when the run ends gets no observe turn: Kiro
   Agent folds the end into that turn, so the observe turn starter
   (`handlers/kas_workflows.observe_turn_starter`, `_mark_running_turn`) gives the
   running turn the same mark, and sets `_others_wrote`, before the token is

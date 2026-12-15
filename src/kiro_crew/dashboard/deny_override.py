@@ -234,6 +234,11 @@ def slot_is_owners(slot: Any) -> bool:
     )
 
 
+#: The marks of channel content in a chat's running turn: a channel opened it, a
+#: channel steer narrowed it, or it reads a channel-started workflow run's end.
+_TURN_CHANNEL_MARKS = ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
+
+
 def turn_is_owners(slot: Any) -> bool:
     """Whether *slot*'s running turn is one the owner sent, with no channel text in it.
 
@@ -241,14 +246,13 @@ def turn_is_owners(slot: Any) -> bool:
     implies ``_turn_user_sent``): a turn another dashboard user sent, a cron
     delivery, an app injection, a loop wake or a sub-agent's completion is not.
     A messaging-channel steer admitted into the turn narrows it to channel
-    authority for the rest of the turn.
+    authority for the rest of the turn, and so does the end of a workflow run
+    channel content started, or whose origin was not kept, folded into the turn
+    (``_turn_run_from_channel``).
     """
     if getattr(slot, "_turn_owner_sent", False) is not True:
         return False
-    return not (
-        getattr(slot, "_turn_channel_origin", False)
-        or getattr(slot, "_turn_channel_narrowed", False)
-    )
+    return not any(getattr(slot, name, False) for name in _TURN_CHANNEL_MARKS)
 
 
 #: Turn actors (``_ChatTurn._crew_log_actor``) of a chat's own background turns:
@@ -323,16 +327,14 @@ def turn_follows_chat_mode(slot: Any) -> bool:
     The owner's own turn (:func:`turn_is_owners`), or a turn whose opener does
     (``_turn_mode_opener``: :func:`turn_opens_in_chat_mode`), such as one of the
     chat's background turns or the owner's turn into which only a loop wake was
-    steered without the Shared Crew preview (:func:`note_steer`). Never a turn a messaging channel opened or steered, and never one
+    steered without the Shared Crew preview (:func:`note_steer`). Never a turn a messaging
+    channel opened or steered, nor one reading a channel-started run's end, and never one
     into which text that is neither the owner's nor a loop wake's was steered (a
     teammate's, an app's, a peer chat's: ``_turn_foreign_steered``).
     """
     if turn_is_owners(slot):
         return True
-    if any(
-        getattr(slot, name, False)
-        for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_foreign_steered")
-    ):
+    if any(getattr(slot, name, False) for name in (*_TURN_CHANNEL_MARKS, "_turn_foreign_steered")):
         return False
     return getattr(slot, "_turn_mode_opener", False) is True
 
