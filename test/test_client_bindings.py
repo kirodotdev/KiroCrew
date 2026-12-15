@@ -43,6 +43,7 @@ from kiro_crew.acp.client import (
     DeepseekAcpClient,
     GooseAcpClient,
     MimocodeAcpClient,
+    MistralVibeAcpClient,
     OpencodeAcpClient,
 )
 from kiro_crew.acp.transport_errors import AcpError
@@ -644,6 +645,20 @@ _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_unasked_call_tripwire_remedy": ("data", False, "", ""),
 }
 
+#: ``MistralVibeAcpClient``'s own members: the ``AcpClient`` hooks it fills, bound from
+#: the permissions owner.
+_VIBE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
+    "_reads_back_session_mode": ("data", False, "", ""),
+    "_verify_session_mode": ("function", False, "4d0ed6879afd", "client_mistral_vibe_session"),
+    "_tripwire_session_mode": ("function", True, "87459833bc5c", "client_mistral_vibe_session"),
+    "_tripwire_mistral_vibe_mode": (
+        "function",
+        True,
+        "87459833bc5c",
+        "client_mistral_vibe_session",
+    ),
+}
+
 #: Class-level annotations the split adds: fields first set by a member an owner defines,
 #: declared in the class so type checkers know them. An annotation creates no attribute.
 _DECLARED = frozenset(
@@ -669,6 +684,7 @@ _INVENTORIES: dict[type, dict[str, tuple[str, object, str, str]]] = {
     OpencodeAcpClient: _OPENCODE_MEMBERS,
     DeepseekAcpClient: _DEEPSEEK_MEMBERS,
     MimocodeAcpClient: _MIMOCODE_MEMBERS,
+    MistralVibeAcpClient: _VIBE_MEMBERS,
 }
 
 #: Every member name some client class binds.
@@ -679,6 +695,7 @@ _ALL_MEMBERS = (
     | frozenset(_OPENCODE_MEMBERS)
     | frozenset(_DEEPSEEK_MEMBERS)
     | frozenset(_MIMOCODE_MEMBERS)
+    | frozenset(_VIBE_MEMBERS)
 )
 
 
@@ -1213,6 +1230,7 @@ def test_the_backend_picks_the_client_class() -> None:
     assert type(AcpClient(acp_backend="")) is AcpClient
     assert type(AcpClient(acp_backend="opencode")) is OpencodeAcpClient
     assert type(AcpClient(acp_backend="mimocode")) is MimocodeAcpClient
+    assert type(AcpClient(acp_backend="mistral-vibe")) is MistralVibeAcpClient
     assert type(AcpClient(acp_backend="pi")) is AcpClient
     assert type(AcpClient.__new__(AcpClient)) is AcpClient
 

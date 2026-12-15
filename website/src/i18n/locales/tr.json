@@ -13691,6 +13691,7 @@
         "mimocode": "MiMo Code",
         "missing_agent_summary": "Bir ajanı göremiyor musunuz?",
         "missing_components": "Bu makinede eksik: {{components}}",
+        "mistral_vibe": "Mistral Vibe",
         "not_offered_by_this_build": "Bu derleme bu ajanı sunmuyor.",
         "note_crew_command_channel": "Eğik çizgi komutları {{productName}} komut kanalı üzerinden iletilir.",
         "note_crew_sandbox_stands_down": "Kendi korumalı alanı vardır. Windows'ta ve dahili korumalı alanı açıkken macOS'te {{productName}} korumalı alanı onun için devre dışı kalır.",

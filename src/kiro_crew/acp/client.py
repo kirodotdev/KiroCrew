@@ -154,6 +154,7 @@ from kiro_crew.acp.client_goose_session import _goose_versions_noted  # noqa: F4
 from kiro_crew.acp.client_lifecycle import _SUPPRESSED_STDERR_MARKERS  # noqa: F401
 from kiro_crew.acp.client_lifecycle import _T  # noqa: F401
 from kiro_crew.acp.client_mimocode import MimocodeAcpClient  # noqa: F401
+from kiro_crew.acp.client_mistral_vibe import MistralVibeAcpClient  # noqa: F401
 from kiro_crew.acp.client_model_selection import _JSONRPC_INVALID_PARAMS  # noqa: F401
 from kiro_crew.acp.client_model_selection import _is_config_value_rejection  # noqa: F401
 from kiro_crew.acp.client_model_selection import _push_model_via_effort_split  # noqa: F401
@@ -852,6 +853,7 @@ _CLIENT_OWNERS: tuple[str, ...] = (
     "kiro_crew.acp.client_opencode_session",
     "kiro_crew.acp.client_deepseek_session",
     "kiro_crew.acp.client_mimocode_session",
+    "kiro_crew.acp.client_mistral_vibe_session",
     "kiro_crew.acp.client_elicitation",
     "kiro_crew.acp.client_antigravity",
     "kiro_crew.acp.client_copilot",
@@ -880,6 +882,7 @@ _CLIENT_OWNERS: tuple[str, ...] = (
     "kiro_crew.acp.client_opencode",
     "kiro_crew.acp.client_deepseek",
     "kiro_crew.acp.client_mimocode",
+    "kiro_crew.acp.client_mistral_vibe",
 )
 _MIRROR = _facade_mirror.install(
     sys.modules[__name__],

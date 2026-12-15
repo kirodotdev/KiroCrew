@@ -51,8 +51,9 @@ def test_hooks_disposition_per_mirror_matches_the_spec_fields_page(backend, disp
     assert "`hooks` is `no-channel` on all four" not in doc
     assert (
         "`hooks` is `translated` on `goose`, `opencode` and `strands`, where Crew's\n"
-        "  turn loop fires it; it is `no-channel` on `claude`, `codex` and `antigravity`\n"
-        "  and withheld on `deepseek` and `copilot`." in doc
+        "  turn loop fires it; it is `no-channel` on `claude`, `codex`, `antigravity`\n"
+        "  and `mistral-vibe` (the backend is `broker-only` and no mirror translates the\n"
+        "  spec, so `hooks` never leaves Crew) and withheld on `deepseek` and `copilot`." in doc
     )
 
 
