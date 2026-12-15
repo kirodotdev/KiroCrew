@@ -839,9 +839,8 @@ class ChannelTurns:
         turn_is_new: bool | None = None
         memory_store: Any = None
         claimed = False
-        # The conversation's generation at the claim: a ``/new`` since (even in the reset
-        # gap) retires this key, so a replay or re-send would post the retired prompt's
-        # reply after the fresh-conversation acknowledgement. Read with no await after it.
+        # The generation at the claim: a ``/new`` since (even in the reset gap) retires this
+        # key, so a replay or re-send would post a retired reply. Read with no await after it.
         conv_gen_at_entry: int | None = None
         # Whether a re-projection left this turn holding the replay gap.
         _reprojected = False
@@ -1895,6 +1894,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.messaging.dispatch_recovery import (  # noqa: F401
         _breaker_threshold,
+        resent,
         turn_moved_on,
     )
     from kiro_crew.messaging.dispatch_tools import (  # noqa: F401
