@@ -10,11 +10,12 @@ slack taken off: ``>=`` / ``>`` with the span on the left, ``<=`` / ``<`` with i
 the right, and unittest's ``assertGreater`` / ``assertGreaterEqual`` with the span
 first or ``assertLess`` / ``assertLessEqual`` with it second. The span is what K8
 calls a real-clock span, or the difference of two stored stamps (``seen["done"]``,
-``self.t0``) in a test function that reads the real clock.
+``self.t0``) that the test fills from real clock reads.
 
 It does not count a limit with slack taken off (``0.3 - CLOCK_SLACK``,
-``_BUDGET * 0.9``, ``_BUDGET / 2``), a span against another span, a bound of zero or below, a span off a clock the test drives,
-or :func:`clock_tick_helpers.assert_elapsed_at_least`, which applies the slack.
+``_BUDGET * 0.9``, any quotient), a span against another span, a bound of zero or
+below, a span off a clock the test drives, or
+:func:`clock_tick_helpers.assert_elapsed_at_least`, which applies the slack.
 """
 
 from __future__ import annotations
@@ -45,19 +46,17 @@ def _literal(node: ast.AST) -> float | None:
 def _floor_limit(node: ast.AST) -> bool:
     """A positive literal, an ALL-CAPS constant, or a product or sum of them.
 
-    A subtraction, a product with a fraction or a quotient by a number above one is
-    slack taken off, so it is never a bare floor."""
+    A subtraction, a product with a fraction or any quotient may take slack off, so
+    none of them is a bare floor."""
     value = _literal(node)
     if value is not None:
         return value > 0
     if isinstance(node, (ast.Name, ast.Attribute)):
         name = node.id if isinstance(node, ast.Name) else node.attr
         return bool(_CONSTANT.match(name))
-    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div, ast.Add)):
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Add)):
         sides = (_literal(node.left), _literal(node.right))
         if isinstance(node.op, ast.Mult) and any(v is not None and v < 1 for v in sides):
-            return False
-        if isinstance(node.op, ast.Div) and sides[1] is not None and sides[1] > 1:
             return False
         return _floor_limit(node.left) and _floor_limit(node.right)
     return False
@@ -73,19 +72,49 @@ def _outermost_function(module, node: ast.AST) -> ast.AST | None:
     return None
 
 
+def _stored_real_stamps(clocks: _Clocks, module, fn: ast.AST) -> set[str]:
+    """The slots *fn* (nested helpers too) stores a real clock read in, as source
+    text: ``seen['t']`` for ``seen["t"] = time.monotonic()``, ``self.t0``, and
+    ``at['t']`` for ``at.setdefault("t", time.monotonic())``."""
+    slots: set[str] = set()
+    for node in ast.walk(fn):
+        if clocks.kind(node) != "real":
+            continue
+        parent = module.parents.get(node)
+        if isinstance(parent, ast.Assign):
+            slots.update(ast.unparse(t) for t in parent.targets if isinstance(t, _STAMP_NODES))
+        elif (
+            isinstance(parent, ast.Call)
+            and isinstance(parent.func, ast.Attribute)
+            and parent.func.attr == "setdefault"
+            and len(parent.args) == 2
+            and parent.args[1] is node
+        ):
+            slots.add(f"{ast.unparse(parent.func.value)}[{ast.unparse(parent.args[0])}]")
+    return slots
+
+
 def _stored_stamp_span(clocks: _Clocks, module, node: ast.AST) -> bool:
-    """``seen["end"] - seen["start"]`` in a test whose body (nested helpers too)
-    reads the real clock: the stamps were stored where K8's name tracing cannot see."""
+    """``seen["end"] - seen["start"]`` in a test that stores real clock reads that
+    way, directly or through a name it assigns: K8's name tracing cannot see them."""
+    if isinstance(node, ast.Name):
+        fn = module.enclosing_function(node)
+        values = clocks.values(fn, node.id)
+        return any(
+            _stored_stamp_span(clocks, module, v) for v in values if not isinstance(v, ast.Name)
+        )
     if not (
         isinstance(node, ast.BinOp)
         and isinstance(node.op, ast.Sub)
         and isinstance(node.left, _STAMP_NODES)
         and isinstance(node.right, _STAMP_NODES)
-        and not _CONSTANT.match(_dotted(node.left).rsplit(".", 1)[-1] or "x")
     ):
         return False
     fn = _outermost_function(module, node)
-    return fn is not None and any(clocks.kind(n) == "real" for n in ast.walk(fn))
+    if fn is None:
+        return False
+    slots = _stored_real_stamps(clocks, module, fn)
+    return ast.unparse(node.left) in slots and ast.unparse(node.right) in slots
 
 
 def _floor(clocks: _Clocks, module, span: ast.AST, limit: ast.AST) -> bool:
@@ -132,9 +161,13 @@ K26_CASES: tuple[tuple[str, ...], str] = (
         "        seen['done'] = time.monotonic()\n    at = {}\n"
         "    def cancel():\n        at.setdefault('t', time.monotonic())\n"
         "    assert at['t'] - seen['done'] >= 0.3\n",
+        _TIME + "def test_x():\n    seen = {}\n    seen['a'] = time.monotonic()\n"
+        "    seen['b'] = time.monotonic()\n    elapsed = seen['b'] - seen['a']\n"
+        "    assert elapsed >= 0.3\n",
         _TIME + "class T:\n    def test_x(self):\n        self.t0 = time.monotonic()\n"
         "        self.t1 = time.monotonic()\n        assert self.t1 - self.t0 >= 0.1\n",
-        "class T(TestCase):\n    def test_x(self):\n        self.assertGreaterEqual(elapsed, 0.5)\n",
+        "class T(TestCase):\n    def test_x(self):\n"
+        "        self.assertGreaterEqual(elapsed, 0.5)\n",
         "class T(TestCase):\n    def test_x(self):\n        self.assertLess(0.5, took)\n",
     ),
     # Slack taken off, the shared helper, a span against a span, a zero floor, a
@@ -148,5 +181,9 @@ K26_CASES: tuple[tuple[str, ...], str] = (
     "    assert count - before >= 1\n    assert elapsed >= 0.3  # flake-ok: frozen clock\n"
     "def test_y():\n    assert stats['end'] - stats['start'] >= 0.3\n"
     "    assert self.end_count - self.start_count >= 3\n"
+    "def test_d(clock):\n    seen['a'] = clock.monotonic()\n    t = time.monotonic()\n"
+    "    assert seen['b'] - seen['a'] >= 0.3\n    assert elapsed >= WINDOW / SCALE\n"
+    "def test_e():\n    self.t0 = time.time()\n"
+    "    assert stats['rows_after'] - stats['rows_before'] >= 1\n"
     "class T(TestCase):\n    def test_z(self):\n        self.assertGreater(count, 3)\n",
 )

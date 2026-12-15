@@ -1,4 +1,4 @@
-"""``assert_elapsed_at_least`` takes a tick of loss and no more."""
+"""``assert_elapsed_at_least`` takes two clock ticks of loss and no more."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from clock_tick_helpers import (
 
 
 def test_windows_slack_covers_the_main_run_reading() -> None:
-    # Main run 49649493465, Windows shard 7: the stamps read 17614.25 and 17614.546
-    # for a 0.3 s window, on Python 3.12's 1/64 s monotonic clock.
+    # Two stamps on a 1/64 s clock around a 0.3 s window can read 17614.25 and
+    # 17614.546: the span comes out 4 ms short with the window honoured.
     slack = clock_slack("win32")
     assert slack >= 2 * WINDOWS_TICK
     assert 0.3 - slack <= 17614.546 - 17614.25

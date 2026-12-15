@@ -98,8 +98,8 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
 - **D7. No upper bound on a measured duration, rate or sample count, except a lost-run
   bound or a lower bound.** Assert the work, the schedule or the order. A wait's
   [lost-run bound](#6-a-hang-is-a-lost-run-not-a-failed-test) may stay, and so may a
-  lower bound that proves a deadline was honoured (with a margin of at least one clock
-  tick) or a bound relative to a span the test measured itself. An existing complexity
+  lower bound that proves a deadline was honoured (with a margin of at least
+  `CLOCK_SLACK`, two clock ticks) or a bound relative to a span the test measured itself. An existing complexity
   guard keeps its thread-CPU budget at the original constant, or replaces it with a
   count of work proven to fail on what the budget caught (class 5); a new one counts
   work instead. Reshaping a kept budget's reading (the minimum of N readings, the
@@ -128,7 +128,7 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   [Class 5](#5-absolute-time-budgets-on-instrumented-runs).
   K26 (`test/flake_pattern_elapsed_floor.py`) counts the lower bound with no tick of
   margin: a real-clock span (as K8 reads one, or two stored stamps such as
-  `at["t"] - seen["done"]` in a test that reads the real clock) `>=` / `>` a positive
+  `at["t"] - seen["done"]` in a test that stores real clock reads that way) `>=` / `>` a positive
   literal or ALL-CAPS constant, the reversed `0.3 <= elapsed`, and unittest's
   `assertGreaterEqual(elapsed, 0.5)`. Write it as
   `clock_tick_helpers.assert_elapsed_at_least(elapsed, 0.3)`, which allows
@@ -4437,8 +4437,7 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   assert with `clock_tick_helpers.assert_elapsed_at_least(span, expected)`, which
   takes off `CLOCK_SLACK` (two ticks, at least 1/32 s on Windows) and still fails a
   span measured from the wrong point. The flake-pattern ratchet counts the bare
-  shape as K26 ([D7](#determinism-contract-read-this-first)), so a written rule is
-  no longer the only guard.
+  shape as K26 ([D7](#determinism-contract-read-this-first)).
 - **A ratio of two measured spans needs a denominator the clock can see.** On Windows,
   `time.thread_time()` and `time.process_time()` step 15.625 ms on every CPython
   version (GetThreadTimes / GetProcessTimes), and `monotonic()` and `time()` do too

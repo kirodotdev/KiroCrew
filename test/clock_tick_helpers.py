@@ -1,4 +1,4 @@
-"""Lower bounds on a span read off the real clock, with one host tick of slack.
+"""Lower bounds on a span read off the real clock, with two clock ticks of slack.
 
 On Windows through Python 3.12 ``time.monotonic()`` (``GetTickCount64``) and
 ``time.time()`` step once per timer tick, 1/64 s, and ``platform_compat.awake_now()``
@@ -40,8 +40,9 @@ CLOCK_SLACK = clock_slack()
 def assert_elapsed_at_least(elapsed: float, expected: float, what: str = "span") -> None:
     """Assert *elapsed* reached *expected*, allowing :data:`CLOCK_SLACK` of tick loss.
 
-    A span that really fell short (measured from the wrong point, or a window that
-    closed early by more than the clock's own step) still fails."""
+    Both are seconds: convert a ``monotonic_ns()`` span first. A span that really
+    falls short (measured from the wrong point, or a window that closes early by more
+    than the clock's own step) still fails."""
     assert elapsed >= expected - CLOCK_SLACK, (
         f"{what} was {elapsed:.4f}s, short of {expected:.4f}s by more than the "
         f"clock's {CLOCK_SLACK:.4f}s slack"
