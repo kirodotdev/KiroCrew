@@ -448,9 +448,10 @@ project, terminating an instance, releasing an address, and similar commands for
   in a run that a monitor's wake-up turn started, it runs the command without
   asking. Kiro Crew remembers which runs a wake-up turn started only until it
   restarts, and only the latest 700 of them. A step of such a run that it no
-  longer remembers asks you, as a step of a run you started does. Turning YOLO
-  on while such a step waits runs it, where YOLO covers that run and nothing
-  else also makes the step wait for you.
+  longer remembers asks you, as a step of a run you started does. If a step of
+  a Kiro Agent workflow run waits for you on such a command and you turn YOLO
+  on, the step runs it, as long as YOLO covers its run and nothing else makes
+  the step wait for you.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the

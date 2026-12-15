@@ -443,7 +443,7 @@ no-answer reply (`router_gate._run_refusal`).
    Trust sweep approving it; a request held by this question alone is marked
    `soft_held`, and turning YOLO on judges it again and approves it only where the
    chat's mode reader then says a live YOLO reaches the run and nothing else holds
-   or refuses it), a first use of the
+   or refuses it; one that kept no identity event keeps waiting), a first use of the
    AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64
@@ -482,7 +482,8 @@ for the chats that sweep reaches), with the step's chat now reading Trust. A cha
 to Trust reads, and a Trust, Trust reads or YOLO press on one of the chat's
 permission requests, answer that one request and leave a held step waiting, as they
 leave the chat's own. Plans, unreadable commands, requests a held rule covers and
-requests a person is answering are left alone.
+requests a person is answering are left alone. The one exception is item 6's
+`soft_held` request when the mode is set to YOLO.
 
 `router_answers` keeps one claim per request from the moment the reader reads it.
 Every answer is written through that claim with a check that runs under the

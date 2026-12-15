@@ -820,7 +820,8 @@ async def recheck_pending(
     (``PendingApproval.soft_held``) in a chat of *yolo_on*, the chats this change
     turned YOLO on for, while a live YOLO reaches its run (:func:`_yolo_reaches_run`):
     it is judged again, and approved only when nothing else now holds or refuses it,
-    as a live YOLO would have run it unasked.
+    as a live YOLO would have run it unasked. One that kept no identity event
+    cannot be judged again, so it keeps waiting for the person.
     """
     answered = 0
     for stale in [k for k in self._decided_under if k not in self._pending]:
@@ -835,6 +836,7 @@ async def recheck_pending(
         approve = slot_key in approving
         if approval.gate_held and not (
             approval.soft_held
+            and approval.gate_event is not None
             and approve
             and slot_key in yolo_on
             and _yolo_reaches_run(self, approval.workflow_id)
