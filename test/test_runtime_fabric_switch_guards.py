@@ -8,9 +8,11 @@ checks its own files with the script (``--paths`` / ``--lane``).
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 import textwrap
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -80,31 +82,145 @@ def test_a_call_to_a_switch_proxy_is_a_switch_read(tmp_path: Path) -> None:
     assert [(x.rule, x.line) for x in found] == [("G1-not-a-seam", 6), ("G1-not-a-seam", 9)]
 
 
-def test_every_switch_proxy_in_the_tree_is_listed() -> None:
-    import ast
+def _is_switch_call(node: ast.AST, proxies: Mapping[str, str]) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+    return name == "runtime_fabric_on" or name in proxies
 
-    found = {}
-    for rel, src in g.iter_sources(None):
-        if "runtime_fabric_on" not in src:
-            continue
-        for node in ast.parse(src).body:
+
+def _carries_switch(value: ast.AST, proxies: Mapping[str, str]) -> bool:
+    """*value* is the switch, or the switch in an ``and``/``or``/``not``/``bool()``."""
+    if _is_switch_call(value, proxies):
+        return True
+    if isinstance(value, ast.BoolOp):
+        return any(_carries_switch(v, proxies) for v in value.values)
+    if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not):
+        return _carries_switch(value.operand, proxies)
+    if isinstance(value, ast.Call) and getattr(value.func, "id", "") == "bool" and value.args:
+        return _carries_switch(value.args[0], proxies)
+    return False
+
+
+def _switch_returners(
+    module: str, src: str, proxies: Mapping[str, str]
+) -> tuple[dict[str, str], set[tuple[str, str]]]:
+    """(exact module-level proxies by name, every other function whose returned value
+    carries the switch) in one source: methods and nested functions included."""
+    exact: dict[str, str] = {}
+    valued: set[tuple[str, str]] = set()
+    tree = ast.parse(src)
+
+    def walk(body: list[ast.stmt], prefix: str, top: bool) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                walk(node.body, f"{prefix}{node.name}.", False)
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            body = [
+            qual = prefix + node.name
+            rest = [
                 s
                 for s in node.body
                 if not isinstance(s, (ast.Import, ast.ImportFrom))
                 and not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
             ]
             if (
-                len(body) == 1
-                and isinstance(body[0], ast.Return)
-                and isinstance(body[0].value, ast.Call)
-                and getattr(body[0].value.func, "id", getattr(body[0].value.func, "attr", ""))
-                == "runtime_fabric_on"
+                top
+                and len(rest) == 1
+                and isinstance(rest[0], ast.Return)
+                and rest[0].value is not None
+                and _is_switch_call(rest[0].value, {})
             ):
-                found[node.name] = g.module_of(rel)
-    assert found == DATA.SWITCH_PROXIES
+                exact[node.name] = module
+            elif any(
+                isinstance(r, ast.Return)
+                and r.value is not None
+                and _carries_switch(r.value, proxies)
+                for r in ast.walk(node)
+            ):
+                valued.add((module, qual))
+            walk(node.body, f"{qual}.", False)
+
+    walk(tree.body, "", True)
+    return exact, valued
+
+
+def _callers_by_name(name: str, is_fabric: Callable[[str], bool]) -> set[tuple[str, str]]:
+    """Every main-module function that calls *name* (a bare name or an attribute)."""
+    found: set[tuple[str, str]] = set()
+    for rel, src in g.iter_sources(None):
+        module = g.module_of(rel)
+        if name not in src or is_fabric(module):
+            continue
+        tree = ast.parse(src)
+        parents = g._parents(tree)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", getattr(node.func, "attr", "")) == name
+            ):
+                found.add((module, g._qualname(g._scope_chain(node, parents))))
+    return found
+
+
+def test_every_switch_proxy_in_the_tree_is_listed() -> None:
+    exact: dict[str, str] = {}
+    valued: set[tuple[str, str]] = set()
+    for rel, src in g.iter_sources(None):
+        if "runtime_fabric_on" in src or any(p in src for p in DATA.SWITCH_PROXIES):
+            e, v = _switch_returners(g.module_of(rel), src, DATA.SWITCH_PROXIES)
+            exact.update(e)
+            valued |= v
+    assert exact == DATA.SWITCH_PROXIES
+    assert valued == DATA.SWITCH_VALUE_PROXIES
+
+
+def test_every_caller_of_a_switch_valued_function_is_pinned() -> None:
+    """A function whose returned value is the switch AND something (``_launch_hint``,
+    ``tool_off``) is no proxy Guard 1 reads, so each main-module caller of it is a seam
+    or an ``OFF_PINNED`` entry: Guard 4 then pins the caller's off projection."""
+    is_fabric = g.fabric_predicate(DATA)
+    pinned = set(DATA.SWITCH_SEAMS) | set(DATA.OFF_PINNED)
+    loose = {
+        (fn, caller)
+        for _, fn in DATA.SWITCH_VALUE_PROXIES
+        for caller in _callers_by_name(fn.rpartition(".")[2], is_fabric)
+        if caller not in pinned
+    }
+    assert not loose
+
+
+def test_the_returner_scan_finds_a_method_and_the_boolean_shapes() -> None:
+    src = """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    def proxy():
+        return runtime_fabric_on()
+
+    def hint(k):
+        return runtime_fabric_on() and k in KEYS
+
+    def neg():
+        return not proxy()
+
+    class Box:
+        def on(self):
+            return runtime_fabric_on()
+
+        def wrapped(self):
+            return bool(runtime_fabric_on() or self.x)
+
+    def plain():
+        return 1 if runtime_fabric_on() else 0
+    """
+    exact, valued = _switch_returners("kiro_crew.m", textwrap.dedent(src), {"proxy": "m"})
+    assert exact == {"proxy": "kiro_crew.m"}
+    assert valued == {
+        ("kiro_crew.m", "hint"),
+        ("kiro_crew.m", "neg"),
+        ("kiro_crew.m", "Box.on"),
+        ("kiro_crew.m", "Box.wrapped"),
+    }
 
 
 def test_a_read_at_a_listed_seam_passes(tmp_path: Path) -> None:
@@ -718,3 +834,26 @@ def test_every_seam_keeps_its_pinned_off_projection() -> None:
     seams = g.guard4_seams(REPO, DATA)
     found = g.check_projection(seams, g.read_rows(), DATA, REPO, DATA.MAIN_BASE)
     assert not found, "\n".join(map(str, found))
+
+
+def _load_settings_guard() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "rf_switch_guards_settings", REPO / "scripts" / "rf_switch_guards_settings.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+gs = _load_settings_guard()
+
+
+def test_off_settings_passes_exactly_the_ruled_extra_path() -> None:
+    main = {"a.x", "b.y"}
+    extra = frozenset({"dashboard.feature_previews.runtime_fabric"})
+    assert gs.judge_off_settings(main | extra, main, extra) == []
+    assert gs.judge_off_settings(main | extra | {"c.z"}, main, extra) == [
+        "served off, not by main: c.z"
+    ]
+    assert gs.judge_off_settings({"a.x"} | extra, main, extra) == ["served by main, not off: b.y"]
