@@ -116,6 +116,55 @@ def test_an_edited_or_id_less_row_is_archived_again(tmp_path):
     assert history_archive_text.already_archived(tmp_path, "chat", lines) == set()
 
 
+def _msg(content, mid=None):
+    row = {"role": "user", "content": content}
+    return {**row, "meta": {"mid": mid}} if mid else row
+
+
+def _rotate(tmp_path, dropped):
+    """One rotation of *dropped* rows that crashes before the live rewrite."""
+    from kiro_crew import history_archive_text
+    from kiro_crew.history_files import _archive_lines
+
+    lines = [json.dumps(r) + "\n" for r in dropped]
+    skip = history_archive_text.already_archived(tmp_path, "chat", lines)
+    _archive_lines(
+        "chat", [ln for i, ln in enumerate(lines) if i not in skip], "rotate", base=tmp_path
+    )
+    return skip
+
+
+def _read(tmp_path):
+    from kiro_crew.history import ConversationLog
+
+    return [m["content"] for m in ConversationLog(base_dir=tmp_path).read_rotated_messages("chat")]
+
+
+def test_a_crash_copy_with_an_id_less_row_is_folded_by_the_read(tmp_path):
+    """After a crash left a copy holding an id-less row, the next segment still folds."""
+    a, b, c, d = _msg("A", "ma"), _msg("B"), _msg("C", "mc"), _msg("D", "md")
+    _rotate(tmp_path, [a, b, c])  # crashes: the live file still holds A, B, C
+    assert _rotate(tmp_path, [a, b, c, d]) == set()
+    assert _read(tmp_path) == ["A", "B", "C", "D"]
+
+
+def test_a_crash_copy_written_after_a_skip_is_folded_by_the_read(tmp_path):
+    """A crash copy that began after skipped rows: the next segment opens on that copy."""
+    a, b, c, d, e = _msg("A", "ma"), _msg("B", "mb"), _msg("C", "mc"), _msg("D"), _msg("E", "me")
+    _rotate(tmp_path, [a, b])
+    assert _rotate(tmp_path, [a, b, c, d]) == {0, 1}  # crashes: the live file holds A to D
+    assert _rotate(tmp_path, [a, b, c, d, e]) == {0, 1}
+    assert _read(tmp_path) == ["A", "B", "C", "D", "E"]
+
+
+def test_a_new_id_less_row_after_the_run_keeps_the_skip(tmp_path):
+    """An id-less row the newest segment does not hold is new, so the run is still left out."""
+    a, b, d, e = _msg("A", "ma"), _msg("B", "mb"), _msg("D"), _msg("E", "me")
+    _rotate(tmp_path, [a, b])
+    assert _rotate(tmp_path, [a, b, d, e]) == {0, 1}
+    assert _read(tmp_path) == ["A", "B", "D", "E"]
+
+
 def test_a_lone_surrogate_row_is_matched_and_does_not_stop_rotation(tmp_path):
     """A row that persisted an escaped lone surrogate is still digested and matched."""
     from kiro_crew import history_archive_text

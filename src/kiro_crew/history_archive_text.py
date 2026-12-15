@@ -413,8 +413,9 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
     can be equal in every field, and the one still live would be lost. Only the
     leading run of matches counts: the full read folds a segment whose head
     repeats the archive's tail, and a gap inside that head would break the fold.
-    None counts when the row after that run has no id: the fold matches a head
-    only by its rows' ids once the head stops repeating the tail. Segments are read newest first. The walk stops once every dropped row is
+    When the row after that run has no id and the newest segment holds it, the
+    run is cut back to where the newest segment's rows start (or to nothing): the
+    fold matches an id-less row only by that identical head. Segments are read newest first. The walk stops once every dropped row is
     found, or after the first segment whose first row is not newer than the
     oldest dropped row: a segment older than that one ends before it. A row not
     found is archived as before, so a miss costs disk, never a row. Raises
@@ -446,11 +447,51 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
     leading = 0
     while leading in found:
         leading += 1
-    if leading < len(dropped) and not _has_mid(_line_row(dropped[leading])):
-        # The new segment would then open on an id-less row the archive may hold
-        # too, which the read cannot fold: keep the whole run instead.
-        return set()
+    if 0 < leading < len(dropped) and not _has_mid(row := _line_row(dropped[leading])):
+        # The read folds an id-less row only when the new segment opens with the
+        # newest segment's rows, the copy a crash before the live rewrite leaves.
+        return set(range(_newest_segment_start(base_dir, key, dropped, leading, row)))
     return set(range(leading))
+
+
+def _newest_segment_start(
+    base_dir: Path, key: str, dropped: Sequence[str], leading: int, row: dict | None
+) -> int:
+    """How many leading *dropped* lines to leave out when the line at *leading* has no id.
+
+    *leading* when the newest ``rotate`` segment does not hold that *row*: it is
+    then a new row. Else the last index at or before *leading* where the newest
+    segment's rows start, so the read folds the new segment by its identical
+    head; ``0`` when there is none, the rotation's behaviour before any skip.
+    """
+    try:
+        newest = _newest_rotate_digests(base_dir, key)
+    except (OSError, ValueError, RecursionError):
+        return 0
+    if row is not None and _whole_row_digest(row) not in newest:
+        return leading
+    rows = [(i, _whole_row_digest(r)) for i, line in enumerate(dropped) if (r := _line_row(line))]
+    digests = [digest for _, digest in rows]
+    for at in range(len(rows) - 1, -1, -1):
+        start = rows[at][0]
+        window = digests[at : at + len(newest)]
+        if 0 < start <= leading and window == newest[: len(window)]:
+            return start
+    return 0
+
+
+def _newest_rotate_digests(base_dir: Path, key: str) -> list[bytes]:
+    """The whole-row digests of the newest ``rotate`` segment of *key*, in order."""
+    for path in reversed(rotated_segment_paths(base_dir, key)):
+        with open(path, "rb") as handle:
+            records = bounded_records(
+                handle, path, cap=_SEGMENT_RECORD_CAP, label="history_archive_text"
+            )
+            header = json.loads(next(records, "") or "null")
+            if not isinstance(header, dict) or header.get("reason") != "rotate":
+                continue
+            return [_whole_row_digest(r) for line in records if (r := _line_row(line))]
+    return []
 
 
 def _has_mid(row: dict | None) -> bool:
