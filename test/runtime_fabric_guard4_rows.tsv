@@ -520,7 +520,7 @@ kiro_crew.mcp_tools.catalog.workflows	schemas	63897a94a5f30d9f	shaped	L2	equals 
 kiro_crew.mcp_tools.control	_AskStep.step	9bb705846afd54aa	ungated	L5b-2	SAME (unread-rows-2.md row 46)	kiro_crew.mcp_tools.control:_AskStep.step
 kiro_crew.mcp_tools.control	_await_ask_outcome	57166249b932d055	main	L5b-2		kiro_crew.mcp_tools.control:_await_ask_outcome
 kiro_crew.mcp_tools.control	task_run	839b7921f2c7d06b	main	L5b-2		kiro_crew.mcp_tools.control:task_run
-kiro_crew.mcp_tools.control_parts.schemas	schemas	abaa8197e7df1cf7	shaped	L2	equals main once single-use locals are inlined	kiro_crew.mcp_tools.control_parts.schemas:schemas
+kiro_crew.mcp_tools.control_parts.schemas	schemas	84ae63df1bc8450e	shaped	L2	equals main once single-use locals are inlined	kiro_crew.mcp_tools.control_parts.schemas:schemas
 kiro_crew.mcp_tools.messaging	file_send	9de7df0710836565	shaped	L5b-2	I2: state written off and read only on (computes `relative` (no I/O) and reads it only in `relative and runtime_fabric_on()`)	kiro_crew.mcp_tools.messaging:file_send
 kiro_crew.mcp_tools.spawn	_live_adaptive_state	a3b529f0073a33af	ungated	L4	SAME (unread-rows-2.md row 47)	kiro_crew.mcp_tools.spawn:_live_adaptive_state
 kiro_crew.mcp_tools.spawn	_spawn_run_receipt	a90f8052b131d308	ungated	L4	SAME (unread-rows-2.md row 48)	kiro_crew.mcp_tools.spawn:_spawn_run_receipt
@@ -625,7 +625,7 @@ kiro_crew.session	_stateless_keys	ad8998ee80e333aa	shaped	L7b	P3: a helper whose
 kiro_crew.session_allocation	SessionAllocationService.open_task_session	ad794f3c8f5b46dd	main	L7b		kiro_crew.session_allocation:SessionAllocationService.open_task_session
 kiro_crew.session_allocation	SessionAllocationService.release	ba3636c1fa643e58	ungated	L7b	same-as-main (reason 2) (ungated-read-4.md)	kiro_crew.session_allocation:SessionAllocationService.release
 kiro_crew.session_allocation	_registry_lock	39d7d40697bf768f	shaped	L7b	P3: a helper whose off branch returns main's literal (a fresh asyncio.Lock per registry, as main's default_factory)	
-kiro_crew.session_allocation_parts.get_or_create	_get_or_create_impl	87134fe3935cbec6	ungated	?	same-as-main (reason 2) (ungated-read-4.md)	kiro_crew.session_allocation_parts.get_or_create:_get_or_create_impl
+kiro_crew.session_allocation_parts.get_or_create	_get_or_create_impl	d4da689080b68edc	ungated	?	same-as-main (reason 2) (ungated-read-4.md)	kiro_crew.session_allocation_parts.get_or_create:_get_or_create_impl
 kiro_crew.session_allocation_parts.get_or_create	_held_start_permit	2214f69758c8ae6b	ungated	?	same-as-main (reason 2) (ungated-read-4.md)	kiro_crew.session_allocation_parts.get_or_create:_held_start_permit
 kiro_crew.session_background	BackgroundSessionRuntime.__init__	7c20e7bcbd5181f6	ungated	?	same-as-main (reason 3) (ungated-read-4.md)	kiro_crew.session_background:BackgroundSessionRuntime.__init__
 kiro_crew.session_background	BackgroundSessionRuntime._empty_long_enough	f81e4acc2a04f75b	shaped	L6b-l1b	no off reference	
