@@ -21,6 +21,7 @@ schema/validation.
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any
 
@@ -946,6 +947,9 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         code_channel_defaults=_build_code_channel_defaults(slack_data.get("code_channel_defaults")),
         shared_access=_build_shared_access(slack_data.get("shared_access")),
     )
+
+
+logger = logging.getLogger("kiro_crew.config.loader")
 
 
 #: Problems already logged, so a config read on every event reports each one once.
