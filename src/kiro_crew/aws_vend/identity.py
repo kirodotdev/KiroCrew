@@ -24,8 +24,8 @@ _KIND_LABELS = {
 TASK_MAX_CHARS = 300
 #: What a person does about a request that did not resolve, where a sign-in helps.
 SIGN_IN_STEP = (
-    "Sign in on this host the usual way (for example with ada or SSO), then have "
-    "the agent ask again."
+    "Sign in on this host the usual way (for example with ada, SSO or aws login), "
+    "then have the agent ask again."
 )
 #: What a person does on a host that is not served. It names no route: which one
 #: the host has is theirs to say.

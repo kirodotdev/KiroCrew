@@ -56,6 +56,12 @@ nobody to ask (a scheduled run, for example) gets no AWS access. If your setup
 does not resolve, for example because a sign-in ran out, the agent is told to
 report the step you take in your own terminal.
 
+For an AWS project (a profile you made with `aws login`), that step is
+`aws login` again. The agent is told to hand you the command to run yourself,
+with `--remote` on a computer that has no browser, and never to ask for the
+sign-in code in a chat: you type the code into your own terminal. See
+[AWS project login](configuration.md#an-aws-profile-per-project).
+
 On a host with an enterprise governance policy, or where such a policy raises
 the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
 changes that. The agent is told so, and asks you which way to AWS that host's

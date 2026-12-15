@@ -16335,7 +16335,10 @@ that builds it beside it: `sts get-caller-identity`,
 `resourcegroupstaggingapi get-resources`, `ce get-cost-and-usage`, `s3 presign` and the
 thirteen `s3api` operations the drive and its versions use; besides them
 `aws --version` and `aws configure get` for one of `region`, `sso_session`,
-`sso_start_url` and `credential_process`. The four bucket-hardening puts the deploy
+`sso_start_url`, `credential_process` and `login_session` (the line `aws login` writes
+into the profile it signs in, which names who signed in and holds no secret; a host
+without it refuses the read as `operation_not_allowed`, and the app then keeps such a
+profile's kind as `other`). The four bucket-hardening puts the deploy
 engine's `_harden_bucket` runs for the app (`put-public-access-block`,
 `put-bucket-ownership-controls`, `put-bucket-encryption`, `put-bucket-tagging`) are
 core's argv, not the app's, and stay off the table (#45587, ruling D18 A): the gateway
