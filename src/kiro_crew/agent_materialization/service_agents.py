@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import agent_discovery, agent_spec_injections, agent_state, fabric_texts
+from kiro_crew import agent_discovery, agent_spec_injections, agent_state
 from kiro_crew.agent_files import (
     DASHBOARD_MANAGER_AGENT_FILENAME as _DASHBOARD_MANAGER_AGENT_FILENAME,
 )
@@ -36,7 +36,6 @@ from kiro_crew.agent_materialization import (
     managed_mcp,
     skill_resources,
 )
-from kiro_crew.fabric_fields import granted
 from kiro_crew.user_json import strict_json_equal
 
 
@@ -735,6 +734,8 @@ def _mount_team_lead_dispatch(config: dict) -> None:
     config["tools"] = tools
     allowed = [t for t in config.get("allowedTools") or [] if isinstance(t, str)]
     loader = ("tool_search",) if {"tool_search", "*"} & set(tools) else ()
+    from kiro_crew.fabric_fields import granted  # noqa: PLC0415 -- off, not on a helper's path
+
     grants = (
         *loader,
         *granted(agent_mod._CONDUCTOR_DASHBOARD_GRANTS),
@@ -839,6 +840,8 @@ def _install_team_lead_agent() -> None:
     )
     # The shared conductor rules ride in the prompt, because the goal-conductor
     # skill points at "your prompt's" rules instead of restating them.
+    from kiro_crew import fabric_texts  # noqa: PLC0415 -- off, not on a helper's path
+
     config["prompt"] = conductor_agents.with_conductor_ask(
         f"{agent_mod._TEAM_LEAD_SYSTEM_PROMPT.rstrip()}\n\n"
         f"{fabric_texts.rules_block(agent_mod._SHARED_CONDUCTOR_RULES_BLOCK, agent_mod._LEDGER_CONDUCTOR_RULES)}"

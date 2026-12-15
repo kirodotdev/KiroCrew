@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from kiro_crew.fabric_fields import schema_of, table_served, tool_off
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_shared import call_tool_with_logging
 from kiro_crew.mcp_tool_titles import with_titles
 from kiro_crew.mcp_tools.dashboard_client import (
@@ -224,16 +224,18 @@ class ToolTable:
 
     def list(self) -> list[dict[str, Any]]:
         """The ``tools/list`` answer: every descriptor, titled, in row order."""
-        # A runtime fabric row is not listed while the fabric is off, as on main.
-        return with_titles(
-            self.server, [t.descriptor() for t in self._tools if not tool_off(t.name)]
-        )
+        return with_titles(self.server, [t.descriptor() for t in self._tools])
 
     def validate(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """``args`` checked against ``name``'s registered schema, or as sent."""
-        # A fabric tool's schema is not in main's registry: ``schema_of`` answers it on
-        # only (None off, loading nothing).
-        schema = None if tool_off(name) else (self._validators.get(name) or schema_of(name))
+        schema = self._validators.get(name)
+        # A fabric tool's schema is not in main's registry: ``schema_of`` answers it,
+        # on only (None off). Only a name this table has no row for asks, so a helper's
+        # own calls never load ``fabric_fields`` (the helper budget).
+        if not schema and name not in self._by_name:
+            from kiro_crew.fabric_fields import schema_of  # noqa: PLC0415 -- on only
+
+            schema = schema_of(name)
         if schema:
             return validate_tool_args(args, schema)
         return args
@@ -244,10 +246,14 @@ class ToolTable:
         A body's exceptions propagate, exactly as the stdio loop has always
         received them.
         """
-        if (served := table_served(self)) is not None:  # the runtime fabric's table, on
-            return served.call(name, args, ctx)
-        # A runtime fabric tool is unknown while the fabric is off, as on main.
-        tool = None if tool_off(name) else self._by_name.get(name)
+        if runtime_fabric_on():  # the runtime fabric's table serves main's, on only
+            from kiro_crew.fabric_fields import table_served  # noqa: PLC0415 -- on only
+
+            if (served := table_served(self)) is not None:
+                return served.call(name, args, ctx)
+        # Off, a fabric tool is unknown as on main: only the fabric's own table, built
+        # with it on (``dashboard_tools_fabric.table_on``), holds such a row.
+        tool = self._by_name.get(name)
         session_key = ctx.caller.attribution() or self.server
 
         def _dispatch(_name: str, valid: dict[str, Any]) -> str:
