@@ -15,7 +15,14 @@ const mockKnowledgeApi = vi.fn()
 vi.mock('../pages/knowledge/api', () => ({
   knowledgeApi: (...args: unknown[]) => mockKnowledgeApi(...args),
 }))
-vi.mock('@cosmos.gl/graph', () => ({ Graph: class { constructor() { throw new Error('no WebGL') } } }))
+// `chunk.fail` stands for a renderer chunk that did not load: reading `Graph` throws inside the import's `.then`.
+const chunk = vi.hoisted(() => ({ fail: false }))
+vi.mock('@cosmos.gl/graph', () => ({
+  get Graph() {
+    if (chunk.fail) throw new Error('chunk load failed')
+    return class { constructor() { throw new Error('no WebGL') } }
+  },
+}))
 
 import KnowledgeGraph from '../pages/knowledge/KnowledgeGraph'
 
@@ -33,6 +40,18 @@ function renderGraph() {
 describe('KnowledgeGraph failed read', () => {
   beforeEach(() => {
     mockKnowledgeApi.mockReset()
+    chunk.fail = false
+  })
+
+  it('says the graph could not be drawn when the renderer fails to load', async () => {
+    chunk.fail = true
+    mockKnowledgeApi.mockImplementation((path: string) =>
+      Promise.resolve(path === '/sources' ? [] : { nodes: [{ id: 'a', name: 'A', type: 'service' }], edges: [] }),
+    )
+    renderGraph()
+    // Behind the graph query, GraphCanvas's effect and the dynamic import: an explicit 5000ms ceiling.
+    const notice = await screen.findByTestId('knowledge-graph-canvas-error', undefined, { timeout: 5000 })
+    expect(notice).toHaveTextContent('chunk load failed')
   })
 
   it('shows the error with a retry instead of the empty state', async () => {

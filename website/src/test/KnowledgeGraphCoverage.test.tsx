@@ -206,9 +206,13 @@ describe('KnowledgeGraph', () => {
 
   it('lists the documents of an opened entity when the graph read failed', async () => {
     mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/graph') ? Promise.reject(new Error('graph down')) : api(path))
-    renderGraph({ selectedEntity: 'Kiro Crew', onOpenItem: () => {} })
+    const onSelectEntity = vi.fn()
+    renderGraph({ selectedEntity: 'Kiro Crew', onSelectEntity, onOpenItem: () => {} })
     expect(await screen.findByTestId('knowledge-graph-load-error')).toHaveTextContent('graph down')
     expect(await within(await screen.findByTestId('knowledge-entity-detail')).findByText('setup.md')).toBeInTheDocument()
+    // Escape closes it here too, as over an empty graph.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onSelectEntity).toHaveBeenCalledWith(null)
   })
 
   it('says why source names are missing when the sources read failed, and still lists the files', async () => {

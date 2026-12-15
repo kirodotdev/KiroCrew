@@ -71,13 +71,12 @@ export default function KnowledgeGraph({ selectedEntity = null, onSelectEntity, 
     queryFn: () => knowledgeApi<GraphData>(graphQueryParams),
   })
   const layout = useMemo(() => (graphData?.nodes.length ? layoutKnowledgeGraph(graphData) : null), [graphData])
-  // With no graph drawn, Escape still closes an entity opened from a document or the search (GraphCanvas has its own).
-  useEscapeLayer(!!selectedEntity && !layout && !!graphData, () => onSelectEntity?.(null))
-
   // queryReadFailed, not `isError`: with no graph cached a Retry clears `error`
   // and returns to pending, so a notice keyed on `isError` alone would unmount
   // this Retry -- and the keyboard focus on it -- for the whole retry.
   const failed = queryReadFailed({ isError, isPending, errorUpdateCount })
+  // With no graph drawn (empty or failed), Escape still closes an entity opened from a document or the search (GraphCanvas has its own).
+  useEscapeLayer(!!selectedEntity && !layout && (!!graphData || failed), () => onSelectEntity?.(null))
   if (isLoading && !failed) {
     return <div className="text-muted text-sm p-4">{i18nT('pages.knowledge.knowledgeGraph.loading_graph')}</div>
   }
@@ -371,6 +370,9 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
         el.removeEventListener('pointerdown', press, { capture: true }); el.removeEventListener('pointermove', drag)
         g.destroy()
       }
+    }).catch(err => {
+      // The renderer chunk failed to load (offline, a new deploy): say so instead of a blank box.
+      if (!disposed) setCanvasError({ error: err })
     })
     return () => {
       disposed = true
