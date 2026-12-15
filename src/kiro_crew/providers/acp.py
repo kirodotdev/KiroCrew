@@ -335,6 +335,7 @@ class AcpProvider(LLMProvider):
         self._inherited_effort: str = inherited_effort or ""
         # The process ``apply_turn_effort`` last pushed a turn-kind level to.
         self._turn_effort_client: Any = None
+        self._turn_effort_restore: str = ""
         self._effort_defaults = effort_defaults
         # The spelling the factory keyed ``effort_per_model`` under.
         self._configured_model: str = model or ""

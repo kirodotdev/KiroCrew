@@ -40,18 +40,14 @@ def _background_effort() -> str:
 async def apply_turn_kind_effort(turn: _ChatTurn) -> None:
     """Put a Bot thread's session on the level this turn's kind runs at, before its prompt.
 
-    Only a top-level turn that sends a prompt: a slash command, a turn the agent
-    started and an observed KAS turn send none, and a nested ``/prompts get`` turn
-    shares its outer turn's session. Never fails the turn: a push that cannot run
-    leaves the session on the level it holds.
+    Only a turn that sends a prompt: a slash command, a turn the agent started and
+    an observed KAS turn send none. A ``/prompts get`` command sends its prompt
+    from the nested turn it opens, which carries the command's origin, so that
+    turn is the one set here. Called after the fallback restore and model routing,
+    which can re-apply a stored level, and before ``begin_turn``. Never fails the
+    turn: a push that cannot run leaves the session on the level it holds.
     """
-    if (
-        turn.is_slash
-        or turn._agent_started
-        or turn._kas_observe
-        or turn._prompt_depth != 0
-        or not is_member_thread(turn.slot)
-    ):
+    if turn.is_slash or turn._agent_started or turn._kas_observe or not is_member_thread(turn.slot):
         return
     apply = getattr(turn.client, "apply_turn_effort", None)
     if apply is None:

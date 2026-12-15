@@ -14,6 +14,7 @@ the ones that harness answers.
 
 from __future__ import annotations
 
+import inspect
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -138,17 +139,68 @@ class TestABotThreadRunsEachTurnKindAtItsLevel:
         provider._client.set_config_option.assert_not_awaited()
 
 
+class TestTheLevelPutBack:
+    @pytest.mark.asyncio
+    async def test_a_saved_prompt_a_person_runs_puts_the_bots_level_back(
+        self, tmp_path, role_efforts
+    ) -> None:
+        """``/prompts get`` sends its prompt from a nested turn carrying the person's origin."""
+        role_efforts({"background": BACKGROUND_LEVEL})
+        provider = _bot_provider(tmp_path)
+        slot = _member_slot()
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
+
+        await chat_runner.apply_turn_kind_effort(
+            _turn(slot, provider, person=True, _prompt_depth=1)
+        )
+
+        assert _writes(provider) == [BACKGROUND_LEVEL, BOT_LEVEL]
+
+    @pytest.mark.asyncio
+    async def test_a_session_on_the_models_own_level_gets_that_level_back(
+        self, tmp_path, role_efforts
+    ) -> None:
+        """No level resolved or inherited: the one the option named before the push."""
+        role_efforts({"background": BACKGROUND_LEVEL})
+        provider = _pi_provider(tmp_path, OPUS, _opus_option())
+        running = _opus_option()["currentValue"]
+        slot = _member_slot()
+
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=True))
+
+        assert running and running != BACKGROUND_LEVEL
+        assert _writes(provider) == [BACKGROUND_LEVEL, BACKGROUND_LEVEL, running]
+
+    @pytest.mark.asyncio
+    async def test_no_push_when_no_level_could_be_put_back(self, tmp_path, role_efforts) -> None:
+        role_efforts({"background": BACKGROUND_LEVEL})
+        option = {**_opus_option(), "currentValue": None}
+        provider = _pi_provider(tmp_path, OPUS, option)
+
+        await chat_runner.apply_turn_kind_effort(_turn(_member_slot(), provider, person=False))
+
+        provider._client.set_config_option.assert_not_awaited()
+
+
+def test_the_level_is_set_after_the_steps_that_reapply_a_stored_one() -> None:
+    """The fallback restore and model routing can re-apply a stored level, and
+    ``begin_turn`` starts the yield-free span to the stream: the push sits between."""
+    source = inspect.getsource(chat_runner._turn_dispatch_gates)
+    at = source.index("await apply_turn_kind_effort(turn)")
+    assert source.index("_probe_fallback_restore_for_slot(") < at
+    assert source.index("await _route_model_for_turn(") < at
+    assert at < source.index("begin_turn(session_key)")
+    assert "apply_turn_kind_effort" not in inspect.getsource(chat_runner._turn_dispatch_prep)
+
+
 class TestOnlyABotThreadsPromptTurnsAreTouched:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "over",
-        [
-            {"is_slash": True},
-            {"_agent_started": True},
-            {"_kas_observe": True},
-            {"_prompt_depth": 1},
-        ],
-        ids=["slash", "agent-started", "kas-observe", "nested"],
+        [{"is_slash": True}, {"_agent_started": True}, {"_kas_observe": True}],
+        ids=["slash", "agent-started", "kas-observe"],
     )
     async def test_a_turn_that_sends_no_prompt_of_its_own(self, tmp_path, role_efforts, over):
         role_efforts({"background": BACKGROUND_LEVEL})

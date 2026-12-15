@@ -10,7 +10,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_effort_per_model``, ``_picker_probe_at``,
-``_turn_effort_client``, ``_unbound_effort``, ``_unbound_effort_drop_logged``.
+``_turn_effort_client``, ``_turn_effort_restore``, ``_unbound_effort``, ``_unbound_effort_drop_logged``.
 
 Instance fields read: ``_client``, ``_effort_defaults``, ``_effort_overlay_too_large``, ``_inherited_effort``.
 """
@@ -277,16 +277,20 @@ def effort_left_unapplied(self: AcpProvider, stored: str) -> tuple[str, str] | N
     """
     if not stored or self.accepts_effort_level(stored):
         return None
-    advertised = self._advertised_effort_levels() or []
-    option_id = effort_config_option_id(self._client.backend)
-    current: object = None
-    for opt in self._client.acp_config_options:
-        if isinstance(opt, dict) and opt.get("id") == option_id:
-            current = opt.get("currentValue")
-            break
-    if isinstance(current, str) and current in advertised:
+    current = _running_effort(self, effort_config_option_id(self._client.backend))
+    if current:
         return stored, current
     return stored, self._resolve_effort() or ""
+
+
+def _running_effort(provider: AcpProvider, option_id: str) -> str:
+    """The advertised level the effort option *option_id*'s ``currentValue`` names, or ``""``."""
+    advertised = provider._advertised_effort_levels() or []
+    for opt in provider._client.acp_config_options:
+        if isinstance(opt, dict) and opt.get("id") == option_id:
+            current = opt.get("currentValue")
+            return current if isinstance(current, str) and current in advertised else ""
+    return ""
 
 
 def _on_default_pseudo_model(provider: AcpProvider) -> bool:
@@ -738,18 +742,22 @@ async def apply_turn_effort(self: AcpProvider, level: str) -> bool:
     person sent at ``agent.role_efforts.background`` and a person's turn at the
     level the session resolves (``chat_turn.turn_kind_effort``). Neither the slot
     override nor the overlay is written, so a respawn, a reset and the effort
-    picker all keep the session's own level, and the push is undone by the next
-    ``""``. Only the config-option channel takes it (KAS and the adapter
-    harnesses), where a level holds until the next write. False when the push
-    cannot run here, or the session's own level has no name to put back; the
-    turn then runs at whatever level the session holds.
+    picker all keep the session's own level. Only the config-option channel takes
+    it (KAS and the adapter harnesses), where a level holds until the next write.
+
+    The level put back is the one the session resolves, else the one it inherits,
+    else the level its effort option named before the first push: a session that
+    runs the model's own level has no other name for it. A push is refused when
+    none of the three names a level, since nothing could undo it. False when the
+    push or the restore cannot run here; the turn then runs at whatever level the
+    session holds.
     """
     client = self._client
-    backend = client.backend
+    option_id = effort_config_option_id(self._client.backend)
     if (
         not self.capabilities.effort_via_config_option
         or not self.supports_effort()
-        or not client.supports_config_option(effort_config_option_id(backend))
+        or not client.supports_config_option(option_id)
     ):
         return False
     if not level:
@@ -757,19 +765,29 @@ async def apply_turn_effort(self: AcpProvider, level: str) -> bool:
             # Nothing was pushed to this process: a respawn already started on
             # the session's own level.
             return True
-        own = self._resolve_effort() or self._inherited_effort
-        if not own:
-            found = _engine_default_effort(client)
-            own = found[0] if found is not None else ""
+        own = self._resolve_effort() or self._inherited_effort or self._turn_effort_restore
         if not own or not await self._set_effort_config_option(own):
             return False
         self._turn_effort_client = None
-        logger.info("ACP turn effort restored: backend=%s effort=%s", backend, own)
+        logger.info("ACP turn effort restored: backend=%s effort=%s", client.backend, own)
         return True
-    if not self.accepts_effort_level(level) or not await self._set_effort_config_option(level):
+    if not self.accepts_effort_level(level):
+        return False
+    if self._turn_effort_client is not client:
+        # Read before the first push on this process: after it, the option names
+        # the pushed level.
+        self._turn_effort_restore = _running_effort(self, option_id)
+        if not (self._resolve_effort() or self._inherited_effort or self._turn_effort_restore):
+            logger.info(
+                "ACP turn effort %s not applied: backend=%s names no level to put back",
+                level,
+                client.backend,
+            )
+            return False
+    if not await self._set_effort_config_option(level):
         return False
     self._turn_effort_client = client
-    logger.info("ACP turn effort applied: backend=%s effort=%s", backend, level)
+    logger.info("ACP turn effort applied: backend=%s effort=%s", client.backend, level)
     return True
 
 

@@ -67,6 +67,8 @@ _PROVIDER_EFFORT_ID_SITES = (
     "pseudo-model (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``)",
     "the ``currentValue`` read in ``effort_left_unapplied``, which names the level "
     "a session runs in place of one it does not offer",
+    "the option check in ``apply_turn_effort``, which also names the option whose "
+    "``currentValue`` is read before a Bot thread's background push",
 )
 
 
