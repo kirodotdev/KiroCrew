@@ -5243,7 +5243,11 @@ of the arguments and the segment lands on the ungated branch, while a quoted
 `"$d"` stays one word and keeps its precise reading, as does a `$` that opens
 a quote (`$'...'`, `$"..."`), which is quoting, not an expansion. On Windows
 the shell is PowerShell, which does not word-split a variable, so there
-`git -C $env:WORKTREE push origin feature` keeps its precise reading. Shell
+`git -C $env:WORKTREE push origin feature` keeps its precise reading. A call
+routed to a remote workspace, which the guest runs under `sh`, keeps the POSIX
+posture on every gateway: the routing decides, not the gateway's system (the
+permission screen and the hook gate pass `posix_shell=True` for a call tagged
+`GuestPathParams`). Shell
 OPERATORS are consumed by the shell, never by git, so they are
 handled before any argv-level reading (and before `--`, which is git's
 end-of-options, not the shell's): a `#`-opened comment truncates the segment's
