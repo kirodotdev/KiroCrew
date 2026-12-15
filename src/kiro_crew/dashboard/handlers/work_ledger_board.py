@@ -61,6 +61,7 @@ from kiro_crew.dashboard.handlers.work_ledger import (
     _slot_open,
     _slot_pending,
     _slot_running,
+    _slot_silent,
     _slot_turn_running,
     _tail_events,
 )
@@ -751,6 +752,7 @@ def with_worker_facts(value: Any, state: Any, conductor: str = "") -> Any:
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
+            worker_silent=not item.worker_instance_id and _slot_silent(state, worker_key),
         )
         # Idle, and its worker's own loop will wake it (waiting on CI): the page reads
         # it as working, not waiting. A running turn keeps its own live reading.
@@ -945,6 +947,7 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
+            worker_silent=not item.worker_instance_id and _slot_silent(state, worker_key),
         )
         # Idle, and its worker's own loop will wake it (waiting on CI): the Crew panel
         # reads it as running, not waiting. A running turn keeps its own reading.

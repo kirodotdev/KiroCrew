@@ -361,6 +361,38 @@ def is_orphaned(item: WorkItem, *, conductor_slot_exists: bool) -> bool:
     return not conductor_slot_exists and not item.is_terminal
 
 
+#: ``work_ledger.silent_worker_minutes``'s default, in seconds, for a config that
+#: cannot be read.
+DEFAULT_SILENT_WINDOW_SECS = 900.0
+
+
+def silent_window_secs() -> float:
+    """The silent-worker window in force, in seconds; 0 means the check is off.
+
+    Read per call like :func:`max_depth`: the loader caches by file fingerprint.
+    """
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return float(KiroCrewConfig.load().work_ledger.silent_worker_minutes) * 60.0
+    except Exception:  # noqa: BLE001 -- a window is not worth failing a ledger read over
+        return DEFAULT_SILENT_WINDOW_SECS
+
+
+def is_silent(silent_secs: float | None, *, window_secs: float | None = None) -> bool:
+    """Whether a running worker's turn has added no transcript row for the window.
+
+    *silent_secs* is the age of the session's newest transcript row, ``None`` when it
+    is unknown or the session runs work that keeps no rows of its own (sub-agents, a
+    workflow); ``None`` never reads as silent, so an unreadable session cannot invent
+    a stall. *window_secs* defaults to :func:`silent_window_secs`; 0 turns it off.
+    """
+    if silent_secs is None:
+        return False
+    window = silent_window_secs() if window_secs is None else window_secs
+    return window > 0 and silent_secs > window
+
+
 def is_stale(
     item: WorkItem,
     *,
@@ -368,6 +400,7 @@ def is_stale(
     worker_closed: bool = False,
     worker_looping: bool = False,
     worker_loop_held: bool = False,
+    worker_silent: bool = False,
     now: datetime | None = None,
     window_secs: float = DEFAULT_STALE_WINDOW_SECS,
 ) -> bool:
@@ -376,6 +409,11 @@ def is_stale(
     A CONJUNCTION: quiet plus not running. A worker in a thirty-minute build is running,
     so it is never flagged. The window covers the gap between binding and the first
     report, and catches a session that ended without reporting.
+
+    ``worker_silent`` says the worker's running turn has added no transcript row for
+    the silent window (:func:`is_silent`): a turn stuck in a shell loop reads as
+    running forever, so silence voids ``worker_running`` and every other clause,
+    ``wake_at`` included, still decides. ``False`` means "unknown".
 
     ``worker_looping`` says the worker's session holds an ACTIVE loop (a
     ``monitor_start`` prompt loop or a structured monitor) that will wake it, so it is
@@ -407,7 +445,7 @@ def is_stale(
     and the normal window runs. ``False`` means "unknown". An unparseable timestamp
     reads as stale, or the item could never be flagged.
     """
-    if item.is_terminal or worker_running:
+    if item.is_terminal or (worker_running and not worker_silent):
         return False
     if worker_closed and item.last_report_at and item.status in WAITING_STATUSES:
         # Waiting on the conductor, but the worker the answer goes back to is gone, so

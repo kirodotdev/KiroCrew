@@ -296,7 +296,15 @@ def _build_work_ledger_config(work_ledger_data: dict) -> WorkLedgerConfig:
         remote_dispatch_tags=list(
             coerce_dispatch_tags(work_ledger_data.get("remote_dispatch_tags"))
         ),
+        silent_worker_minutes=_silent_worker_minutes(work_ledger_data),
     )
+
+
+def _silent_worker_minutes(work_ledger_data: dict) -> float:
+    """``work_ledger.silent_worker_minutes``; unlike the estimates above, 0 is kept: it is off."""
+    default = float(field_default(WorkLedgerConfig, "silent_worker_minutes"))
+    value = _safe_float(work_ledger_data.get("silent_worker_minutes", default), default)
+    return value if math.isfinite(value) and value >= 0 else default
 
 
 def _work_ledger_max_depth(work_ledger_data: dict) -> int:

@@ -1128,6 +1128,7 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
 )
 from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _WARNED_DEPTH_FALLBACKS,
+    DEFAULT_SILENT_WINDOW_SECS,
     _decided_after_report,
     _file_pins_concrete,
     _is_placeholder,
@@ -1150,10 +1151,12 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     is_orphaned,
     is_pending_overdue,
     is_recheck_due,
+    is_silent,
     is_stale,
     max_depth,
     may_conduct,
     quiet_since,
+    silent_window_secs,
 )
 from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     _BINDINGS_DIR,

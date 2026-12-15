@@ -37,6 +37,7 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
 from kiro_crew.dashboard.session_activity import (
     session_activity_for_key,
     session_known_execution_active,
+    session_silent_secs,
     session_work_pending,
 )
 from kiro_crew.dashboard.state import DashboardState
@@ -391,6 +392,8 @@ def _row_with_flags(
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
+            worker_silent=not item.worker_instance_id
+            and _slot_silent(state, item.worker_session_key or ""),
         )
     row["acceptance_concrete"] = work_ledger.is_acceptance_concrete(item.acceptance)
     row["unpatrolled"] = item.state == "open" and not patrolled
@@ -598,6 +601,11 @@ def _slot_running(state: DashboardState, key: str) -> bool:
 def _slot_pending(state: DashboardState, key: str) -> bool:
     """Whether current or queued work prevents *key* from being stale."""
     return session_work_pending(session_activity_for_key(state, key))
+
+
+def _slot_silent(state: DashboardState, key: str) -> bool:
+    """Whether *key*'s running turn has added no transcript row for the silent window."""
+    return work_ledger.is_silent(session_silent_secs(state, key))
 
 
 def _slot_turn_running(state: DashboardState, key: str) -> bool:

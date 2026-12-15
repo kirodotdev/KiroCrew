@@ -264,6 +264,20 @@ closing. What covers a worker that crashed or went silent is the item's own
 those also cover a worker whose process died with its session still open, which
 no wake ever did.
 
+**A running turn that writes nothing is a silent worker.** A turn stuck in a
+shell loop (`until ! pgrep -f job; do sleep 30; done`, where `pgrep` matches the
+loop's own command line) reads as running forever, so "not running" never held
+and the item was never `stale`. Now a worker session whose own turn has added no
+transcript row (no tool call, no message) for `work_ledger.silent_worker_minutes`
+(default 15; `0` turns it off) counts as not running for `stale`. Every other
+clause still applies: the staleness window from the last report, and a
+`progress` report's `wake_at` that is still ahead. A session running sub-agents,
+a workflow, synthesis or compaction is never read as silent, since that work
+adds no rows to its transcript. The patrol tick that sees it raises the stall
+wake once (`reason=stall ... worker=silent`), so the conductor hears it at once
+rather than at its hourly floor. A single command that legitimately runs past
+the window is flagged too; the wake tells the conductor to look, nothing more.
+
 **A report the harness never delivered is not silence.** When a worker's
 `work_report` or `work_brief` call fails before it reaches the ledger (KAS
 answers a tool name it cannot resolve with `Tool "work_report" is not

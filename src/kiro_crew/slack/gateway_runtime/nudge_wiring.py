@@ -655,6 +655,16 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
 
         return session_background_launch_secs(self.dashboard_state, session_key)
 
+    def _worker_slot_silent_secs(session_key: str) -> float | None:
+        """Seconds since the worker's running turn last added a transcript row, or None.
+
+        The logic is ``session_activity.session_silent_secs``, for the reason
+        ``_worker_slot_closed`` gives.
+        """
+        from kiro_crew.dashboard.session_activity import session_silent_secs
+
+        return session_silent_secs(self.dashboard_state, session_key)
+
     async def _pull_remote_reports(conductor_key: str) -> None:
         """Bind the patrol tick's remote report pull to this gateway's dashboard.
 
@@ -678,6 +688,7 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         worker_closed=_worker_slot_closed,
         pull_remote_reports=_pull_remote_reports,
         worker_background=_worker_slot_background,
+        worker_silent_secs=_worker_slot_silent_secs,
     )
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:

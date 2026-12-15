@@ -891,6 +891,7 @@ def stall_brief(
     item_id: str,
     status: str | None,
     closed: bool = False,
+    silent: bool = False,
     background_launch_secs: float | None = None,
 ) -> str:
     """Text for a SILENCE wake, marked as such.
@@ -901,7 +902,9 @@ def stall_brief(
     for a report that does not exist.
 
     ``worker=`` says which silence it is: the session is gone (``closed``) or still
-    open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
+    open with no turn (``idle``), or running a turn that has added no transcript row
+    for the silent window (``silent``: stuck in a loop, or one long command). For an
+    idle worker, *background_launch_secs* is how
     long ago its harness last launched work that runs on after the turn (a
     backgrounded command), so a conductor can tell a worker parked on its own
     command from one that died. It is the newest launch, not proof the work is still
@@ -914,6 +917,8 @@ def stall_brief(
     text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
     if closed:
         return f"{text} worker=closed"
+    if silent:
+        return f"{text} worker=silent"
     text = f"{text} worker=idle"
     if background_launch_secs is not None and math.isfinite(background_launch_secs):
         minutes = max(0, int(background_launch_secs // 60))
