@@ -911,10 +911,13 @@ def _drop_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
 
 def find_function(tree: ast.Module, qual: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     parents = _parents(tree)
-    for node in ast.walk(tree):
-        if isinstance(node, _FUNCS) and _qualname(_scope_chain(node, parents) + [node]) == qual:
-            return node
-    return None
+    found = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, _FUNCS) and _qualname(_scope_chain(node, parents) + [node]) == qual
+    ]
+    # The last definition is the one the name binds (an ``@overload`` stub comes first).
+    return max(found, key=lambda node: node.lineno, default=None)
 
 
 def _in_truth_position(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:

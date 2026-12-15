@@ -6,8 +6,10 @@ Guard 4 counts each such row as pinned: the tree-only digest test holds its body
 clone depth. :func:`edited_main_functions` computes the set from main's objects, and the
 guard test asserts it equals the rows, so a new edit of a main function goes red.
 
-shortcut: no rows for a main function the branch removed (S6 holds removed names) or for
-a changed module-level statement; add them when one of those needs a pin.
+shortcut: NOT pinned here: class-body statements (a class attribute, a nested
+assignment), module-level statements, functions the branch removed (S6 holds removed
+names), and functions moved to another module and re-bound there; a read covers them
+until one needs a pin.
 """
 
 from __future__ import annotations
@@ -23,19 +25,26 @@ UNGATED = "ungated"
 
 def _functions(source: str) -> dict[str, str]:
     """Every function's dotted name in *source* (module level, methods, nested) -> a dump
-    of its node without its docstring; the first definition of a repeated name wins."""
+    of its node without its docstring. The LAST definition of a repeated name wins (an
+    ``@overload`` stub comes first, the implementation last); defs under a module- or
+    class-level ``if`` / ``try`` / ``with`` are walked too."""
     out: dict[str, str] = {}
 
     def walk(body: list[ast.stmt], prefix: str) -> None:
         for node in body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 qual = prefix + node.name
-                if not isinstance(node, ast.ClassDef) and qual not in out:
+                if not isinstance(node, ast.ClassDef):
                     inner = node.body[1:] if ast.get_docstring(node) is not None else node.body
                     out[qual] = ast.dump(node.args) + "".join(ast.dump(s) for s in inner)
                     out[qual] += "".join(ast.dump(d) for d in node.decorator_list)
                     out[qual] += ast.dump(node.returns) if node.returns else ""
                 walk(node.body, qual + ".")
+            elif isinstance(node, (ast.If, ast.Try, ast.With, ast.AsyncWith)):
+                for part in ("body", "orelse", "finalbody"):
+                    walk(getattr(node, part, []), prefix)
+                for handler in getattr(node, "handlers", []):
+                    walk(handler.body, prefix)
 
     walk(ast.parse(source).body, "")
     return out
