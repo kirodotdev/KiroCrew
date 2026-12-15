@@ -703,8 +703,10 @@ def _doctor(
         try:
             result = diagnostics.collect_bundle(version_alignment=alignment, outside_gateway=True)
         except OSError as exc:
+            from kiro_crew.config.paths import data_home_display
+
             print(f"  ❌ could not write the diagnostics bundle: {exc}")
-            print("     Check that ~/.kiro/crew is writable and has free space.")
+            print(f"     Check that {data_home_display()} is writable and has free space.")
             sys.exit(1)
         print(f"  ✅ bundle: {result.zip_path}")
         print(

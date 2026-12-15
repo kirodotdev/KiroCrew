@@ -1013,6 +1013,9 @@ def _format_acp_error_worded(
         # string for both cases.
         unentitled = _model_is_unentitled(data, available_models)
         if unentitled:
+            from kiro_crew.config.paths import data_home_display
+
+            config_file = data_home_display("config.json")
             usable = [m.strip() for m in (available_models or []) if m and m.strip()]
             # Cap the list: an account with many models would otherwise bury the
             # message, and the picker shows the full set anyway.
@@ -1024,12 +1027,10 @@ def _format_acp_error_worded(
                 # or not, misspelled or retired. Name it and the two places a
                 # pin lives; the picker already shows what can be chosen.
                 formatted = (
-                    f"The model '{unentitled}' is not available on your account. "
-                    f"Pick another model in the model picker for this session, and "
-                    f"change the default model under Settings → Chat (agent.model in "
-                    f"~/.kiro/crew/config.json) or the agent's own model if it is set "
-                    f"to '{unentitled}'. Retrying will not help."
-                    f"{req_id_suffix}"
+                    f"The model '{unentitled}' is not available on your account. Pick another "
+                    "model in the model picker for this session, and change the default model "
+                    f"under Settings → Chat (agent.model in {config_file}) or the agent's own "
+                    f"model if it is set to '{unentitled}'. Retrying will not help.{req_id_suffix}"
                 )
             elif unentitled.strip().lower() == DEFAULT_MODEL:
                 # The rejected id IS the "let the backend choose" sentinel: some
@@ -1048,7 +1049,7 @@ def _format_acp_error_worded(
                     f"the automatic model choice is not available on your account. "
                     f"Available to you: {shown}{more}. Pick one of these in the "
                     f"model picker for this session, and change the default model "
-                    f"under Settings → Chat (agent.model in ~/.kiro/crew/config.json) "
+                    f"under Settings → Chat (agent.model in {config_file}) "
                     f"so new sessions do not start on 'auto' again. Retrying will "
                     f"not help."
                     f"{req_id_suffix}"
@@ -1063,7 +1064,7 @@ def _format_acp_error_worded(
                     f"Available to you: {shown}{more}. Pick one of these in the "
                     f"model picker for this session, and change the default model "
                     f"under Settings → Chat if it is set to '{unentitled}' — set "
-                    f"agent.model to 'auto' in ~/.kiro/crew/config.json to let the "
+                    f"agent.model to 'auto' in {config_file} to let the "
                     f"backend choose a model your plan includes. Retrying will not help."
                     f"{req_id_suffix}"
                 )
@@ -1072,12 +1073,10 @@ def _format_acp_error_worded(
                 # ``auto`` either: recommending ``auto`` here would re-open the
                 # circle the branch above closes, so only the picker is offered.
                 formatted = (
-                    f"Your account does not have access to model '{unentitled}'. "
-                    f"Available to you: {shown}{more}. Pick one in the model picker "
-                    f"for this session, and change the default model under "
-                    f"Settings → Chat (agent.model in ~/.kiro/crew/config.json) if "
-                    f"it is set to '{unentitled}'. Retrying will not help."
-                    f"{req_id_suffix}"
+                    f"Your account does not have access to model '{unentitled}'. Available to you: "
+                    f"{shown}{more}. Pick one in the model picker for this session, and change the "
+                    f"default model under Settings → Chat (agent.model in {config_file}) if it is "
+                    f"set to '{unentitled}'. Retrying will not help.{req_id_suffix}"
                 )
         # Bedrock model alias resolved to a version that is currently
         # unavailable (capacity throttle, region rollout in progress,
