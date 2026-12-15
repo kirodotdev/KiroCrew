@@ -1258,7 +1258,6 @@ class VectorMemoryStore:
 
     # ── Episodic CRUD ──
 
-    @timed("vector", "search")
     def _episodic_relevance_threshold(self, text: str, *, instructed: bool = False) -> float:
         """Minimum RAW cosine for a memory to be admitted as relevant context."""
         return _episodic_search.episodic_relevance_threshold(self, text, instructed=instructed)
@@ -1269,6 +1268,7 @@ class VectorMemoryStore:
         """Drop candidates below the length-aware raw-cosine relevance gate."""
         return _episodic_search.filter_by_relevance(self, candidates, instructed=instructed)
 
+    @timed("vector", "search")
     def search_episodic(
         self,
         query_embedding: list[float] | None = None,

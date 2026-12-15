@@ -400,10 +400,9 @@ class TestOnlyACommittedRecallLeavesAReceipt:
 
         monkeypatch.setattr(type(wired.store), "_recall_once", _discard_first)
 
-        # The RETRY finds nothing. Keyed on the ATTEMPT rather than on a call count,
-        # because `search_episodic` re-enters itself once to hold the identity check and
-        # the index read under one lock, so each attempt reaches this twice. `calls` is
-        # appended after an attempt returns, so it is empty for the whole first one.
+        # The RETRY finds nothing. Keyed on the ATTEMPT rather than on a call count:
+        # `calls` is appended after an attempt returns, so it is empty for the whole
+        # first one.
         real_search = wired.store.search_episodic
 
         def _empty_on_the_retry(*args, **kwargs):
@@ -578,8 +577,7 @@ class TestOnlyACommittedRecallLeavesAReceipt:
 
         monkeypatch.setattr(mr, "_wait_budget", _record_wait)
 
-        # Burned ONCE: `search_episodic` re-enters itself to hold the identity check
-        # and the index read under one lock, so an unguarded advance would be paid twice.
+        # Burned ONCE, however many times the search reaches this.
         burned: list[int] = []
         real_search = wired.store.search_episodic
 
