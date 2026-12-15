@@ -61,7 +61,7 @@ def delta_digest(main_text: str, ours: str) -> str:
         )
         if line[:1] in "+-" and not line.startswith(("+++", "---"))
     ]
-    return hashlib.sha1("\n".join(lines).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
 
 
 def merged_is_mains(g, row, text: str, rev: str) -> bool:
