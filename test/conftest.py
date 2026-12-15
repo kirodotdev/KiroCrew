@@ -1863,6 +1863,12 @@ _INHERITED_AGENT_MARKERS = (
     "KIROCREW_STUB_SESSION_TOKEN",
 )
 
+# Also cleared once for the whole run: a module- or session-scoped fixture is set up
+# before the per-test guard below, and a child interpreter it starts runs the import-time
+# read of the session token in ``kiro_crew/__init__``.
+for _marker in _INHERITED_AGENT_MARKERS:
+    os.environ.pop(_marker, None)
+
 
 @per_test_guard
 def _cloud_guard_ignores_the_runners_agent_markers(_floor_monkeypatch):
