@@ -29,7 +29,8 @@ class InterceptDecision(enum.Enum):
     """Verdict an edition returns for an inbound Slack message at the route gate.
 
     Returned by ``SlackEnterpriseGate.intercept_message`` (called at the top of
-    ``slack/events.py::_route_message``). The public default is always
+    ``slack/events.py::_route_message``, and by ``slack/message_gate.py::turn_admitted``
+    for five other entry points that start a turn). The public default is always
     ``PROCESS`` — the OSS build processes every allowed message inline, so this
     seam changes nothing until a companion overrides the gate.
 
@@ -41,7 +42,7 @@ class InterceptDecision(enum.Enum):
       fail-closed outcome: a companion whose challenge mint/post fails returns
       ``DROPPED`` rather than falling through to inline processing.
 
-    ``REDIRECTED`` and ``DROPPED`` both short-circuit ``_route_message``; they
+    ``REDIRECTED`` and ``DROPPED`` both short-circuit the caller; they
     differ only in intent (redirected = a challenge was issued; dropped = denied),
     which the gate records in its own audit trail.
     """
@@ -477,9 +478,19 @@ class SlackEnterpriseGate(Protocol):
         """Decide the fate of an inbound Slack message before inline processing.
 
         WIRED: called at the TOP of ``slack/events.py::_route_message`` (after the
-        user-allowlist check, before the busy/queue path). The public default
-        returns ``InterceptDecision.PROCESS`` for every message, so the OSS build
-        is byte-identical — every allowed message is handled inline as today.
+        user-allowlist check, before the busy/queue path), and through
+        ``slack/message_gate.py::turn_admitted`` by five other entry points that
+        hand new text to an agent turn: ``/kirocrew conductor <goal>``, an
+        ``action::`` button (on a card or the Home tab), an OPTIONS answer, a
+        review-mode revision and the Forward to Agent shortcut. Those ask after
+        their own sender and channel checks and before their first side effect,
+        with ``clean_text=""`` and ``msg_ts=""`` (nothing to replay as a prompt)
+        and the thread the turn runs in (``None`` for a new one), so a refused
+        action leaves nothing behind and can be repeated. Control actions (Stop,
+        a tool approval, resume, the other slash subcommands) never ask. The
+        public default returns ``InterceptDecision.PROCESS`` for every call, so
+        the OSS build is byte-identical — every allowed message is handled inline
+        as today.
 
         A companion may return ``REDIRECTED`` (it handled the message out-of-band,
         e.g. minted + posted a presigned dashboard-session challenge link) or
@@ -495,7 +506,7 @@ class SlackEnterpriseGate(Protocol):
         **Fail-closed contract.** A gate that cannot complete its decision (e.g.
         the challenge mint/post raised) MUST return ``DROPPED``, never ``PROCESS``
         — a mis-composed or erroring gate must never silently degrade to inline
-        processing. ``_route_message`` enforces this at the call site too: the seam
+        processing. Every call site enforces this too: the seam
         is invoked through ``safe_context_call(..., fallback=DROPPED)``, so a raised
         adapter error (any non-``PlatformCompositionError``) degrades to ``DROPPED``,
         not ``PROCESS`` — deny-by-default. A ``PlatformCompositionError`` is re-raised
