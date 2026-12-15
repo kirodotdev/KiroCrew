@@ -1,0 +1,157 @@
+"""A full event queue on the front drops its oldest frame; a server request gets an error.
+
+``http_front._VirtualSession`` and ``http_per_chat.PerChatSession`` each hold at most
+``_MAX_QUEUED_EVENTS`` frames for a GET stream. A dropped notification is owed nothing;
+a dropped server request (``method`` and ``id``) never reached the client, so the
+server is answered with a JSON-RPC error instead of waiting forever.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Iterator
+
+import pytest
+
+from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_record
+
+_CAP = http_front._MAX_QUEUED_EVENTS
+_ELICIT = {"jsonrpc": "2.0", "id": "srv-1", "method": "elicitation/create", "params": {}}
+
+
+def _note(i: int) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "method": "notifications/message", "params": {"n": i}}
+
+
+class _Writer:
+    """The session's end of the daemon socket: keeps what is written."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.frames: list[dict[str, Any]] = []
+        self.fail = fail
+
+    def write(self, data: bytes) -> None:
+        if self.fail:
+            raise ConnectionResetError("the daemon is gone")
+        self.frames.append(json.loads(data))
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+async def _pumped(frames: list[dict[str, Any]], writer: _Writer) -> http_front._VirtualSession:
+    """Run ``_pump`` over *frames* with no GET stream draining the queue."""
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session.writer = writer  # type: ignore[assignment]
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
+    reader.feed_eof()
+    await session._pump(reader)
+    return session
+
+
+def _errors(frames: list[dict[str, Any]]) -> list[Any]:
+    return [f["id"] for f in frames if "error" in f]
+
+
+@pytest.mark.asyncio
+async def test_front_an_evicted_server_request_is_answered_with_an_error() -> None:
+    writer = _Writer()
+    session = await _pumped([_ELICIT] + [_note(i) for i in range(_CAP)], writer)
+    assert _errors(writer.frames) == ["srv-1"]
+    assert writer.frames[0]["error"]["code"] == -32603
+    queued = [session.events.get_nowait() for _ in range(session.events.qsize())]
+    assert len(queued) == _CAP and all("id" not in m for m in queued)
+
+
+@pytest.mark.asyncio
+async def test_front_evicted_notifications_and_orphan_responses_get_nothing() -> None:
+    writer = _Writer()
+    orphan = {"jsonrpc": "2.0", "id": "late-1", "result": {}}
+    await _pumped([orphan] + [_note(i) for i in range(_CAP + 5)], writer)
+    assert writer.frames == []
+
+
+@pytest.mark.asyncio
+async def test_front_a_queue_full_of_requests_refuses_each_one_it_drops_in_order() -> None:
+    writer = _Writer()
+    requests = [dict(_ELICIT, id=f"srv-{i}") for i in range(_CAP + 3)]
+    session = await _pumped(requests, writer)
+    assert _errors(writer.frames) == ["srv-0", "srv-1", "srv-2"]
+    assert session.events.get_nowait()["id"] == "srv-3"
+
+
+@pytest.mark.asyncio
+async def test_front_a_failed_refusal_write_does_not_stop_the_pump() -> None:
+    writer = _Writer(fail=True)
+    session = await _pumped([_ELICIT] + [_note(i) for i in range(_CAP + 1)], writer)
+    assert session.events.qsize() == _CAP and session.closed
+
+
+class _RunningVirtual:
+    def __init__(self) -> None:
+        self.closed = False
+        self.sent: list[dict[str, Any]] = []
+        self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    async def send(self, msg: dict[str, Any]) -> None:
+        if self.closed:
+            raise ConnectionError("the MCP session is closed")
+        self.sent.append(msg)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[http_per_chat.PerChatCopy]:
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    made = http_per_chat.copy_for("k-evict", "browser", "rk", lambda: (_RunningVirtual(), None))
+    yield made
+    for each in list(http_per_chat._COPIES.values()):
+        each.close()
+
+
+@pytest.mark.asyncio
+async def test_per_chat_an_evicted_server_request_is_answered_and_its_owner_forgotten(
+    copy: http_per_chat.PerChatCopy,
+) -> None:
+    virtual = _RunningVirtual()
+    copy.virtual = virtual
+    session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    copy._owner_of[json.dumps("srv-1")] = session
+    session.push(_ELICIT)
+    for i in range(_CAP):
+        session.push(_note(i))
+    await asyncio.gather(*getattr(session, "_refusals", ()))
+    assert _errors(virtual.sent) == ["srv-1"]
+    assert copy._owner_of == {}
+    assert session.events.qsize() == _CAP
+
+
+@pytest.mark.asyncio
+async def test_per_chat_a_refusal_with_the_copy_gone_raises_nothing(
+    copy: http_per_chat.PerChatCopy,
+) -> None:
+    virtual = _RunningVirtual()
+    copy.virtual = virtual
+    session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    for i in range(_CAP):
+        session.push(dict(_ELICIT, id=f"srv-{i}"))
+    virtual.closed = True  # the backend ended: running is False, nothing is sent
+    session.push(_note(0))
+    await asyncio.gather(*getattr(session, "_refusals", ()))
+    copy.virtual = SimpleNamespace(closed=False, send=_raising_send, close=lambda: None)
+    session.push(_note(1))
+    await asyncio.gather(*getattr(session, "_refusals", ()))
+    assert virtual.sent == [] and session.events.qsize() == _CAP
+
+
+async def _raising_send(msg: dict[str, Any]) -> None:
+    raise ConnectionError("the MCP session is closed")
