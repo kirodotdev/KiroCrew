@@ -504,7 +504,9 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_decision_provider_error_warnings,
 )
 from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_dev_fleet_grant_card,
+    _dev_fleet_backend_lease_client,
+    _dev_fleet_forget_pod_relay,
+    _dev_fleet_gateway_ctx,
     _fresh_dev_fleet_inflight_begun,
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers

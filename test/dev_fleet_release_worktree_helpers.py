@@ -16,7 +16,7 @@ from kiro_crew.apps.builtins.dev_fleet import release_worktree
 
 
 class _Completed:
-    """A stand-in for ``subprocess.CompletedProcess`` as ``_run_git`` returns it."""
+    """A stand-in for ``subprocess.CompletedProcess`` as ``run_git_isolated`` returns it."""
 
     def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
         self.returncode = returncode
@@ -42,5 +42,5 @@ def _set_agent_tier(monkeypatch, tier: str) -> None:
     sandbox layer's own contract, tested there); this fixes the *input* so the test
     exercises the threading of that tier into the network calls, which is this module's
     job."""
-    monkeypatch.setattr(release_worktree.sandbox_tiers, "configured_sandbox_mode", lambda: tier)
-    monkeypatch.setattr(release_worktree.sandbox_tiers, "effective_sandbox_mode", lambda m: m)
+    monkeypatch.setattr(release_worktree, "configured_sandbox_mode", lambda: tier)
+    monkeypatch.setattr(release_worktree, "effective_sandbox_mode", lambda m: m)

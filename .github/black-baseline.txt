@@ -281,8 +281,6 @@ test/test_deploy_web_iam.py
 test/test_deploy_web_lifecycle.py
 test/test_deploy_web_profiles.py
 test/test_deploy_web_render_scan.py
-test/test_dev_fleet_node_toolchain.py
-test/test_dev_fleet_server_more_coverage.py
 test/test_display_time_redaction.py
 test/test_doc_parser.py
 test/test_docker_entrypoint.py

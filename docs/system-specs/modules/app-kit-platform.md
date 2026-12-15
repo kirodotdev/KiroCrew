@@ -181,20 +181,23 @@ and `TrustAppModalHostApi.test.tsx` and `AppDetailPageCoverage.test.tsx` the sen
 
 Dev Fleet's wheel copy is the first to need it (owner ruling of 2026-11-13 on
 #26967, comment 6841699202: an app gets what its built-in already uses, declared in
-the wheel copy first so adoption is no widening). Its page POSTs two routes the
-gateway serves in the app's namespace (`pod-token`, `create-release-worktree` under
-`/api/apps/dev-fleet/`), declared as bare entries since neither has a child; Make live
+the wheel copy first so adoption is no widening). Its page POSTs five routes the
+gateway serves in the app's namespace (`pod-token`, `create-release-worktree`,
+`pod-up`, `pod-restart` and `pod-down` under `/api/apps/dev-fleet/`), declared as bare
+entries since none has a child, and its backend POSTs a sixth, `pod-relay`, declared
+as `=/api/apps/dev-fleet/pod-relay` and approved by the owner, not by shipping the copy
+(its `host_grants` row's `owner_held_api_entries`, § 34); Make live
 and Restart on the gateway's own routes, declared as `=/api/gateway/live-target/cutover`
 and `=/api/restart`; and its backend-down banner reads the app list, declared as
 `=/api/apps`: a bare `/api/apps` would also cover install, uninstall, enable and every
 other app's routes. Its backend reads the pointer and holds removal leases on core's
 routes (§ 52), declared as `=/api/gateway/live-target` and
-`=/api/gateway/live-target/removal-lease`. The two app routes refuse an app token
+`=/api/gateway/live-target/removal-lease`. The five page routes refuse an app token
 (`_require_owner_human`), and the cutover and the restart refuse it in their handlers,
-so the reach the backend token gains is the read of the list, the pointer read and the
-lease. The wheel copy also keeps the retired `make-live` and `restart-gateway` entries,
-which no route serves, while the adoption pin names a commit that declares them. The app
-repository declares the same list less those two. Pinned by `test/test_builtin_permission_parity.py`, which
+so the reach the backend token gains is the read of the list, the pointer read, the
+lease, and the relay of the pod reads and pinned stops `pod_cli.relayable` admits, none
+of which starts a pod or answers a credential. Neither the wheel copy nor the app
+repository declares the retired `make-live` and `restart-gateway` entries. Pinned by `test/test_builtin_permission_parity.py`, which
 registers the real wheel copy and asks `permission_refusal` of that list (None), and
 `test/test_dev_fleet_permission_parity.py`, which asks it of the list with a bare
 `/api/apps` (`permission_widening`), of the repository's list without the two retired
@@ -3694,7 +3697,9 @@ the one-time import first, so the import's lock is the only lock needed.
   concurrent enable or disable waits and its record is never rolled back)
   (`protected_app_state.snapshot_app` / `restore_app`). A gateway-shipped builtin
   stores what its SHIPPED manifest declares at every start (`register_builtin_apps`),
-  an unattended grant excepted ("Unattended tasks (level 44)"): it changes with the
+  an unattended or pods grant excepted ("Unattended tasks (level 44)",
+  `builtin_adoption_checks.OWNER_HELD_FAMILIES`), and an `api` entry its own
+  `host_grants` row holds for the owner (§ 34): it changes with the
   gateway, not through an update, and the `app.json` copy in its agent-writable folder
   grants nothing.
 - **Import and backfill.** The first read in the gateway carries every app's
@@ -4188,8 +4193,10 @@ each route.
 declared `permissions.api` allowlist, `_app_owns_path` grants an app token
 implicit ownership of its own namespace on both the reverse-proxy/UI surface
 (`/apps/<name>/...`) and the per-app management surface (`/api/apps/<name>/...`),
-via a path-boundary match so `foo` cannot reach `foo-bar`. That implicit grant is
-carved back on the `/api/apps` surface for the literal first path segments that
+via a path-boundary match so `foo` cannot reach `foo-bar`. It never covers an exact
+entry a built-in's `host_grants` row holds for its owner (`owner_held_api_entries`,
+§ 34), which `app_token_path_allowed` refuses first until the owner approves it. That
+implicit grant is carved back on the `/api/apps` surface for the literal first path segments that
 resolve to a SHARED route registered before the `/api/apps/{name}` catch-all:
 `RESERVED_APP_PATH_SEGMENTS` in `token_auth_app_scope` holds `registry`, `registries`,
 `blob`, `install`, `register` and `market`, and the `/api/apps/<name>` branch of
@@ -8775,9 +8782,10 @@ that exists to hand over a credential answers `{"text": [<str>, ...], "credentia
 <str>}` instead: the text cut at each place the credential stands (at most 8 pieces), and
 the credential, one printable token of 16 to 4,096 characters. Each piece is redacted on
 its own and the credential is put back between them, so that one string survives
-verbatim and every other character is redacted. Dev Fleet's `pod_up` names the pod's
-own token that way: it is scoped to the pod the agent just started, and the core tool it
-replaces never redacted it either. Every other answer of such a tool is an `Error:` line,
+verbatim and every other character is redacted. Dev Fleet's pod tools do not answer
+that way: a pod start names the pod's address and no token, and `pod_api` reads go
+through `ctx.pods`, which keeps the pod's token in the gateway. Every other answer of
+such a tool is an `Error:` line,
 which the tool-call audit records as failed: `Error: <tool> failed [<code>]: <message>`
 for a refusal the gateway, the app or the transport produced (a timeout, a gateway that
 is restarting), and `Error: <tool> returned no result: <the answer>` for any other
@@ -8843,12 +8851,14 @@ the entries the built-in wrote with the level-47 legacy read.
 
 Dev Fleet's five pod tools are on the seam: its shipped `app.json` declares `pod_up`,
 `pod_restart`, `pod_down`, `pod_status` and `pod_ls` under the namespace `pod`, with the
-descriptions and schemas the core tools had (each string bounded as the core validator
+schemas the core tools had (each string bounded as the core validator
 bounded it: a worktree at 200 characters, `memory` and `cpu` at 16), `result: "text"`,
-a 60,000-character cap, and the waits the core tools had (210s to start or restart a
-pod, 120s to stop one, 45s to read). `backend.hooks.routes`
-(`agent_tools:register_routes`) registers `POST /api/apps/dev-fleet/agent-tools` in the
-gateway, which re-asserts the pod routes' own caller gate (local origin and
+a 60,000-character cap, and its waits (210s to start or restart a pod, 180s to stop
+one, which covers the wait for the pod's lock while a `ctx.pods` call holds it, and 45s
+to read). The start tools' descriptions name no token: a start answers the pod's
+`base_url`, port and checkout. `backend.hooks.routes` (`gateway_hooks:register_routes`)
+registers `POST /api/apps/dev-fleet/agent-tools` in the gateway, with the app's other
+gateway routes, while the app is on. That route re-asserts the pod routes' own caller gate (local origin and
 `internal_auth`) and host-exec grant, runs the same verb `agent_pod_api` serves, and
 answers the text the core tool rendered, refusals included; a missing, non-string or blank `worktree` is the pod routes' `invalid_worktree` 400 instead. No core domain declares, handles or maps
 them, so adoption's E10 does not refuse `dev-fleet` on a core tool table. The name-keyed governance rows are in the core and apply to the app's tools,
@@ -10166,9 +10176,11 @@ is never handed out, so an app cannot keep its own disable, update or uninstall
 waiting past the clamp. It is cooperative, like `ctx.audit`: in-process hook code
 could still import the manager. No permission gates it, because it adds no reach;
 `build_app_context` populates it for every app, and a hand-built context leaves it
-`None` rather than invent a name. The wheel's built-ins keep their direct calls:
+`None` rather than invent a name. The wheel's other built-ins keep their direct calls:
 their `register_routes(app)` handlers receive no context, so moving them is each
-app's own repository's change, made against `ctx.lifecycle`. No core row names a
+app's own repository's change, made against `ctx.lifecycle`. Dev Fleet's wheel copy
+already asks through it, because its gateway routes are its manifest's
+`backend.hooks`, which receive the context. No core row names a
 built-in for this, so no decoupling gate changes.
 
 Writers: `apps/lifecycle_sdk.py`, `apps/context.py`, `apps/app_sdk_level.py`,
@@ -10681,9 +10693,32 @@ held to it, since that copy keeps serving the app while E3 refuses the pin. Pinn
 **The row freezes the deleted copy for E9.** While a copy ships, `register_builtin_apps`
 rewrites the builtin-owned record from it at every start: its `app.json` copy and an
 approved set of everything the copy declares (`manager.builtin_approved_grants`, every
-staged family, explicit-only ones included, except an unattended grant and a `hostData`
-entry only the owner approves, each of which keeps only the owner's stored approval,
-"Unattended tasks (level 44)" and §55). Once the copy is gone
+staged family, explicit-only ones included, except an unattended or pods grant, a
+`hostData` entry only the owner approves and an `api` entry the copy's `host_grants` row
+holds for its owner, each of which keeps only the owner's stored
+approval, "Unattended tasks (level 44)", `builtin_adoption_checks.OWNER_HELD_FAMILIES`,
+§55 and § 34; the frozen row's hold is read from its `deletedCopy.hostGrants` by
+`deleted_copy_baseline`). A build before the `pods` and `api` holds stored both entries
+with the rest of the copy, so the stored set alone cannot show the owner approved them:
+every read of a built-in's set (`manager_records._approved_grants`, for a name a pin row
+names or whose shipped row holds an entry) counts its `pods` entry and the `api` entries
+its row holds only where `member-records/app-grants/<app>.owner-held.json` names them
+(`builtin_owner_held.without_unconsented`), and only the owner's install consent or
+approval on the app's page writes it, each before the set. Every install replaces any
+earlier record under the name (`install_app(held_consent=...)`). A fresh install from
+the registry install routes records the held entries the resolved row's trust card lists
+and the owner's click sent back (`grantsConsent`, `builtin_owner_held.card_consent`), so
+that card is the one ask; every other install (the default-apps pass, a local folder, a
+marketplace install, the CLI) records none. The page's approval adds to the record
+(`enable_app(grants_consent=...)`), and an update (a registry reinstall included), an
+external registration and an adoption leave it as it is. An entry a start, the carry
+from the app tree, a set that defers to the manifest, an update, an adoption or a
+downgraded build stored reads as waiting, the next write of the set leaves it out, and a
+record that cannot be read names nothing (`test_builtin_owner_held_upgrade.py`). An
+uninstall removes the record. A failed uninstall, install or page approval puts it back
+as it read it before, its absence included (`protected_app_state.snapshot_app` and
+`restore_app`, `owner_held_snapshot` and `restore_owner_held`), so a rollback neither
+loses the owner's approval nor keeps one the failed write added. Once the copy is gone
 nothing rewrites them, so a host that never booted the last release with the copy keeps
 an older, narrower record. The release that deletes a copy therefore adds `deletedCopy`
 to its
@@ -10943,7 +10978,10 @@ one the swap adopts. The swap stores only what the baseline's approval already c
 owner approves it. `hostData` is not a carried family: of it, both read one answer,
 `builtin_adoption_checks.held_outside_carried`, which carries held only the entries only
 the owner approves (`host_data_grants.OWNER_ONLY_ENTRIES`, §55), so any other held
-`hostData` entry refuses the adoption on both paths. The reason code stays
+`hostData` entry refuses the adoption on both paths. Nor is `api`: the same answer
+carries held only the entries the copy's `host_grants` row holds for its owner
+(`GrantBaseline.owner_held_api`, § 34), so any other held `api` entry refuses it. The
+reason code stays
 `permission_widening`. Pinned by
 `test/test_builtin_adoption_widening_parity.py` (every flag of the list, the three named
 exceptions, and the real swap agreeing with E9 on each carried family while leaving its
@@ -11225,8 +11263,8 @@ on hold, never "until then".
 
 **Permission parity of the wheel copies.** E9 compares the pinned tree's grants with
 what the built-in record approved, and a built-in approves what its wheel copy ships
-(`register_builtin_apps` stores that set at every start), an unattended grant excepted
-("Unattended tasks (level 44)"); once the copy is deleted, it compares with the copy
+(`register_builtin_apps` stores that set at every start), an unattended or pods grant
+excepted ("Unattended tasks (level 44)"); once the copy is deleted, it compares with the copy
 the pin row froze ("The row freezes the deleted copy for E9"),
 so the parity a deletion PR leaves is the parity its last copy had. The compiled built-in page
 calls the host as dashboard code, while the adopted bundle calls it through the scoped
@@ -11495,9 +11533,23 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   backend spawns with `RLIMIT_PROFILE_BUILD`), `backend_env_names` / `backend_env_prefixes`
   (operator-set `KIROCREW_*` variables `apps/backend.py` forwards to every backend),
   `config_top_keys` (`config/validation._APP_OWNED_TOP_KEYS`), `strict_internal_paths`
-  (folded into `server_internal_paths._STRICT_INTERNAL_API_PATHS`) and `relay_credential_paths`
+  (folded into `server_internal_paths._STRICT_INTERNAL_API_PATHS`), `relay_credential_paths`
   (`builtin_host_grants.is_relay_credential_path`, which `dashboard/kiro_relay/limits.is_local_credential_path`
-  asks on every call, never at import). The loader looks for the file on disk
+  asks on every call, never at import) and `owner_held_api_entries`, which grants
+  nothing: exact `permissions.api` entries of the app's own copy (`=` and a path in its
+  own namespace) that the owner approves and the shipping does not
+  (`manager.builtin_approved_grants`, as for `pods`), each carried held by an adoption
+  (`builtin_adoption_checks.held_outside_carried`, from `owner_held_api_entries` while the
+  copy ships and from the frozen row's object once it is gone). The app-token scope check
+  refuses each to the app's token ahead of its own-namespace admit until the allowlist
+  read shows the owner's approval, and refuses it when that read fails
+  (`token_auth_app_scope.app_token_path_allowed`, reading `builtin_host_grants.held_api_entries`:
+  the shipped row's, or a pin row's once no wheel copy ships, whatever the record, since it
+  only refuses). While the frozen read raises, it cannot say which entries a pin row holds,
+  so for an app a pin row could name (`_could_be_frozen`, the relay's test below) the check
+  refuses every path below that app's own namespace root (`in_own_namespace`) the approved
+  allowlist does not name, as the relay refuses them then; a shipped copy keeps its row's
+  holds alone. The loader looks for the file on disk
   before importing, so a built-in that grants nothing is never imported, and it reads
   the rows once per process. A row may grant only its own app (`app` must be the
   package's installed name), every path must sit under that app's own
@@ -14070,8 +14122,8 @@ execution policy at load (`module_loader`). No permission gates it, as none gate
 owner's re-enable. It adds no route, since the card is answered on the existing decide
 route, and no backend SDK name, since a spawned backend holds no dashboard request.
 `scripts/adoption_pin.py` counts `ctx.lifecycle.request_host_exec_grant` at level 74
-(`_CONTEXT_SEAM_METHODS`). The Dev Fleet copy's own card
-(`apps/builtins/dev_fleet/grant_card.py`) is unchanged and leaves with the copy. Pinned by
+(`_CONTEXT_SEAM_METHODS`). The Dev Fleet copy's card
+(`apps/builtins/dev_fleet/grant_card.py`) asks through this member. Pinned by
 `test/test_app_host_exec_grant_card.py`.
 
 **Pod CLI read JSON** (levels 31, 49, 56, 73 and 76, ruling D9 A on #26967: drive the public
@@ -14421,8 +14473,9 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   written with error `PodError`, and the call raises `ctx.pods.Failed` naming only the
   method, the path, the pod and the seconds. Since the grant is read again once the lock
   is held, disabling the app refuses every call still waiting for the lock; a hold
-  already running ends within the budget. The CLI and the built-in Dev Fleet pass no
-  deadline, so each wait there keeps only its own timeout.
+  already running ends within the budget. The CLI passes no deadline, so each wait
+  there keeps only its own timeout; the built-in Dev Fleet reaches a pod's API and its
+  mint only through this seam.
 * *Its own pool.* The blocking part of each call (`_api`, `_mint`) runs on the seam's
   own bounded pool (`pods_sdk.MAX_POD_WORKERS`, four `mc-pods` workers, built on the
   first call off the event loop), so a long lock wait never holds the gateway's shared
@@ -14474,8 +14527,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   owner's editor writes (`/api/file-write`, uploads, imports). No route list bounds that
   set, so writes have no seam at all, there is no write switch to pass, and the owner
   keeps `kirocrew pod api --allow-write` from their own terminal. The seam is the read
-  and mint half of an app's pod reach, not all of it: the built-in Dev Fleet's agent tool
-  `pod_api` still sends writes (`allow_write`) through `pod.runtime` by private name. A read still spends the
+  and mint half of an app's pod reach, not all of it. The built-in Dev Fleet's agent tool
+  `pod_api` reads through this seam and sends no write. A read still spends the
   owner credential, so its safety rests on the pod's reads having no side effects and on
   the credential-route refusal and the app pass covering every read that returns a
   secret.
@@ -16710,15 +16763,14 @@ with its app token (`pointer_broker.POINTER_ROUTE`, `LEASE_ROUTE`). Its `app.jso
 declares the four exact entries; a built-in approves what it ships, and the app
 repository declares the same. Its own in-gateway `make-live`, `restart-gateway`,
 `live-target` and `live-target/removal-lease` routes are gone, and so are its four
-alias modules of the core ones. The wheel
-copy keeps declaring the retired `make-live` and `restart-gateway` entries while the
-adoption pin names a commit that declares them, since dropping them first would make that
-commit's adoption a widening (E9). Three transitional pieces stay because the copy
-itself still needs them, and go with it: its `live` facade (its backend and tests read
-the core names through it), the pointer-provider hook (its sandboxed backend's pointer
-reads reach the route through it instead of the hidden file), and the test floor's
-`_cutover_spawns_through_dev_fleet_seam` (its tests stub every spawn through
-`runtime._run_cmd`). `test/test_dev_fleet_core_routes.py` pins it: the client's paths are
+alias modules of the core ones. Neither the wheel copy nor the commit its adoption pin
+names declares the retired `make-live` and `restart-gateway` entries. Two transitional
+pieces stay because the copy itself still needs them, and go with it: its `live` facade
+(over core's `gateway_cutover/leases.py` and its own `live_checkout.py`), and the test
+floor's `_cutover_spawns_through_dev_fleet_seam` (its tests stub every spawn through
+`runtime._run_cmd`). The copy does not install core's pointer-provider hook
+(`gateway_cutover.cutover.install_pointer_provider`): its sandboxed backend installs its
+own provider in `live.py`, whose pointer reads reach the route through the broker. `test/test_dev_fleet_core_routes.py` pins it: the client's paths are
 the routes', the manifest declares each by its exact entry, a registered copy's token
 reads the pointer and takes and releases a lease and holds no other `/api/gateway/`
 path, the same token is refused the cutover and the restart with a denial row each, and
@@ -16738,8 +16790,8 @@ begin while a removal holds the checkout, and no removal may begin while it runs
 meet in the gateway's memory: `leases._POD_STARTS`, which `cutover.acquire_removal_lease`
 reads, beside `_REMOVAL_LEASES`. `apps/checkout_start_sdk.held_checkout_start(path)` is the
 core spelling of the hold, reading both registries through `leases` at call time (it sits
-outside the `gateway_cutover` package, whose every module Dev Fleet's wheel copy mirrors as
-an owner of its `live` facade): it yields `False` and records nothing while `_lease_names(path)`
+outside the `gateway_cutover` package, whose `leases` module Dev Fleet's wheel copy mirrors
+as an owner of its `live` facade): it yields `False` and records nothing while `_lease_names(path)`
 (a lease live or inside its grace barrier) holds, and otherwise records the start under
 `_worktree_key(path)` until the block exits, however it exits, with the check and the
 record one synchronous step and no await between them, on the loop that serves the lease
@@ -16758,8 +16810,9 @@ side, a removal here, and only while the block runs, so the entry that already l
 delay a cutover gains no new reach. It has no backend SDK name: the registry is the
 gateway's memory, and a spawned backend's own starts and removals already exclude each other
 under its own lock. There is no in-process pointer read either: the pointer route answers an
-app token, and an in-process start needs only the reservation. Dev Fleet's wheel copy keeps
-its own `live.pod_start_reservation` until the copy is deleted. Pinned by
+app token, and an in-process start needs only the reservation. Dev Fleet's wheel copy
+reaches it through its own `live.pod_start_reservation`, which asks
+`ctx.checkout_start_reservation` in the gateway and records nothing in the backend. Pinned by
 `test/test_app_checkout_start_reservation.py`; `scripts/adoption_pin.py` counts
 `ctx.checkout_start_reservation` at level 57 (`_CONTEXT_SEAMS`).
 

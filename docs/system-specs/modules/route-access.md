@@ -12,7 +12,10 @@ arrived are listed in a baseline instead. A new route must come with a label, an
 the baseline may only shrink.
 
 The labels are a record. No request reads them, and they do not decide which caller
-may call a route: each route's own checks do that, unchanged.
+may call a route: each route's own checks do that, unchanged. For an app token the
+middleware's scope check decides first ([dashboard-token-auth](dashboard-token-auth.md)):
+its app's own namespace, less an exact entry a built-in's host-grants row holds for the
+owner until the owner approves it, and its approved `permissions.api` entries.
 
 The tier names here belong to this table. They do not override the status markings of
 the Crew API RFC (`docs/request-for-change/rfc-crew-api.md`) or of its OpenAPI files:

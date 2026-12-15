@@ -183,12 +183,15 @@ _SPAWN_NAMES = {
 # it to ``sandboxed_spawn_argv`` so this indirection cannot weaken the gate.
 # ``redeem_sandboxed_plan`` is the backend SDK's ``spawn_limited``: it starts only
 # a plan ``sandboxed_argv_async`` issued from the chokepoint's own answer, which
-# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins.
+# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins. A call of
+# ``sandboxed_argv_async`` itself is routed by the same pin: an app that unpacks the
+# plan and starts it under its own resource limits still spawns the chokepoint's argv.
 _ROUTED_TOKENS = (
     "sandboxed_spawn_argv",
     "wrap_argv",
     "_prepare_sandboxed_spawn",
     "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 # Token marking a routed function as also applying a kernel resource ceiling
@@ -676,6 +679,7 @@ _CGROUP_TOKENS = (
     "sandboxed_spawn_argv",
     "_prepare_sandboxed_spawn",
     "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 
@@ -790,7 +794,8 @@ def test_the_limited_spawn_only_redeems_a_chokepoint_plan():
     back, and only ``issue_sandboxed_plan`` fills that registry. So the one function
     that calls ``issue_sandboxed_plan`` must be ``sandboxed_argv_async``, and it must
     call the chokepoint itself: then the token in a spawning function still means the
-    argv came out of ``sandboxed_spawn_argv``.
+    argv came out of ``sandboxed_spawn_argv``, and so does a call of
+    ``sandboxed_argv_async`` whose plan the caller starts itself.
     """
 
     def calls_issuer(node: ast.AST) -> bool:
