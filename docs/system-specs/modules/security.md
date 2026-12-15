@@ -1811,11 +1811,30 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     original-case and lowered walks of a line produce a different number of frames
     and a frame of one walk has no partner in the other (same source and words once
     lowered), it refuses the line rather than read on with the written-case option
-    words dropped. The top frame pairs by position when its words agree once
-    lowered, since its source text can differ only through the pre-walk's
-    lowercase-only rewrites (`VERSION=1; echo $VERSION`). That difference also
-    makes the written text the shorter one: it holds `$OUT` where the lowered text
-    holds the value, when the name or the value has upper case. The walk keeps a
+    words dropped. The written text is the lowered text's source pre-walk in its own
+    case where the two cases splice alike and each use that pre-walk fills in is of a
+    name the line assigns exactly once, in any case and wherever the assignment sits,
+    to an empty value (`S=""`, `S=''`, `S=`), spelt as that assignment spells it, so
+    an upper-case variable
+    (`S=""; for n in 0 1; do S="$S //p:g${n}"; done; bash r.sh $S` after an `||` list)
+    gives both walks the same words and frames. The line shows no other value for
+    such a use whether or not bash applies the assignment, and an empty value adds
+    nothing to the substitution budget. Elsewhere the written text is its own
+    pre-walk, as before, which leaves the use as written: a non-empty value, which the
+    pre-walk reads with no scope and so could give an option a case or a target a
+    host bash never uses there (an assignment in quotes, a subshell, a substitution
+    body, a here-document body or a comment, in a branch not taken, or scoped to one
+    command: `(G=-C) && sudo $G ...`, `S=localhost; (S=github.com); ... $S`), a name
+    assigned more than once (`O=-H; o=-h; sudo $O ...`), or a use spelt in another
+    case than its assignment. The walks can then disagree, and the backstop reads
+    the line, as before. One residual is the same-line reading's own: a value bash
+    builds at run time from an empty literal start (a reassignment in a loop,
+    `S="$S ..."`) is read as that empty start for either case of the name, as it
+    already is for a lower-case name. The top frame pairs by position when its words
+    agree once lowered, since its source text can still differ where a pre-walk step
+    reads the two cases apart (`VERSION=1; echo $VERSION` keeps `$VERSION` written,
+    and `$(ECHO a)` is spliced only lowered). Where the written text holds a
+    reference the lowered text fills in, it is the shorter one. The walk keeps a
     payload only while it is shorter than the text it came from, and a payload
     built from the words (an `xargs` rebuild, a script in one expanded word) holds
     the value either way, so on the written text alone it can fail that test where
