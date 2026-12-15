@@ -6660,7 +6660,11 @@ it feeds status frames to the sign-in tracker, which reads only the fields the
 comparison keeps, and absorbs no options and no tools snapshot; the MCP report already folded each
 frame on arrival. So an idle session's queue stays bounded however long it
 idles, and a turn or a start, which count frames by queue length, never sees a
-frame leave.
+frame leave. The same three kinds, and the KAS `context_usage` report the
+engine sends with each new MCP status (`is_resent_state`), are the only
+notifications routed to a registered session that leave its activity stamp
+(`session_activity_at`) where it was: they say nothing about work, so they must
+not keep an idle session off the idle sweep.
 
 They share the stdio framing (`acp/transport_framing.py`), the error taxonomy
 (`acp/transport_errors.py`), the model catalog (`acp/runtime_models.py`) and

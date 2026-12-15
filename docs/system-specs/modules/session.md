@@ -2516,7 +2516,11 @@ against sweep completeness, and are torn down at `close_all`.
   the last dispatched turn, passive traffic alone no longer prevents expiration
   on the next sweep. This bounds retention because frames can come from a
   looping backend and do not establish finite work. The runtime stamps with
-  `time.monotonic()` in `acp/runtime_reader_loop.py`; the sweep reads
+  `time.monotonic()` in `acp/runtime_reader_loop.py`, but not for a re-sent
+  state frame (`session_frame_queue.is_resent_state`: a KAS `_kiro/mcp/status`,
+  `_kiro/tools/didChange`, `config_option_update` or `context_usage`
+  `session_info_update`), which the engine sends to idle sessions whenever
+  anything changes; the sweep reads
   `CleanupDeps.monotonic` (`session_cleanup.py`), which
   `session_parts/sweeps.py` wires to the same clock.
   Providers without a numeric
