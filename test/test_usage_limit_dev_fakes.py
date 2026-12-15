@@ -155,6 +155,18 @@ class TestInstallUsageFake:
         dev.install_usage_fake()
         assert api.fetch_usage_limits(expected_arn=None).usage is None
 
+    def test_the_file_is_read_through_the_sensitive_path_gate(
+        self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(path: str, **_kw: object) -> str:
+            raise PermissionError(f"sensitive: {path}")
+
+        monkeypatch.setattr("kiro_crew.hooks.safe_read_file", refuse)
+        path = _write(tmp_path, "u.json", fakes.usage_today())
+        monkeypatch.setenv(dev.ENV_FAKE_USAGE_FILE, str(path))
+        dev.install_usage_fake()
+        assert api.fetch_usage_limits(expected_arn=None).usage is None
+
     def test_a_real_token_still_takes_the_real_request(
         self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

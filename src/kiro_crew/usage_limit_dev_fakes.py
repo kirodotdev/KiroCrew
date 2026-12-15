@@ -50,9 +50,15 @@ def _isolated_home() -> bool:
 
 
 def _load(path: Path) -> dict[str, Any] | None:
-    """The JSON object in *path*, or ``None`` with a warning when it cannot be read."""
+    """The JSON object in *path*, or ``None`` with a warning when it cannot be read.
+
+    Read through the sensitive-path gate (``hooks.safe_read_file``), as the fake
+    backend's reply script is: a refused path is no answer.
+    """
+    from kiro_crew.hooks import safe_read_file  # lazy: only reached when the switch is on
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(safe_read_file(str(path)))
     except (OSError, ValueError) as exc:
         logger.warning("Dev fake file %s could not be read: %s", path, exc)
         return None
