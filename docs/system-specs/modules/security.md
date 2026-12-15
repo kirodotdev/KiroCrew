@@ -2741,7 +2741,10 @@ Security properties:
   needs the directory to exist, and the vault creates it on the first stored
   secret, so `.vault` is in `sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES`: it is
   created empty at 0700 before every namespace spawn, and the mask applies to a
-  sandbox that started before the first secret.
+  sandbox that started before the first secret. On macOS the Seatbelt profile
+  denies reads, writes and hard links under `.vault` at both `$HOME` spellings
+  of the data home and at a relocated one, so a sandboxed command can neither
+  read the vault nor change, add or move its files.
 - **`.env` migration.** `kirocrew secrets import [--apply]` moves the
   vault-aware credential keys (`JIRA_API_TOKEN`, per-host `JIRA_TOKEN_<HEX>`,
   and the channel secrets in `loader.VAULT_CHANNEL_CREDENTIAL_KEYS`) out of the
