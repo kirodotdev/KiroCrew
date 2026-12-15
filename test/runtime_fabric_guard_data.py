@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "3b5a03a20bf"
+MAIN_BASE = "37e23a14ff9"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -400,6 +400,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.daemon.identity", "_caller_from_register"),
         ("kiro_crew.mcp_gateway.daemon.identity", "_resolve_register_identity"),
         ("kiro_crew.mcp_gateway.daemon.replacement", "_respawn_backend_for_stub_unrecorded"),
+        ("kiro_crew.mcp_gateway.daemon.sweepers", "_backend_record_writer"),
         ("kiro_crew.mcp_gateway.daemon.sweepers", "_heartbeat_sweeper"),
         ("kiro_crew.mcp_gateway.daemon.sweepers", "_idle_sweeper"),
         ("kiro_crew.mcp_gateway.folder_scope", "record_session_folder"),
@@ -857,6 +858,13 @@ G2_EXCEPTIONS: dict[tuple[str, str, str], str] = {
         "kiro_crew.acp.fabric_runtime_wire",
     ): "ruled (L6a fix check S2): the import sits under `if busy is not None:`; only "
     "runtime_wire._busy_probe makes busy non-None, and it reads the switch first",
+    (
+        "kiro_crew.mcp_gateway.backend_record",
+        "write_loop",
+        "kiro_crew.mcp_gateway.per_chat_copy",
+    ): "round 19 (main's 729399f51ee, #53794, made the record writer one loop): the "
+    "import sits in write_loop, whose one caller is sweepers._backend_record_writer under "
+    "`if runtime_fabric_on():`; off that writer runs main's loop and never calls it",
 }
 
 #: ``off-settings``: the one settings path the head serves off that main's registry at
