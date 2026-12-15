@@ -2167,7 +2167,7 @@ The yield is parked like a permission (`_awaiting_permission` / `_parked_on_perm
 the human's time is not a stall. `AcpProvider._to_llm_event` forwards the `elicitation`
 field (pinned by `test_acp_provider.py`'s field-parity test); the replay corpus carries
 one fixture per wire (`kas/mcp-elicitation.jsonl`, synthesized, and
-`codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.12.1)
+`codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.13.0)
 so a change to either parser shows up as an event diff.
 
 **Only a live YOLO or "Trust all tools" answers an elicitation, and only a
