@@ -577,6 +577,7 @@ def install_app(
     try:
         prior_grants_text = _approved_grants_snapshot(name)
         prior_startup_text = protected_app_state.read_startup_text(name)
+        prior_held_text = protected_app_state.owner_held_snapshot(name)
     except (OSError, ValueError) as exc:
         return AppResult(
             ok=False,
@@ -606,9 +607,10 @@ def install_app(
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
+            protected_app_state.restore_owner_held(name, prior_held_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
-        except OSError as undo_exc:
+        except (OSError, ValueError) as undo_exc:
             logger.error("Failed to undo the install record of app %s: %s", name, undo_exc)
         # The record's write asked for a refresh that may have read it; ask again.
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh

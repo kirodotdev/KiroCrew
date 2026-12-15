@@ -15,7 +15,8 @@ file tools refuse (:mod:`kiro_crew.member_records`):
   ``app-grants/<app>.owner-held.json`` names the entries of a built-in's set only its
   owner approves that they approved on the install's trust card or the app's page
   (``apps.builtin_owner_held``); only the owner's install consent or approval on the
-  app's page writes it.
+  app's page writes it, and a failed uninstall, install or approval puts back the text
+  it read before (:func:`owner_held_snapshot`).
 * ``app-disabled/<app>`` -- present while the owner's disable of the app stands. Every
   read of an app's ``installed.json`` reports the app disabled while it exists, whatever
   the file says; only the owner-authenticated enable and an uninstall remove it.
@@ -451,20 +452,27 @@ def restore_revoked_tools(app_name: str, text: str | None) -> None:
         logger.warning("Could not restore an app's revoked agent tools", exc_info=True)
 
 
-def snapshot_app(app_name: str) -> tuple[str | None, bool, str | None, str | None]:
+AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None]
+
+
+def snapshot_app(app_name: str) -> AppSnapshot:
     """Every record of *app_name*, for :func:`restore_app` after a failed uninstall."""
     return (
         read_grants_text(app_name),
         owner_disabled(app_name),
         read_startup_text(app_name),
         _read_revoked_text(app_name),
+        owner_held_snapshot(app_name),
     )
 
 
-def restore_app(app_name: str, snapshot: tuple[str | None, bool, str | None, str | None]) -> None:
+def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     """Put back what :func:`snapshot_app` read; the disable first, so a fault keeps it."""
-    grants_text, disabled, startup_text, revoked_text = snapshot
+    grants_text, disabled, startup_text, revoked_text, held_text = snapshot
     set_owner_disabled(app_name, disabled)
+    # Before the set, as every write of it: a held entry the set stores counts only
+    # once this names it again.
+    restore_owner_held(app_name, held_text)
     write_grants_text(app_name, grants_text)
     write_startup_text(app_name, startup_text)
     _write_revoked_text(app_name, revoked_text)
@@ -515,6 +523,28 @@ def add_owner_held_consent(
         }
         mkdirs_owner_only(path.parent)
         atomic_write(path, json.dumps({f: e for f, e in sorted(merged.items()) if e}) + "\n")
+
+
+def owner_held_snapshot(app_name: str) -> str | None:
+    """The owner-held record's text, including absence, before a write a failure undoes."""
+    try:
+        return _owner_held_path(app_name).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def restore_owner_held(app_name: str, text: str | None) -> None:
+    """Put back what :func:`owner_held_snapshot` read; ``None`` removes a record written since.
+
+    Raises ``OSError``/``ValueError`` when the record cannot be written.
+    """
+    path = _owner_held_path(app_name)
+    if text is None:
+        path.unlink(missing_ok=True)
+        return
+    with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, text)
 
 
 def forget_grants(app_name: str) -> None:

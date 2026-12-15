@@ -8,7 +8,8 @@ that base-shaped set, run the start's rewrite (``register_builtin_apps``'s own l
 check the app token and ``ctx.pods`` refuse both until the owner's approval admits them; a
 record that cannot be read holds them again, and a third-party app's install approval is
 left as it is. A fresh install whose trust card listed both asks the owner once, on that
-card, and an update records no approval of its own.
+card, and an update records no approval of its own. A rollback puts the record back as
+it found it, its absence included.
 """
 
 from __future__ import annotations
@@ -23,6 +24,9 @@ from kiro_crew.apps import (
     builtin_host_grants,
     builtin_owner_held,
     manager,
+    manager_activation,
+    manager_install,
+    manager_uninstall,
     official_catalog,
     pods_grant,
     protected_app_state,
@@ -258,4 +262,55 @@ def test_an_update_leaves_an_entry_no_approval_recorded_waiting(
     assert manager.update_app(_source(tmp_path, "1.1.0")).ok
 
     _waiting()
+    assert not _record_path().exists()
+
+
+def _fail(*_args, **_kwargs):
+    raise OSError("disk full")
+
+
+def test_a_failed_uninstall_keeps_the_owners_approval(home, monkeypatch) -> None:
+    """The removal's rollback puts the owner-held record back with the set."""
+    _ship_as_built_in(monkeypatch)
+    assert manager.enable_app(APP, grants_consent=CONSENT).ok
+    record = _record_path().read_text(encoding="utf-8")
+    # A step after the set is forgotten fails, so the app stays installed.
+    monkeypatch.setattr(manager_uninstall, "revoke_host_exec", lambda _name: False)
+
+    assert not manager.uninstall_app(APP).ok
+
+    assert _record_path().read_text(encoding="utf-8") == record
+    assert _scope(HELD_API.removeprefix("=")) is None
+    assert pods_grant.PODS.approved(APP) is True
+
+
+def test_restoring_an_absent_record_removes_one_written_since(home) -> None:
+    snapshot = protected_app_state.snapshot_app(APP)
+    assert not _record_path().exists()
+    protected_app_state.add_owner_held_consent(APP, {"api": frozenset({HELD_API})})
+
+    protected_app_state.restore_app(APP, snapshot)
+
+    assert not _record_path().exists()
+
+
+def test_an_approval_that_is_not_saved_leaves_no_record(home, monkeypatch) -> None:
+    _ship_as_built_in(monkeypatch)
+    monkeypatch.setattr(manager_activation, "_write_approved_grants", _fail)
+
+    result = manager.enable_app(APP, grants_consent=CONSENT)
+
+    assert not result.ok and result.error_code == "agent_tools_not_saved"
+    assert not _record_path().exists()
+    _waiting()
+
+
+def test_a_fresh_install_that_fails_leaves_no_record(tmp_path, monkeypatch) -> None:
+    _empty_home(tmp_path, monkeypatch)
+    _ship_as_built_in(monkeypatch)
+    monkeypatch.setattr(manager_install, "_write_approved_grants", _fail)
+    consent = {pods_grant.GRANT_FAMILY: [POD], "api": [HELD_API]}
+
+    assert not manager.install_app(_source(tmp_path), held_consent=consent).ok
+
     assert not _record_path().exists()

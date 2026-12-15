@@ -10690,7 +10690,10 @@ external registration and an adoption leave it as it is. An entry a start, the c
 from the app tree, a set that defers to the manifest, an update, an adoption or a
 downgraded build stored reads as waiting, the next write of the set leaves it out, and a
 record that cannot be read names nothing (`test_builtin_owner_held_upgrade.py`). An
-uninstall removes the record. Once the copy is gone
+uninstall removes the record. A failed uninstall, install or page approval puts it back
+as it read it before, its absence included (`protected_app_state.snapshot_app` and
+`restore_app`, `owner_held_snapshot` and `restore_owner_held`), so a rollback neither
+loses the owner's approval nor keeps one the failed write added. Once the copy is gone
 nothing rewrites them, so a host that never booted the last release with the copy keeps
 an older, narrower record. The release that deletes a copy therefore adds `deletedCopy`
 to its
