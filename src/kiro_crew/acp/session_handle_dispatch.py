@@ -32,6 +32,7 @@ import time
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_wire, raw_sdk_tasks
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
@@ -152,7 +153,12 @@ async def _dispatch_events(
     ends with a synthetic ``end_turn``.
     """
     deadline = time.monotonic() + timeout
-    last_data_ts = time.monotonic()
+    # The idle clocks below, and every stamp they measure from, are on
+    # platform_compat.awake_now(), which a host sleep does not advance: on
+    # Windows time.monotonic() counts a sleep, so a turn silent across one would
+    # be probed or ended at wake. The consumer parks they subtract are durations
+    # on time.monotonic(), so a sleep inside a park can only lengthen a window.
+    last_data_ts = platform_compat.awake_now()
     # Observed-turn state. Unread on a prompted turn (observe_idle is None).
     _observe_t0 = last_data_ts
     _observe_started = False
@@ -237,7 +243,10 @@ async def _dispatch_events(
             if self._compaction_failed_at is not None and not self._tool_dispatched:
                 _compact_idle = max(
                     0.0,
-                    (time.monotonic() - max(last_own_data_ts, self._compaction_failed_at))
+                    (
+                        platform_compat.awake_now()
+                        - max(last_own_data_ts, self._compaction_failed_at)
+                    )
                     - max(0.0, self._parked_total - parked_at_own_data),
                 )
                 if _compact_idle > _COMPACTION_FAILED_TURN_BUDGET:
@@ -391,7 +400,7 @@ async def _dispatch_events(
                     # zero: a zero wait would refuse a frame already queued.
                     _get_wait = max(
                         0.01,
-                        min(_get_wait, _observe_t0 + observe_idle - time.monotonic()),
+                        min(_get_wait, _observe_t0 + observe_idle - platform_compat.awake_now()),
                     )
                 msg = await asyncio.wait_for(self._queue.get(), timeout=_get_wait)
             except asyncio.TimeoutError:
@@ -399,7 +408,7 @@ async def _dispatch_events(
                     observe_idle is not None
                     and not _observe_started
                     and self._queue.empty()
-                    and time.monotonic() - _observe_t0 >= observe_idle
+                    and platform_compat.awake_now() - _observe_t0 >= observe_idle
                 ):
                     # The engine started no turn here: its nudge went to a
                     # later turn (the session was busy) or there was none.
@@ -433,7 +442,7 @@ async def _dispatch_events(
                 if self._cancelled:
                     continue
                 wd = self._watchdog
-                now = time.monotonic()
+                now = platform_compat.awake_now()
                 # A keepalive touch for THIS session counts as an own frame:
                 # a blocking MCP tool (wait, spawn_sub_agents) sends none
                 # while it runs and pings this instead. Its park baseline is
@@ -498,7 +507,7 @@ async def _dispatch_events(
                         # oracle await therefore costs one tick and keeps
                         # the idle measured so far, so the next consult that
                         # no frame interrupts acts on the whole window.
-                        last_data_ts = time.monotonic()
+                        last_data_ts = platform_compat.awake_now()
                         if self._own_ingress_seq != _own_ingress_before:
                             last_own_data_ts = last_data_ts
                             parked_at_own_data = self._parked_total
@@ -515,7 +524,7 @@ async def _dispatch_events(
                         # Stamped after the consult returns: the probe
                         # observed the tool at the end of its await, so
                         # the pre-consult clock would shorten the window.
-                        tool_moved_ts = time.monotonic()
+                        tool_moved_ts = platform_compat.awake_now()
                         if not self._working_tool_bound_reached(evidence, _tool_idle):
                             self._log_working_deferral(_tool_idle, evidence, timeout)
                             continue
@@ -681,7 +690,7 @@ async def _dispatch_events(
                         self._ingress_seq != _stale_ingress_before
                         or self._queue.qsize() > _stale_q_before
                     ):
-                        last_data_ts = time.monotonic()
+                        last_data_ts = platform_compat.awake_now()
                         if self._own_ingress_seq != _stale_own_ingress_before:
                             last_own_data_ts = last_data_ts
                             parked_at_own_data = self._parked_total
@@ -778,7 +787,7 @@ async def _dispatch_events(
                 for _raw_event in raw_sdk_tasks.pending_events(_raw_reader):
                     yield _raw_event
 
-            last_data_ts = time.monotonic()
+            last_data_ts = platform_compat.awake_now()
             parked_at_data = self._parked_total
             if not msg.fanout_no_owner:
                 # Only a frame attributable to THIS session defers the
@@ -1319,7 +1328,7 @@ async def _dispatch_events(
                         # at the loop top) and carry the notification's own
                         # reason so the notice stops collapsing to
                         # "unknown error".
-                        self._compaction_failed_at = time.monotonic()
+                        self._compaction_failed_at = platform_compat.awake_now()
                         self.last_compaction_transient = compaction_failure_is_transient(params)
                         # The record a notice the dashboard hides still leaves.
                         logger.warning(

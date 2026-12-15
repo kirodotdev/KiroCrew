@@ -683,16 +683,18 @@ class AcpSessionHandle:
         # When this turn's prompt went out, until its first own event arrives;
         # None otherwise. Read from outside via first_event_wait_secs().
         self._first_event_due_since: float | None = None
-        # Last /api/session-keepalive touch addressed to THIS session (monotonic,
-        # 0.0 for none), and `_parked_total` when it landed. Written by
-        # note_keepalive(); folded into both idle clocks in _dispatch_events.
+        # Last /api/session-keepalive touch addressed to THIS session (on
+        # platform_compat.awake_now(), 0.0 for none), and `_parked_total` when
+        # it landed. Written by note_keepalive(); folded into both idle clocks
+        # in _dispatch_events.
         # Never reset per turn: a touch from an earlier turn is older than this
         # turn's own frames, so the fold can never pick it up.
         self._keepalive_ts: float = 0.0
         self._keepalive_parked: float = 0.0
-        # Monotonic timestamp of a `failed` compaction status seen this turn
-        # (None otherwise). Arms the post-failure budget in _dispatch_events,
-        # which ends an abandoned turn instead of draining to the ceiling.
+        # When a `failed` compaction status was seen this turn, on
+        # platform_compat.awake_now() (None otherwise). Arms the post-failure
+        # budget in _dispatch_events, which ends an abandoned turn instead of
+        # draining to the ceiling.
         self._compaction_failed_at: float | None = None
         # The request id of a prompt whose consumer left before its turn ended
         # (a cancelled or closed stream), or None. The backend may still be
