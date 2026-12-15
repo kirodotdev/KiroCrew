@@ -886,6 +886,15 @@ where these path semantics differ most. Two helpers in `test/conftest.py`:
 `make_dir_link` lives in `kiro_crew.testing.links`; the conftest re-exports it, and
 app-embedded tests under `src/kiro_crew/apps/builtins` import it from there.
 
+A test module that holds a `spawn` child's target imports nothing from `conftest`,
+this helper included: the child re-imports the module and looks a bare `conftest` up
+on the `sys.path` it inherits. Code that put the repo root ahead of `test/` there
+hands it the rootdir `conftest.py`, which has none of `test/conftest.py`'s names, so
+the child dies before it sends anything and the parent's `recv` raises a bare
+`EOFError`. `test_ci_scripts_import_path_order.py` keeps the CI scripts that tests
+load in-process from moving the root; the target module does not count on that and
+imports from the owning module, as `test_workspace_file_transactions.py` does.
+
 Prefer either over a bare `Path.symlink_to` plus a `skipif(sys.platform == "win32")`:
 an unconditional skip drops the whole assertion on Windows. Reach for a skip only
 where the *link kind itself* is the subject (a file symlink's `lstat` mode bits,
