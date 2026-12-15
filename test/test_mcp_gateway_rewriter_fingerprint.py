@@ -58,6 +58,8 @@ def test_rewrite_agents_signature_is_pinned_to_fingerprint_inputs() -> None:
         "cwd_answers",
         "cwd_bindings",
         "folder_free",
+        # Fingerprinted as part of the ``roots_excluded`` input it widens.
+        "per_chat",
     }
 
 

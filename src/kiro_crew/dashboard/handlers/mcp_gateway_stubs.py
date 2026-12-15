@@ -744,6 +744,8 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     # Read with the scan the write is bound to, like the roots facts: the
     # rewriter keeps these names per chat on every start.
     labelled = declarations.labelled_among(names)
+    # The rewriter keeps these per chat on every start too.
+    edition_kept = await asyncio.to_thread(folder_use.edition_per_chat, names)
     gw_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).mcp_gateway
     folder_free = await asyncio.to_thread(folder_use.edition_folder_free)
     asked_roots = await asyncio.to_thread(folder_use.roots_requesting, gw_cfg.socket_path)
@@ -795,9 +797,27 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             status=409,
         )
 
-    # The label first: it keeps the server per chat whatever the folder
-    # answer, so the roots refusal's folder question could not help.
-    refusal = _label_refusal() or _roots_refusal()
+    def _edition_refusal() -> web.Response | None:
+        # Same reason as the label: an override recorded here would approve a
+        # launch the rewriter never shares.
+        if not stub or resolve_eligibility or not edition_kept:
+            return None
+        _log_stub_rejection("edition_per_chat")
+        return web.json_response(
+            {
+                "error": (
+                    "this edition keeps this server in each chat, so it is never "
+                    "shared. Nothing was changed."
+                ),
+                "code": "edition_per_chat",
+            },
+            status=409,
+        )
+
+    # The label and the edition's list first: each keeps the server per chat
+    # whatever the folder answer, so the roots refusal's folder question could
+    # not help.
+    refusal = _label_refusal() or _edition_refusal() or _roots_refusal()
     if refusal is not None:
         return refusal
     launches: dict[str, list[Any]] = {}
@@ -816,7 +836,7 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             )
         declarations = await asyncio.to_thread(_folder_declarations)
         labelled = declarations.labelled_among(names)
-        refusal = _label_refusal() or _roots_refusal()
+        refusal = _label_refusal() or _edition_refusal() or _roots_refusal()
         if refusal is not None:
             return refusal
         over_cap = [n for n in names if n in getattr(launches, "over_cap", ())]
@@ -1033,8 +1053,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             # answered ``not_used``.
             if declarations.folder_users((name,), folder_free, answers, bindings):
                 return False
-            # And a server that opted into the per-session label, on every start.
-            if declarations.labelled_among((name,)):
+            # And a server that opted into the per-session label, or that the
+            # edition keeps per chat, on every start.
+            if declarations.labelled_among((name,)) or name in edition_kept:
                 return False
             return not declarations.per_chat((name,), asked_roots, folder_free, answers, bindings)
 
@@ -1067,13 +1088,14 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 return data
             written = list(names)
             if stub:
-                # Peeled before the folder filter, so a labelled server is
-                # reported for the label rather than as an unanswered folder.
+                # Peeled before the folder filter, so a labelled or edition-kept
+                # server is reported for that rather than as an unanswered folder.
                 label_skipped = [n for n in written if n in labelled]
                 if label_skipped and not resolve_eligibility:
                     refused["code"] = "session_label"
                     return None
-                written = [n for n in written if n not in labelled]
+                edition_skipped = [n for n in written if n in edition_kept and n not in labelled]
+                written = [n for n in written if n not in labelled and n not in edition_kept]
                 # Routing runs the server in one fixed folder outside the
                 # project, so only a server the operator said does not use the
                 # folder is routed. Read here, under the lock, from the same deep
@@ -1106,6 +1128,7 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 written = [n for n in written if n not in unconfirmed]
                 resolved["cwd_skipped"] = [
                     *({"name": n, "reason": "session_label"} for n in label_skipped),
+                    *({"name": n, "reason": "edition_per_chat"} for n in edition_skipped),
                     *({"name": n, "reason": "cwd_unconfirmed"} for n in unconfirmed),
                 ]
             if resolve_eligibility and stub:

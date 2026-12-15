@@ -1862,6 +1862,14 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   the dashboard's Message body fields section lists it with the defaults
   (security.md). Read through `getattr`, so an edition provider that predates it
   adds none. Default `()`; no `CONTRACT_VERSION` bump.
+- `McpToolingProvider.per_chat_mcp_servers() -> FrozenSet[str]` — WIRED:
+  `mcp_gateway.folder_use.edition_per_chat` reads it through `getattr`, so the
+  gateway start never shares a listed server and keeps it in each chat even where
+  `stub_overrides` already says `true`, and MCP Management reports it as not
+  shareable. A name in `ssh_auth_sock_consent.json` `mcp_gateway_backends`, or
+  with a `secret://` reference in any declaration, is shared as before (spec:
+  `mcp-shareability.md`, "Auto-share at gateway start").
+  Default empty set; no `CONTRACT_VERSION` bump.
 - `McpToolingProvider.extra_mcp_scopes() -> List[McpScope]` — provider-specific
   GLOBAL MCP config scopes. `/api/mcp/apply` and the MCP uninstall path write
   each returned scope's `global_json` (and strip its `agent_mcp_file`) IN
