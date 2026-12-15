@@ -81,6 +81,8 @@ function createIpcRegistrar({
   // the user armed an update (best effort; see runtime/update/gateway-arm.js).
   fetchGatewayAuth = null,
   cookieHeader = null,
+  // Whether the OS is ending the session (powerMonitor `shutdown`), for the updater.
+  isOsSessionEnding = () => false,
 } = {}) {
   if (!electron) throw new Error("createIpcRegistrar: electron is required");
   if (!store) throw new Error("createIpcRegistrar: store is required");
@@ -499,6 +501,7 @@ function createIpcRegistrar({
           reopenCrewCompanionAfterUpdate();
         },
         onUpdateState: broadcastUpdateState,
+        isOsSessionEnding,
         log: makeUpdaterLogger(log),
       });
     } catch (error) {
