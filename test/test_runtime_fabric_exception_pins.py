@@ -657,3 +657,117 @@ def test_s8_the_policy_cache_lock_is_one_plain_lock():
         ("kiro_crew.mcp_shared_policy", "_drop_retired"),
         ("kiro_crew.mcp_shared_policy", "_resolve_tool_policy"),
     }
+
+
+# ── S14: execution-context MCP baggage ──
+
+#: The three record keys main's ``execution_from_record`` never reads.
+S14_KEYS = ("mcp_selection", "mcp_granted", "mcp_bare")
+
+#: main 4cf7f525a0e's ``ExecutionContext`` fields, in order, and ``to_record()`` of
+#: :data:`S14_RECORD`: read by running main's execution_context.py on that record with
+#: the switch off (``git archive 4cf7f525a0e src``, fresh interpreter, temp home).
+S14_MAIN_FIELDS = (
+    "member_id",
+    "store",
+    "selection_kind",
+    "template_id",
+    "memory_mode",
+    "app",
+    "selection_name",
+    "selection_revision",
+)
+S14_RECORD = {
+    "app": "",
+    "member_id": None,
+    "memory_mode": "persistent",
+    "selection_kind": "template",
+    "selection_name": "",
+    "selection_revision": "",
+    "store": {"member_id": None, "store_id": "default"},
+    "template_id": "kiro_default",
+}
+
+
+def _s14_read(payload):
+    from kiro_crew.execution_context import EXECUTION_CONTEXT_KEY, execution_from_record
+
+    return execution_from_record({EXECUTION_CONTEXT_KEY: payload})
+
+
+def test_s14_a_record_without_the_three_keys_reads_and_writes_as_mains(monkeypatch):
+    from dataclasses import fields
+
+    from kiro_crew.execution_context import ExecutionContext
+
+    monkeypatch.setenv(ENV, "0")
+    assert _s14_read(dict(S14_RECORD)).to_record() == S14_RECORD
+    assert tuple(f.name for f in fields(ExecutionContext)) == S14_MAIN_FIELDS + S14_KEYS
+
+
+def test_s14_well_formed_values_load_off_and_are_baggage(monkeypatch):
+    """Off they load, equality and hash ignore them, and a record round trip keeps
+    exactly these three keys and no other key main does not write."""
+    monkeypatch.setenv(ENV, "0")
+    carried = {**S14_RECORD, "mcp_selection": ["a"], "mcp_granted": ["b"], "mcp_bare": True}
+    with_three, plain = _s14_read(dict(carried)), _s14_read(dict(S14_RECORD))
+    assert with_three == plain and hash(with_three) == hash(plain)
+    out = with_three.to_record()
+    assert out == carried and set(out) - set(S14_RECORD) == set(S14_KEYS)
+
+
+@pytest.mark.parametrize(
+    "key,bad", [("mcp_selection", "x"), ("mcp_granted", [1]), ("mcp_bare", "yes")]
+)
+def test_s14_a_wrong_typed_value_of_the_three_raises_off(monkeypatch, key, bad):
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    monkeypatch.setenv(ENV, "0")
+    with pytest.raises(UnknownMemoryStore, match="invalid MCP selection|malformed execution"):
+        _s14_read({**S14_RECORD, key: bad})
+
+
+def test_s14_only_the_three_keys_add_a_raise_beyond_mains_checks():
+    """main 4cf7f525a0e raises 4 times in ``__post_init__`` and 4 in
+    ``execution_from_record``; ours adds exactly the two MCP-selection checks."""
+    tree = ast.parse((REPO / "src/kiro_crew/execution_context.py").read_text(encoding="utf-8"))
+    post = _function(ast.unparse(tree), "ExecutionContext.__post_init__")
+    reader = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef)
+        and n.name == "execution_from_record"
+        and not n.decorator_list
+    ]
+    raises = [sum(isinstance(x, ast.Raise) for x in ast.walk(n)) for n in (post, *reader)]
+    assert raises == [6, 4]
+    names = {ast.unparse(x) for x in ast.walk(post) if isinstance(x, ast.Attribute)}
+    assert {"self.mcp_selection", "self.mcp_granted", "self.mcp_bare"} <= names
+
+
+# ── Unseen: providers.acp_turns:watch_agent_turns (unread-rows-2.md row 69) ──
+
+
+def test_watch_agent_turns_off_answers_false_and_opens_no_turn(monkeypatch):
+    """Off, a KAS chat on the shared runtime has main's SessionFrameQueue: the answer is
+    False as on main and nothing is registered on the handle; the callback is only held
+    on the provider (the written unseen difference)."""
+    from kiro_crew.acp.session_frame_queue import SessionFrameQueue
+    from kiro_crew.acp.session_handle_class import AcpSessionHandle
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.providers.acp_turns import watch_agent_turns
+
+    monkeypatch.setenv(ENV, "0")
+    client = object.__new__(AcpSessionProvider)
+    client._runtime = SimpleNamespace(acp_backend="kas")
+    handle = object.__new__(AcpSessionHandle)
+    handle._queue = SessionFrameQueue()
+    client._handle = handle
+    calls: list[int] = []
+
+    def callback() -> None:
+        calls.append(1)
+
+    assert watch_agent_turns(SimpleNamespace(_client=client), callback) is False
+    assert getattr(handle, "_on_agent_turn", None) is None and calls == []
+    assert client._agent_turn_callback is callback

@@ -972,6 +972,8 @@ gu = _load_ungated()
 def test_every_ungated_row_carries_a_reason() -> None:
     rows = [r for r in g.read_rows().values() if r.kind == gu.UNGATED]
     assert rows and all(r.reason for r in rows)
+    # Every row has a reading: "unread" is no class.
+    assert [r.function for r in rows if r.reason.startswith("unread")] == []
 
 
 def test_every_main_function_this_branch_edits_is_a_pinned_row() -> None:
