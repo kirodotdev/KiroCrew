@@ -304,6 +304,23 @@ async def _hold_places_directly(monkeypatch, slots):
     return state, sem, starts, waiting
 
 
+async def _wait_queued(sem, waiting, count, by_priority=None):
+    """Wait until *count* starts are recorded AND their acquires are in the queue.
+
+    The recorder appends before ``_start_place`` creates its ``sem.acquire`` task, so
+    the row queues a loop turn later. With Windows' 15.6 ms clock a 10 ms poll is due
+    in that same turn, so waiting on ``waiting`` alone can return before it queues."""
+
+    def ready():
+        if len(waiting) != count:
+            return False
+        if by_priority is not None:
+            return sem.queued_by_priority() == by_priority
+        return sem.queued == count
+
+    await async_wait_until(ready, describe=lambda: (len(waiting), sem.queued_by_priority()))
+
+
 async def _free_held_places(slots, sem, tasks):
     """Free one place, so the waiters start one after another, then the rest."""
     sem.release(BG)
@@ -322,11 +339,11 @@ async def test_on_a_focus_and_a_foreground_start_go_before_background_in_arrival
     with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
         state, sem, starts, waiting = await _hold_places_directly(monkeypatch, slots)
         b1 = chat_runner.schedule_eager_spawn(state, slots["b1"], debounce=0.0)
-        await async_wait_until(lambda: len(waiting) == 1)
+        await _wait_queued(sem, waiting, 1)
         n = chat_runner.schedule_eager_spawn(state, slots["n"], start_priority=FG, debounce=0.0)
-        await async_wait_until(lambda: len(waiting) == 2)
+        await _wait_queued(sem, waiting, 2)
         t3 = _handle_slot_focused(state, "t3", None, owner=True)
-        await async_wait_until(lambda: len(waiting) == 3)
+        await _wait_queued(sem, waiting, 3)
         assert sem.queued_by_priority() == (2, 1)
         await _free_held_places(slots, sem, (b1, n, t3))
     key = chat_runner.effective_session_key
@@ -345,12 +362,13 @@ async def test_on_a_second_focus_cancels_the_first_and_still_goes_before_backgro
     with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
         state, sem, starts, waiting = await _hold_places_directly(monkeypatch, slots)
         b1 = chat_runner.schedule_eager_spawn(state, slots["b1"], debounce=0.0)
-        await async_wait_until(lambda: len(waiting) == 1)
+        await _wait_queued(sem, waiting, 1)
         t3 = _handle_slot_focused(state, "t3", None, owner=True)
-        await async_wait_until(lambda: len(waiting) == 2)
+        await _wait_queued(sem, waiting, 2)
         t4 = _handle_slot_focused(state, "t4", t3, owner=True)
         assert t3.cancelling()
-        await async_wait_until(lambda: len(waiting) == 3)
+        # t3's acquire leaves the queue and t4's joins it: one focus, one background.
+        await _wait_queued(sem, waiting, 3, by_priority=(1, 1))
         await _free_held_places(slots, sem, (b1, t3, t4))
     key = chat_runner.effective_session_key
     assert t3.cancelled()
@@ -366,7 +384,7 @@ async def test_on_a_background_only_queue_keeps_its_arrival_order(monkeypatch):
         tasks = []
         for k in slots:
             tasks.append(chat_runner.schedule_eager_spawn(state, slots[k], debounce=0.0))
-            await async_wait_until(lambda n=len(tasks): len(waiting) == n)
+            await _wait_queued(sem, waiting, len(tasks))
         assert sem.queued_by_priority() == (0, 3)
         await _free_held_places(slots, sem, tasks)
     key = chat_runner.effective_session_key
