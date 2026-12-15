@@ -12646,7 +12646,7 @@
       "closing_sessions": "Fermeture des sessions…",
       "root_kept_cron": "{{name}} reste : une tâche cron y range ses chats.",
       "root_kept_default": "{{name}} reste : les nouveaux chats y sont rangés.",
-      "root_kept_channel": "{{name}} reste : un canal y range ses chats.",
+      "root_kept_channel": "{{name}} reste : un canal y range ses chats. Pour supprimer le dossier quand même, utilise « Supprimer le dossier » dans son menu ; le canal peut le recréer plus tard.",
       "root_kept_other": "{{name}} reste : ce dossier, ou un dossier qu'il contient, est encore utilisé.",
       "some_folders_stayed": "Vérifie la liste, puis réessaie. {{folders}} a changé depuis l’ouverture de cette fenêtre.",
       "nothing_to_close_or_delete": "Rien à fermer ni à supprimer dans ce dossier.",

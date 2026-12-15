@@ -5437,7 +5437,7 @@
       "closing_sessions": "Closing sessions…",
       "root_kept_cron": "{{name}} stays: a cron job files its chats here.",
       "root_kept_default": "{{name}} stays: new chats are filed here.",
-      "root_kept_channel": "{{name}} stays: a channel files its chats here.",
+      "root_kept_channel": "{{name}} stays: a channel files its chats here. To remove it anyway, use “Delete folder” in its menu; the channel can make it again later.",
       "root_kept_other": "{{name}} stays: it, or a folder inside it, is still in use.",
       "some_folders_stayed": "Check the list, then try again. {{folders}} changed after this opened.",
       "nothing_to_close_or_delete": "Nothing to close or delete in this folder.",

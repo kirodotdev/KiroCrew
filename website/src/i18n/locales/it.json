@@ -12646,7 +12646,7 @@
       "closing_sessions": "Chiusura delle sessioni…",
       "root_kept_cron": "{{name}} resta: un cron job archivia qui le sue chat.",
       "root_kept_default": "{{name}} resta: le nuove chat vengono archiviate qui.",
-      "root_kept_channel": "{{name}} resta: un canale archivia qui le sue chat.",
+      "root_kept_channel": "{{name}} resta: un canale archivia qui le sue chat. Per rimuoverla comunque, usa «Elimina cartella» nel suo menu; il canale può ricrearla più tardi.",
       "root_kept_other": "{{name}} resta: la cartella, o una cartella al suo interno, è ancora in uso.",
       "some_folders_stayed": "Controlla l’elenco, poi riprova. {{folders}} è cambiato dopo l’apertura di questa finestra.",
       "nothing_to_close_or_delete": "Niente da chiudere o eliminare in questa cartella.",
