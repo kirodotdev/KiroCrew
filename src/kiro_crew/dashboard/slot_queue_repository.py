@@ -505,9 +505,9 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     for. The rest of ``meta`` rides along, because it carries the sender's own
     plumbing (``sendId``, attachments) that decides nothing about audience. One
     key of it decides what answers the entry: ``drains_alone`` makes a turn on a
-    chat off Kiro Agent the workflow router's to answer, with a row and no prompt
-    (``kas_workflow_turn._router_sent``), so a hand-added one can only make that
-    reply a refusal row.
+    chat off Kiro Agent the workflow router's to answer, with a row and no prompt,
+    unless ``edit_rev`` says a person edited it (``kas_workflow_turn._router_sent``),
+    so a hand-added one can only make that reply a refusal row.
 
     Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries and
     :data:`MAX_DURABLE_QUEUE_BYTES` of serialized content, the SAME two ceilings
@@ -1177,7 +1177,6 @@ class SlotQueueRepository:
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
                 CARRIED_USER_SEGMENT_META_KEY,
-                DRAINS_ALONE_META,
                 GATEWAY_PROMPT_INJECT_KINDS,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
@@ -1248,9 +1247,9 @@ class SlotQueueRepository:
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
                 item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
                 item["meta"].pop(CARRIED_USER_SEGMENT_META_KEY, None)
-                # Nor are they a workflow router's marker: the edited entry is the
-                # editor's message, which goes to the model as their words.
-                item["meta"].pop(DRAINS_ALONE_META, None)
+            # ``DRAINS_ALONE_META`` is kept, so the entry drains alone; the edit
+            # count below makes it the editor's message rather than the workflow
+            # router's (``kas_workflow_turn._router_sent``).
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

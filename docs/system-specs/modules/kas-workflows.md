@@ -823,8 +823,10 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   once its token is gone (a restart, the token lifetime, an eviction). A turn's
   recovery that requeues the marker itself (`turn_ledgers._queue_recovery`, as when
   the harness's process died during the session claim) puts the mark on the new
-  entry, and a person's edit that changes a queued entry's text takes it off
-  (`queue_edit_by_id`). A person's text of a marker's shape there, token or not,
+  entry. A person's edit of a queued entry (`queue_edit_by_id`) makes it the
+  person's: `_router_sent` skips an entry whose `edit_rev` is above 0, which the
+  durable queue keeps, and the entry keeps the mark, so it still drains alone on
+  every harness. A recovery of an edited entry carries no mark. A person's text of a marker's shape there, token or not,
   edited into a router's entry or not, reaches the model. On Kiro Agent with the
   switch off an ordinary turn names nothing to the router either; a marker is still
   answered as above.

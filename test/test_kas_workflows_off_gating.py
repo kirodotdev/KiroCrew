@@ -22,6 +22,7 @@ from test_perf_boot_path import _probe
 from turn_harness import SlotSpec, TurnScript, run_turn
 
 from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
+from kiro_crew.dashboard.chat_utils import _dequeue_next_message
 from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
 from kiro_crew.dashboard.slot_queue_repository import (
     SlotQueueRepository,
@@ -305,9 +306,36 @@ def test_a_persons_edit_of_the_routers_queued_marker_reaches_the_model():
             config=SWITCHED_ON,
         )
     )
-    # Then: the edited entry carries no router mark, and the model gets the text
-    assert DRAINS_ALONE_META not in entry["meta"]
+    # Then: the entry still drains alone and counts as edited, and the model gets the text
+    assert entry["meta"][DRAINS_ALONE_META] is True and entry["edit_rev"] == 1
     assert any(pasted in call.args[0] for call in record.calls("stream"))
+
+
+def test_a_persons_edit_of_the_routers_queued_entry_still_drains_alone():
+    # Given: a Kiro Agent chat with Kiro Workflows on and queued messages set to merge,
+    # whose queue holds a reconnect the router queued, which a person then edited,
+    # and the person's next message behind it
+    router = router_mod.get_router()
+    (queued,) = _drained(router.prepare_reconnect("chat-1"))["_queued_entries"]
+    following = {
+        "id": "q-next",
+        "content": "and the tests",
+        "kind": "",
+        "meta": {},
+        "_directive_user_origin": True,
+    }
+    queue = [queued, following]
+    slot = SimpleNamespace(_queue=queue, queue_pop=queue.pop)
+    assert SlotQueueRepository().queue_edit_by_id(
+        slot, "q-marker", router.prepare_reconnect("chat-1"), directive_user_origin=True
+    )
+    # When: the chat drains its queue
+    turns = []
+    while slot._queue:
+        _text, consumed = _dequeue_next_message(slot, merge_enabled=True)
+        turns.append([entry["id"] for entry in consumed])
+    # Then: the edited entry is a turn of its own, merged with nothing
+    assert turns == [["q-marker"], ["q-next"]]
 
 
 @pytest.mark.parametrize(

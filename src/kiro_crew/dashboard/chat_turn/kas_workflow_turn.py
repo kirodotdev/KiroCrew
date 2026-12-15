@@ -34,11 +34,15 @@ def _router_sent(turn: _ChatTurn) -> bool:
     (the durable queue writes it to disk and restores it with the entry), and for one
     it started on an idle chat (``_router_marker``). A person's message carries neither,
     whatever its text, and the answer does not depend on what the router still holds.
+    An entry a person edited (``edit_rev`` above 0, which the durable queue also keeps)
+    is the person's: it keeps ``DRAINS_ALONE_META``, so it still drains alone.
     """
     from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
 
     return turn._router_marker or any(
-        (entry.get("meta") or {}).get(DRAINS_ALONE_META) is True for entry in turn._queued_entries
+        (entry.get("meta") or {}).get(DRAINS_ALONE_META) is True
+        and not (entry.get("edit_rev") or 0) > 0
+        for entry in turn._queued_entries
     )
 
 

@@ -704,8 +704,8 @@ AUTOMATION_STEER_WIRE_KEY = "automationSteer"
 #: (a Kiro Agent workflow launch, reconnect or observe marker,
 #: ``dashboard/handlers/kas_workflows.py``), so it drains alone. Merged with another
 #: message it would be part of the prompt, and the turn would go to the model as text.
-#: On another harness it is also what makes the turn the router's to answer
-#: (``kas_workflow_turn._router_sent``).
+#: On another harness it is also what makes the turn the router's to answer, unless
+#: a person edited the entry (``kas_workflow_turn._router_sent``).
 DRAINS_ALONE_META = "drains_alone"
 
 
