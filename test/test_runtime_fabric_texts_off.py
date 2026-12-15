@@ -254,8 +254,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
 # docs/session-control.md is d4fa08b4e84's; docs/agent-spec-fields.md,
 # docs/memory-and-learning.md and docs/subagents.md are f5378967686's;
 # config/prompt.md, builtin_skills/goal-conductor/SKILL.md,
-# references/patrol-statuses.md, docs/configuration.md and docs/work-ledger.md
-# are ff2251e2cd2's.
+# references/patrol-statuses.md and docs/configuration.md are ff2251e2cd2's;
+# docs/work-ledger.md is 3597e7e9c98's.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "9e61ad30d689e78b326ae9e00a01056df32ba494e80c58504ec31288f2133c64",
     "builtin_skills/goal-conductor/SKILL.md": "8e0b16aaf09d23e6ec7208f65dfbd2a36f04799f21e912261861e46668161a4c",
@@ -270,7 +270,7 @@ MAINS_STATIC_FILE_SHAS = {
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
     "docs/session-control.md": "4ea003355ee8ab6a7b6729ee6769899ec743edfe8f3cee3580925e79b2b71722",
     "docs/subagents.md": "e83378314620bbf4a70113c118fcef897824c471fbdd744adfe32d7525515878",
-    "docs/work-ledger.md": "312793b912103ca771b05925054b34a39af645d224853edecfd0b89d568de3d3",
+    "docs/work-ledger.md": "c72cd10fa575f84250ca939a39efdb4ef5f7867136dcef3ecfc517dd2a410b3d",
 }
 
 
