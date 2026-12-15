@@ -14930,6 +14930,7 @@
         "pattern_required": "{{mode}} はファイルパターンを宣言します。1 つ追加してください。",
         "pattern_unrepresentable": "このパターンにはファイル形式が保存できない文字が含まれています。二重引用符やバックスラッシュを削除してください。",
         "declaration_too_long": "値が長すぎて、ドキュメントのフロントマターに保存できません。",
+        "declaration_changes_other_field": "フロントマターのテキストで直接変更してください。ここで保存すると別のフィールドも変わってしまいます。",
         "inclusion_unknown_rejected": "既知のインクルードモードではありません。",
         "refresh_steering_files": "ステアリングファイルを更新",
         "refreshing_steering_files": "ステアリングファイルを更新中…",

@@ -15323,6 +15323,7 @@
         "pattern_required": "{{mode}} ফাইল প্যাটার্ন ঘোষণা করে — একটি যোগ করো।",
         "pattern_unrepresentable": "এই প্যাটার্নে এমন অক্ষর আছে যা এই ফাইল ফরম্যাট রাখতে পারে না — দ্বৈত উদ্ধৃতি বা ব্যাকস্ল্যাশ সরাও।",
         "declaration_too_long": "মানটি নথির front matter-এর জন্য খুব লম্বা।",
+        "declaration_changes_other_field": "এই পরিবর্তনটি সরাসরি front matter-এর লেখায় করো — এখানে সংরক্ষণ করলে অন্য একটি ফিল্ডও বদলে যাবে।",
         "inclusion_unknown_rejected": "এটি পরিচিত অন্তর্ভুক্তির মোড নয়।",
         "refresh_steering_files": "স্টিয়ারিং ফাইল রিফ্রেশ করুন",
         "refreshing_steering_files": "স্টিয়ারিং ফাইল রিফ্রেশ হচ্ছে…",

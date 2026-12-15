@@ -17016,6 +17016,7 @@
         "content": "İçerik",
         "create": "Oluştur",
         "declaration_too_long": "Bu değer, belgenin ön bilgi bölümü için çok uzun.",
+        "declaration_changes_other_field": "Bu değişikliği doğrudan ön bilgi bölümünün metninde yapın — burada kaydederseniz başka bir alan da değişir.",
         "delete": "Sil",
         "delete_confirm": "“{{path}}” silinsin mi?",
         "edit": "Düzenle",

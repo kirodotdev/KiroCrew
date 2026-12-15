@@ -15716,6 +15716,7 @@
         "pattern_required": "{{mode}} declara um padrão de arquivos — adicione um.",
         "pattern_unrepresentable": "O padrão tem um caractere que este formato de arquivo não armazena — remova as aspas duplas ou a barra invertida.",
         "declaration_too_long": "O valor é longo demais para o front matter do documento.",
+        "declaration_changes_other_field": "Faça essa alteração no texto do front matter — salvá-la aqui também mudaria outro campo.",
         "inclusion_unknown_rejected": "Não é um modo de inclusão conhecido.",
         "refresh_steering_files": "Atualizar arquivos de steering",
         "refreshing_steering_files": "Atualizando arquivos de steering…",

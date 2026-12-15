@@ -18,6 +18,7 @@ import { render, screen, waitFor, fireEvent, within, act } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { confirmAction } from './confirmAction'
 import { i18nT } from '../i18n/t'
+import { namedCeiling } from './namedCeiling'
 
 const mockApi = vi.hoisted(() => ({
   steeringFiles: vi.fn(),
@@ -524,6 +525,27 @@ describe('SteeringTab', () => {
     // Switching away unmounts the field — the refusal must not vanish with it.
     fireEvent.click(screen.getByRole('radio', { name: 'manual' }))
     expect(screen.getByText(/character this file format cannot store/i)).toBeInTheDocument()
+  })
+
+  it('says why a save that would change another front-matter field was refused', async () => {
+    mockApi.steeringFiles.mockResolvedValue({
+      ...FILES,
+      files: [{ ...FILES.files[0], inclusion: 'fileMatch', inclusion_declared: 'fileMatch', file_match_pattern: 'a/**/*.ts' }],
+    })
+    mockApi.updateSteering.mockRejectedValue(Object.assign(
+      new Error('this edit would also change another front-matter field'),
+      { body: JSON.stringify({ code: 'steering_edit_changes_other_field' }) },
+    ))
+    renderTab()
+    // Chain: list query -> auto-select effect -> detail query -> markdown.
+    await waitFor(() => expect(screen.getByTestId('md')).toBeInTheDocument(), namedCeiling('STEERING_DETAIL_READY', 5000))
+    fireEvent.click(screen.getByText('Edit'))
+    fireEvent.change(screen.getByLabelText('File pattern'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'manual' }))
+    fireEvent.click(screen.getByText('Save'))
+    expect(await screen.findByText(
+      i18nT('pages.overview.steeringTab.declaration_changes_other_field'),
+    )).toBeInTheDocument()
   })
 
   it('sends only the field whose control moved', async () => {

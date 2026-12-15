@@ -8502,7 +8502,8 @@
         "conflict_while_editing": "This file belongs to a project that is no longer active, so it cannot be saved here. Copy your changes somewhere safe before closing the editor.",
         "conflict_list_refreshed": "The active project changed, so this list has been refreshed.",
         "linked_read_only": "Linked from {{target}} — read-only. Edit the target file instead.",
-        "linked_not_shown": "Linked, not shown. This link points outside the folders the dashboard may read, so its contents are not opened here. Sessions can still load it."
+        "linked_not_shown": "Linked, not shown. This link points outside the folders the dashboard may read, so its contents are not opened here. Sessions can still load it.",
+        "declaration_changes_other_field": "Make this change in the front matter text instead — saving it here would also change another field."
       },
       "displayTab": {
         "change_the_dashboard_font_family_persists_across": "Change the dashboard font family. Persists across sessions.",
