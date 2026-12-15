@@ -1052,6 +1052,8 @@ def wake_turn_text(briefs: str) -> str:
         return ""
     if len(head) > MAX_WAKE_BRIEF_CHARS:
         head = head[:MAX_WAKE_BRIEF_CHARS].rstrip() + "\n(brief list truncated)"
-    from kiro_crew.fabric_texts import text
+    if not runtime_fabric_on():
+        return f"{head}\n{WAKE_READ_POINTER}"
+    from kiro_crew.fabric_texts import text  # noqa: PLC0415 -- on only
 
     return f"{head}\n{text('wake_read_pointer', WAKE_READ_POINTER)}"
