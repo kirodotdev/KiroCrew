@@ -671,6 +671,29 @@ def test_a_persons_turn_reprojects_a_scheduled_batch_for_a_folder_targets_hooks(
     assert (resets, _lead_mark(provider)) == (1, (["lead"], True, True))
 
 
+def test_a_persons_turn_reads_a_targets_hooks_from_the_runtimes_folder(layout, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_reprojects
+
+    _home, user, checkout = layout
+    consent.set_choice(checkout, True)
+    _lead_with_target(user)
+    scheduled = _batch(checkout, "cron:job-1", person=False, agent="lead")
+    # A shared runtime started in the checkout, carrying a session bound elsewhere,
+    # reached as an ``AcpProvider`` reaches it.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    scheduled.cwd = str(elsewhere)
+    scheduled._client = SimpleNamespace(_work_dir=checkout)
+
+    async def _idle():
+        return False
+
+    assert asyncio.run(person_turn_reprojects(scheduled, "lead", _idle)) is True
+
+
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_persons_turn_reads_a_targets_hooks_from_the_sessions_folder(layout, tmp_path):
     import asyncio

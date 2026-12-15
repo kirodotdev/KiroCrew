@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError, AcpProcessDied
 from kiro_crew.acp.session_provider_shared import teardown_confirmed
 from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKENDS_SESSION_EVICTION
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_registry_loopback import host_is_registry_governed
 
 if TYPE_CHECKING:
@@ -116,7 +117,8 @@ async def new_conversation(
 
     with person_turn_claim(getattr(old, "kas_folder_hooks_projected", False) is True):
         new_handle = await self._runtime.create_session(
-            cwd=self._work_dir,
+            # On, the session's own folder; off, the runtime's, as on main.
+            cwd=self._work_dir if runtime_fabric_on() else self._runtime._work_dir,
             agent=getattr(self, "_session_agent", "") or self._runtime._agent or None,
             crew_agent=getattr(self, "_session_crew_agent", None),
             member_context=getattr(self, "_session_member_context", None),
