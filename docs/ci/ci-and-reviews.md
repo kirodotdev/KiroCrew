@@ -469,7 +469,8 @@ Out-of-band lanes that never gate a PR:
   `nightly.yml`, the reusable `build-wheel.yml` / `build-desktop.yml` /
   `build-windows.yml`, `sign-and-notarize.yml`, `publish-cli.yml`,
   `publish-linux.yml`, `publish-windows.yml`, `publish-docker.yml`,
-  `publish-installer.yml`, `publish-helm.yml`,
+  `publish-installer.yml`, `publish-helm.yml`, `publish-crew-sdk-ts.yml`,
+  `publish-client-py.yml`,
   `pages.yml` (the marketing site in `site/`, path-scoped so it never runs for
   backend or dashboard changes).
 - **Verification that is too slow or too expensive for a PR:** `ota-test.yml`
@@ -872,8 +873,10 @@ run's verdict, and the eight Linux `backend-test` shards run only the files it
 selects: one list placed by measured time, as a reduced list is, checked
 against the digest the step publishes, with coverage off. It selects only on a
 pull request into `main` whose scope would otherwise be the whole Linux backend suite,
-whose verdict was uploaded and says `select`, adds no module under `src/` and
-skips at least one file, and that carries neither the `ci-full-run` nor the
+whose verdict was uploaded and says `select`, adds no module under `src/`,
+skips at least one file, selects no file whose name holds a line break, starts
+or ends in whitespace or is not in normal POSIX form (the shards read the list
+one name per line), and carries neither the `ci-full-run` nor the
 `main-red-fix` label. The list leaves out a file the verdict names that the
 checkout does not have (the guard tier comes from the nightly bundle). A push to `main` or a release branch, a merge group and a
 scheduled run never select, and a push keeps its own scope. Each shard's job

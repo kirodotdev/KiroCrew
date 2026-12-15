@@ -600,11 +600,25 @@ text before that call stays. When no model writes text after the hop and the
 turn ends `refusal`, the cut text is put back, so the reply is not empty. Text
 a loop already passed on as it streamed (`stream_and_collect`'s `on_chunk`) is
 not taken back, so `stream_and_collect`'s retries that replay only an attempt
-with no text still count it. Not cut yet (#42779): `kirocrew chat`
-(`cli_chat.py`) and `messaging/driver.TurnDriver`, which show text to the reader
-as it arrives; and cron's post-token resume
-(`slack/gateway_runtime/cron_dispatch.py`), which keeps the partial from
-`on_chunk` ahead of the continuation's text after a transient error.
+with no text still count it. A channel turn's `messaging/driver.TurnDriver`
+cuts the same run from the reply it returns. It first releases what its text
+filters and redactor hold, keeps the run's leading whitespace (the tool-call
+break), and hands the cut text to the renderer as `REFUSAL_HOP`.
+`Renderer.on_refusal_hop` takes it back only while the run is an exact tail of
+what the renderer still holds or edits, and returns whether it did; the default
+keeps what was shown. iMessage, Weixin, Feishu, Teams and Slack's channel
+renderer hold the whole reply until the turn ends. Discord, Telegram, WhatsApp,
+WeCom and Webex cut it from the message they still edit and redraw it; a run a
+rotation, seal or fold already put on a message of its own stays, and WhatsApp
+settles a flush in flight before it decides. A `refusal` terminal with no text
+after the hop sends `REFUSAL_KEPT`, which puts the text back on a renderer that
+took it. `kirocrew chat` (`cli_chat.py`) cannot take printed text back: plain
+mode prints a note on stderr at the hop, and another when no model answered
+after it; `--json` and the Stop hook get the reply with the run cut. The
+dashboard's live view of a channel turn (`messaging/dashboard_live.py`) keeps its
+streamed copy until the reply row replaces it. Not cut yet (#42779): cron's
+post-token resume (`slack/gateway_runtime/cron_dispatch.py`), which keeps the
+partial from `on_chunk` ahead of the continuation's text after a transient error.
 
 The dashboard appends the line once from the turn's `finally`, as a persisted
 notice, whatever path ended the turn. The unattended surfaces (cron sequential

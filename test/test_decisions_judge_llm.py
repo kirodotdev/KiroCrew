@@ -794,6 +794,47 @@ class TestRunnerSeam:
         assert asked == [{"prompt": "p", "policy": ToolApprovalPolicy.REJECT_ALL}]
         assert own.released == own.destroyed and len(own.destroyed) == 1
 
+    @pytest.mark.parametrize("caller", ["judge", "memory_bench"])
+    def test_a_call_on_a_session_of_its_own_is_sent_text_only(self, tmp_path, caller) -> None:
+        """The prompt quotes third-party evidence, so a picture path in it is text.
+
+        Driven through the real ``stream_and_collect``: the provider sees what the
+        turn actually sends, not what the runner hands to a fake. Both callers of
+        ``_call_on_own_session`` are covered: the judge runner and the memory
+        provider bench's reader and judge call.
+        """
+        picture = tmp_path / "evidence.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n")
+        sent: list[tuple[str, bool]] = []
+
+        class _Provider:
+            async def stream(self, message: str, *, allow_image: bool = True):
+                sent.append((message, allow_image))
+                yield SimpleNamespace(kind=EVENT_TEXT_CHUNK, text=_body())
+                yield SimpleNamespace(kind=EVENT_COMPLETE, text="")
+
+            async def reject_tool(self, request_id: object) -> None:
+                return None
+
+        own = _OwnSessionBackend()
+
+        async def _get_or_create(key: str, agent: str = "", model: object = None):
+            own.asked.append((agent, model))
+            return _Provider(), True, False
+
+        own.get_or_create = _get_or_create
+        prompt = f"state: see {picture}"
+        if caller == "judge":
+            call = impl_llm.build_session_runner(own, model="")
+        else:
+            from kiro_crew.dashboard.handlers import memory_provider_bench
+
+            request = SimpleNamespace(app={"state": SimpleNamespace(sessions=own)})
+            call = memory_provider_bench._llm(request, "")
+        text = asyncio.run(call(prompt))
+        assert text == _body()
+        assert sent == [(prompt, False)]
+
     @pytest.mark.parametrize("backend,shared", [("kas", True), ("codex", True), ("claude", False)])
     def test_the_real_session_manager_answers_the_probe(self, backend: str, shared: bool) -> None:
         """The runner reads ``SessionManager._bg_backend_supports_runtime`` by name.

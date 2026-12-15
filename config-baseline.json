@@ -2874,7 +2874,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Watchdog RSS Limit (MiB)",
-      "help": "Recycle a session when its process tree resident memory exceeds this many MiB (default 4096). 0 disables; the internal background runtime recycles at 1536 MiB, or at this value when it is lower. Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog takes its size, at its second reading of it, is left running and recycled only once it doubles: so with many MCP servers or a long first turn. Not so for a process read under the limit more than about twelve minutes before, or for a chat recycled in the last 24 hours.",
+      "help": "Recycle a session when its process tree resident memory exceeds this many MiB (default 4096). 0 disables; the internal background runtime recycles once it grows past 1536 MiB, or past this value when it is lower. Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog takes its size, at its second reading of it, is left running and recycled only once it doubles: so with many MCP servers or a long first turn. Not so for a process read under the limit more than about twelve minutes before, or for a chat recycled in the last 24 hours.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4096
@@ -3261,6 +3261,10 @@
         "ollama_url": "http://127.0.0.1:11434",
         "ollama_model": "",
         "ollama_allow_remote": false,
+        "ollama_auth": "none",
+        "ollama_aws_region": "",
+        "ollama_aws_service": "execute-api",
+        "ollama_aws_profile": "",
         "embedding_threads": 4,
         "embedding_bulk_threads": 1,
         "embedding_bulk_duty": 0.2,
@@ -3403,6 +3407,69 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_auth",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama Request Signing",
+      "help": "How requests to memory.ollama_url are authenticated. 'none' sends them as they are. 'aws_sigv4' signs every request with AWS Signature Version 4, for a server behind an IAM-authorized endpoint such as API Gateway; credentials come from the AWS default chain or memory.ollama_aws_profile and need the botocore package. A request that cannot be signed is not sent.",
+      "hasChildren": false,
+      "enumValues": [
+        "none",
+        "aws_sigv4"
+      ],
+      "defaultValue": "none",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_region",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Region",
+      "help": "Region the 'aws_sigv4' signature is scoped to (for example 'us-west-2'). Empty uses AWS_REGION, then AWS_DEFAULT_REGION; with none of them set the backend sends nothing.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_service",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Service",
+      "help": "Service name the 'aws_sigv4' signature is scoped to. 'execute-api' is API Gateway; 'lambda' is a Lambda function URL.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "execute-api",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_profile",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Profile",
+      "help": "Named AWS profile whose credentials sign 'aws_sigv4' requests. Empty uses the default credential chain. Only the name is stored, never a secret.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "",
       "requiresRestart": true
     },
     {
@@ -6055,7 +6122,11 @@
         "screenshot_max_px": 1280,
         "screenshot_jpeg_quality": 55,
         "cursor_motion": false,
-        "refresh_diff": false
+        "refresh_diff": false,
+        "live": {
+          "enabled": false,
+          "max_fps": 5
+        }
       }
     },
     {
@@ -6169,6 +6240,55 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "computer_use.live",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Live view",
+      "help": "The owner's live view of the window the agent drives.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "enabled": false,
+        "max_fps": 5
+      }
+    },
+    {
+      "path": "computer_use.live.enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Stream the driven window",
+      "help": "While a session drives a window and you watch its Computer Use panel, the panel shows that window live instead of only the agent's screenshots. Each frame passes the same checks as the agent's own screenshot. Off shows only the agent's screenshots.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "computer_use.live.max_fps",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Max frame rate",
+      "help": "Frames per second the live view never exceeds: 1, 2 or 5. A large window streams slower, because each frame reads the window first.",
+      "hasChildren": false,
+      "enumValues": [
+        1,
+        2,
+        5
+      ],
+      "defaultValue": 5
     },
     {
       "path": "aws",
@@ -9082,7 +9202,7 @@
         "slack"
       ],
       "label": "Code Channel Dispatch",
-      "help": "Let a Slack code channel's own session hand work to worker sessions: create them, bind them to its work ledger and follow their status. Only on turns the owner started, only for workers it created itself, one level deep, filed in the channel's folder, with the channel's own approval mode and never more; channels shared beyond this workspace are excluded. Needs slack.code_channels on as well; a save that first turns that on from the settings page turns this on with it, unless a value is already stored (an explicit off is kept). Off keeps the full channel containment: a conductor in a code channel cannot hand off work. Off when unset, and a missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
+      "help": "Let a Slack code channel's own session hand work to worker sessions: create them, bind them to its work ledger and follow their status. Only on turns the owner started, only for workers it created itself, one level deep, filed in the channel's folder, with the channel's own approval mode and never more; channels shared with another organisation (Slack Connect) are excluded. Needs slack.code_channels on as well; a save that first turns that on from the settings page turns this on with it, unless a value is already stored (an explicit off is kept). Off keeps the full channel containment: a conductor in a code channel cannot hand off work. Off when unset, and a missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

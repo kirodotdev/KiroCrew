@@ -1743,6 +1743,7 @@
         "health_unknown": "알 수 없음",
         "kind_sso": "SSO",
         "kind_credential_process": "자격 증명 프로세스",
+        "kind_login": "AWS 로그인",
         "kind_other": "기타",
         "default_profile": "기본 프로필",
         "not_connected_yet": "아직 연결되지 않음",
@@ -1751,6 +1752,7 @@
         "reconnect_error": "다시 연결 안내를 불러오지 못했습니다.",
         "reconnect_hint_sso": "다시 로그인해 이 연결을 갱신한 다음 이 페이지를 새로 고치세요.",
         "reconnect_hint_credential_process": "터미널에서 이 명령을 실행해 자격 증명을 갱신한 다음 이 페이지를 새로 고치세요.",
+        "reconnect_hint_login": "터미널에서 이 명령을 실행하고 브라우저에서 프로젝트를 선택한 다음 이 페이지를 새로 고치세요. 명령을 실행하는 컴퓨터에 브라우저가 없나요? --remote를 추가하세요.",
         "reconnect_hint_other": "터미널에서 이 명령을 실행해 연결을 복구한 다음 이 페이지를 새로 고치세요.",
         "copy": "복사",
         "copied": "복사됨",
@@ -3134,7 +3136,8 @@
       "composer_action_footer_host": "{{productName}}이(가) 초안을 확인했습니다. {{app}}은(는) 여전히 초안을 볼 수 없습니다.",
       "composer_action_needs_empty": "{{app}}은(는) 빈 메시지에만 넣을 수 있습니다. 먼저 초안을 비우세요.",
       "composer_action_would_resolve": "{{app}}의 텍스트가 /, ! 또는 @로 시작하거나 $skill, 파일, 이미지를 포함해 텍스트로 보내지지 않고 실행됩니다. 넣지 않았습니다.",
-      "composer_action_footer": "{{app}}은(는) 초안을 볼 수 없습니다. 텍스트는 그대로 들어가며, 보낼지는 직접 정합니다."
+      "composer_action_footer": "{{app}}은(는) 초안을 볼 수 없습니다. 텍스트는 그대로 들어가며, 보낼지는 직접 정합니다.",
+      "appSpotLabel": "{{app}} 컨트롤"
     },
     "chatPane": {
       "agent_list": "에이전트 목록",
@@ -4870,7 +4873,14 @@
         "slack_undelivered_attachment_channel_body": "설정에서 Slack을 다시 연결한 다음 다시 보내세요. Slack 채널에서 보낸 첨부 파일이 에이전트에 전달되지 않았습니다.",
         "slack_undelivered_message_named_body": "설정에서 Slack을 다시 연결한 다음 다시 보내세요. #{{channel}}에서 보낸 메시지가 에이전트에 전달되지 않았습니다.",
         "slack_undelivered_message_dm_body": "설정에서 Slack을 다시 연결한 다음 다시 보내세요. 다이렉트 메시지로 보낸 메시지가 에이전트에 전달되지 않았습니다.",
-        "slack_undelivered_message_channel_body": "설정에서 Slack을 다시 연결한 다음 다시 보내세요. Slack 채널에서 보낸 메시지가 에이전트에 전달되지 않았습니다."
+        "slack_undelivered_message_channel_body": "설정에서 Slack을 다시 연결한 다음 다시 보내세요. Slack 채널에서 보낸 메시지가 에이전트에 전달되지 않았습니다.",
+        "cron_deny_refused_title": "cron 작업 {{job}}이(가) 거부되었습니다",
+        "cron_deny_refused_offer_body": "규칙 {{rule}}이(가) 거부함: {{command}}. 허용하려면 작업에서 검토하세요.",
+        "cron_deny_refused_offer_body_about": "규칙 {{rule}}이(가) 거부함: {{command}}. 이 규칙 정보: {{about}}. 허용하려면 작업에서 검토하세요.",
+        "cron_deny_refused_body": "규칙 {{rule}}이(가) 거부함: {{command}}. 이 규칙은 작업별로 허용할 수 없습니다.",
+        "cron_deny_refused_body_about": "규칙 {{rule}}이(가) 거부함: {{command}}. 이 규칙 정보: {{about}}. 이 규칙은 작업별로 허용할 수 없습니다.",
+        "cron_deny_allow_once_action": "한 번 허용하고 지금 다시 실행",
+        "cron_deny_review_action": "작업에서 검토"
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",
@@ -5028,7 +5038,7 @@
     "projectAwsProfile": {
       "bound_title": "이 프로젝트의 AWS 프로필: {{profile}}",
       "inherited_from": "상위 폴더 {{dir}}에서 설정됨",
-      "expired_title": "{{profile}}의 SSO 로그인이 만료되었습니다. 터미널에서 aws sso login --profile {{profile}}을(를) 실행하세요.",
+      "expired_title": "{{profile}}의 로그인이 만료되었습니다. 터미널에서 aws sso login --profile {{profile}}을(를), AWS 프로젝트라면 aws login --profile {{profile}}을(를) 실행하세요.",
       "unavailable_title": "{{profile}}이(가) 지금 AWS에 로그인할 수 없습니다. 자격 증명을 확인하세요.",
       "default_chain": "프로필 없음 (게이트웨이의 AWS 로그인 사용)",
       "none_short": "프로필 없음",
@@ -8332,6 +8342,28 @@
       "retry_in": "{{wait}} 후에 다시 시도해요.",
       "retrying_now": "지금 다시 시도하고 있어요.",
       "retry": "지금 다시 시도"
+    },
+    "computerUseLive": {
+      "live": "라이브 · 읽기 전용",
+      "last_screenshot": "마지막 스크린샷",
+      "reason_secure_field": "일시 중지: 비밀번호 입력란",
+      "reason_walk_incomplete": "일시 중지: 창이 너무 큼",
+      "reason_window_unavailable": "일시 중지: 창을 사용할 수 없음",
+      "reason_minimized": "일시 중지: 창 최소화됨",
+      "reason_blank": "일시 중지: 창이 비어 보임",
+      "reason_denied_app": "일시 중지: 허용되지 않은 앱",
+      "reason_observation_withheld": "일시 중지: 스크린샷 거부됨",
+      "reason_no_desktop_session": "일시 중지: 데스크톱 세션 없음",
+      "reason_screen_locked": "일시 중지: 화면 잠김",
+      "reason_not_responding": "일시 중지: 응답 없음",
+      "reason_not_driving": "중지됨: 에이전트 대기 중",
+      "reason_consent_pending": "첫 스크린샷 대기 중",
+      "reason_stalled": "중지됨: 캡처가 너무 느림",
+      "reason_busy": "중지됨: 다른 채팅 라이브 중",
+      "reason_disabled": "중지됨: 컴퓨터 사용 꺼짐",
+      "reason_live_off": "중지됨: 라이브 뷰 꺼짐",
+      "reason_unsupported": "여기서는 사용할 수 없음",
+      "reason_other": "일시 중지"
     }
   },
   "hooks": {
@@ -8665,6 +8697,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "이 앱의 실행을 막는 문제를 해결한 뒤 ‘다시 확인’을 선택하세요.",
+      "unsafe_name_hint": "이 앱 이름은 복사용 명령에 표시할 수 없으므로 시작을 승인하기 전에 {{productName}}을(를) 호스팅하는 컴퓨터의 대시보드 외부 터미널에서 앱을 검토하세요.",
       "title": "대시보드 로드 시 실행",
       "on": "켜짐",
       "needs_approval": "승인 필요",
@@ -9591,10 +9625,12 @@
         "err_changed": "이 목록이 표시된 뒤 이 폴더의 훅이 바뀌어 켜지 않았습니다. 새 목록을 보려면 메시지를 보내세요.",
         "err_config_changed": "이 카드가 표시된 뒤 이 폴더의 구성이 바뀌어 켜지 않았습니다. 이 폴더에서 새 채팅을 시작하면 현재 구성을 확인하고 켤 수 있습니다.",
         "err_blocked": "Crew가 이 폴더의 구성을 승인할 수 없습니다. 자세히를 열어 이유를 확인하고 고친 뒤, 이 폴더에서 새 채팅을 시작하세요.",
+        "err_stale": "이 폴더의 현재 설정을 보려면 새 채팅을 시작하세요. 이 행이 설정을 표시한 뒤에 설정이 바뀌어 아무것도 켜지 않았습니다.",
         "err_other": "Crew가 선택을 저장하지 않았습니다. 페이지를 새로 고친 뒤 다시 시도하세요.",
         "read_failed": "Crew가 프로젝트 훅이 켜져 있는지 확인하지 못했습니다. 현재 상태를 보려면 페이지를 새로 고치세요.",
         "details": "자세히",
         "save_failed": "프로젝트 훅을 변경할 수 없습니다",
+        "save_failed_claude": "Claude Code 설정을 변경할 수 없습니다",
         "show_commands": "명령 보기"
       },
       "activityViewer": {
@@ -15461,7 +15497,6 @@
     "schedulePage": {
       "actions": "작업",
       "add_job": "작업 추가",
-      "agent": "에이전트 ·",
       "ask_in_chat": "채팅으로 요청",
       "batch_delete_failed": "일괄 삭제에 실패했습니다",
       "browse_all_templates": "모든 템플릿 둘러보기",
@@ -15474,7 +15509,6 @@
       "click_again_to_confirm": "다시 클릭하여 확인",
       "collapse": "접기",
       "command_shell": "command · shell",
-      "confirm_delete_job": "삭제?",
       "go_to_chat": "채팅으로 이동",
       "create_your_first_job": "첫 작업 만들기",
       "batchActions": {
@@ -15525,13 +15559,11 @@
       "deleting_2": "삭제 중…",
       "disable_strict_schedule_allow_jitter": "약간의 무작위 지연 허용",
       "enable_strict_schedule_no_jitter": "정확한 시간에 실행",
-      "error": "오류",
       "expand": "펼치기",
       "failed": "실패",
       "failed_to_load_jobs": "작업을 불러오지 못했습니다",
       "filter_jobs": "작업 필터…",
       "hide_message": "메시지 숨기기",
-      "id": "ID",
       "job_could_not_be_deleted_other": "작업 {{count}}개 중 {{failed}}개를 삭제하지 못했습니다",
       "jobs_noun": "작업",
       "just_now": "방금",
@@ -15549,7 +15581,6 @@
       "no_result": "결과 없음",
       "no_scheduled_jobs_yet": "예약된 작업이 아직 없습니다",
       "now": "지금",
-      "ok": "정상",
       "open_chat": "채팅 열기",
       "or": "또는",
       "owning_session_help": "소유 세션이 없는 작업은 채팅의 cron_list에 표시되지 않으며 이 페이지 또는 CLI에서 관리됩니다.",
@@ -15558,7 +15589,6 @@
       "partial": "일부",
       "partial_hint": "실행은 완료되었지만 보안 게이트가 일부 도구 호출을 거부했습니다.",
       "paused": "일시중지됨",
-      "ready": "준비됨",
       "render_in": "표시 기준",
       "resume": "재개",
       "resume_to_run": "재개하여 실행",
@@ -15574,10 +15604,8 @@
       "select_all_jobs": "모든 작업 선택",
       "select_deselect_all_jobs_matching_the_current_fi": "표시된 작업 전체 선택 / 선택 해제 (접힌 폴더 제외)",
       "start_from_a_pre_made_schedule": "미리 만들어진 스케줄로 시작",
-      "status": "상태",
       "this_will_permanently_remove_the_scheduled_job_t": "예약된 작업이 영구히 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
       "try_remind_me_to_check_my_pipeline_every_morning": "— ‘매일 아침 파이프라인을 확인하라고 알려줘’를 입력해 보세요",
-      "type": "유형",
       "view_calendar": "캘린더",
       "view_executions": "실행 기록",
       "strict_badge": "정확한 시간",
@@ -15620,7 +15648,6 @@
       "never_runs_note": "일치하는 날짜 없음 · 일정을 편집하세요",
       "full_run_text_load_failed": "마지막 실행의 전체 텍스트를 불러오지 못해 아래 텍스트가 잘려 있을 수 있습니다. 작업 설정에는 영향이 없습니다.",
       "jobs_table": "예약된 작업",
-      "type_crewmate": "Bot",
       "filter_by_crewmate": "Bot으로 필터",
       "all_crewmates": "모든 Bot",
       "section_yours": "내 일정",
@@ -15642,7 +15669,19 @@
       "waiting_to_start_hint": "이 실행은 아직 시작되지 않았습니다. 반복 작업은 모든 작업이 동시에 시작되지 않도록 예약된 시간 이후의 임의 시점에 시작됩니다.",
       "cancel_waiting_run": "시작 전에 이 실행 취소",
       "waiting_to_start": "대기 중",
-      "starts_by": "{{time}}까지 시작"
+      "starts_by": "{{time}}까지 시작",
+      "last_ran_at": "마지막 실행 {{time}}",
+      "started_at": "{{time}} 시작",
+      "last_run_failed": "실패",
+      "deny_offer_text_command": "규칙 {{rule}}이(가) 이 작업의 마지막 실행을 거부했습니다: {{command}}",
+      "deny_offer_about": "이 규칙 정보: {{about}}",
+      "deny_offer_about_pattern": "이 규칙은 {{rule}}과(와) 일치하는 모든 명령을 거부합니다.",
+      "deny_offer_dismiss": "닫기",
+      "deny_offer_hint": "항상 허용은 지금 저장되고 작업의 다음 실행부터 적용됩니다. 이 작업에서 제거할 때까지 유지됩니다.",
+      "deny_offer_changed": "작업을 연 뒤에 변경되었습니다. 닫았다가 다시 열어 검토하세요.",
+      "deny_rules_heading": "이 작업에 허용됨",
+      "deny_rule_remove": "삭제",
+      "deny_offer_allow_job": "이 작업에 {{rule}} 항상 허용"
     },
     "servicesTab": {
       "channels": "채팅 플랫폼",
@@ -16700,7 +16739,9 @@
         "your_chat_sessions_were_restarted": "채팅 세션을 다시 시작했습니다. 메시지는 그대로 남아 있습니다.",
         "keep_the_screen_awake_while_computer_use_runs": "컴퓨터 사용 실행 중 화면 켜 두기",
         "keeps_the_display_on_while_the_agent_drives_your": "에이전트가 데스크톱을 조작하는 동안과 마지막 작업 후 최대 5분 동안 디스플레이를 켜 둡니다.",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "화면 보호기와 화면 잠금이 시작되지 않게 하며, 조직이 Mac에 설정한 잠금도 포함됩니다."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "화면 보호기와 화면 잠금이 시작되지 않게 하며, 조직이 Mac에 설정한 잠금도 포함됩니다.",
+        "live_view": "에이전트 창 라이브 뷰",
+        "live_view_summary": "팀원에게는 보이지 않습니다."
       },
       "computerUseSetup": {
         "dialog_title": "컴퓨터 사용 설정",

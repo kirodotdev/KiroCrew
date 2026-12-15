@@ -1688,14 +1688,14 @@ def _jira_custom_field_list(raw: list) -> list[str]:
 
     Only ``customfield_`` and ASCII digits is kept: the ids go into the issue
     request's field list as they are, so nothing else can change what it asks
-    for. Any other entry (a display name, say) is dropped with a warning.
+    for. Any other entry (a display name, say) is dropped, warned once per disk read.
     """
     ids: list[str] = []
     for item in raw:
         text = item.strip() if isinstance(item, str) else ""
         digits = text[len("customfield_") :]
         if not (text.startswith("customfield_") and digits.isascii() and digits.isdigit()):
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "dashboard.jira_auth custom_fields entry %r is not a Jira custom field id "
                 "(customfield_ and digits); it is ignored",
                 item,

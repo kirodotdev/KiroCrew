@@ -271,7 +271,13 @@ from kiro_crew.config.sections_channels import (  # noqa: F401
     _normalize_threshold_pair,
     _threshold_pct,
 )
-from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
+from kiro_crew.config.sections_computer_use import (  # noqa: F401
+    COMPUTER_USE_LIVE_MAX_FPS_CHOICES,
+    COMPUTER_USE_LIVE_MAX_FPS_DEFAULT,
+    ComputerUseConfig,
+    ComputerUseLiveConfig,
+    computer_use_live_max_fps_resolution,
+)
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
     DEFAULT_APPROVAL_MODES,

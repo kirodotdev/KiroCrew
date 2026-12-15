@@ -386,6 +386,7 @@ def build_member_section(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     soul_override: tuple[str, bool] | None = None,
+    dashboard_state: Any = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -393,6 +394,10 @@ def build_member_section(
     ``[DASHBOARD]`` block after it, exactly as they sit in the section, so a
     delivery can acknowledge them apart from the rest: both change on their own,
     the briefing on an edit and the block on every ``dashboard_save``.
+
+    ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
+    handed to the ``[DASHBOARD]`` block so it reads the session folds of the unit
+    the Dashboard tab draws; ``None`` reads the slot's newest unit.
 
     Layer ownership (precedence is the injection order — earlier outranks
     later — with ONE stated exception: layer 3's header explicitly claims
@@ -652,7 +657,7 @@ def build_member_section(
         # is paid for on every build.
         from kiro_crew import dashboard_agentic
 
-        dashboard = dashboard_agentic.turn_block(slug, member)
+        dashboard = dashboard_agentic.turn_block(slug, member, state=dashboard_state)
         if dashboard:
             parts.append("\n\n" + dashboard)
             if volatile_from is None:

@@ -1815,6 +1815,7 @@
         "health_unknown": "Inconnu",
         "kind_sso": "SSO",
         "kind_credential_process": "Processus d'identifiants",
+        "kind_login": "Connexion AWS",
         "kind_other": "Autre",
         "default_profile": "Profil par défaut",
         "not_connected_yet": "Pas encore connecté",
@@ -1823,6 +1824,7 @@
         "reconnect_error": "Impossible de charger les indications de reconnexion.",
         "reconnect_hint_sso": "Reconnectez-vous pour renouveler cette connexion, puis actualisez cette page.",
         "reconnect_hint_credential_process": "Exécutez cette commande dans votre terminal pour renouveler les identifiants, puis actualisez cette page.",
+        "reconnect_hint_login": "Exécute cette commande dans ton terminal et choisis ton projet dans le navigateur, puis actualise cette page. Pas de navigateur sur la machine qui exécute la commande ? Ajoute --remote.",
         "reconnect_hint_other": "Exécutez cette commande dans votre terminal pour rétablir la connexion, puis actualisez cette page.",
         "copy": "Copier",
         "copied": "Copié",
@@ -3258,7 +3260,8 @@
       "composer_action_footer_host": "{{productName}} a vérifié le brouillon. {{app}} ne le voit toujours pas.",
       "composer_action_needs_empty": "{{app}} ne peut insérer que dans un message vide. Vide d'abord le brouillon.",
       "composer_action_would_resolve": "Le texte de {{app}} commence par /, ! ou @, ou contient un $skill, un fichier ou une image : il s'exécuterait au lieu d'être envoyé comme texte. Il n'a pas été inséré.",
-      "composer_action_footer": "{{app}} ne voit pas ton brouillon. Son texte est inséré tel quel, et c'est toi qui choisis de l'envoyer."
+      "composer_action_footer": "{{app}} ne voit pas ton brouillon. Son texte est inséré tel quel, et c'est toi qui choisis de l'envoyer.",
+      "appSpotLabel": "Commandes de {{app}}"
     },
     "chatPane": {
       "agent_list": "Liste des agents",
@@ -5046,7 +5049,14 @@
         "slack_undelivered_attachment_channel_body": "Reconnecte Slack dans les Paramètres, puis renvoie-la. Une pièce jointe dans un canal Slack n’a pas été remise à l’agent.",
         "slack_undelivered_message_named_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un message dans #{{channel}} n’a pas été remis à l’agent.",
         "slack_undelivered_message_dm_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un message dans un message direct n’a pas été remis à l’agent.",
-        "slack_undelivered_message_channel_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un message dans un canal Slack n’a pas été remis à l’agent."
+        "slack_undelivered_message_channel_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un message dans un canal Slack n’a pas été remis à l’agent.",
+        "cron_deny_refused_title": "La tâche cron {{job}} a été refusée",
+        "cron_deny_refused_offer_body": "La règle {{rule}} a refusé : {{command}}. Examine-la dans la tâche pour l’autoriser.",
+        "cron_deny_refused_offer_body_about": "La règle {{rule}} a refusé : {{command}}. À propos de cette règle : {{about}}. Examine-la dans la tâche pour l’autoriser.",
+        "cron_deny_refused_body": "La règle {{rule}} a refusé : {{command}}. Cette règle ne peut pas être autorisée pour une tâche.",
+        "cron_deny_refused_body_about": "La règle {{rule}} a refusé : {{command}}. À propos de cette règle : {{about}}. Cette règle ne peut pas être autorisée pour une tâche.",
+        "cron_deny_allow_once_action": "Autoriser une fois et relancer",
+        "cron_deny_review_action": "Examiner dans la tâche"
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",
@@ -5214,7 +5224,7 @@
     "projectAwsProfile": {
       "bound_title": "Profil AWS de ce projet : {{profile}}",
       "inherited_from": "Défini sur le dossier parent {{dir}}",
-      "expired_title": "La connexion SSO de {{profile}} a expiré. Exécute aws sso login --profile {{profile}} dans un terminal.",
+      "expired_title": "La connexion de {{profile}} a expiré. Exécute aws sso login --profile {{profile}} dans un terminal, ou aws login --profile {{profile}} pour un projet AWS.",
       "unavailable_title": "{{profile}} ne peut pas se connecter à AWS pour le moment. Vérifie ses identifiants.",
       "default_chain": "Aucun profil (utiliser la connexion AWS de la passerelle)",
       "none_short": "Aucun profil",
@@ -8654,6 +8664,28 @@
       "retry_in": "Nouvel essai dans {{wait}}.",
       "retrying_now": "Nouvel essai en cours.",
       "retry": "Réessayer maintenant"
+    },
+    "computerUseLive": {
+      "live": "En direct · lecture seule",
+      "last_screenshot": "Dernière capture",
+      "reason_secure_field": "Pause : mot de passe",
+      "reason_walk_incomplete": "Pause : fenêtre trop grande",
+      "reason_window_unavailable": "Pause : fenêtre indisponible",
+      "reason_minimized": "Pause : fenêtre réduite",
+      "reason_blank": "Pause : fenêtre vide",
+      "reason_denied_app": "Pause : app non autorisée",
+      "reason_observation_withheld": "Pause : captures interdites",
+      "reason_no_desktop_session": "Pause : pas de bureau",
+      "reason_screen_locked": "Pause : écran verrouillé",
+      "reason_not_responding": "Pause : ne répond pas",
+      "reason_not_driving": "Arrêté : agent inactif",
+      "reason_consent_pending": "En attente d’une capture",
+      "reason_stalled": "Arrêté : capture trop lente",
+      "reason_busy": "Arrêté : autre chat en direct",
+      "reason_disabled": "Arrêté : Computer Use coupé",
+      "reason_live_off": "Arrêté : direct désactivé",
+      "reason_unsupported": "Indisponible ici",
+      "reason_other": "En pause"
     }
   },
   "hooks": {
@@ -9005,6 +9037,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "Résous ce qui empêche cette app de s’exécuter, puis sélectionne « Vérifier à nouveau ».",
+      "unsafe_name_hint": "Ce nom d’application ne peut pas figurer dans une commande à copier ; examine l’application dans un terminal extérieur au tableau de bord sur la machine qui héberge {{productName}} avant d’approuver son démarrage.",
       "title": "Exécuter au chargement du tableau de bord",
       "on": "Activé",
       "needs_approval": "Approbation requise",
@@ -9973,10 +10007,12 @@
         "err_changed": "Les hooks de ce dossier ont changé après l'affichage de cette liste, donc ils n'ont pas été activés. Envoie un message pour voir la nouvelle liste.",
         "err_config_changed": "La configuration de ce dossier a changé depuis l'affichage de cette carte, donc elle n'a pas été activée. Démarre un nouveau chat dans ce dossier pour voir la configuration actuelle et l'activer.",
         "err_blocked": "Crew ne peut pas approuver la configuration de ce dossier. Ouvre Détails pour en connaître la raison, corrige-la, puis démarre un nouveau chat dans ce dossier.",
+        "err_stale": "Démarre une nouvelle discussion pour voir les paramètres actuels de ce dossier. Rien n'a été activé, car ils ont changé après que cette ligne les a affichés.",
         "err_other": "Crew n'a pas enregistré ton choix. Recharge la page, puis réessaie.",
         "read_failed": "Crew n'a pas pu vérifier si les hooks du projet sont activés. Recharge la page pour voir leur état actuel.",
         "details": "Détails",
         "save_failed": "Impossible de modifier les hooks du projet",
+        "save_failed_claude": "Impossible de modifier les paramètres Claude Code",
         "show_commands": "Afficher les commandes"
       },
       "activityViewer": {
@@ -16286,7 +16322,6 @@
       "view_executions": "Exécutions",
       "view_list": "Liste",
       "add_job": "Ajouter une tâche",
-      "agent": "agent ·",
       "ask_in_chat": "demander dans le chat",
       "batch_delete_failed": "Échec de la suppression par lot",
       "browse_all_templates": "Parcourir tous les modèles",
@@ -16299,7 +16334,6 @@
       "click_again_to_confirm": "Clique à nouveau pour confirmer",
       "collapse": "Réduire",
       "command_shell": "commande · shell",
-      "confirm_delete_job": "Supprimer ?",
       "go_to_chat": "Aller à la conversation",
       "create_your_first_job": "Créer votre première tâche",
       "batchActions": {
@@ -16364,13 +16398,11 @@
       "deleting_2": "Suppression...",
       "disable_strict_schedule_allow_jitter": "Autoriser un léger délai aléatoire",
       "enable_strict_schedule_no_jitter": "Exécuter à l’heure exacte",
-      "error": "Erreur",
       "expand": "Développer",
       "failed": "Échec",
       "failed_to_load_jobs": "Échec du chargement des tâches",
       "filter_jobs": "Filtrer les tâches…",
       "hide_message": "Masquer le message",
-      "id": "ID",
       "job_could_not_be_deleted_many": "{{failed}} tâches sur {{count}} n’ont pas pu être supprimées",
       "job_could_not_be_deleted_one": "{{failed}} tâche sur {{count}} n’a pas pu être supprimée",
       "job_could_not_be_deleted_other": "{{failed}} tâches sur {{count}} n’ont pas pu être supprimées",
@@ -16390,14 +16422,12 @@
       "no_result": "Aucun résultat",
       "no_scheduled_jobs_yet": "Aucune tâche planifiée pour l'instant",
       "now": "maintenant",
-      "ok": "OK",
       "open_chat": "Ouvrir le chat",
       "or": "ou",
       "pause": "Suspendre",
       "partial": "Partiel",
       "partial_hint": "L'exécution s'est terminée, mais le contrôle de sécurité a refusé certains de ses appels d'outils.",
       "paused": "En pause",
-      "ready": "Prêt",
       "render_in": "Afficher dans",
       "resume": "Reprendre",
       "resume_to_run": "Reprendre pour exécuter",
@@ -16413,10 +16443,8 @@
       "select_all_jobs": "Tout sélectionner",
       "select_deselect_all_jobs_matching_the_current_fi": "Sélectionner / désélectionner toutes les tâches visibles (dossiers réduits exclus)",
       "start_from_a_pre_made_schedule": "Partir d'une planification prédéfinie",
-      "status": "Statut",
       "this_will_permanently_remove_the_scheduled_job_t": "Ceci supprimera définitivement la tâche planifiée. Cette action est irréversible.",
       "try_remind_me_to_check_my_pipeline_every_morning": "— essayez « rappelle-moi de vérifier mon pipeline chaque matin »",
-      "type": "Type",
       "strict_badge": "Heure exacte",
       "view_last_result": "Afficher le dernier résultat",
       "writes_badge_tooltip": "La tâche de ce modèle pousse des branches, ouvre des PR ou modifie des tickets. Ses garde-fous sont des instructions données à l’agent, pas une politique appliquée.",
@@ -16460,7 +16488,6 @@
       "never_runs_note": "Aucune date ne correspond · modifie la planification",
       "full_run_text_load_failed": "Impossible de charger le texte complet de la dernière exécution, le texte ci-dessous est donc peut-être tronqué. Les paramètres de la tâche ne sont pas affectés.",
       "jobs_table": "Tâches planifiées",
-      "type_crewmate": "Bot",
       "filter_by_crewmate": "Filtrer par Bot",
       "all_crewmates": "Tous les Bots",
       "section_yours": "Tes planifications",
@@ -16492,7 +16519,19 @@
       "waiting_to_start_hint": "Cette exécution n’a pas encore commencé. Une tâche récurrente démarre à un moment aléatoire après son heure planifiée, afin que les tâches ne démarrent pas toutes en même temps.",
       "cancel_waiting_run": "Annuler cette exécution avant son démarrage",
       "waiting_to_start": "En attente",
-      "starts_by": "Démarrage au plus tard à {{time}}"
+      "starts_by": "Démarrage au plus tard à {{time}}",
+      "last_ran_at": "Dernière exécution {{time}}",
+      "started_at": "Démarré {{time}}",
+      "last_run_failed": "Échec",
+      "deny_offer_text_command": "La règle {{rule}} a refusé la dernière exécution de cette tâche : {{command}}",
+      "deny_offer_about": "À propos de cette règle : {{about}}",
+      "deny_offer_about_pattern": "Cette règle refuse toute commande qui correspond à {{rule}}.",
+      "deny_offer_dismiss": "Ignorer",
+      "deny_offer_hint": "Toujours autoriser est enregistré maintenant et s’applique dès la prochaine exécution de la tâche. Il reste actif jusqu’à ce que tu le retires de cette tâche.",
+      "deny_offer_changed": "Cette tâche a changé depuis son ouverture. Ferme-la et rouvre-la pour l’examiner.",
+      "deny_rules_heading": "Autorisées pour cette tâche",
+      "deny_rule_remove": "Retirer",
+      "deny_offer_allow_job": "Toujours autoriser {{rule}} pour cette tâche"
     },
     "servicesTab": {
       "channels": "Plateformes de chat",
@@ -17592,7 +17631,9 @@
         "your_chat_sessions_were_restarted": "Tes sessions de chat ont été redémarrées. Tes messages sont toujours là.",
         "keep_the_screen_awake_while_computer_use_runs": "Garder l'écran allumé pendant l'exécution de Computer Use",
         "keeps_the_display_on_while_the_agent_drives_your": "Garde l'écran allumé pendant que l'agent pilote ton bureau, et jusqu'à cinq minutes après sa dernière action.",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "Empêche aussi l'économiseur d'écran et le verrouillage de l'écran de démarrer, y compris un verrouillage défini par ton organisation sur un Mac."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Empêche aussi l'économiseur d'écran et le verrouillage de l'écran de démarrer, y compris un verrouillage défini par ton organisation sur un Mac.",
+        "live_view": "Vue en direct de la fenêtre de l’agent",
+        "live_view_summary": "Tes coéquipiers ne la voient jamais."
       },
       "computerUseSetup": {
         "dialog_title": "Configurer Computer Use",

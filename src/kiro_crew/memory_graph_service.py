@@ -549,12 +549,35 @@ class StoreGraph:
         )
         if forced:
             self._forced_at = clock
-        if forced or stamp != self._stamp or self._revisions_moved():
-            self._reconcile(tier, now)
-            self._stamp = stamp
-        elif self._weights_key != self._weight_key(tier, now):
-            self._refresh_weights(tier, now)
+        # SQLite's own check of the layout file reads every page: once per file,
+        # again on a forced reconcile and on a SQLite error, never in a request.
+        if self._rebuild_damaged(again=forced):
+            return self._unbuilt_status()
+        try:
+            if forced or stamp != self._stamp or self._revisions_moved():
+                self._reconcile(tier, now)
+                self._stamp = stamp
+            elif self._weights_key != self._weight_key(tier, now):
+                self._refresh_weights(tier, now)
+        except sqlite3.DatabaseError:
+            # A SQLite error, the layout file's or the store's: only a damaged layout is rebuilt.
+            if not self._rebuild_damaged(again=not forced):
+                raise
+            return self._unbuilt_status()
         return STATUS_READY
+
+    def _rebuild_damaged(self, again: bool) -> bool:
+        """:meth:`LayoutSidecar.find_damage`; a damaged file is logged by store
+        (never path) and its build started."""
+        if not self.sidecar.find_damage(again):
+            return False
+        logger.warning(
+            "memory graph layout of store %s is damaged; rebuilding it from the store", self.name
+        )
+        with self._lock:
+            if self._build is None and not self._retry_wait():
+                self._start_build()
+        return True
 
     def due_to_ask(self) -> bool:
         """Whether :meth:`start_if_due` would look at this store at all: not yet

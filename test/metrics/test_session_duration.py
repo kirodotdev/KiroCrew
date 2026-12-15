@@ -1257,6 +1257,12 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "state, dropped when the chat's tab closes -- not the session registry, "
             "and it writes no crumb, so dropping a card cannot leave one behind"
         ),
+        "computer_use.live_source": (
+            "the Computer Use live view's DrivingRegistry, a dict[str, _Driving] of which "
+            "window each session's computer use calls drive, bounded at "
+            "MAX_TRACKED_SESSIONS by evicting an idle entry -- not the session registry, "
+            "and it writes no crumb, so evicting an entry cannot leave one behind"
+        ),
     }
 
     @staticmethod

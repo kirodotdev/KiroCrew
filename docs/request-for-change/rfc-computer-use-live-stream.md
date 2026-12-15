@@ -1,6 +1,6 @@
 ---
 title: Computer Use streams the window it drives to its owner (read-only, each frame under the screenshot floor, off by default)
-status: accepted
+status: partial
 author: bolichen97
 created: 2026-12-07
 last-audited: 2026-12-08
@@ -14,13 +14,21 @@ superseded-by: []
 
 # RFC: Computer Use streams the window it drives to its owner
 
-**Status:** `accepted` 2026-12-08 by maintainer bolichen97 in
+**Status:** `partial`. Accepted 2026-12-08 by maintainer bolichen97 in
 [the sign-off on #49357](https://github.com/kirodotdev/KiroCrew/pull/49357#issuecomment-7534515139),
-as written. Nothing is built; it changes no code. Measured against main `579c069257`. The First
-Principles lane reads the base, so the stream pull request, which carries parts L, M and W, waits
-until this document is on main as `accepted`. Part C changes no behaviour and may land first, in a core Computer Use pull
-request. The stream pull request sets `partial`, and the defaults pull request, which carries
-part O, sets `implemented`.
+as written, measured against main `579c069257`. Part C is on main
+(`config/sections_computer_use.py`). The stream pull request builds part L
+(`live_frames.py`, `website/src/live/`) and part M: the rules (`computer_use/live_source.py`),
+the hub and routes (`dashboard/computer_use_live_hub.py`,
+`dashboard/handlers/computer_use_live.py`), the card and the setting, and the macOS source
+(`computer_use/live_capture_macos.py`), and part W, the Windows source
+(`computer_use/live_capture_windows.py`), with `computer_use.live.enabled` off. Part W's
+proof showed `PrintWindow` blocking for the whole of a 10 s hang, so part W adds the
+`not_responding` pre-check, as `windows_ffi.window_responds` with a 250 ms bound. Part M's proof caught a password field that appeared between a
+tick's walk and its capture in a frame, so every frame leaves on a walk read after its
+capture, and that walk serves as the walk before the next frame's capture, so a running
+stream still walks once per frame. Part O (on by default)
+waits for the defaults pull request, which sets `implemented`.
 
 ## Summary
 
@@ -159,11 +167,17 @@ No part imports the one above it.
 
 ### The floor on every frame
 
-- One frame is one fresh walk of the target window at the session's latest walk budget
-  (`Snapshot.walk_budget`), then one in-memory capture, in that order, inside `live_frame`.
+- One frame is one in-memory capture of the target window between two walks of it at the
+  session's latest walk budget (`Snapshot.walk_budget`), in that order, inside `live_frame`.
+  A capture that attached a JPEG is followed by a fresh walk at the same budget, and the
+  frame leaves on that walk: a secure element, a truncated walk or another window in it
+  holds the frame. That walk is kept and serves as the walk before the next frame's
+  capture when it read the same window at the same budget less than 6 s ago (the longest
+  gap the duty cap leaves between two ticks that did not stall) and permits a screenshot;
+  otherwise the next frame walks afresh.
 - The backend refuses before it encodes when the walk holds a secure element, was truncated or
   depth-truncated, or names an unknown window: the same check as `capture_snapshot_image`. The
-  service checks again. The walk is then thrown away.
+  service checks again. A walk is never kept past the next frame.
 - There is no focus-only probe. The system-wide focused element answers for whatever the person
   at the machine is using, which is the wrong element for a background window
   (`_focused_element` in `computer_use/snapshot_macos.py` says why), so it is not read.
@@ -208,7 +222,7 @@ least once a second.
   for the browser card ([browser spec](../system-specs/modules/browser.md)).
 - **The reasons are a closed set:** `secure_field`, `walk_incomplete`, `window_unavailable`,
   `minimized`, `blank`, `denied_app`, `observation_withheld`, `not_driving`, `not_watched`,
-  `consent_pending`, `stalled`, `not_responding` (only if part W adds its pre-check), `busy`,
+  `consent_pending`, `stalled`, `not_responding` (Windows, from part W's pre-check), `busy`,
   `disabled`, `live_off`, `unsupported`, `no_desktop_session` and `screen_locked`.
 
 ### Rate and encoding
@@ -227,7 +241,8 @@ least once a second.
   bitmap digest and skips the encode.
 - **Idle step-down.** After 2 s with an unchanged walk fingerprint, ticks drop to 1 fps. They
   return to the full rate when the fingerprint changes, a dispatch starts or ends, or visibility
-  changes. The end of each dispatch triggers an immediate tick.
+  changes. The end of each dispatch wakes the next tick early: at the full rate, still
+  within the duty cap and `max_fps`.
 - **Contention.** A tick is skipped, never queued, while a model walk or capture of the same window
   is in flight.
 - **Nominal resolution.** `kCGWindowImageNominalResolution` goes on the stream path only if part M's
@@ -288,8 +303,9 @@ least once a second.
 ### The setting
 
 - `computer_use.live` is a new dataclass, `ComputerUseLiveConfig`, with `enabled` (default false)
-  and `max_fps`, in a new `config/sections_computer_use_live.py`, read like `BrowserLiveConfig`.
-  It nests on `ComputerUseConfig` after part C, and `config/section_builders.py` gains one line.
+  and `max_fps`, in `config/sections_computer_use.py` beside the class it nests on, read like
+  `BrowserLiveConfig`. It nests on `ComputerUseConfig` after part C, and
+  `config/section_builders.py` gains one line.
 - `ComputerUseConfig`'s docstring gains one sentence: `live.enabled` is a display preference, not
   an enable. It grants no capability, frames reach only the owner's dashboard, and each frame is
   a window `computer_get_state` can already capture.
@@ -501,7 +517,7 @@ Each is bounded. None is declared safe.
   its floor is weaker than the model's.
 - **Action-paced frames only,** one capture after each mutating action's refresh walk. No idle
   cost, but one frame per action and nothing during a long one, with the same hub, routes and gate
-  to build. Folded in: the end of each dispatch triggers an immediate tick.
+  to build. Folded in: the end of each dispatch wakes the next tick early.
 - **Stage 1 in a capture child.** Bounds a native fault to the stream, but adds a spawn row and
   supervision, and Stage 1 adds no crash-class native surface. Kept as a Stage 2 trigger.
 - **Change-driven OS streams from day one** (ScreenCaptureKit, Windows.Graphics.Capture). Near-zero

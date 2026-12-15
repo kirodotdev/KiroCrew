@@ -675,6 +675,9 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `bots:wake`, and
      `GET /v1/crew/chats` (`crew_api_chats`), which lists the user's chats as
      metadata to a credential that holds `chats:list`, and
+     `POST /v1/crew/knowledge/search` (`crew_api_knowledge`), which searches the
+     user's knowledge library for a credential that holds the entitlement
+     `knowledge.read` and the scope `knowledge:read`, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds

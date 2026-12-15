@@ -418,6 +418,50 @@ Computer use still works there. If the check fails, the dialog names why, for
 example that no window it may use is open or that a window's controls could not
 be read. Fix that, then choose **Check again**.
 
+## Watch the window it drives
+
+While the agent works, the **desktop view** in the bottom-left corner of the dashboard
+shows the window it drives. By default it shows the screenshots the agent's own reads
+took, so it changes only when the agent looks again.
+
+For a live picture, turn on **Live view of the agent's window** in
+Settings > Computer Use > **More**. It is off by default. While the desktop view is open
+in a tab you can see, Kiro Crew captures that window itself, up to the **Max frame
+rate** you pick (1, 2 or 5 frames a second). Capturing takes at most a quarter of the
+time, so a large window updates more slowly. Each frame passes the same checks as the
+agent's own screenshot, and the window is read again right after each capture, so a
+password field that appears during one holds that frame too. Frames are never saved or
+shown to the agent.
+
+- The view's footer says **Live**, or why the stream paused or stopped: a password field
+  on screen, an app that is off limits, a locked screen, another chat that is streaming,
+  and so on. On Windows a minimized window says **Paused: window minimized**; on a Mac a
+  minimized or hidden window says **Paused: window unavailable**. When it pauses or
+  stops, the view keeps the last live picture and its time until a newer screenshot of
+  the agent arrives. Collapse the view and open it again, and it shows the agent's last
+  screenshot until the next live picture. **Last screenshot** means the view shows a
+  picture taken earlier, not the live window.
+- The stream stops once no tab shows the view (you collapse or close it, or hide the
+  tab), ten seconds after the agent's last action, and at the end of its turn.
+- Every dashboard signed in as this computer's owner gets the frames, including one you
+  reach through an app that relays your own dashboard, such as Crew Tunnel. A Shared Crew
+  teammate never does, and a request made with an app's own token is refused. An app's
+  backend can still sign in as you through this computer's local secret, as Crew Tunnel
+  does, and then it gets the frames too.
+- The stream runs on a Mac and on a Windows PC. On a Mac it starts only after one of
+  the agent's own screenshots in this run came back, so the stream is never the first
+  capture that asks macOS for the screen recording permission. Until then the footer
+  says it is waiting for the agent's first screenshot.
+- On Windows the stream pauses while the PC is locked or its remote session is
+  disconnected, even though Windows would still let it capture the window, and while
+  the window is not responding. A window that stops responding while a frame is being
+  read stops the stream instead, until the agent's next screenshot of that window.
+- On a computer whose driver cannot stream, the view says so and keeps showing the
+  agent's screenshots.
+- To watch from another computer, forward the dashboard's port over SSH
+  (`ssh -NL 5476:localhost:5476 <host>`, with `-C` on a slow link). Do not open the
+  port to the network.
+
 ## Keep the screen awake while it drives
 
 Turn on **Keep the screen awake while Computer Use runs** in Settings > Computer Use >

@@ -311,5 +311,12 @@
  * Level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
  * `nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository
  * check for a git the backend runs outside the sandbox; a page gains nothing at that level.
+ * Level 99 adds `useComposerSpots`: a startup component's own box just right of the
+ * docked composer's send button, with that composer's session, whether its draft is
+ * empty and whether it offers a send. At most two apps get a box, first come, first
+ * served; it grants nothing, and a startup component that calls it cannot send through
+ * the SDK (`useHostSessions()` `send`, `decide` and `create`, `createChat`, an `openChat`
+ * that would send), and
+ * its scoped client writes only to its own `/api/apps/<name>/` routes.
  */
-export const APP_SDK_LEVEL = 98
+export const APP_SDK_LEVEL = 99

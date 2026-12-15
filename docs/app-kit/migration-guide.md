@@ -6,8 +6,9 @@ supported integration paths step by step:
 
 - **Dashboard UI pages (TypeScript/React)** → the host-provided
   `@kirocrew/app-sdk` hooks (`useAppApi`, `useAppEvents`, …).
-- **Python apps / external CLI tools** → the source-only standalone
-  `kirocrew-client` package under `packages/kirocrew-client-py/`.
+- **Python apps / external CLI tools** → the standalone
+  `kirocrew-client` package under `packages/kirocrew-client-py/`, released to
+  PyPI as a pre-release.
 
 ## Why Migrate
 
@@ -148,8 +149,15 @@ custom HTTP client, WS manager, and auth helper files.
 
 ### Step 1: Install
 
-The package is not published to PyPI or included in the main wheel. Install it
-from a Kiro Crew source checkout:
+The package is not included in the main wheel. It is released to PyPI as
+`kirocrew-client`, as a pre-release:
+
+```bash
+python -m pip install --pre kirocrew-client
+```
+
+Until its first release is on PyPI, or to use changes that are not released,
+install it from a Kiro Crew source checkout:
 
 ```bash
 python -m pip install -e /path/to/KiroCrew/packages/kirocrew-client-py

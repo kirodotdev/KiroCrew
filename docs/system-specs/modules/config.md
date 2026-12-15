@@ -2290,10 +2290,20 @@ one `_crew_autocompact_pct` reads with (each keeps `0` as "use the default"), an
 one for `knowledge.extraction_pool_size`. `_clamp_security_bounds` reports the fields
 it lists before the builders run, so those reach their builders in range, and
 `_load_background_hold_secs` logs its own clamp. `_history_idle_hours`,
-`_work_ledger_max_depth`, `_load_background_hold_secs`, `_load_idle_exempt_keys` and the
-checks in `SkillsConfig.__post_init__` and `SessionSummaryConfig.__post_init__` log their
-own fallback, floor, clamp or refusal through `_warn_agent_field_once`, the `agent`
-coercers' warn-once set, which the same disk read clears.
+`_work_ledger_max_depth`, `_load_background_hold_secs`, `_load_idle_exempt_keys`,
+`_jira_custom_field_list`, `_relay_viewer_targets`, `coerce_runtime_ceiling`,
+`_tailscale_config_from`, `shared_crew_config_from`, the `github_hosts`,
+`bitbucket_server_hosts` and `gerrit_hosts` coercers, `coerce_child_env_defaults`,
+`coerce_agent_env`, `_read_skip_permissions`, `_validated_stt_custom_sha256`,
+`_validated_stt_custom_path`, `_validate_tracking_channels`,
+`_validate_allowed_users`, `_validate_telegram_activation` and the checks in
+`SkillsConfig`, `SessionSummaryConfig`, `InstancesConfig` and `TelemetryConfig`'s
+`__post_init__` log their own fallback, floor, clamp or refusal through
+`_warn_agent_field_once`, the `agent` coercers' warn-once set, which the same disk read
+clears. So do `_coerced_section`'s notice that a whole section is not a JSON object, the
+loader's checks of `publish.allowed_destinations`, `workspaces`, the `memory_stores`
+names and `default_memory_store`, and its notice that a degraded load skips the
+write-back.
 A channel's `soft_threshold_pct`/`hard_threshold_pct` report through `read` as well,
 the soft read bounded by the hard value (`_threshold_pair`); the `agent` start widths
 (`session_start_concurrency` and its two siblings) through `read`'s bounds; and
@@ -3869,7 +3879,11 @@ Consequences, and they are the point:
   take it live. One deliberate exception: the Remote Control guard's section-wide
   `"tunnel"` applier (`remote_control/guard.py`) reads `tunnel.relay_enabled`, which
   stays `restart=True` because turning it on needs a restart, and acts on its off
-  edge live by stopping the relay; it never starts one.
+  edge live by stopping the relay; it never starts one. It also keeps the relay
+  settings config names, so `GET /api/remote-control` reports `restart_needed`
+  while a relay that is not connected runs on `tunnel.relay_lease_*` values that
+  config has since changed to ones the relay's settings check passes, or whose
+  start those values refused once the saved ones pass.
 - **Review checklist for a new field.** An unmarked field is a UI-visible
   promise ("this applied live"), and nothing mechanical ties that promise to
   code. So a PR that adds a config field must name, in its description, one of:
@@ -3906,7 +3920,9 @@ The schema is the source of truth: a key needs a restart exactly when
 namespace whose per-conversation generation counters are seeded at boot, so a live
 flip could resume a stale session persisted under the other namespace),
 `memory.embedding_provider`, `memory.embedding_dim`, `memory.ollama_url`,
-`memory.ollama_model`, `memory.ollama_allow_remote`, `memory.embed_model_path`,
+`memory.ollama_model`, `memory.ollama_allow_remote`, `memory.ollama_auth`,
+`memory.ollama_aws_region`, `memory.ollama_aws_service`,
+`memory.ollama_aws_profile`, `memory.embed_model_path`,
 `memory.embed_model_id`,
 `knowledge.extraction_effort`, most of `mcp_gateway.*` (every field except
 `enabled`, `apps_enabled` and `resolve_once_refresh_hours`),
@@ -4110,7 +4126,7 @@ class SessionConfig:
     idle_compaction_min_context_pct: float = 50.0  # context usage % below which an idle chat is left alone; below about 40% on kiro a compaction costs more than the cold resend it saves (rfc-idle-compaction-before-cache-expiry.md, section 2.3). Load-time clamped to its own [40.0, 90.0] pair, IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN and IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX in config/sections_limits.py, so a value below 40 loads as 40. Editable from the Idle Compaction Minimum Context field under that switch, disabled while the switch is off; its _EDITABLE_CONFIG row clamps through the loader's own _safe_float and returns a clamp_notice, so the write stores what a load of the same value produces
     pool_size: int = 0             # pre-warmed kiro-cli processes kept ready for instant session start; 0 (the default) disables. Single source of truth: DEFAULT_POOL_SIZE, read by both the field default and load()'s file-parse fallback. Load-time clamped to [0, 10]
     kas_delete_delay_secs: int = 0  # on kas, seconds a task-runner session's record and a reused workflow worker's previous conversation stay on disk after the session ends, before the released_sessions sweep deletes them; 0 (the default) deletes at once, as does a process the sandbox launched (sandbox_launch_mark). Load-time clamped to [KAS_DELETE_DELAY_SECS_MIN, KAS_DELETE_DELAY_SECS_MAX] = [0, 86400]. Point-of-use reads: open_task_session reads SessionManager._cfg (kept current by the session applier) as each task session opens; the workflow worker reads KiroCrewConfig.load() before each reuse. Needs an engine that advertises sessionCapabilities.close. A record that comes due while another backend is selected waits until kas is selected again. See session.md "Released KAS session records".
-    watchdog_rss_max_mb: int = 4096   # DEFAULT_WATCHDOG_RSS_MAX_MB: recycle a session when its process tree RSS exceeds this many MiB; 4096 sits above a fresh tree with up to about 25 local MCP servers (about 0.6 GB plus 0.11 GB per local server, measured on Windows) and still bounds a runaway one; a runtime over it at the watchdog's second reading of its process (many servers, or a first turn that made it large) is held at its own footprint, with no notice, and recycled only past twice that; not one read under it more than two and a half of the cleanup loop's longest ticks (750 s) before, which has grown, and not one whose chat has a recycle record when it is first read, which the rebound rule and the ceiling judge alone; 0 disables; the internal background runtime recycles at BACKGROUND_RSS_FALLBACK_MB (1536), or at this value when it is lower. Busy sessions (turn in flight) are never recycled, and neither is a parent whose sub-agents are still running, queued, or delivering their results on its runtime. A session that keeps growing back over it is held after three recycles in a row and its chat names this setting (session.md "RSS-threshold recycle").
+    watchdog_rss_max_mb: int = 4096   # DEFAULT_WATCHDOG_RSS_MAX_MB: recycle a session when its process tree RSS exceeds this many MiB; 4096 sits above a fresh tree with up to about 25 local MCP servers (about 0.6 GB plus 0.11 GB per local server, measured on Windows) and still bounds a runaway one; a runtime over it at the watchdog's second reading of its process (many servers, or a first turn that made it large) is held at its own footprint, with no notice, and recycled only past twice that; not one read under it more than two and a half of the cleanup loop's longest ticks (750 s) before, which has grown, and not one whose chat has a recycle record when it is first read, which the rebound rule and the ceiling judge alone; 0 disables; the internal background runtime recycles once it grows past BACKGROUND_RSS_FALLBACK_MB (1536), or past this value when it is lower. Busy sessions (turn in flight) are never recycled, and neither is a parent whose sub-agents are still running, queued, or delivering their results on its runtime. A session that keeps growing back over it is held after three recycles in a row and its chat names this setting (session.md "RSS-threshold recycle").
     watchdog_end_leftovers_mid_turn: bool = False  # a session over watchdog_rss_max_mb DURING a turn whose memory is held by processes in its runtime's session but outside its process tree (a timed-out shell command's job, reparented to init; on Windows, a member of the runtime's Job object whose parent exited): False logs them and posts one notice per turn; True also ends them then (Linux, pinned pidfd signals). Off by default because such a process can be deliberate background work. Read at the point of use, every cleanup tick (session_cleanup_leftovers.end_mid_turn_enabled), so no applier and no restart.
     harness_background_hold_secs: int = 3600  # DEFAULT_HARNESS_BACKGROUND_HOLD_SECS: how long after a harness (Claude Code) launches background work (a Workflow or backgrounded Bash) the idle sweep and the RSS recycle still keep its session (session_background_hold.background_hold_secs, read every sweep). Load-time clamped to [HARNESS_BACKGROUND_HOLD_SECS_MIN, HARNESS_BACKGROUND_HOLD_SECS_MAX] = [300, 86400] with a warning; non-int loads as the default. Config-file-only (no dashboard write path). An idle-sweep reset past the hold posts the recycle notice naming the launched work. See session.md "Harness background work".
     max_per_creator: int = 50  # DEFAULT_MAX_PER_CREATOR: how many live sessions one creator (a Bot's own chat, a conductor) may hold; the default of `dashboard.state.MAX_SLOTS_PER_CREATOR`. Load-time clamped to [MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX] = [10, 450], one pair shared with the Settings write gate (`_EDITABLE_CONFIG`) and the `_SECURITY_BOUNDED_FIELDS` sweep; a value that is not a whole number loads as 50. The ceiling is `MAX_LIVE_SLOTS` (500) minus a reserve of 50, so one creator can never hold every live session. Read at each create, fork, revive and handoff through `dashboard.state.max_slots_per_creator` (the watcher's snapshot when armed, else a load), so a change needs no restart. Settings > Chat > Sessions > Sessions per creator
@@ -4571,9 +4587,10 @@ pass `--profile`.
     `require_owner_dashboard_request` gate.
   - The GET returns the binding (`profile`, `boundDir`), the picker's names
     (AWS Control registry names plus mapped values, charset-checked) and a health
-    word. The health word is `ok`, `expired` (an SSO profile whose
+    word. The health word is `ok`, `expired` (an SSO or `aws login` profile whose
     `aws_consent.probe_identity` fails) or `unavailable`. No account id, ARN or CLI
-    text is returned.
+    text is returned. The pill is not told which of the two sign-ins ran out, so its
+    `expired` line names both commands, `aws sso login` and `aws login`.
   - The PUT binds exactly the given directory, or unbinds it with `profile: ""`,
     through `update_config_locked` under `run_config_write`.
 
@@ -4645,6 +4662,24 @@ model that the whole tree would not, and any rule that does not hold sends the w
 tree. `_build_computer_use_config` reads it with `_safe_bool`, and the reader in
 `refresh_diff.on` accepts only a literal `true`, so a missing or malformed value
 sends the whole tree.
+
+#### `computer_use.live`: the owner's live view, a display preference
+
+`ComputerUseLiveConfig` (`config/sections_computer_use.py`) nests on
+`ComputerUseConfig` as `live`, with `enabled` (default **off**) and `max_fps` (`1`, `2`
+or `5`, default `5`). Like `cursor_motion` it is a display preference, not an enable:
+it grants no capability, frames reach only the owner's dashboard, and each frame is a
+window `computer_get_state` could already capture, under the same floors
+([computer-use.md](computer-use.md)). It is never a governance scope, a capability row
+or a keystone key. `from_raw` reads only a real `true` as on, so a hand-written `"true"`
+stays off, and a frame rate it cannot read is the default ceiling. Settings saves it
+through `PUT /api/computer-use/config` as the nested `live` object, merged key by key
+into `config.json`; the PUT refuses a non-bool `enabled`, a `max_fps` outside the
+choices and an unknown key with `400 invalid_field_type`, and writes nothing.
+
+An agent shell that can write `config.json` can turn it on, so "off by default" does
+not mean "nobody gets it without choosing". What it can then cause is bounded by the
+stream's own start conditions, not by this setting.
 
 ### Session Environments: configuration only
 

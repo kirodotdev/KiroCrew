@@ -46,7 +46,20 @@ _CHILD = textwrap.dedent("""
         operation="execute_bash",
     )
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    if sys.platform == "darwin":
+        # macOS checks RLIMIT_FSIZE against the descriptor's offset, which is 0 for a fresh
+        # O_APPEND descriptor, and refuses the take-back truncate too (length > limit). So the
+        # limit cannot end the write partway through: take the kernel out and fail the same way.
+        import errno, os
+        import kiro_crew.sel_append as sel_append
+
+        def short_then_full(fd, data, path):
+            os.write(fd, data[:40])
+            raise OSError(errno.EFBIG, "File too large")
+
+        sel_append._write_all = short_then_full
+    else:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
     try:
         log.log(event, critical=True)
     except OSError as exc:

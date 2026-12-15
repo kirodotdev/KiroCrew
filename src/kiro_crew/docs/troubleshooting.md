@@ -116,7 +116,7 @@ installation with Kiro Pro. It does not establish the
 underlying root cause and may not resolve every model
 entitlement issue.
 
-### The default kiro-cli backend is not on PATH
+### kiro-cli is not on PATH
 
 `agent.provider` is fixed to ACP, while `agent.acp_backend` selects the ACP
 harness. With the default blank backend, the gateway runs the KAS harness

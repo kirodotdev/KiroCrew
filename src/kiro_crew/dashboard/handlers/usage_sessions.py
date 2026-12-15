@@ -12,9 +12,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import stat
 import time
+from array import array
+from bisect import bisect_left
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -66,8 +69,10 @@ _SESSIONS_CACHE_LOCK = LoopBoundLock()
 # Per-transcript counts from the last parse, keyed on the resolved path and
 # checked against ``(st_mtime_ns, st_size)``: a refresh reads again only the
 # transcripts that changed since. Each parse replaces the whole map with the
-# entries it saw, so a deleted transcript leaves it on the next parse.
-_TRANSCRIPT_COUNTS: dict[str, tuple[int, int, str | None, int, int]] = {}
+# entries it saw, so a deleted transcript leaves it on the next parse. A KAS
+# record's entry also holds the times of its tool calls inside the window it
+# was read in, which a later parse counts against its own window.
+_TRANSCRIPT_COUNTS: dict[str, tuple[int, int, str | None, int, int, array[float]]] = {}
 
 
 #: The transcript file inside each KAS record directory.
@@ -192,12 +197,23 @@ def _count_row(obj: dict, kas: bool) -> tuple[int, int]:
     A kiro-cli row states its kind in a top-level ``kind`` field, and a KAS row
     states it in ``payload.type``. KAS assistant rows include reasoning steps, and of
     those rows a message is one whose ``operationType`` is ``Say``.
+
+    A kiro-cli ``ToolResults`` row answers every tool use of the reply before it,
+    one ``toolResult`` in its ``data.content`` per call, so it adds that many tool
+    calls; a row that lists none adds one.
     """
     if not kas:
         kind = obj.get("kind", "")
         if kind in ("Prompt", "AssistantMessage"):
             return 1, 0
-        return (0, 1) if kind == "ToolResults" else (0, 0)
+        if kind != "ToolResults":
+            return 0, 0
+        data = obj.get("data")
+        content = data.get("content") if isinstance(data, dict) else None
+        if not isinstance(content, list):
+            return 0, 1
+        results = sum(1 for c in content if isinstance(c, dict) and c.get("kind") == "toolResult")
+        return 0, max(results, 1)
     payload = obj.get("payload")
     if not isinstance(payload, dict):
         return 0, 0
@@ -207,15 +223,19 @@ def _count_row(obj: dict, kas: bool) -> tuple[int, int]:
     return (0, 1) if row_type == "tool_call" else (0, 0)
 
 
-def _count_transcript(path: Path, kas: bool) -> tuple[str | None, int, int] | None:
-    """A transcript's (day, messages, tool calls), or ``None`` when it cannot be read.
+def _count_transcript(path: Path, kas: bool) -> tuple[str | None, int, int, array[float]] | None:
+    """A transcript's (day, messages, tool calls, call times), or ``None`` when it cannot be read.
 
     The day is the local day of the first row that carries a timestamp, or ``None``
-    when no row carries one.
+    when no row carries one. The call times are a KAS record's tool calls as epochs,
+    oldest first, so a later parse counts the calls of its own window without a read;
+    a call without a parseable timestamp sorts last, inside every window. A kiro-cli
+    transcript has none.
     """
     day = None
     msgs = 0
     tools = 0
+    calls_at: list[float] = []
     try:
         with path.open("rb") as fh:
             for line in bounded_records(fh, path, label="usage.sessions"):
@@ -230,9 +250,12 @@ def _count_transcript(path: Path, kas: bool) -> tuple[str | None, int, int] | No
                 row_msgs, row_tools = _count_row(obj, kas)
                 msgs += row_msgs
                 tools += row_tools
+                if kas and row_tools:
+                    called = _parse_row_ts(str(obj.get("timestamp") or ""))
+                    calls_at.append(math.inf if called is None else called)
     except (OSError, UnicodeDecodeError):
         return None
-    return day, msgs, tools
+    return day, msgs, tools, array("d", sorted(calls_at))
 
 
 #: The ``surface`` prefix of a background one-liner's row (a title, a tag, a
@@ -412,17 +435,17 @@ def _parse_sessions() -> dict:
     # Sessions on a harness that writes none of the transcripts above (Claude
     # Code), and KAS sessions, are counted from their usage rows, tool calls
     # included. A row written before ``tool_calls`` carries none: a KAS record
-    # still on disk then adds the tool calls it holds beyond the rows, and one
-    # the rows do not name (a turn written before ``harness``) is counted from
-    # the record.
+    # still on disk then adds the tool calls it holds inside the window beyond
+    # the rows, and one the rows do not name (a turn written before ``harness``)
+    # is counted from the record.
     shard_sessions, row_owned = _shard_sessions(_SESSIONS_HISTORY_DAYS)
 
     global _TRANSCRIPT_COUNTS
     previous_counts = _TRANSCRIPT_COUNTS
-    seen_counts: dict[str, tuple[int, int, str | None, int, int]] = {}
-    # (mtime, day, messages, tool calls, KAS session id) of every transcript in the
-    # window; the id is None for a kiro-cli transcript.
-    counted: list[tuple[float, str | None, int, int, str | None]] = []
+    seen_counts: dict[str, tuple[int, int, str | None, int, int, array[float]]] = {}
+    # (mtime, day, messages, tool calls, KAS session id, call times) of every
+    # transcript in the window; the id is None for a kiro-cli transcript.
+    counted: list[tuple[float, str | None, int, int, str | None, array[float]]] = []
 
     for f, kas, leaf in transcripts:
         sid = f.parent.name if kas else None
@@ -440,7 +463,9 @@ def _parse_sessions() -> dict:
             unchanged = previous_counts.get(str(f))
             if unchanged is not None and unchanged[:2] == (leaf.st_mtime_ns, leaf.st_size):
                 seen_counts[str(f)] = unchanged
-                counted.append((leaf.st_mtime, unchanged[2], unchanged[3], unchanged[4], sid))
+                counted.append(
+                    (leaf.st_mtime, unchanged[2], unchanged[3], unchanged[4], sid, unchanged[5])
+                )
                 continue
         # Validate path through hooks.py (resolves symlinks, checks sensitive)
         resolved_str = validate_file_path(str(f))
@@ -479,7 +504,7 @@ def _parse_sessions() -> dict:
         cached = previous_counts.get(key)
         if cached is not None and cached[:2] == (st.st_mtime_ns, st.st_size):
             seen_counts[key] = cached
-            day, msgs, tools = cached[2], cached[3], cached[4]
+            day, msgs, tools, calls_at = cached[2], cached[3], cached[4], cached[5]
         else:
             parsed = _count_transcript(resolved, kas)
             if parsed is None:
@@ -488,19 +513,27 @@ def _parse_sessions() -> dict:
                 # warning rather than vanishing from the totals.
                 refused_transcripts += 1
                 continue
-            day, msgs, tools = parsed
-            seen_counts[key] = (st.st_mtime_ns, st.st_size, day, msgs, tools)
-        counted.append((mtime, day, msgs, tools, sid))
+            day, msgs, tools, calls_at = parsed
+            # The window only moves on, so a call before it now never counts
+            # again: the cache keeps the window's calls alone. shortcut: a wall
+            # clock set back leaves the dropped calls out until the record
+            # changes; keep every time if a clock that steps back matters here.
+            calls_at = calls_at[bisect_left(calls_at, cutoff) :]
+            seen_counts[key] = (st.st_mtime_ns, st.st_size, day, msgs, tools, calls_at)
+        counted.append((mtime, day, msgs, tools, sid, calls_at))
 
-    for mtime, day, msgs, tools, sid in counted:
+    for mtime, day, msgs, tools, sid, calls_at in counted:
         if sid in row_owned:
             # Counted from its rows below; a session the rows leave out (a
             # sub-agent, a background call) adds nothing here either. The record
-            # holds every turn's tool calls, the rows only those written since
-            # ``tool_calls``, so the session counts the larger: the record adds
-            # what it holds beyond the rows.
+            # holds every turn's tool calls, the rows only the window's turns
+            # written since ``tool_calls``, so the session counts the larger of
+            # the rows and the record's calls inside the window: the record adds
+            # what it holds there beyond the rows. Its calls from before the
+            # window stay out, as the window's messages do.
             if sid in shard_sessions:
-                extra = max(tools - (shard_sessions[sid][2] or 0), 0)
+                in_window = len(calls_at) - bisect_left(calls_at, cutoff)
+                extra = max(in_window - (shard_sessions[sid][2] or 0), 0)
                 daily_tools[shard_sessions[sid][0]] += extra
                 total_tools += extra
             continue

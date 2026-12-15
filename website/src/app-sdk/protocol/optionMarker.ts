@@ -1,3 +1,5 @@
+import { closedFenceSpans } from './keepVisibleMarker'
+
 // Canonical [OPTION(S):] follow-up-pill marker regex — the single source of truth
 // for the frontend, mirroring the backend's ReDoS-hardened OPTIONS_RE_LINE
 // (src/kiro_crew/constants.py). Import this instead of hand-rolling a copy so the
@@ -413,11 +415,18 @@ const HEAD_CAP = 256
  * line. A line is accepted or refused whole: when its final candidate is refused, nothing on
  * it is a marker, so `[OPTIONS: A] [OPTIONS: B then arr[0]` keeps both as written.
  * Siblings join only when the final marker offers a label, as on every channel. Labels that
- * cross a line break are refused too, since the pattern's body stops only at `\n`. */
+ * cross a line break are refused too, since the pattern's body stops only at `\n`. A line
+ * inside a closed code fence is code, so nothing on it is a marker (`closedFenceSpans`). */
 export function findOptionMarkers(content: string): RegExpMatchArray[] {
   if ([...content.matchAll(new RegExp(HEAD_RE))].length > HEAD_CAP) return []
   const out: RegExpMatchArray[] = []
+  let fenced: [number, number][] | null = null
+  let at = 0
   for (const m of content.matchAll(new RegExp(OPTION_MARKER_RE))) {
+    if (fenced === null) fenced = closedFenceSpans(content)
+    const start = m.index ?? 0
+    while (at < fenced.length && fenced[at][1] <= start) at++
+    if (at < fenced.length && fenced[at][0] <= start) continue
     const labels = labelsOf(m)
     if (labelsHaveUnmatchedOpener(labels) || [...labels].some(isLineBreak)) continue
     const before = markersBefore(content, m)

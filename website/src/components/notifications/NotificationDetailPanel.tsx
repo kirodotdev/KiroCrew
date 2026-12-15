@@ -328,7 +328,8 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
         </div>
 
         {/* Approvals are excluded: Approve / Reject below already are the response. */}
-        {n.kind !== 'approval' && gatewayConnected && (
+        {/* Nor on a cron refusal note: the job's own dialog is where it is answered. */}
+        {n.kind !== 'approval' && !String(n.i18n?.id ?? '').startsWith('cron_deny_refused') && gatewayConnected && (
           <>
             <div className="flex gap-3 mt-4">
               <button type="button" className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" data-testid="notif-fix-with-crew" onClick={fixWithCrew}><Sparkles className="lucide-inline" aria-hidden="true" /> {i18nT('components.notifications.notificationDetailPanel.fix_with_crew')}</button>
