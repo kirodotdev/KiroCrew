@@ -1191,26 +1191,6 @@ class TestApiTerminalCreateWindowsFailFast:
         assert "session_id" in body
 
 
-@pytest.mark.skipif(
-    not platform_compat.IS_WINDOWS,
-    reason="Real-host Windows-only assertion; the monkeypatched suite above "
-           "covers the same code path on Linux CI.",
-)
-class TestApiTerminalCreateWindowsUnmocked:
-    """Windows-only unmocked coverage: create succeeds (ConPTY-backed)."""
-
-    @pytest.mark.asyncio
-    async def test_real_windows_returns_session_id(self):
-        req = _make_request()
-        with patch.object(terminal, "_get_config", return_value={"enabled": True}), \
-             patch.object(terminal, "_sel") as mock_sel:
-            mock_sel.return_value.log_api_access = MagicMock()
-            resp = await terminal.api_terminal_create(req)
-        assert resp.status == 200
-        body = json.loads(resp.body)
-        assert "session_id" in body
-
-
 # ── api_terminal_delete ──
 
 
