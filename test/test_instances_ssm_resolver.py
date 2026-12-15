@@ -481,6 +481,13 @@ class TestResolverForward:
         assert mgr.status("asg-crew").error.startswith("still down after 1h; retrying every 5 min")
         assert dialled == [_ID_A]
 
+        # A second window expires on the same forward: the lead is not stacked.
+        first_error = mgr.status("asg-crew").error
+        mgr._recover_since["asg-crew"] = time.monotonic() - heal._RECOVER_WINDOW_SECS - 1
+        await mgr._recover("asg-crew")
+        assert mgr.status("asg-crew").error == first_error
+        assert first_error.count("still down after 1h") == 1
+
         # The pointer flips: the slow retry reaches the successor.
         answers[0] = _ID_B
         await mgr._recover("asg-crew")

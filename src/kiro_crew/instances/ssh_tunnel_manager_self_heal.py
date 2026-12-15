@@ -565,9 +565,12 @@ async def _recover_tiers(self: SshTunnelManager, instance_id: str) -> None:
                     if keeps_trying
                     else f"gave up reconnecting after {_RECOVER_WINDOW_SECS / 3600:g}h"
                 )
-                current.status.error = lead + (
-                    f": {current.status.error}" if current.status.error else ""
-                )
+                # A resolver crew comes back here every window while the same
+                # tracked forward stays in ERROR: keep one copy of the lead.
+                cause = current.status.error or ""
+                if cause == lead or cause.startswith(lead + ": "):
+                    cause = cause[len(lead) + 2 :]
+                current.status.error = lead + (f": {cause}" if cause else "")
             self._recover_attempts.pop(instance_id, None)
             self._schedule_diagnosis(instance_id)
             if keeps_trying:
