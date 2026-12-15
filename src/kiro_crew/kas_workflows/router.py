@@ -293,15 +293,16 @@ class KasWorkflowRouter:
         #: Each chat's reader of whether nobody drives its turns (note_chat_session).
         self._slot_unattended: dict[str, UnattendedReader] = {}
         #: Each chat's reader of whether its running turn is a monitor's self-wake, and the
-        #: runs first seen while one ran (``router_gate._note_first_sight``).
+        #: runs such a turn started (``router_gate._note_self_wake_run``).
         self._slot_self_wake: dict[str, SelfWakeReader] = {}
         self._self_wake_runs: dict[str, None] = {}
         #: Runs a Dashboard card's turn started, to whether their stop was sent; their
         #: steps' requests are refused (``router_gate._stop_card_run``).
         self._card_runs: dict[str, bool] = {}
         #: ``run_workflow`` calls whose first frame was read with no card mark, by session and
-        #: call id, to that turn's channel origin (``router_gate._note_card_run_call``).
-        self._person_calls: dict[tuple[str, str], bool] = {}
+        #: call id, to that turn's channel origin and whether it was a monitor's self-wake
+        #: (``router_gate._note_card_run_call``).
+        self._person_calls: dict[tuple[str, str], tuple[bool, bool]] = {}
         #: Each chat session's current turn, decided at its first frame
         #: (``router_gate._note_turn_boundary``); and the sessions a card run's end or
         #: note was read for since their last turn boundary.

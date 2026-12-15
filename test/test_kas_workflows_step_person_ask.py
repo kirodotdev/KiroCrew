@@ -108,18 +108,23 @@ async def test_in_an_apps_unattended_chat_an_irreversible_cloud_command_runs_und
     assert _sent(rt) == ["yes"] and router.approvals() == []
 
 
+@pytest.mark.parametrize("order", ["call-frames-first", "run-start-first"])
 @pytest.mark.asyncio
-async def test_a_run_a_monitors_self_wake_started_runs_an_irreversible_cloud_command_under_trust():
+async def test_a_run_a_monitors_self_wake_started_runs_an_irreversible_cloud_command_under_trust(
+    order,
+):
     from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
+    from test_kas_workflows_card_turn_run import _run_workflow_begun, _run_workflow_called
     from test_kas_workflows_step_gate import PERM, _no_name_refusal, _shell
     from test_soft_confirm import _off
 
     from kiro_crew.kas_workflows import wire
     from kiro_crew.security import soft_confirm
 
-    # Given: a chat under Trust whose running turn is a monitor's self-wake when the
-    # run its model starts is first seen; that turn runs such a command with an audit
-    # row and asks nobody
+    # Given: a chat under Trust whose running turn is a monitor's self-wake; that turn
+    # runs such a command with an audit row and asks nobody. Its model's run_workflow
+    # call frames are read before the run's run_start, as Kiro Agent sends them, or
+    # the run_start is read first
     router = make_router(audit=lambda **_kw: None, name_grant=_no_name_refusal)
     name_chat_session(router)
     self_wake = [True]
@@ -132,10 +137,14 @@ async def test_a_run_a_monitors_self_wake_started_runs_an_irreversible_cloud_com
     )
     rt = FakeRuntime()
     sink = router.sink_for(rt)
-    sink.on_notification(
-        wire.NOTIFY_RUN_START,
-        {"workflowId": "w0", "parentSessionId": "acp-parent", "nodeTree": []},
-    )
+    run_start = {"workflowId": "w0", "parentSessionId": "acp-parent", "nodeTree": []}
+    if order == "call-frames-first":
+        _run_workflow_begun(sink)
+        _run_workflow_called(sink)
+    sink.on_notification(wire.NOTIFY_RUN_START, run_start)
+    if order == "run-start-first":
+        _run_workflow_begun(sink)
+        _run_workflow_called(sink)
     sink.on_notification(
         wire.NOTIFY_NODE_START,
         {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},

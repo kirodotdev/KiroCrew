@@ -428,7 +428,10 @@ no-answer reply (`router_gate._run_refusal`).
    that cannot be undone unless a live YOLO reaches the chat for the run or
    nobody drives the chat (an app's chat no person has opened, `slot.unattended`,
    read when the step asks) or a monitor's self-wake turn started the run
-   (`_directive_self_wake`, read when the run is first seen and kept for its life)
+   (`_directive_self_wake`, read when the turn's `run_workflow` call is read, or
+   when the run is first seen if its call was not, and kept in memory until Kiro
+   Crew restarts: a step of such a run reattached after a restart, or of one whose
+   mark the `MAX_ROUTED_RUNS` bound dropped, asks once, as a person's run does)
    (`security.soft_confirm`, its audit row written at admission as before, and no
    Trust sweep approving it), a first use of the
    AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
