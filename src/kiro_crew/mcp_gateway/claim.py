@@ -750,7 +750,9 @@ async def replay_claims(socket_path: Optional[str]) -> int:
     Each frame is read and written under :data:`_CLAIM_ORDER`, so a rekey of the
     same token cannot be answered between the two and then be overwritten by the
     older frame. A session whose runtime process is gone is dropped, not named:
-    its pid may belong to another process by now. A daemon that does not answer
+    its pid may belong to another process by now. So is a frame built with no
+    process start token: gatewayd cannot tell a recycled pid from that runtime
+    without one, and would name the session to whatever holds the pid. A daemon that does not answer
     within the claim budget ends the replay, so the agent bindings are not kept
     waiting behind one timeout per session.
     """
@@ -763,6 +765,12 @@ async def replay_claims(socket_path: Optional[str]) -> int:
             if frame is None:
                 continue
             if not platform_compat.pid_exists(frame["pid"]):
+                _SENT_CLAIMS.pop(token, None)
+                continue
+            if frame.get("pid_start_id") is None:
+                # Built when the runtime's start token could not be read, so nothing
+                # ties the pid to the runtime that was claimed, and gatewayd takes a
+                # missing token as a match. Its session claims again on its next turn.
                 _SENT_CLAIMS.pop(token, None)
                 continue
             try:
