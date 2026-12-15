@@ -190,8 +190,10 @@ async def _verify_unix_peer(
       one of them could declare a sibling's recorded key — and the key admitted
       here is what ``derive_caller_app`` derives app confinement from. So a
       shared pid additionally requires an ``X-Session-Token`` that verifies to
-      the declared key: it is MAC'd under the agent-unreadable SEL trust root,
-      names ONE session, and every caller that declares a key already sends it.
+      the declared key: it is MAC'd under the SEL trust root (refused to the
+      file tools; ``VISIBLE`` to a sandboxed shell, the residual ``AGENTS.md``
+      carries), names ONE session, and every caller that declares a key
+      already sends it.
       Admitted here the call is SEL-recorded rather than debug-logged, because
       this is the arm where a cross-session declaration would have landed.
       The token is required on EVERY shared-pid arm, including the one whose
@@ -249,7 +251,8 @@ async def _verify_unix_peer(
     try:
         # signed_only: authorization decisions must not trust the bare
         # same-uid-writable .txt mapping — require the HMAC sidecar (pid
-        # bound into the MAC, keyed by the agent-unreadable SEL trust root),
+        # bound into the MAC, keyed by the SEL trust root: refused to the file
+        # tools, VISIBLE to a sandboxed shell, the residual AGENTS.md carries),
         # or the walk yields nothing and this check degrades to status quo.
         # That covers the tenant list too: without the MAC an agent could add
         # its declared key to a pid's membership and be admitted by it.
@@ -272,8 +275,8 @@ async def _verify_unix_peer(
         is not even available when the size bound truncated the roster. Both
         arms hold the same two facts — the pid hosts several sessions, and the
         kernel cannot say which one holds this socket — so both need the token,
-        which is MAC'd under the agent-unreadable SEL trust root and names ONE
-        session.
+        which is MAC'd under the SEL trust root (refused to the file tools,
+        ``VISIBLE`` to a sandboxed shell) and names ONE session.
 
         *shape* describes the roster the decision was made against and is
         recorded on both outcomes, so an investigation can tell a declaration
@@ -464,9 +467,10 @@ async def _verify_unix_peer(
                 # is never registered with the manager, so a legitimate caller's
                 # key can be absent from a set that names its parent. Denying on
                 # absence would 403 exactly that caller in the window this arm
-                # exists for. A token names ONE session under the agent-unreadable
-                # trust root, so the legitimate holder passes and the unlinker --
-                # which has the sibling key but not its token -- does not.
+                # exists for. A token names ONE session under the SEL trust root,
+                # so the legitimate holder passes and an unlinker holding the
+                # sibling key but not its token does not; a shell that reads the
+                # VISIBLE root key is the residual AGENTS.md carries.
                 return await _attest_shared(
                     "mapping absent, manager hosts a different session", hosts=live_sessions
                 )
