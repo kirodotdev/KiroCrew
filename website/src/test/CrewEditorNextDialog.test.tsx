@@ -1000,6 +1000,208 @@ describe('CrewEditorNextDialog — Capabilities view (read-only two bands)', () 
   })
 })
 
+describe('CrewEditorNextDialog — Parent updates waiting for the owner', () => {
+  const change = (c: Partial<CapabilityView['parent_changes'][number]> & Pick<CapabilityView['parent_changes'][number], 'section' | 'id'>) => ({
+    kind: 'changed' as const, conflict: false, requires_approval: true, before: null, after: null, ...c,
+  })
+  // An env value change reads the same on both sides once masked; github's and
+  // local-fs's own rows (CAPS_VIEW) already run the url and command the
+  // template has now, as Crew's refresh leaves them; the last two do not wait
+  // (an override covers one, the other applies on its own).
+  const PARENT_VIEW: CapabilityView = {
+    ...CAPS_VIEW,
+    parent_changes: [
+      change({ section: 'mcpServers', id: 'notes', before: { command: 'node', env: { API_KEY: '[REDACTED]' } }, after: { command: 'node', env: { API_KEY: '[REDACTED]' } } }),
+      change({ section: 'mcpServers', id: 'jira', kind: 'added', after: { url: 'https://jira.example.com/mcp' } }),
+      change({ section: 'mcpServers', id: 'github', before: { url: 'https://a' }, after: { url: 'https://api.githubcopilot.com/mcp' } }),
+      change({ section: 'mcpServers', id: 'local-fs', before: { command: 'a' }, after: { command: '/usr/bin/node' } }),
+      change({ section: 'allowedTools', id: '@jira', kind: 'added', conflict: true, after: true }),
+      change({ section: 'tools', id: 'fs_write', kind: 'removed', requires_approval: false, before: true }),
+    ],
+  }
+
+  it('lists only the updates that wait for the owner, naming what changed but never a value', async () => {
+    mockCaps.get.mockResolvedValue(PARENT_VIEW)
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    const band = await within(dialog).findByTestId('next-band-parent-updates')
+    expect(band).toHaveTextContent('Updates from oncall-agent')
+    const rows = within(band).getAllByTestId('next-band-parent-updates-row')
+    expect(rows.map(r => r.textContent)).toEqual([
+      'notesSettings changed: a hidden value in envnodeAccept',
+      'jiraNewjira.example.comAccept',
+    ])
+    expect(band).not.toHaveTextContent('REDACTED')
+  })
+
+  it('lists a change to a server Kiro Crew keeps current that the bot\'s copy does not run yet, or that a masked value may hide', async () => {
+    // The copy still keeps the old disabled tools; it runs the new args, but its env is masked.
+    const core: CapabilityRow = { section: 'mcpServers', id: 'kirocrew-core', label: 'kirocrew-core', state: 'inherited', present: true, managed: true, value: { command: 'kirocrew', disabledTools: ['spawn_run'] } }
+    const search: CapabilityRow = { section: 'mcpServers', id: 'kirocrew-search', label: 'kirocrew-search', state: 'inherited', present: true, managed: true, value: { command: 'kirocrew', args: ['b'], env: { API_KEY: '[REDACTED]' } } }
+    mockCaps.get.mockResolvedValue({
+      ...PARENT_VIEW,
+      rows: [...CAPS_VIEW.rows, core, search],
+      parent_changes: [
+        // github and local-fs stay hidden: their own rows already run the new url and command.
+        ...PARENT_VIEW.parent_changes.filter(c => c.id === 'github' || c.id === 'local-fs'),
+        change({ section: 'mcpServers', id: 'kirocrew-core', before: { command: 'kirocrew', disabledTools: ['spawn_run'] }, after: { command: 'kirocrew', disabledTools: [] } }),
+        // Its args changed, and its env is masked alike on both sides: that may have changed too.
+        change({ section: 'mcpServers', id: 'kirocrew-search', before: { command: 'kirocrew', args: ['a'], env: { API_KEY: '[REDACTED]' } }, after: { command: 'kirocrew', args: ['b'], env: { API_KEY: '[REDACTED]' } } }),
+      ],
+    })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    const band = await within(dialog).findByTestId('next-band-parent-updates')
+    expect(within(band).getAllByTestId('next-band-parent-updates-row').map(r => r.textContent)).toEqual([
+      'kirocrew-coreSettings changed: disabledToolskirocrewAccept',
+      'kirocrew-searchSettings changed: args, maybe also a hidden value in envkirocrewAccept',
+    ])
+  })
+
+  it('leaves out a server whose copy already runs the template\'s new command and args, an app\'s server too', async () => {
+    const refreshed: CapabilityRow = { section: 'mcpServers', id: 'kirocrew-core', label: 'kirocrew-core', state: 'inherited', present: true, managed: true, value: { command: 'kirocrew2', args: ['mcp', 'v2'] } }
+    const app: CapabilityRow = { section: 'mcpServers', id: 'notes-app:notes', label: 'notes', state: 'inherited', present: true, value: { command: 'node', args: ['app-v2.js'] } }
+    mockCaps.get.mockResolvedValue({
+      ...PARENT_VIEW,
+      rows: [...CAPS_VIEW.rows, refreshed, app],
+      parent_changes: [
+        change({ section: 'mcpServers', id: 'kirocrew-core', before: { command: 'kirocrew', args: ['mcp'] }, after: { command: 'kirocrew2', args: ['mcp', 'v2'] } }),
+        change({ section: 'mcpServers', id: 'notes-app:notes', before: { command: 'node', args: ['app.js'] }, after: { command: 'node', args: ['app-v2.js'] } }),
+        change({ section: 'mcpServers', id: 'jira', kind: 'added', after: { url: 'https://jira.example.com/mcp' } }),
+      ],
+    })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    const band = await within(dialog).findByTestId('next-band-parent-updates')
+    expect(within(band).getAllByTestId('next-band-parent-updates-row').map(r => r.textContent)).toEqual([
+      'jiraNewjira.example.comAccept',
+    ])
+  })
+
+  it('lists a managed-name server a template changed while the bot\'s copy still runs the old command', async () => {
+    // A custom template's kirocrew-core: Kiro Crew does not refresh it, so the copy keeps the old command and args.
+    const stale: CapabilityRow = { section: 'mcpServers', id: 'kirocrew-core', label: 'kirocrew-core', state: 'inherited', present: true, managed: true, value: { command: 'kirocrew', args: ['mcp'] } }
+    mockCaps.get.mockResolvedValue({
+      ...PARENT_VIEW,
+      rows: [...CAPS_VIEW.rows, stale],
+      parent_changes: [
+        change({ section: 'mcpServers', id: 'kirocrew-core', before: { command: 'kirocrew', args: ['mcp'] }, after: { command: 'kirocrew2', args: ['mcp', 'v2'] } }),
+      ],
+    })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    const band = await within(dialog).findByTestId('next-band-parent-updates')
+    expect(within(band).getAllByTestId('next-band-parent-updates-row').map(r => r.textContent)).toEqual([
+      'kirocrew-coreSettings changed: command and argskirocrew2Accept',
+    ])
+    expect(within(band).getByTestId('next-parent-accept-mcpServers-kirocrew-core')).toBeEnabled()
+  })
+
+  it('keeps every Accept off while the footer Save runs', async () => {
+    let finishSave: (v: unknown) => void = () => {}
+    mockApi.updateKirocrewAgent.mockReturnValue(new Promise((res) => { finishSave = res }))
+    mockCaps.get.mockResolvedValue(PARENT_VIEW)
+    const dialog = await openNew()
+    fireEvent.change(within(dialog).getByTestId('display-name-input'), { target: { value: 'On-Call Bot' } })
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    const band = await within(dialog).findByTestId('next-band-parent-updates')
+    const accepts = () => within(band).getAllByRole('button', { name: 'Accept' })
+    expect(accepts()).toHaveLength(2)
+    accepts().forEach(b => expect(b).toBeEnabled())
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalled())
+    await waitFor(() => accepts().forEach(b => expect(b).toBeDisabled()))
+    finishSave({})
+    await waitFor(() => expect(screen.queryByTestId('crew-editor-next-dialog')).toBeNull())
+  })
+
+  it('accepts one update alone after a confirm, and re-reads the binding the save moves', async () => {
+    mockCaps.get.mockResolvedValue(PARENT_VIEW)
+    const notes: CapabilityRow = { section: 'mcpServers', id: 'notes', label: 'notes', state: 'inherited', present: true, value: { command: 'node' } }
+    mockCaps.preview.mockResolvedValue({ ...CAPS_VIEW, rows: [...CAPS_VIEW.rows, notes], preview_token: 'tok-1', impact: [] } as CapabilityPreview)
+    // The saved spec carries the accepted server, so no note follows.
+    mockCaps.save.mockResolvedValue({ ...PARENT_VIEW, rows: [...CAPS_VIEW.rows, notes] })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    fireEvent.click(await within(dialog).findByTestId('next-parent-accept-mcpServers-notes'))
+    const cancel = await screen.findByRole('dialog', { name: 'Accept the update to “notes”?' })
+    fireEvent.click(within(cancel).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Accept the update to “notes”?' })).toBeNull())
+    expect(mockCaps.preview).not.toHaveBeenCalled()
+
+    const agentReads = mockApi.kirocrewAgents.mock.calls.length
+    fireEvent.click(within(dialog).getByTestId('next-parent-accept-mcpServers-notes'))
+    const ask = await screen.findByRole('dialog', { name: 'Accept the update to “notes”?' })
+    expect(ask).toHaveTextContent('This bot then uses the current “notes” from its template, “oncall-agent”. This is saved right away.')
+    // Accepting is not a destructive act, so the confirm is not styled as one.
+    const yes = within(ask).getByRole('button', { name: 'Accept' })
+    expect(yes.className).not.toContain('text-danger')
+    fireEvent.click(yes)
+    await waitFor(() => expect(mockCaps.save).toHaveBeenCalled())
+    expect(mockCaps.preview.mock.calls[0][1]).toEqual({
+      revision: 'rev-1', enroll: false, operations: [], accept_parent: [{ section: 'mcpServers', id: 'notes' }], accept_members: [],
+    })
+    expect(mockCaps.save.mock.calls[0][1]).toMatchObject({ preview_token: 'tok-1' })
+    await waitFor(() => expect(mockApi.kirocrewAgents.mock.calls.length).toBeGreaterThan(agentReads))
+    // The button comes back only once the accept has finished, note included.
+    await waitFor(() => expect(within(dialog).getByTestId('next-parent-accept-mcpServers-notes')).toBeEnabled())
+    expect(within(dialog).queryByTestId('next-builtfrom-accept-note')).toBeNull()
+  })
+
+  it('says so when the saved spec does not carry the accepted approval, and waits while an Approvals draft is open', async () => {
+    const approval = change({ section: 'autoApprove', id: '@github/close_issue', kind: 'added', after: true })
+    mockCaps.get.mockResolvedValue({ ...PARENT_VIEW, parent_changes: [approval] })
+    // The preview projects the row, but the saved view (beforeEach's CAPS_VIEW) has no
+    // such row: a governance filter or an off server dropped it.
+    const projected: CapabilityRow = { section: 'autoApprove', id: '@github/close_issue', label: 'close_issue', state: 'local', present: true, value: null }
+    mockCaps.preview.mockResolvedValue({ ...CAPS_VIEW, rows: [...CAPS_VIEW.rows, projected], preview_token: 'tok-1', impact: [] } as CapabilityPreview)
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    fireEvent.click(await within(dialog).findByTestId('next-approval-toggle-fs_read'))
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    expect(await within(dialog).findByTestId('next-parent-accept-autoApprove-@github/close_issue')).toBeDisabled()
+    // The band says why Accept is off; the row, under Auto-run, that the approval then runs without asking.
+    expect(within(dialog).getByTestId('next-band-parent-updates-wait')).toHaveTextContent('Save or discard your Approvals change first.')
+    expect(within(dialog).getByTestId('next-band-parent-updates')).toHaveTextContent('Auto-run')
+    expect(within(dialog).getByTestId('next-band-parent-updates-row')).toHaveTextContent('New: runs without asking you')
+
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    fireEvent.click(await within(dialog).findByTestId('next-approval-toggle-fs_read'))
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    const accept = await within(dialog).findByTestId('next-parent-accept-autoApprove-@github/close_issue')
+    expect(accept).toBeEnabled()
+    expect(within(dialog).queryByTestId('next-band-parent-updates-wait')).toBeNull()
+    fireEvent.click(accept)
+    const ask = await screen.findByRole('dialog', { name: 'Accept the update to “@github/close_issue”?' })
+    expect(ask).toHaveTextContent('This bot then runs “@github/close_issue” without asking you first. This is saved right away.')
+    fireEvent.click(within(ask).getByRole('button', { name: 'Accept' }))
+    expect(await within(dialog).findByTestId('next-builtfrom-accept-note')).toHaveTextContent(
+      'To turn on “@github/close_issue”, add its server to this bot or allow it in your security settings. The update was accepted.',
+    )
+  })
+
+  it('drops the note when the editor closes, so a reopened editor does not repeat it', async () => {
+    const user = userEvent.setup()
+    const approval = change({ section: 'autoApprove', id: '@github/close_issue', kind: 'added', after: true })
+    mockCaps.get.mockResolvedValue({ ...PARENT_VIEW, parent_changes: [approval] })
+    mockCaps.save.mockResolvedValue({ ...PARENT_VIEW, parent_changes: [approval] })
+    const dialog = await openNew()
+    await user.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    await user.click(await within(dialog).findByTestId('next-parent-accept-autoApprove-@github/close_issue'))
+    await user.click(within(await screen.findByRole('dialog', { name: 'Accept the update to “@github/close_issue”?' })).getByRole('button', { name: 'Accept' }))
+    await within(dialog).findByTestId('next-builtfrom-accept-note')
+    await waitFor(() => expect(within(dialog).getByTestId('next-parent-accept-autoApprove-@github/close_issue')).toBeEnabled())
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('crew-editor-next-dialog')).toBeNull())
+    await user.click(screen.getByTestId('open-editor'))
+    const again = await screen.findByTestId('crew-editor-next-dialog')
+    await user.click(within(again).getByTestId('next-rail-builtFrom'))
+    await within(again).findByTestId('next-parent-accept-autoApprove-@github/close_issue')
+    expect(within(again).queryByTestId('next-builtfrom-accept-note')).toBeNull()
+  })
+})
+
 describe('CrewEditorNextDialog — Behavior / Approvals', () => {
   it('renders the approvals editor and runs toggle → review → save', async () => {
     const dialog = await openNew()

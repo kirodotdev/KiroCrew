@@ -27,7 +27,7 @@ import { DescriptionField, DisplayNameField, Field, WorkspaceField, WorkspaceMod
 import ErrorNotice from '../ErrorNotice'
 import { useDialogConfirm } from './useDialogConfirm'
 import { effortLabel } from '../../lib/effort'
-import { crewCapabilitiesApi, crewCapabilitiesKey, crewWorkerKitKey, capabilityKey, type CapabilityRow, type CapabilityPreview, type CapabilityDraft } from '../../api/crewCapabilities'
+import { crewCapabilitiesApi, crewCapabilitiesKey, crewWorkerKitKey, capabilityKey, type CapabilityRow, type CapabilityPreview, type CapabilityDraft, type CapabilityView } from '../../api/crewCapabilities'
 import CrewApprovalsEditor from './CrewApprovalsEditor'
 import WorkerKitPane from './WorkerKitPane'
 import { workerKitErrorText } from './workerKitErrors'
@@ -302,6 +302,133 @@ function CapabilityBand({
   )
 }
 
+type ParentChange = CapabilityView['parent_changes'][number]
+
+/** Whether a value holds the view's mask (`[REDACTED]`, `[REDACTED: …]`). */
+const holdsMask = (v: unknown): boolean =>
+  typeof v === 'string' ? v.includes('[REDACTED') : !!v && typeof v === 'object' && Object.values(v).some(holdsMask)
+
+/** A server entry's fields; anything else has none. */
+const serverEntry = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {})
+
+/** A changed server's field names, never a value: `shown` differ in the masked
+ *  view; `hidden` hold a masked value it cannot compare, so may differ too. */
+function parentChangedFields(c: ParentChange): { shown: string[]; hidden: string[] } {
+  const before = serverEntry(c.before)
+  const after = serverEntry(c.after)
+  const names = Object.keys({ ...before, ...after })
+  const shown = names.filter(k => JSON.stringify(before[k]) !== JSON.stringify(after[k]))
+  const hidden = names.filter(k => !shown.includes(k) && (holdsMask(before[k]) || holdsMask(after[k])))
+  return { shown, hidden }
+}
+
+/** The Parent updates that wait for the owner: ones that need approval and no
+ *  override covers. A changed server is left out only when the bot's own copy
+ *  already has every changed field as the Parent has it now, none of them masked. */
+function waitingParentChanges(view: CapabilityView): ParentChange[] {
+  return view.parent_changes.filter(c => {
+    if (!c.requires_approval || c.conflict) return false
+    if (c.section !== 'mcpServers' || c.kind !== 'changed') return true
+    const own = view.rows.find(r => r.section === 'mcpServers' && r.id === c.id && r.present)
+    if (!own) return true
+    const { shown, hidden } = parentChangedFields(c)
+    const mine = serverEntry(own.value)
+    const after = serverEntry(c.after)
+    return hidden.length > 0 || shown.some(f => holdsMask(after[f]) || JSON.stringify(mine[f]) !== JSON.stringify(after[f]))
+  })
+}
+
+/** A waiting update as a band row, so it is named the way the bands name it. */
+function parentChangeRow(c: ParentChange): CapabilityRow {
+  return { section: c.section, id: c.id, label: '', state: 'inherited', present: true, value: c.after }
+}
+
+/** "New" (for an approval, that it then runs without asking), or what changed:
+ *  for a server the changed field names and the fields a hidden value is in. */
+function parentChangeKind(c: ParentChange): string {
+  if (c.kind === 'added') {
+    return AUTO_RUN_SECTIONS.includes(c.section) ? i18nT('crewEditorNext.parent_new_auto_run') : i18nT('crewEditorNext.parent_new')
+  }
+  if (c.section !== 'mcpServers') return i18nT('crewEditorNext.parent_changed')
+  const { shown, hidden } = parentChangedFields(c)
+  const hiddenIn = fmtList(hidden, { type: 'disjunction' })
+  if (shown.length === 0) {
+    return hidden.length ? i18nT('crewEditorNext.parent_changed_hidden', { fields: hiddenIn }) : i18nT('crewEditorNext.parent_changed')
+  }
+  return hidden.length
+    ? i18nT('crewEditorNext.parent_changed_fields_hidden', { fields: fmtList(shown), hidden: hiddenIn })
+    : i18nT('crewEditorNext.parent_changed_fields', { fields: fmtList(shown) })
+}
+
+/** Where a waiting update is listed: the bands' headings, and an approval under
+ *  Auto-run (only an added one waits, so each row is a new grant). */
+const AUTO_RUN_SECTIONS: CapabilityRow['section'][] = ['allowedTools', 'autoApprove']
+const PARENT_UPDATE_GROUPS: { sections: CapabilityRow['section'][]; heading: () => string }[] = [
+  { sections: ['mcpServers'], heading: () => i18nT('crewEditorNext.stat_mcp_servers') },
+  { sections: ['tools'], heading: () => i18nT('crewEditorNext.tab_tools') },
+  { sections: ['skills'], heading: () => i18nT('crewEditorNext.tab_skills') },
+  { sections: ['resources'], heading: () => i18nT('crewEditorNext.band_resources') },
+  { sections: AUTO_RUN_SECTIONS, heading: () => i18nT('crewEditorNext.parent_auto_run') },
+]
+
+/** The Parent's updates this member has not taken yet, each with its own Accept. */
+function ParentUpdatesBand({
+  template, changes, onAccept, busy, disabled, approvalsDraft,
+}: {
+  template: string
+  changes: ParentChange[]
+  onAccept: (change: ParentChange) => void
+  busy: string | null
+  disabled: boolean
+  /** An unsaved Approvals change, which keeps every Accept off until it goes. */
+  approvalsDraft: boolean
+}) {
+  return (
+    <section className="flex flex-col gap-2 rounded-md border border-border bg-bg-elevated p-3" data-testid="next-band-parent-updates">
+      <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-strong">{i18nT('crewEditorNext.parent_updates', { name: template })}</span>
+      {approvalsDraft && (
+        <span className="text-[11px] text-muted" data-testid="next-band-parent-updates-wait">{i18nT('crewEditorNext.parent_accept_wait_approvals')}</span>
+      )}
+      {PARENT_UPDATE_GROUPS.map(group => {
+        const items = changes.filter(c => group.sections.includes(c.section))
+        if (items.length === 0) return null
+        return (
+          <div key={group.sections[0]} className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium text-text">{group.heading()}</span>
+            <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-md border border-border p-0">
+              {items.map(c => {
+                const key = capabilityKey(c)
+                const row = parentChangeRow(c)
+                // A server's host or command as the Parent has it now.
+                const where = bandRowSecondary(row)
+                return (
+                  <li key={key} className="flex min-w-0 items-center justify-between gap-3 px-2.5 py-1" data-testid="next-band-parent-updates-row">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                      <span className="min-w-0 max-w-full truncate text-[12px] text-text" title={c.id}>{bandRowLabel(row)}</span>
+                      <span className="min-w-0 text-[11px] text-muted">{parentChangeKind(c)}</span>
+                      {where && <span className="min-w-0 truncate text-[11px] text-muted">{where}</span>}
+                    </div>
+                    <Btn
+                      type="button"
+                      onClick={() => onAccept(c)}
+                      disabled={disabled || busy !== null}
+                      busy={busy === key}
+                      data-testid={`next-parent-accept-${c.section}-${c.id}`}
+                      className="shrink-0 px-2 py-0.5 text-[11px] text-accent"
+                    >
+                      {busy === key ? i18nT('crewEditorNext.parent_accepting') : i18nT('crewEditorNext.parent_accept')}
+                    </Btn>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
 
 export default function CrewEditorNextDialog({
   ctl,
@@ -339,6 +466,10 @@ export default function CrewEditorNextDialog({
   // failure. Removal is the one editable action in the capabilities view.
   const [removeBusy, setRemoveBusy] = useState<string | null>(null)
   const [removeError, setRemoveError] = useState<string | null>(null)
+  // The Parent update being accepted (its capabilityKey), and what to say after:
+  // a refusal is blocking; a save that landed without the row given is partial.
+  const [acceptBusy, setAcceptBusy] = useState<string | null>(null)
+  const [acceptNote, setAcceptNote] = useState<{ text: string; impact: 'blocking' | 'partial' } | null>(null)
   // Which Memory sub-tab is showing.
   const [memoryTab, setMemoryTab] = useState<MemoryTab>('profile')
   // Approvals draft state is OWNED HERE, not inside CrewApprovalsEditor, so an
@@ -354,6 +485,12 @@ export default function CrewEditorNextDialog({
     setApprovalsPending({})
     setApprovalsPreview(null)
   }, [ctl.editing])
+  // A Remove or Accept note speaks about the bot it was shown for, and the
+  // dialog stays mounted across opens: closing or switching bots drops it.
+  useEffect(() => {
+    setRemoveError(null)
+    setAcceptNote(null)
+  }, [ctl.editing, ctl.open])
   // Read-only capability view of the agent template this crewmate is built on.
   // Same source the classic Capabilities pane reads; here it is display-only.
   const capsQuery = useQuery({
@@ -424,6 +561,63 @@ export default function CrewEditorNextDialog({
       setRemoveError(workerKitErrorText(e) ?? i18nT('crewEditorNext.load_error'))
     } finally {
       setRemoveBusy(null)
+    }
+  }
+
+  // Accept one waiting Parent update: confirm, then preview and save it alone
+  // in `accept_parent`. Saving publishes a new private copy and rebinds the
+  // member, so this ends as an Approvals save does: refresh the bindings and
+  // re-seed the template the dialog holds.
+  const acceptParentChange = async (change: ParentChange) => {
+    const view = capsQuery.data
+    if (!view) return
+    const name = bandRowLabel(parentChangeRow(change))
+    const ok = await confirm({
+      title: i18nT('crewEditorNext.parent_accept_confirm_title', { name }),
+      // The Parent the view names; the member's own binding is its private copy.
+      body: AUTO_RUN_SECTIONS.includes(change.section)
+        ? i18nT('crewEditorNext.parent_accept_confirm_body_auto_run', { name })
+        : i18nT('crewEditorNext.parent_accept_confirm_body', { name, template: templateDisplayName(view.template.name) }),
+      confirmLabel: i18nT('crewEditorNext.parent_accept'),
+      danger: false,
+    })
+    if (!ok) return
+    setAcceptBusy(capabilityKey(change))
+    setAcceptNote(null)
+    ctl.setCapabilityBusy(true)
+    try {
+      const draft: CapabilityDraft = {
+        revision: view.revision,
+        enroll: false,
+        operations: [],
+        accept_parent: [{ section: change.section, id: change.id }],
+        accept_members: [],
+      }
+      const previewed = await crewCapabilitiesApi.preview(ctl.editing, draft)
+      const saved = await crewCapabilitiesApi.save(ctl.editing, { ...draft, preview_token: previewed.preview_token })
+      queryClient.setQueryData(crewCapabilitiesKey(ctl.editing), saved)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['agentDetail'] }),
+        queryClient.invalidateQueries({ queryKey: ['agents-installed'] }),
+        queryClient.invalidateQueries({ queryKey: ['kirocrew-agents'] }),
+      ])
+      ctl.onCapabilitiesSaved()
+      // An accepted row the saved spec does not carry (an approval a security
+      // setting withholds, or one whose server is off) is saved as not given;
+      // say so rather than let the row just disappear.
+      if (!saved.rows.some(r => r.section === change.section && r.id === change.id && r.present)) {
+        setAcceptNote({ text: i18nT('crewEditorNext.parent_accept_withheld', { name }), impact: 'partial' })
+      }
+    } catch (e) {
+      if (apiErrorCode(e) === 'stale_revision') {
+        await queryClient.invalidateQueries({ queryKey: crewCapabilitiesKey(ctl.editing) })
+        setAcceptNote({ text: i18nT('crewEditorNext.parent_accept_stale'), impact: 'blocking' })
+        return
+      }
+      setAcceptNote({ text: workerKitErrorText(e) ?? i18nT('crewEditorNext.load_error'), impact: 'blocking' })
+    } finally {
+      setAcceptBusy(null)
+      ctl.setCapabilityBusy(false)
     }
   }
 
@@ -549,6 +743,8 @@ export default function CrewEditorNextDialog({
     : kiroAgentOptions
 
   const caps = capsQuery.data
+  const parentUpdates = caps ? waitingParentChanges(caps) : []
+  const approvalsDraft = Object.keys(approvalsPending).length > 0
 
   const sections: { key: NextSection; label: string }[] = [
     { key: 'general', label: i18nT('crewEditorNext.section_general') },
@@ -941,11 +1137,28 @@ export default function CrewEditorNextDialog({
                           }
                         />
 
-                        {/* No hand-off on the two notices below: the editor modal
+                        {/* No hand-off on the notices below: the editor modal
                             holds the user's unsaved edits in its other sections,
                             which the hand-off navigation would discard. */}
                         {removeError && (
                           <ErrorNotice message={removeError} variant="inline" askAgent={false} testId="next-builtfrom-remove-error" />
+                        )}
+
+                        {/* Band 3 — the Parent's updates waiting for the owner. Accept
+                            waits while another editor save runs, or while an
+                            Approvals draft is open, whose review it would make stale. */}
+                        {parentUpdates.length > 0 && (
+                          <ParentUpdatesBand
+                            template={templateDisplayName(caps.template.name)}
+                            changes={parentUpdates}
+                            onAccept={acceptParentChange}
+                            busy={acceptBusy}
+                            disabled={sheetBusy || approvalsDraft}
+                            approvalsDraft={approvalsDraft}
+                          />
+                        )}
+                        {acceptNote && (
+                          <ErrorNotice message={acceptNote.text} impact={acceptNote.impact} variant="inline" askAgent={false} testId="next-builtfrom-accept-note" />
                         )}
 
                         {!caps.template.available && (
