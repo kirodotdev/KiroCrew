@@ -1376,7 +1376,9 @@ def main() -> None:
 
         _logs_cmd(args)
     elif args.command == "token":
-        from kiro_crew.cli_server import _token
+        # From the owner, not the ``cli_server`` facade: the facade's own imports
+        # (session, context, vector memory) cost ~1,200 modules ``token`` never uses.
+        from kiro_crew.cli_server_requests import _token
 
         _token(args)
     elif args.command == "grants":
@@ -1403,7 +1405,8 @@ def main() -> None:
         else:
             _logout(port, link)
     elif args.command == "status":
-        from kiro_crew.cli_server import _status
+        # From the owner, as ``token`` above.
+        from kiro_crew.cli_server_status import _status
 
         _status(args)
     elif args.command == "usage":
