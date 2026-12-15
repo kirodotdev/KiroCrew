@@ -102,7 +102,7 @@ def switched_off_text(config: Any) -> str:
 
     agent = getattr(config, "agent", None)
     if backend_brings_kas_workflows(getattr(agent, "acp_backend", "")):
-        from kiro_crew.acp.workflow_sink import existing_router
+        from kiro_crew.agent_sdk.kas_workflows_driver import existing_router
 
         # A router nothing built holds no run, so this builds none.
         router = existing_router()

@@ -23,8 +23,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kiro_crew.acp.provider_labels import PROVIDER_LABEL_BY_BACKEND
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
+from kiro_crew.agent_sdk.drivers.acp import provider_label_for_backend
 from kiro_crew.session_map_store import _guarded
 
 if TYPE_CHECKING:
@@ -36,7 +36,7 @@ PREVIOUS_SIDS_FIELD = "previous_sids"
 #: The ``provider`` labels of the harnesses with their own workflow engine: only their
 #: sessions parent a workflow run, so only their entries keep earlier ids.
 _RUN_PARENT_PROVIDERS = frozenset(
-    PROVIDER_LABEL_BY_BACKEND[b] for b in ACP_BACKENDS_NATIVE_WORKFLOWS
+    provider_label_for_backend(b) for b in ACP_BACKENDS_NATIVE_WORKFLOWS
 )
 
 #: How many earlier ids an entry keeps; the oldest goes first.

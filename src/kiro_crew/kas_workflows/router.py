@@ -1911,7 +1911,7 @@ def get_router() -> KasWorkflowRouter:
     """The gateway's one router, created on first use.
 
     Once created it takes in every Kiro Agent runtime started before it
-    (``acp.workflow_sink.bind_waiting_sinks``), as if it had existed when they started.
+    (``kas_workflows_driver.bind_waiting_sinks``), as if it had existed when they started.
     It is kept only once its turn starter and dashboard hooks are set, so a creation
     that fails leaves none and the next call tries again.
     """
@@ -1921,7 +1921,7 @@ def get_router() -> KasWorkflowRouter:
         router.set_turn_starter(_TURN_STARTER)
         router.set_dashboard_hooks(_HOOKS)
         _ROUTER = router
-        from kiro_crew.acp.workflow_sink import bind_waiting_sinks
+        from kiro_crew.agent_sdk.kas_workflows_driver import bind_waiting_sinks
 
         bind_waiting_sinks(router)
     return _ROUTER
