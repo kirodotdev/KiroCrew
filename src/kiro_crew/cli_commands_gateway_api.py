@@ -263,6 +263,8 @@ def _spawn(args: argparse.Namespace) -> None:
             else:
                 status, note = "⏳", ""
             print(f"  {status} {_spawn_row_text(a)}{note}")
+            if guard_note := a.get("guard_note"):
+                print(f"    {safe_terminal_line(guard_note)}")
         return
 
     if action == "run":
@@ -419,6 +421,8 @@ def _spawn_run(args: argparse.Namespace, base: str) -> None:
             # no ``outcome`` and no error; any other terminal state prints the
             # partial result and exits non-zero, so ``spawn run '…' && next``
             # stops.
+            if guard_note := status.get("guard_note"):
+                print(safe_terminal_line(guard_note), file=sys.stderr)
             outcome = status.get("outcome")
             error = status.get("error")
             if outcome == "completed" or (outcome is None and not error):

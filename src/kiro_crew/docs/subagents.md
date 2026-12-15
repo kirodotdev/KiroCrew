@@ -35,7 +35,7 @@ The `spawn_run` tool accepts:
 - `max_turns` — per-spawn tool-call budget override (0 = unset, max 1000)
 - `model` — model override for this spawn (e.g. `deepseek-3.2`)
 - `reasoning_effort` — `low` / `medium` / `high` / `xhigh` / `max`, batch-wide
-- `backend` — the agent harness the run starts on instead of the gateway default (`kiro`, `claude`, `codex`, or any other backend installed and allowed on this gateway), batch-wide. A `tasks` entry can set its own `backend` (and `model`) so one wave can send each task to a different harness. A backend that is not allowed here, not installed on this machine, or installed only after the gateway started (restart the gateway to use it), is refused at spawn time with the list of backends that can start (and, for an allowed one that is missing, the command that installs it) rather than replaced by the default. Pass `model` as an id from that backend's own list. A `spawn_continue` follow-up, and a retry, ask for the same backend as the original run
+- `backend` — the agent harness the run starts on instead of the gateway default (`kiro`, `claude`, `codex`, or any other backend installed and allowed on this gateway), batch-wide. A `tasks` entry can set its own `backend` (and `model`) so one wave can send each task to a different harness. A backend that is not allowed here, not installed on this machine, or installed only after the gateway started (restart the gateway to use it), is refused at spawn time with the list of backends that can start (and, for an allowed one that is missing, the command that installs it) rather than replaced by the default. Pass `model` as an id from that backend's own list. A run on a backend that does not run the target agent's own guards (its `preToolUse` hooks or its `toolsSettings` limits) starts with no prompt when the backend is one configuration gives your chat or this run (the default harness, the member route, or a bot's own harness setting; a `backend` your chat was created with does not count), and the first time a line in your chat says so; on any other backend a person confirms it first, even under Trust, YOLO or auto-approval, and where nobody can be asked it is refused, so start it on a backend that runs those guards. A workflow step under the same rule fails instead of asking. A `spawn_continue` follow-up, and a retry, ask for the same backend as the original run
 - `light` — mark a helper job (search, lookup, run-and-report, summarize) as light, batch-wide; a `tasks` entry's own `true` or `false` wins for that task. See [Light helpers](#light-helpers)
 - `keep` — make the run a continuable conversation with guaranteed resumability and longer retention
 - `cwd` — absolute launch directory, which must be under a configured `subagent_cwd_allowed_roots` entry
@@ -126,6 +126,8 @@ The other spawn tools:
 - `spawn_list` — list running, queued (accepted, not yet started) and completed subagents
 - `spawn_status` — read a run's transcript: the live partial view while it runs, the retained full transcript once complete (see below). A spawn that was accepted but has not started yet answers `QUEUED` with the reason it waits; it starts on its own, so do not spawn it again
 - `resource_status` — advisory host headroom (available memory, CPU load, posture, the current concurrent sub-agent cap, and the agent slice's task count against its `pids.max` ceiling). In a nested container whose memory limit sits above the visible cgroup, an ample host reading shows the posture as `unknown` and says the container's limit cannot be read; tight and critical readings still show, and admission keeps using the host figure
+
+When a backend does not run an agent's own guards and the chat the work came from has no tab, the first such run carries one line that says so, as its `guard_note`. A blocking batch returns it beside that member's result, `spawn_status` and `spawn_list` print it, and the completion notification starts with it. `kirocrew spawn run` prints it to stderr, so a pipe still receives only the result, and `kirocrew spawn list` prints it under the run's row.
 
 ## How It Works
 
@@ -328,7 +330,9 @@ than run it without them, Kiro Crew leaves it out.
 
 - Open a new chat session with that agent. Its own hooks run there.
 - Have the chat's agent start it with `spawn_run`. It then runs in a session of its
-  own, with its own hooks and limits.
+  own, with its own hooks and limits. The first time such a run starts, one line
+  names any limit KAS does not carry (see `backend` under
+  [Via MCP Tool](#via-mcp-tool)).
 - To use it inside this chat: give the chat's agent the same `preToolUse` hooks.
   Copy each `preToolUse` entry of the other agent's file into the chat agent's
   file unchanged (same `matcher`, `command` and `timeout_ms`), in the same order.
