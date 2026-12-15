@@ -33,7 +33,15 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.channel import _stream_task
-from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHookResult, ScriptHookStore
+from kiro_crew.hooks import (
+    HOOK_EVENT_AGENT_SPAWN,
+    HOOK_EVENT_POST_TOOL_USE,
+    HOOK_EVENT_PRE_TOOL_USE,
+    HOOK_EVENT_STOP,
+    HOOK_EVENT_USER_PROMPT_SUBMIT,
+    ScriptHookResult,
+    ScriptHookStore,
+)
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -356,6 +364,34 @@ async def test_a_busy_sessions_recovery_replays_without_a_second_user_prompt_sub
     assert recovered is replacement
     assert [command for command, _ in runs] == ["spawn", "post", "stop"]
     assert "out-prompt" in replacement.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_member_turn_runs_no_hooks_page_hook_on_the_other_four_events(
+    tmp_path, runs, sel_rows, monkeypatch
+):
+    """A member's turn fires only its spec's hooks: a Hooks page hook saved on the same
+    four events stays out of an agent channel."""
+    hooks_dir = tmp_path / "hooks"
+    hooks_dir.mkdir()
+    store = ScriptHookStore(hooks_dir)
+    for event in (
+        HOOK_EVENT_AGENT_SPAWN,
+        HOOK_EVENT_USER_PROMPT_SUBMIT,
+        HOOK_EVENT_POST_TOOL_USE,
+        HOOK_EVENT_STOP,
+    ):
+        store.create({"name": f"page-{event}", "event": event, "command": f"page-{event}"})
+    monkeypatch.setattr(hooks_mod, "_global_script_hook_store", store)
+    _write_observer_spec()
+    agent = SimpleNamespace(
+        id="a1", role="dev", agent_name=_AGENT, session_key="channel:c1:a1", _approval_future=None
+    )
+    channel = SimpleNamespace(id="c1", trusted=True, members={}, _broadcast=MagicMock())
+    channel.post = AsyncMock()
+
+    await _stream_task(agent, channel, _ObservedClient(tmp_path), "run echo hi")
+    assert runs == [("spawn", True), ("prompt", True), ("post", True), ("stop", True)]
 
 
 # Smallest valid 1x1 PNG.

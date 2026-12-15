@@ -584,5 +584,43 @@ def test_a_transient_compaction_replay_does_not_fire_user_prompt_submit_again(
     assert len(provider.prompts) == 2
     assert any(r.startswith("reset:") for r in sessions.removed)
     assert runs.count("prompt") == 1
+    # The abandoned first attempt did not land, so only the replay fires stop.
+    assert runs.count("stop") == 1
     assert runs[-2:] == ["post", "stop"]
     assert "run echo hi" in provider.prompts[1]
+
+
+def test_a_channel_turn_runs_no_hooks_page_hook_on_the_other_four_events(
+    tmp_path, runs, monkeypatch
+):
+    """A channel turn fires only the spec's hooks: a Hooks page hook saved on the same
+    four events stays out of it."""
+    from kiro_crew.hooks import (
+        HOOK_EVENT_AGENT_SPAWN,
+        HOOK_EVENT_POST_TOOL_USE,
+        HOOK_EVENT_STOP,
+        HOOK_EVENT_USER_PROMPT_SUBMIT,
+        ScriptHookStore,
+    )
+
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    hooks_dir = tmp_path / "hooks"
+    hooks_dir.mkdir()
+    store = ScriptHookStore(hooks_dir)
+    for event in (
+        HOOK_EVENT_AGENT_SPAWN,
+        HOOK_EVENT_USER_PROMPT_SUBMIT,
+        HOOK_EVENT_POST_TOOL_USE,
+        HOOK_EVENT_STOP,
+    ):
+        store.create({"name": f"page-{event}", "event": event, "command": f"page-{event}"})
+    monkeypatch.setattr(hooks_mod, "_global_script_hook_store", store)
+    _write_observer_spec()
+    provider = _KasProvider(str(tmp_path))
+    sessions = FakeSessionManager(provider)
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(), sessions, "C1", "run echo hi", None, "m1", "U_OWNER"
+        )
+    )
+    assert runs == ["spawn", "prompt", "post", "stop"]
