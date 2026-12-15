@@ -454,9 +454,9 @@ async def start_agent_site(runner: web.AppRunner, port: int) -> Path | None:
         path = agent_socket_path(port)
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(subprocess_executor(), _prepare_socket_path, path)
-        from kiro_crew.dashboard.listen_backlog import site_backlog_kwargs
+        from kiro_crew.dashboard.server_runtime.listener import fabric_backlog
 
-        site = web.UnixSite(runner, str(path), **site_backlog_kwargs())
+        site = web.UnixSite(runner, str(path), **fabric_backlog())
         await site.start()
         await loop.run_in_executor(subprocess_executor(), chmod_socket_0600, path)
     except Exception as exc:

@@ -654,11 +654,14 @@ def _audit_revoked(source: str, resources: str) -> None:
 def _conductor_shipped_grants() -> tuple[str, ...]:
     """The grants ``_conductor_spec`` ships, read once per install so the goal conductor
     and its ledger alias merge against the same tuple."""
-    from kiro_crew import fabric_fields  # noqa: PLC0415 -- off, not on a helper's path
+    dashboard = agent_mod._CONDUCTOR_DASHBOARD_GRANTS
+    if runtime_fabric_on():
+        from kiro_crew import fabric_fields  # noqa: PLC0415 -- on only
 
+        dashboard = fabric_fields.granted(dashboard)
     return _conductor_shipped(
         agent_mod._CONDUCTOR_CORE_GRANTS,
-        fabric_fields.granted(agent_mod._CONDUCTOR_DASHBOARD_GRANTS),
+        dashboard,
         agent_mod._LEDGER_CONDUCTOR_WORK_GRANTS,
     )
 
@@ -734,9 +737,13 @@ def _conductor_spec(
     config["description"] = description
     # The charter already states the work-ledger flow in detail, so the shared
     # protocol block (``_conductor_prompt``) is not appended here.
-    from kiro_crew import fabric_texts  # noqa: PLC0415 -- off, not on a helper's path
+    config["prompt"] = with_conductor_ask(agent_mod._CONDUCTOR_SYSTEM_PROMPT)
+    if runtime_fabric_on():
+        from kiro_crew import fabric_texts  # noqa: PLC0415 -- on only
 
-    config["prompt"] = with_conductor_ask(fabric_texts.joined(agent_mod._CONDUCTOR_PROMPT_SECTIONS))
+        config["prompt"] = with_conductor_ask(
+            fabric_texts.joined(agent_mod._CONDUCTOR_PROMPT_SECTIONS)
+        )
     # The skills this prompt names: ``goal-conductor`` carries the operating
     # procedure it says to read first, ``dashboard`` is how it changes the page
     # it reports on, and ``WIDGET_POINTER_SKILLS`` are how it draws the

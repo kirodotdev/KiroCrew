@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from aiohttp import web
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.listen_backlog import SiteBacklog
     from kiro_crew.dashboard.server import (
         _TIME_WAIT_BUDGET_SECS,
         AGENT_SOCKET_HOLDER_KEY,
@@ -41,6 +42,18 @@ if TYPE_CHECKING:
         start_agent_site,
         subprocess_executor,
     )
+
+
+def fabric_backlog() -> SiteBacklog:
+    """A dashboard listener's ``backlog=``: none off (main's call, aiohttp's 128); on, the
+    fabric's depth (``listen_backlog``, which loads only then)."""
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if not runtime_fabric_on():
+        return {}
+    from kiro_crew.dashboard.listen_backlog import site_backlog_kwargs  # noqa: PLC0415 -- on only
+
+    return site_backlog_kwargs()
 
 
 def _export_bound_port(runner: web.AppRunner, port: int) -> None:
@@ -281,9 +294,7 @@ def _bind_once(host: str, port: int) -> socket.socket:
         # serve anything: connections queue in the backlog until
         # SockSite.start() attaches the HTTP protocol, so the boot pass stays
         # race-free and an early child callback waits instead of being refused.
-        from kiro_crew.dashboard.listen_backlog import dashboard_listen_backlog
-
-        sock.listen(dashboard_listen_backlog())
+        sock.listen(fabric_backlog().get("backlog", 128))
     except BaseException:
         sock.close()
         raise
@@ -501,9 +512,7 @@ async def _start_secondary_loopback_site(
         )
         return None
     try:
-        from kiro_crew.dashboard.listen_backlog import site_backlog_kwargs
-
-        site = web.SockSite(runner, sock, **site_backlog_kwargs())
+        site = web.SockSite(runner, sock, **fabric_backlog())
         await site.start()
     except Exception as exc:
         with contextlib.suppress(OSError):
@@ -579,9 +588,7 @@ async def _start_dashboard_unix_site(runner: web.AppRunner, port: int) -> Path |
             subprocess_executor(), platform_compat.make_owner_only_dir, path.parent
         )
         await loop.run_in_executor(subprocess_executor(), _remove_stale_unix_socket, path)
-        from kiro_crew.dashboard.listen_backlog import site_backlog_kwargs
-
-        unix_site = web.UnixSite(runner, str(path), **site_backlog_kwargs())
+        unix_site = web.UnixSite(runner, str(path), **fabric_backlog())
         await unix_site.start()
         await loop.run_in_executor(subprocess_executor(), chmod_socket_0600, path)
         logger.info("dashboard internal API also listening on unix socket %s", path)
