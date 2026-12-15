@@ -35,20 +35,20 @@ from kiro_crew import (
 #: consumer -> (main's sha256, the trunk's sha256).
 HASHES = {
     "conductor_spec": (
-        "8ce231f2958db7706f5219c30a80b4ca6c153040247d01e436ba62173d7c8f3c",
-        "c7c9692c9e17608bfe45ff7b9faeb9350b34a1ef4105dff8080d04eadac25888",
+        "9ee9a019577842b61dff7f7521dbff53b43ccfeca71ff431b3a21aad4b006403",
+        "a83c57a22027c9460a4524e755368bae004ee5f2dc739b060e125332a21d9629",
     ),
     "team_lead_spec": (
-        "385c19fe4bc85a204e06e7cca809ffecd847de3fcbb71e97d28e44e4115895b0",
-        "a1c39bbd8ee0f1d3589470ec80ad2b13b4e14b914a27cbe9bcf1dec75df1411d",
+        "c47c3339e5819f9746c74ff4aab8629abe6faaeb950343ae2060ff0f8d580a0c",
+        "e6ac901e4df6fc73f04af914ca0cbb6619ac528d51195232b17746940063523d",
     ),
     "worker_spec": (
         "d53c60c74d5bb6c92460b82abd044e36c1c8089de54c97b5863566887b001269",
         "ea6576c2e0ba29f4c8bae06112790c1cc867c5bbf65b5c4f4563bed6bc3707af",
     ),
     "member:conductor.patrol": (
-        "f0fa4e9c3874f278b4b2c56d333be793282641fbe0369600cde4af8cfa5a059f",
-        "c1d3dc07c89f6e0ba655a077d3e88bf8cb70884812f5653929ab9ff1bc0cd8b0",
+        "d973eed0242aa23b913f5ca495647ee884fb5a446d99b2b31e501726cefbb594",
+        "6225f4c1acfd891d745ccf621881b4cd90f94454e719d47b75e81467fed24811",
     ),
     "patrol_message": (
         "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
@@ -108,10 +108,10 @@ MAINS_TEXT_SHAS = {
     "desc:work_ledger_read": "06633c2c09c6f4e3c22860d04b65c950afb455cc8bedf01fdada3f42cfd7d738",
     "desc:work_ledger_read.compact": "46083d15808fc81b02c46841250b50224d84b4bf4bccc871da2f513cfc5a78f3",
     "patrol_message": "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
-    "rule:act_by_status": "468abab8c4172ba434336495e227005b81db702987cc39ac84e69e4911a17166",
+    "rule:act_by_status": "53867dcdb7fd3deea3aa8549e7e0f6a30b0312f2d2d8ffe7994beb6d11914622",
     "rule:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "rule:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
-    "section:conductor:act_by_status": "468abab8c4172ba434336495e227005b81db702987cc39ac84e69e4911a17166",
+    "section:conductor:act_by_status": "53867dcdb7fd3deea3aa8549e7e0f6a30b0312f2d2d8ffe7994beb6d11914622",
     "section:conductor:dispatch_in_one_call": "55de5d60863bcbf9d58bb9ea084a4ca60a3cc880eb9cdf3b42ac952c56bf0079",
     "section:conductor:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "section:conductor:steer": "6d295e2039795ed34331f698c8ebfc1cfd8271711b552e253765587f4fa0fb92",
@@ -252,23 +252,25 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # B=fea283d6d34 value: sha256 of `git show fea283d6d34:src/kiro_crew/<path>`;
 # docs/session-control.md is d4fa08b4e84's; docs/agent-spec-fields.md,
-# docs/configuration.md, docs/memory-and-learning.md and docs/subagents.md are
-# f5378967686's.
+# docs/memory-and-learning.md and docs/subagents.md are f5378967686's;
+# config/prompt.md, builtin_skills/goal-conductor/SKILL.md,
+# references/patrol-statuses.md, docs/configuration.md and docs/work-ledger.md
+# are ff2251e2cd2's.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "77e0155443fb47f5982d5d175a3d00e0f9aef1409c82a9708b63929e352a68ed",
-    "builtin_skills/goal-conductor/SKILL.md": "e04e9284d59c37af2fa96cb7f10503dab858418d72476d17a1ed560c3a695a9e",
+    "config/prompt.md": "9e61ad30d689e78b326ae9e00a01056df32ba494e80c58504ec31288f2133c64",
+    "builtin_skills/goal-conductor/SKILL.md": "8e0b16aaf09d23e6ec7208f65dfbd2a36f04799f21e912261861e46668161a4c",
     "builtin_skills/goal-conductor/references/dispatch.md": "1caa4945b1bf196509e567198f2073824c3d829a299ddb91a9dd3d8e62ee368a",
-    "builtin_skills/goal-conductor/references/patrol-statuses.md": "090323861c2b99d6887d826ad5a898b10efc11e3d3b668c7e7355af8ec71738b",
+    "builtin_skills/goal-conductor/references/patrol-statuses.md": "f8c13a5b3bec12e8b665ba6136311eabb34f79533d0d43eee0e896dd83d9947c",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "029e651d784867b9eafd9f36943dca32af7621b7bfec576601e5e5192b1cb7d3",
-    "docs/configuration.md": "56d9245abe14755298f709c8083a23882a568718f8ee29579cf27cc15bdb38cf",
+    "docs/configuration.md": "1874fcca4eeca5f2d3acde053b5b419238ce3abf627a3c3770b9da15c1690175",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
     "docs/session-control.md": "4ea003355ee8ab6a7b6729ee6769899ec743edfe8f3cee3580925e79b2b71722",
     "docs/subagents.md": "e83378314620bbf4a70113c118fcef897824c471fbdd744adfe32d7525515878",
-    "docs/work-ledger.md": "55188d89fb34caaa2b4cb6dcbbae9f8e9d51a4fc2b4d585af0f18fb7a77fbf7d",
+    "docs/work-ledger.md": "312793b912103ca771b05925054b34a39af645d224853edecfd0b89d568de3d3",
 }
 
 
