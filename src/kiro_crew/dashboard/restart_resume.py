@@ -19,11 +19,19 @@ last-stop record (``stop=True``), with the build that wrote it
 desktop app's install, a service restart after ``kirocrew update``, the
 boot-time apply), so the first boot after a stop decides once
 (:func:`take_stop_cut_by_update`): when that boot runs another build than the
-stop, it resumes the stop's chats the same way. A stop and start on the same
-build resumes nothing; ``kirocrew resume`` (``kiro_crew.cli_resume``) still acts
-on the record either way, and a boot that resumes none of the stop's chats logs
-how many it names and that ``kirocrew resume`` resumes them
-(:func:`log_last_stop`).
+stop, it resumes the stop's chats the same way. So it does on the same build when
+the stop left no user-stop mark (``kept_grants.boot_verdict``): a service
+manager's stop or restart, a host reboot, a bare SIGTERM, which the user did not
+choose. A stop the user chose (``kirocrew stop``, the desktop Quit, Ctrl+C,
+``POST /api/shutdown`` with ``user_stop``) and a start on the same build resumes
+nothing, so that stop still ends runaway turns; ``kirocrew resume``
+(``kiro_crew.cli_resume``) still acts on the record either way, and a boot that
+resumes none of the stop's chats logs how many it names and that ``kirocrew
+resume`` resumes them (:func:`log_last_stop`). A turn whose own command stops or
+restarts the gateway would loop that way, so a chat resumed after a stop with no
+mark, that the next stop cuts again before its resumed turn ends, is held: that
+stop records it as ``held``, and a boot on the same build after it logs it and
+leaves it for ``kirocrew resume`` (:func:`_held_by_loop_guard`).
 
 :func:`record_running_slots` also records the sub-agent runs it cuts, by the
 same kind and build, for :mod:`kiro_crew.subagent_restart_resume`.
@@ -36,6 +44,8 @@ import json
 import logging
 import os
 import time
+import weakref
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -123,13 +133,113 @@ def running_build() -> str:
     return _running_build
 
 
-def write_last_stop(names: list[str]) -> None:
-    """Write *names* with this build, or remove an earlier record when no chat is running."""
+def stop_user_marked() -> bool:
+    """Whether the stop now running left a user-stop mark (``kept_grants.user_stop_marked``).
+
+    Written into the stop's records, so a later boot holds them back even when the
+    boot that consumed the mark (``kept_grants.boot_verdict``) died before it
+    decided on them.
+    """
+    from kiro_crew import kept_grants
+
+    return kept_grants.user_stop_marked()
+
+
+def write_last_stop(names: list[str], held: list[str] | None = None) -> None:
+    """Write *names* with this build, or remove an earlier record when no chat is running.
+
+    A stop that left a user-stop mark says so in the record (``user_stop``).
+    *held* are the names the loop guard keeps for ``kirocrew resume`` only
+    (:func:`_held_by_loop_guard`); they stay in *names*.
+    """
     if names:
-        record = {"names": names, "build": running_build()}
+        record: dict[str, object] = {"names": names, "build": running_build()}
+        if stop_user_marked():
+            record["user_stop"] = True
+        if held:
+            record["held"] = held
         atomic_write(last_stop_path(), json.dumps(record), restrict_to_owner=True)
     else:
         last_stop_path().unlink(missing_ok=True)
+
+
+#: The chats this process resumed from a stop that left no user-stop mark: for each
+#: name, its slot, the task of its resumed turn, and the slot's turn count
+#: (``_turns_started``) read before the resume run dispatched anything.
+_resumed_after_stop: dict[str, tuple[weakref.ref[Any], weakref.ref[Any], int]] = {}
+#: The chats this boot's take of the stop's record held back (the loop guard), so
+#: the boot logs them once, with the reason, not also as "cut by the last stop".
+_held_this_boot: list[str] = []
+
+
+def _guard_resumed(state: object, names: list[str]) -> Callable[[str], None] | None:
+    """The loop guard's note for *names*, about to be resumed from an unmarked stop.
+
+    Each slot's turn count is read on the loop before the resume run dispatches
+    anything. A chat is remembered only when the run calls the returned function
+    with its name (``start_resume_all``'s *on_resumed*) and the slot then holds a
+    live turn task, the one its dispatch started (each queued turn runs as its own
+    task). A chat the run skips or refuses (not interrupted, a queued message, an
+    approval card still open, running sub-agents, two failed starts, a run already
+    in flight), or whose dispatch started no turn, is not. ``None`` when there is
+    nothing to remember.
+    """
+    slots = getattr(state, "_slots", None)
+    if not isinstance(slots, dict):
+        return None
+    pending: dict[str, tuple[weakref.ref[Any], int]] = {}
+    for name in names:
+        slot = slots.get(name)
+        turns = getattr(slot, "_turns_started", 0)
+        if slot is None or not isinstance(turns, int):
+            continue
+        try:
+            pending[name] = (weakref.ref(slot), turns)
+        except TypeError:
+            continue  # a duck-typed slot that takes no weak reference is not guarded
+    if not pending:
+        return None
+
+    def _resumed(name: str) -> None:
+        entry = pending.pop(name, None)
+        slot = entry[0]() if entry is not None else None
+        task = getattr(slot, "task", None)
+        if entry is None or task is None or task.done():
+            return
+        try:
+            _resumed_after_stop[name] = (entry[0], weakref.ref(task), entry[1])
+        except TypeError:
+            return  # a task that takes no weak reference is not guarded
+
+    return _resumed
+
+
+def _held_by_loop_guard(state: object, names: list[str]) -> list[str]:
+    """The chats in *names* this process resumed from an unmarked stop, still in that turn.
+
+    A turn whose own command stops or restarts the gateway would otherwise be cut,
+    resumed and stop it again. A chat counts while its slot still runs the task of
+    its resumed turn and that turn was counted (``_turns_started`` rose past the
+    count read before the run, as ``limit_continue`` reads it). A resumed turn that
+    ended before it was counted (a failed session start, a Stop during its cold
+    start) is not held, and neither is a chat a person sent a turn to since: that
+    turn runs as a task of its own.
+    """
+    slots = getattr(state, "_slots", None)
+    if not isinstance(slots, dict):
+        return []
+    held = []
+    for name in names:
+        entry = _resumed_after_stop.get(name)
+        slot = slots.get(name)
+        if entry is None or slot is None or entry[0]() is not slot:
+            continue
+        task = getattr(slot, "task", None)
+        if task is None or entry[1]() is not task:
+            continue
+        if getattr(slot, "_turns_started", 0) > entry[2]:
+            held.append(name)
+    return held
 
 
 def _resume_order(item: tuple[str, object]) -> tuple[int, float, str]:
@@ -258,14 +368,18 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     Names are read on the loop, the file is written off it with a 5 s bound,
     and a failure is logged: the restart goes on without the record. *stop*
     writes the last-stop record instead of the one the next boot resumes, and
-    skips the approval-write wait: the stop runs its own after the closes.
+    skips the approval-write wait: the stop runs its own after the closes. A stop
+    also writes which of its chats the loop guard holds (:func:`_held_by_loop_guard`).
     """
     try:
         slots = list(getattr(state, "_slots", {}).items())
         names = [n for n, _s in cut_slots(state)[0]]
         names += removed_install_slots(state, set(names))
-        write = write_last_stop if stop else write_intent
-        await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
+        if stop:
+            held = _held_by_loop_guard(state, names)
+            await asyncio.wait_for(asyncio.to_thread(write_last_stop, names, held), 5.0)
+        else:
+            await asyncio.wait_for(asyncio.to_thread(write_intent, names), 5.0)
     except Exception:
         logger.warning("Resume record (%s) failed", "stop" if stop else "restart", exc_info=True)
     try:
@@ -277,12 +391,16 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
         cut = set(names)
         cut_chats = frozenset(effective_session_key(s) for n, s in slots if n in cut)
         run_ids = subagent_restart_resume.running_ids(getattr(state, "subagents", None), cut_chats)
-        await asyncio.wait_for(
-            asyncio.to_thread(
-                subagent_restart_resume.write_record, run_ids, stop=stop, build=running_build()
-            ),
-            5.0,
-        )
+
+        def _write_runs() -> None:
+            subagent_restart_resume.write_record(
+                run_ids,
+                stop=stop,
+                build=running_build(),
+                user_stop=stop and bool(run_ids) and stop_user_marked(),
+            )
+
+        await asyncio.wait_for(asyncio.to_thread(_write_runs), 5.0)
     except Exception:
         logger.warning("Sub-agent resume record failed", exc_info=True)
     if stop:
@@ -342,19 +460,74 @@ def _stop_record() -> tuple[float, dict[str, object]] | None:
     return mtime, record
 
 
+def _user_stopped() -> bool:
+    """Whether this boot follows a stop the user chose (``kept_grants.boot_verdict``)."""
+    from kiro_crew import kept_grants
+
+    return kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
+
+
 def record_resumes(
-    mtime: float, *, stop_build: str | None = None, build: str = "", now: float | None = None
+    mtime: float,
+    *,
+    stop_build: str | None = None,
+    build: str = "",
+    now: float | None = None,
+    user_stop: bool | None = None,
 ) -> bool:
     """Whether a record written at *mtime* is this start's to resume.
 
-    A planned restart's record (*stop_build* None) resumes while it is fresh; a
-    stop's only when this start runs another *build* than *stop_build*. The one
-    rule the chats' records and the sub-agent record are read by.
+    A planned restart's record (*stop_build* None) resumes while it is fresh. So
+    does a stop's when this start runs another *build* than *stop_build*, or when
+    the stop left no user-stop mark (*user_stop*, read from this boot's
+    ``kept_grants.boot_verdict`` when None): a service manager's stop, a host
+    reboot. A stop the user chose (``kirocrew stop``, the desktop Quit, Ctrl+C)
+    and a start on the same build resume nothing, so that stop still ends runaway
+    turns. The one rule the chats' records and the sub-agent record are read by.
     """
     current = time.time() if now is None else now
     if current - mtime > _INTENT_MAX_AGE_SECS:
         return False
-    return stop_build is None or stop_build != build
+    if stop_build is None or stop_build != build:
+        return True
+    return not (_user_stopped() if user_stop is None else user_stop)
+
+
+def _stop_resumes(mtime: float, record: dict[str, object], build: str) -> bool:
+    """:func:`record_resumes` for the last stop's *record*, by its mark or this boot's."""
+    stop_build = record.get("build")
+    return record_resumes(
+        mtime,
+        stop_build=stop_build if isinstance(stop_build, str) else "",
+        build=build,
+        user_stop=True if record.get("user_stop") is True else None,
+    )
+
+
+def _stop_names_to_resume(
+    mtime: float, record: dict[str, object], build: str
+) -> tuple[list[str], list[str]]:
+    """``(resumed, held)``: the last stop's chats this boot resumes, and those it holds.
+
+    On the same build the stop's chats resume only after a stop that left no
+    user-stop mark, and then not the ones that stop cut again in the turn this
+    rule had resumed them into (``held``, :func:`_held_by_loop_guard`): those are
+    left for ``kirocrew resume``. A boot on another build resumes them all, as an
+    update always has.
+    """
+    names = list(dict.fromkeys(_names_of(record)))
+    if not _stop_resumes(mtime, record, build):
+        return [], []
+    if record.get("build") != build:
+        return names, []
+    held_names = record.get("held")
+    held_set = (
+        {name for name in held_names if isinstance(name, str)}
+        if isinstance(held_names, list)
+        else set()
+    )
+    held = [name for name in names if name in held_set]
+    return [name for name in names if name not in held_set], held
 
 
 def recorded_slot_names() -> frozenset[str]:
@@ -371,13 +544,7 @@ def recorded_slot_names() -> frozenset[str]:
             names += _names(found[1])
         stop = _stop_record()
         if stop is not None and stop[1].get("boot_seen") is not True:
-            stop_build = stop[1].get("build")
-            if record_resumes(
-                stop[0],
-                stop_build=stop_build if isinstance(stop_build, str) else "",
-                build=running_build(),
-            ):
-                names += _names_of(stop[1])
+            names += _stop_names_to_resume(stop[0], stop[1], running_build())[0]
     except OSError:
         logger.warning("Could not read the restart records for the restore", exc_info=True)
     return frozenset(names)
@@ -389,15 +556,19 @@ def take_stop_cut_by_update() -> frozenset[str]:
 
 
 def take_stop_cut_by_update_ordered() -> list[str]:
-    """The chats the last stop cut when this boot runs another build, once per stop, in the
+    """The chats the last stop cut when this boot resumes them, once per stop, in the
     order the stop recorded them (running turns by when their run started).
 
-    The first boot that reads the record marks it ``boot_seen`` before acting,
-    whatever it decides, so no later boot (a crash mid-resume, a later update)
-    re-runs those chats. A mark that cannot be written resumes nothing. A bare
-    list was written before this record carried a build, so it reads as another
-    build.
+    This boot resumes them when it runs another build, or when the stop left no
+    user-stop mark (:func:`record_resumes`). The first boot that reads the record
+    marks it ``boot_seen`` before acting, whatever it decides, so no later boot (a
+    crash mid-resume, a later update) re-runs those chats. A mark that cannot be
+    written resumes nothing. A bare list was written before this record carried a
+    build, so it reads as another build. The chats the loop guard holds are left
+    out and logged with the ``kirocrew resume`` hint (:func:`_stop_names_to_resume`).
     """
+    global _held_this_boot
+    _held_this_boot = []
     try:
         build = running_build()
         found = _stop_record()
@@ -407,20 +578,25 @@ def take_stop_cut_by_update_ordered() -> list[str]:
     if found is None:
         return []
     mtime, record = found
-    names = _names_of(record)
-    if record.get("boot_seen") is True or not names:
+    if record.get("boot_seen") is True or not _names_of(record):
         return []
-    stop_build = record.get("build")
-    resume = record_resumes(
-        mtime, stop_build=stop_build if isinstance(stop_build, str) else "", build=build
-    )
+    resumed, held = _stop_names_to_resume(mtime, record, build)
     record["boot_seen"] = True
     try:
         _rewrite_last_stop(record, mtime)
     except OSError:
         logger.warning("Could not mark the last stop's record; resuming none of it", exc_info=True)
         return []
-    return list(dict.fromkeys(names)) if resume else []
+    if held:
+        _held_this_boot = held
+        logger.warning(
+            "%d chat(s) were cut by the last stop (%s) before the turn a boot resumed "
+            "them into had ended, so they were not resumed again. To resume them, "
+            "run: kirocrew resume",
+            len(held),
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime)),
+        )
+    return resumed
 
 
 def take_intent_ordered() -> list[str]:
@@ -478,18 +654,27 @@ def log_last_stop() -> None:
 async def resume_after_restart(state: DashboardState) -> None:
     """Resume the recorded chats. Logs every failure and never raises.
 
-    The planned restart's chats and, when an update ran since the last stop,
-    that stop's chats, in one run. When it resumes none of the stop's chats, it
-    logs them instead (:func:`log_last_stop`).
+    The planned restart's chats and, when an update ran since the last stop or
+    that stop left no user-stop mark, that stop's chats, in one run. When it
+    resumes none of the stop's chats, it logs them instead (:func:`log_last_stop`).
+    The stop's chats whose resumed turn the run starts after a stop that left no
+    mark are remembered for the loop guard (:func:`_guard_resumed`).
     """
     try:
         ordered = await asyncio.to_thread(take_intent_ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
-        if not cut_by_update:
+        if not cut_by_update and not _held_this_boot:
             await asyncio.to_thread(log_last_stop)
+        on_resumed: Callable[[str], None] | None = None
+        if cut_by_update and not await asyncio.to_thread(_user_stopped):
+            planned = set(ordered)
+            on_resumed = _guard_resumed(
+                state, [name for name in cut_by_update if name not in planned]
+            )
         # Each record in the order it was written (running turns by when their run
         # started): the planned restart's chats, then the stop's (the desktop app's
-        # overnight install stops the gateway, which writes that one).
+        # overnight install and a service manager's restart stop the gateway, which
+        # writes that one).
         ordered += [name for name in cut_by_update if name not in set(ordered)]
         names = frozenset(ordered)
         if not names:
@@ -511,6 +696,7 @@ async def resume_after_restart(state: DashboardState) -> None:
             order=ordered,
             modes=RESTART_RESUME_MODES,
             user_origin=False,
+            on_resumed=on_resumed,
         )
         logger.info(
             "Resume after restart: %d chat(s) recorded, %s started (status %d)",

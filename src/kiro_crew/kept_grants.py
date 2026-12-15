@@ -388,6 +388,20 @@ def mark_user_stop(via: str) -> bool:
     return True
 
 
+def user_stop_marked() -> bool:
+    """Whether a user-stop mark is on disk now. Reads it without consuming it.
+
+    For the stop's own records, written after the stop that left the mark: the next
+    boot's :func:`boot_verdict` must still find it. As there, a mark that cannot be
+    read counts as present. Never raises.
+    """
+    try:
+        mark = kept_dir() / USER_STOP_FILE
+        return mark.is_symlink() or mark.exists()
+    except Exception:
+        return True
+
+
 def withdraw_user_stop() -> None:
     """Remove a mark whose stop stopped nothing (the CLI found no gateway to stop)."""
     try:

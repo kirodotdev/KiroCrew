@@ -9,9 +9,11 @@ whose conversation survived, instead of announcing it lost.
 
 Which restart resumes is the chats' rule, so the two never disagree: a planned
 restart (the dashboard Restart, Slack ``/kirocrew restart``) resumes, a stop
-resumes only when the next start runs another build (an update), a crash writes
-no record and resumes nothing, and a record older than 30 minutes is not this
-start's. A stop and start on the same build therefore keeps runaway runs ended.
+resumes when the next start runs another build (an update) or when the stop left
+no user-stop mark (a service manager's stop, a host reboot), a crash writes no
+record and resumes nothing, and a record older than 30 minutes is not this
+start's. A stop the user chose and a start on the same build therefore keeps
+runaway runs ended.
 
 A resumed run CONTINUES its conversation (``continue_conversation_async``, the
 path behind ``spawn_continue``): the session is loaded with every turn and tool
@@ -108,17 +110,20 @@ def running_ids(subagents: Any, resumed_chats: frozenset[str] = frozenset()) -> 
     return sorted(ids)
 
 
-def write_record(ids: list[str], *, stop: bool, build: str) -> None:
+def write_record(ids: list[str], *, stop: bool, build: str, user_stop: bool = False) -> None:
     """Record *ids* for the next start. With none, an earlier record is left alone.
 
     A stop that finds no run, for example one that ends a start before its
     reconciliation took the restart's record, must not delete what that restart
     left: the record is taken once and bounded by its age, so it never acts twice.
+    *user_stop* is whether the stop left a user-stop mark, as in the chats' record.
     """
     path = record_path()
     if not ids:
         return
-    record = {"ids": ids, "kind": "stop" if stop else "restart", "build": build}
+    record: dict[str, object] = {"ids": ids, "kind": "stop" if stop else "restart", "build": build}
+    if stop and user_stop:
+        record["user_stop"] = True
     atomic_write(path, json.dumps(record), restrict_to_owner=True)
 
 
@@ -140,9 +145,10 @@ def _read_json(path: Path) -> tuple[float, object] | None:
 def take_record(build: str, *, now: float | None = None) -> frozenset[str]:
     """The run ids this start resumes. The record is deleted first, so a start tries once.
 
-    A restart's record resumes while it is fresh; a stop's only when *build* is
-    not the build that stopped. Never raises: a record that cannot be read or
-    deleted resumes nothing.
+    A restart's record resumes while it is fresh; a stop's when *build* is not
+    the build that stopped, or when the stop left no user-stop mark
+    (``restart_resume.record_resumes``). Never raises: a record that cannot be
+    read or deleted resumes nothing.
     """
     path = record_path()
     try:
@@ -162,9 +168,11 @@ def take_record(build: str, *, now: float | None = None) -> frozenset[str]:
     if kind not in ("restart", "stop"):
         return frozenset()
     stop_build = None
+    user_stop = None
     if kind == "stop":
         stop_build = recorded_build if isinstance(recorded_build, str) else ""
-    if not record_resumes(mtime, stop_build=stop_build, build=build, now=now):
+        user_stop = True if record.get("user_stop") is True else None
+    if not record_resumes(mtime, stop_build=stop_build, build=build, now=now, user_stop=user_stop):
         return frozenset()
     ids = record.get("ids")
     if not isinstance(ids, list):

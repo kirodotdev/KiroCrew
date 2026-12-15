@@ -3,8 +3,9 @@
 An update reaches its new code through a stop (the desktop app's install, a
 service restart after ``kirocrew update``, the boot-time apply), so the stop's
 record carries the build that wrote it. A boot on another build resumes those
-chats once; a stop and start on the same build, a stale record, or any later
-boot resumes nothing.
+chats once, and so does a boot on the same build after a stop that left no
+user-stop mark; a stop the user chose and a start on the same build, a stale
+record, or any later boot resumes nothing.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ from kiro_crew.testing.wait import async_wait_until
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
+    # The user-stop mark lives in the data home (``kept_grants``).
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr(restart_resume, "config_dir", lambda: tmp_path)
     build = SimpleNamespace(value="1.0.0")
     monkeypatch.setattr(restart_resume, "running_build", lambda: build.value)
@@ -36,6 +39,10 @@ def home(tmp_path, monkeypatch):
 
 async def _boot(home) -> frozenset[str] | None:
     """Run the boot's resume step; the names it resumed, ``None`` when it resumed nothing."""
+    from kiro_crew import kept_grants
+
+    # A new process image decides the boot verdict again.
+    kept_grants._reset_for_tests()
     home.started.reset_mock()
     await restart_resume.resume_after_restart(SimpleNamespace())
     if not home.started.called:
@@ -61,11 +68,24 @@ async def test_a_boot_on_another_build_resumes_the_stops_chats_once(home):
 
 
 @pytest.mark.asyncio
-async def test_a_stop_and_start_on_the_same_build_resumes_nothing_ever(home):
+async def test_a_user_stop_and_start_on_the_same_build_resumes_nothing_ever(home):
+    from kiro_crew import kept_grants
+
+    assert kept_grants.mark_user_stop("cli")
     restart_resume.write_last_stop(["runaway"])
 
     assert await _boot(home) is None
     # The boot decided once: a later boot on an updated build does not bring it back.
+    home.build.value = "2.0.0"
+    assert await _boot(home) is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_nobody_chose_resumes_once_on_the_same_build(home):
+    restart_resume.write_last_stop(["cut"])
+
+    assert await _boot(home) == frozenset({"cut"})
+    assert await _boot(home) is None
     home.build.value = "2.0.0"
     assert await _boot(home) is None
 

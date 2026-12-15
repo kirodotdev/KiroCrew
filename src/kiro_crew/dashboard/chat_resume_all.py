@@ -76,7 +76,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -289,6 +289,7 @@ async def _resume_candidates(
     outcome: dict[str, Any],
     *,
     user_origin: bool = True,
+    on_resumed: Callable[[str], None] | None = None,
 ) -> None:
     """Continue every candidate, at most ``RESUME_ALL_MAX_RUNNING`` turns at once.
 
@@ -311,7 +312,8 @@ async def _resume_candidates(
     anything else; the other slots are unaffected. *claims* is the caller's
     ``app`` claim, passed to the same replaced-while-queued probe the
     single-slot route uses. *user_origin* is whether each resumed turn counts
-    as one the person sent: a press does, being the owner's.
+    as one the person sent: a press does, being the owner's. *on_resumed*, when
+    given, is called on the loop with each name as it joins ``resumed``.
     """
     resumed: list[str] = outcome["resumed"]
     skipped: list[dict[str, str]] = outcome["skipped"]
@@ -394,6 +396,8 @@ async def _resume_candidates(
             return
         _release_after(slot)
         resumed.append(name)
+        if on_resumed is not None:
+            on_resumed(name)
 
     # The candidates not yet dispatched, which a restart's record must still name
     # (``waiting_names``): they run no turn yet, so no turn marker names them.
@@ -465,6 +469,7 @@ async def _run_in_background(
     outcome: dict[str, Any],
     *,
     user_origin: bool = True,
+    on_resumed: Callable[[str], None] | None = None,
 ) -> None:
     """The run the handler starts: every candidate, then one outcome frame.
 
@@ -481,7 +486,9 @@ async def _run_in_background(
     A tab waiting on the run is never left pending.
     """
     try:
-        await _resume_candidates(state, candidates, claims, outcome, user_origin=user_origin)
+        await _resume_candidates(
+            state, candidates, claims, outcome, user_origin=user_origin, on_resumed=on_resumed
+        )
     except asyncio.CancelledError:
         outcome["cancelled"] = True
         raise
@@ -515,6 +522,7 @@ def start_resume_all(
     order: Sequence[str] | None = None,
     modes: frozenset[str] = CHAT_PAGE_MODES,
     user_origin: bool = True,
+    on_resumed: Callable[[str], None] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Start a run, or refuse when one is in flight. ``(status, body)`` for the route.
 
@@ -526,7 +534,11 @@ def start_resume_all(
     wrote, running turns by when their run started. *modes* is
     :func:`collect_interrupted_idle`'s. *user_origin* is whether the resumed
     turns count as ones the person sent: the route's press does; a caller that
-    resumes on its own passes False.
+    resumes on its own passes False. *on_resumed*, when given, is called on the
+    loop with each name as ``continue_slot_turn`` returns for it and it joins
+    ``resumed`` (a dispatch that lost its queue entry starts no turn, so a caller
+    that needs the turn reads ``slot.task``); never with a name it skipped,
+    refused or failed, nor when this answers 409.
 
     Synchronous end to end: the in-flight check, the collect and the task
     registration happen with no await between them, so of two presses landing
@@ -552,7 +564,9 @@ def start_resume_all(
     run_id = uuid.uuid4().hex[:12]
     outcome = _new_outcome(len(candidates), run_id)
     task = asyncio.ensure_future(
-        _run_in_background(state, candidates, claims, outcome, user_origin=user_origin)
+        _run_in_background(
+            state, candidates, claims, outcome, user_origin=user_origin, on_resumed=on_resumed
+        )
     )
     _track(state, task)
     setattr(state, _RUN_ATTR, (task, run_id, len(candidates)))

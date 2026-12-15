@@ -5546,7 +5546,8 @@ the hint the parent re-spawns from scratch and pays for the same tool calls twic
 (`subagent_restart_resume.py`). `record_running_slots` (see
 [learn-cron-dashboard](learn-cron-dashboard.md), "A stop records the chats it cuts")
 also writes the runs it cuts to `<data home>/resume-subagents-after-restart.json`
-(`{"ids", "kind": "restart"|"stop", "build"}`): started (`_exec_started` set), not
+(`{"ids", "kind": "restart"|"stop", "build"}`, plus `"user_stop": true` on a stop
+that left the user-stop mark): started (`_exec_started` set), not
 done, not stopped, with a parent, persistent memory mode. Two runs are left out
 because continuing them would run work twice: one whose parent chat the same
 record resumes (that chat's resumed turn repeats the `spawn_sub_agents` call that
@@ -5555,7 +5556,8 @@ the restart, and the run's conversation cannot find it). A stop that finds no ru
 leaves an earlier record alone. The next start's `_reconcile_orphans` takes the
 record once (`take_for_boot`: read, then deleted), and resumes from it only what the
 chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
-stop's only when this start runs another build. A crash writes no record. After the
+stop's when this start runs another build or the stop left no user-stop mark (its
+`user_stop` field, else the boot's `kept_grants.boot_verdict`). A crash writes no record. After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before
 its notice. `resume_orphan` refuses a run whose result is whole, one that ended
 before the stop and is owed its report (`tombstone.cleared.json`, the shutdown
