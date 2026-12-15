@@ -13730,6 +13730,8 @@
         "bot_chat_app_tools_desc": "Apps que você autoriza adicionam suas ferramentas ao chat de um Bot, e cada chamada segue a configuração de aprovação do Bot. Desmarque um Bot na página do app para pará-lo.",
         "crew_reply_status": "Status dos trabalhadores sob a resposta",
         "crew_reply_status_desc": "Uma linha sob a resposta mais recente de um conductor diz o que os trabalhadores estão fazendo. Clique para abrir Trabalhadores.",
+        "crew_api_data": "Ler as páginas pela Crew API",
+        "crew_api_data_desc": "A lista de versões de um artefato é lida pela Crew API. Ela mostra as mesmas versões de antes. Desligado: cada página lê como hoje.",
         "kas_subagents_permissions": "Um subagente executa sem aprovação só o que o chat dele executa sem aprovação. Uma lista denyByDefault continua valendo mesmo quando o shell está pré-aprovado.",
         "chat_runtime_sharing_harness_desc": "Ativado: novos chats neste harness compartilham um programa em segundo plano. Desativado: cada chat roda o seu.",
         "conductor_worker_guidance": "Orientações para workers em chats de conductor",

@@ -311,6 +311,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],
+  'developer.pages-read-through-the-crew-api': ['crew api data', 'read pages through the crew api', 'artifact versions via api', 'owner api reads'],
   'developer.phone-widgets': ['mobile widgets', 'home screen widgets', 'kiro mobile widgets', 'ios widgets'],
   'developer.quick-worker-check-before-a-hard-choice': ['second opinion', 'worker check', 'hard choice brief', 'quick check workers'],
   'developer.remote-dispatch': ['run tasks on other machines', 'remote workers', 'dispatch to connected machines'],

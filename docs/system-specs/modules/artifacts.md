@@ -2763,6 +2763,16 @@ out, so a tab still running a script from before the stamp existed never shows o
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
 
+**The version list on the Crew API.** `GET /v1/crew/owner/artifacts/{artifact_id}/versions`
+(`dashboard/crew_api_owner_artifacts.py`) serves the handler of
+`GET /api/artifacts/{slug}/versions`, with the path's `artifact_id` as the twin's `slug`,
+so a success body is the twin's body: every version of an artifact of any kind, in one
+answer. It serves the machine owner alone: `owner_route` refuses an app credential, and
+`_host_owner_refusal` refuses a Shared Crew teammate, each 403 `owner_only` before the
+store is read (`test_crew_api_owner_artifacts.py`). With the `crew_api_data` feature
+preview on, the dashboard's version list (`api.artifactVersions`) reads it, and falls back
+to `/api` on `owner_only`; off, it reads `/api` alone.
+
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits
 its root's status (`filter_comments_for_forward` in `artifact_store/comments.py`).

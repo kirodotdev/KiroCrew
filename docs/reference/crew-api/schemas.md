@@ -1084,6 +1084,15 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 
 Type: `pending`, `allowed`, `denied`, `expired`.
 
+## OwnerArtifactVersions
+
+The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes |  |
+| `versions` | array of integer | yes |  |
+
 ## Quota
 
 This grant's quota and usage.

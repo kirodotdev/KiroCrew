@@ -13058,6 +13058,8 @@
         "bot_chat_app_tools_desc": "許可したアプリは Bot のチャットにツールを追加し、各呼び出しは Bot の承認設定に従います。止めるには、アプリのページでその Bot のチェックを外します。",
         "crew_reply_status": "返信の下にワーカーの状態",
         "crew_reply_status_desc": "conductor の最新の返信の下に、ワーカーの状況を 1 行で表示します。クリックするとワーカーが開きます。",
+        "crew_api_data": "Crew API 経由でページを読み込む",
+        "crew_api_data_desc": "アーティファクトのバージョン一覧を Crew API 経由で読み込みます。表示されるバージョンはこれまでと同じです。オフにすると、どのページもこれまでどおり読み込みます。",
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
         "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。",
         "conductor_worker_guidance": "conductor チャットのワーカーガイダンス",

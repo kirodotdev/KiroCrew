@@ -56,6 +56,8 @@ _REQUEST_ID_KEY = "crew_api_request_id"
 _DEFAULT_CODES = {
     401: "invalid_token",
     403: "owner_only",
+    # A wrapped ``/api/*`` handler's flat 404 names no code (an artifact's twins).
+    404: "not_found",
 }
 
 

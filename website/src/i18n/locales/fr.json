@@ -13730,6 +13730,8 @@
         "bot_chat_app_tools_desc": "Les apps que tu autorises ajoutent leurs outils au chat d’un Bot, et chaque appel suit le réglage d’approbation du Bot. Décoche un Bot sur la page de l’app pour l’arrêter.",
         "crew_reply_status": "État des exécutants sous la réponse",
         "crew_reply_status_desc": "Une ligne sous la dernière réponse d’un conductor indique ce que font ses exécutants. Un clic ouvre Exécutants.",
+        "crew_api_data": "Lire les pages par la Crew API",
+        "crew_api_data_desc": "La liste des versions d'un artefact est lue par la Crew API. Elle montre les mêmes versions qu'avant. Désactivé : chaque page lit comme aujourd'hui.",
         "kas_subagents_permissions": "Un sous-agent exécute sans approbation seulement ce que son chat exécute sans approbation. Une liste denyByDefault s’applique toujours, même si le shell est préapprouvé.",
         "chat_runtime_sharing_harness_desc": "Activé : les nouveaux chats sur ce harness partagent un programme en arrière-plan. Désactivé : chaque chat lance le sien.",
         "conductor_worker_guidance": "Consignes pour les workers des chats conductor",

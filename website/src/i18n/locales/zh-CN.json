@@ -13058,6 +13058,8 @@
         "bot_chat_app_tools_desc": "你允许的应用会把工具加进 Bot 聊天，每次调用都按该 Bot 的批准设置处理。要停用某个 Bot，在应用页面取消勾选它。",
         "crew_reply_status": "回复下方的执行者状态",
         "crew_reply_status_desc": "conductor 最新回复下方用一行说明其执行者在做什么。点一下即可打开执行者。",
+        "crew_api_data": "通过 Crew API 读取页面",
+        "crew_api_data_desc": "产物的版本列表改为通过 Crew API 读取，显示的版本和以前一样。关闭时，每个页面都照旧读取。",
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
         "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
         "conductor_worker_guidance": "conductor 聊天的 worker 指引",
