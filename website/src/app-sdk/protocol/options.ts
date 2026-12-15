@@ -188,6 +188,8 @@ export function deriveFollowUpOptions(
   let crossedUser = false
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
+    // Not a row at all: skipped, as the gateway skips it.
+    if (!m || typeof m !== 'object') continue
     if (movedOnRow?.(m)) { movedOn = true; continue }
     // A Stop leaves the question open: the stopped turn answered nothing, and the next
     // turn carries `cancelled_turn_preamble`, so picking again does not run the choice twice.
@@ -221,7 +223,9 @@ export function deriveFollowUpOptions(
     // A note a `note=` chip wrote is the person's answer to the offer above it, as a sent
     // reply is: nothing above it is on offer any more.
     if (m.role === 'inject' && isNoteRow(m) && m.meta?.optionAction === 'note') return NONE
-    if (m.role === 'inject' && isNoteRow(m) && m.content) {
+    // A row is data an app may hand in as it read it: a `content` that is not a string
+    // offers nothing, as the gateway reads it, and must not throw.
+    if (m.role === 'inject' && isNoteRow(m) && typeof m.content === 'string' && m.content) {
       const parsed = parseOptions(m.content)
       if (parsed.options.length) {
         if (movedOn) return NONE
@@ -231,7 +235,7 @@ export function deriveFollowUpOptions(
       }
       continue
     }
-    if (m.role === 'assistant' && m.content) {
+    if (m.role === 'assistant' && typeof m.content === 'string' && m.content) {
       // A marker inside an inline `<thinking>` block is the model planning
       // its reply, not an offer: the bubble hides that block, so its choices
       // must not surface as chips either.

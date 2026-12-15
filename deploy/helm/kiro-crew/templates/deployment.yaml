@@ -228,6 +228,13 @@ spec:
             - name: KIROCREW_WORKLOAD_IDENTITY_SVID_FILE
               value: {{ $svidFile | quote }}
             {{- end }}
+            {{- with $kiro.leaseUrl }}
+            # Kiro Crew sends the lease credential only to its built-in lease
+            # hosts and the hosts named here: name the lease URL's host,
+            # without a port (an entry with one is dropped).
+            - name: KIROCREW_RELAY_LEASE_HOSTS
+              value: {{ regexReplaceAll ":[0-9]*$" (urlParse .).host "" | quote }}
+            {{- end }}
           ports:
             - name: dashboard
               containerPort: {{ .Values.port }}

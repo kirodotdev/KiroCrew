@@ -27,11 +27,12 @@ def _fresh_computer_use_warning(_floor_monkeypatch):
 
 @per_test_guard
 def _fresh_computer_use_driver_runtime():
-    """Start and end every test with no open-source driver state left by another.
+    """Start and end every test with no driver state left by another.
 
     The shared supervisor keeps the data home it was first built for (and a child),
-    ``install.PROGRESS`` the last install's outcome, and ``setup._install_thread`` and
-    the setup handler's ``_inflight`` the last action, all process-wide. A test that
+    ``install.PROGRESS`` the last install's outcome, ``setup._install_thread`` and
+    the setup handler's ``_inflight`` the last action, and ``stuck_windows._held``
+    the calls into each window that have not returned, all process-wide. A test that
     never imported a module pays one dict lookup.
     """
 
@@ -48,6 +49,12 @@ def _fresh_computer_use_driver_runtime():
         handler = sys.modules.get("kiro_crew.dashboard.handlers.computer_use_setup")
         if handler is not None:
             handler._inflight = None
+        # A call one test gave up on, or left held, would refuse the next test's call
+        # into the same window id.
+        stuck_windows = sys.modules.get("kiro_crew.computer_use.stuck_windows")
+        if stuck_windows is not None:
+            with stuck_windows._lock:
+                stuck_windows._held.clear()
 
     clear()
     try:
@@ -75,3 +82,46 @@ def _fresh_computer_use_gateway_facts():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _fresh_windows_uia_client_facts():
+    """Start and end every test with no UI Automation client fact remembered.
+
+    ``windows_ffi_com._fallback_logged`` is set once a process falls back to the
+    plain ``CUIAutomation`` client, and ``_thread_state.iuiautomation2`` records the
+    address of this thread's ``IUIAutomation2`` client. Left over, the first would
+    silence a later test's fallback warning and the second would let a later test's
+    fake pointer at the same address reach an ``IUIAutomation2`` slot.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.windows_ffi_com")
+        if module is not None:
+            module._fallback_logged = False
+            if getattr(module._thread_state, "iuiautomation2", None) is not None:
+                module._thread_state.iuiautomation2 = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fake_computer_use_display_hold():
+    """Give every test a display-awake hold that holds nothing real.
+
+    A fake Computer Use call still takes a display lease, and the shipped hold
+    would hold the runner's display (``systemd-inhibit`` on a Linux runner).
+    """
+    from kiro_crew.computer_use import display_awake
+    from kiro_crew.testing.fake_computer_use import FakeSleepInhibitor
+
+    display_awake.register_shared(display_awake.DisplayAwakeHold(FakeSleepInhibitor))
+    try:
+        yield
+    finally:
+        display_awake.stop_shared()
+        display_awake.register_shared(None)

@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -118,8 +119,8 @@ function renderTab() {
 const EDITOR_CHAIN_TIMEOUT_MS = 5000
 const EDITOR_CHAIN = { timeout: EDITOR_CHAIN_TIMEOUT_MS }
 
-/** The six background-subagent refs the one-click button adds, in order. */
-const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'].map(t => `@kirocrew-core/${t}`)
+/** The seven background-subagent refs the one-click button adds, in order. */
+const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'].map(t => `@kirocrew-core/${t}`)
 
 const option = (name: string) => screen.getByRole('option', { name: new RegExp(`^${name}\\b`) })
 
@@ -265,6 +266,26 @@ describe('AgentTemplatesTab roster', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/members?member=pr-bot')
   })
 
+  it('names the conductor-mode use before a delete and in the refusal', async () => {
+    mockApi.agentTemplates.mockResolvedValue({
+      templates: [row({ name: 'reviewer', filename: 'reviewer.json', used_by: [
+        { kind: 'conductor', id: 'crew_mode_agent', label: 'conductor mode' },
+      ] })],
+    })
+    renderTab()
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
+    expect(screen.getByText('Used by conductor mode')).toBeInTheDocument()
+    const items = await openMore()
+    fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    const dialog = await screen.findByRole('dialog', { name: /Can’t delete reviewer yet/ })
+    expect(mockApi.agentTemplateDelete).not.toHaveBeenCalled()
+    // The row names its kind and the config key that holds it; no Settings
+    // control edits that key, so there is no Open link to follow.
+    expect(within(dialog).getByText('Conductor mode agent')).toBeInTheDocument()
+    expect(within(dialog).getByText('agent.crew_mode_agent')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Open/ })).toBeNull()
+  })
+
   it('titles an unpinned model badge as one sentence in English', async () => {
     renderTab()
     expect((await screen.findAllByTitle('Model: auto (backend default)')).length).toBeGreaterThan(0)
@@ -355,6 +376,37 @@ describe('AgentTemplatesTab editing', () => {
     await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledTimes(1))
     expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', { prompt: 'prompt only' })
     expect(mockApi.agentPatch.mock.calls[0][1]).not.toHaveProperty('model')
+  })
+
+  // Line breaks in a stored description (#52239): the field holds them, and Save sends them.
+  const withDescription = (description: string) => {
+    const detail = mockApi.agentDetail.getMockImplementation()!
+    mockApi.agentDetail.mockImplementation(async (name: string) => ({ ...(await detail(name)), description }))
+  }
+
+  it('keeps a multi-line description\'s line breaks through an edit, and a typed Enter adds one', async () => {
+    withDescription('zzq-line-one\nzzq-line-two')
+    renderTab()
+    const box = await screen.findByRole('textbox', { name: 'Description' })
+    await waitFor(() => expect(box).toHaveValue('zzq-line-one\nzzq-line-two'), EDITOR_CHAIN)
+    await userEvent.type(box, '{Enter}zzq-line-three')
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom agent' }))
+
+    await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', {
+      description: 'zzq-line-one\nzzq-line-two\nzzq-line-three',
+    }))
+  })
+
+  it('never resends an untouched multi-line description, Windows line breaks included', async () => {
+    withDescription('zzq-line-one\r\nzzq-line-two')
+    renderTab()
+    const prompt = await screen.findByRole('textbox', { name: 'Prompt' })
+    await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'), EDITOR_CHAIN)
+    fireEvent.change(prompt, { target: { value: 'prompt only' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom agent' }))
+
+    await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledTimes(1))
+    expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', { prompt: 'prompt only' })
   })
 
   it('writes a saved skill list into the detail cache before the refetch lands', async () => {

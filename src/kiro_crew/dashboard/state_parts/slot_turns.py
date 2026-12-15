@@ -7,7 +7,8 @@ and trust scope, question state and the stop machine fields.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
-``_approval_instances``, ``_approval_stopped``, ``_buffers``, ``_chunk_seq``,
+``_approval_instances``, ``_approval_stopped``, ``_background_waits``, ``_buffers``,
+``_chunk_seq``,
 ``_close_recorded``,
 ``_closing``, ``_compacting``, ``_coordinator_approvals``, ``_cycle_reached_provider``,
 ``_dashboard_card_exempt``, ``_dashboard_card_identity``, ``_deferred_notes``,
@@ -284,6 +285,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # (``chat_turn.queue_cycle._hand_off_unstarted_turn``). -1: none, since a
     # published ``task`` is generation 1 or later.
     self._unstarted_generation = -1
+    # Waits for a background-turn permit in flight on this slot
+    # (``DashboardState.run_background_turn``); the row's ``background_queued``.
+    self._background_waits = 0
     # The ``_turn_generation`` of the turn that last opened its stream to the
     # engine (-1: none has, for the same reason as above), and the future the
     # session's background helpers wait on until the running turn does
@@ -872,6 +876,7 @@ def enqueue_or_run_prompt(
     *,
     extra_meta: dict[str, Any] | None = None,
     relay_meta: dict[str, Any] | None = None,
+    author: dict[str, Any] | None = None,
     gateway_prompt_kind: str = "",
     at_head: bool = False,
 ) -> bool:
@@ -893,6 +898,10 @@ def enqueue_or_run_prompt(
     immediately has no queue entry and no later drain to tell anything to. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
+
+    *author* is the server-derived author of a relay row. It reaches the queued
+    entry for the drain and the direct user row, so busy state does not change
+    attribution.
 
     *gateway_prompt_kind* (a key of ``GATEWAY_PROMPT_INJECT_KINDS``: a
     workflow follow-up, a heartbeat prompt) marks *prompt* as the gateway's
@@ -919,6 +928,7 @@ def enqueue_or_run_prompt(
         GATEWAY_PROMPT_INJECT_KINDS,
         TEXT_INJECTED_META_KEY,
     )
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
     # Checked before either arm, so an unknown kind fails the same way
     # whether the slot is idle or busy.
@@ -944,6 +954,8 @@ def enqueue_or_run_prompt(
         # before the containment update so an authorization key still wins.
         if relay_meta:
             _meta["relay"] = dict(relay_meta)
+        if author:
+            _meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
         _meta.update(containment_meta(state, self))
         if gateway_prompt_kind:
             _meta[TEXT_INJECTED_META_KEY] = True
@@ -978,14 +990,14 @@ def enqueue_or_run_prompt(
             meta={"injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind]},
         )
     else:
-        # The run arm has no queue entry, so a cross-session sender stamp is
-        # applied directly to the user row it appends (``extra_meta`` is queue-only).
-        self.append(
-            "user",
-            prompt,
-            "msg msg-u",
-            meta={"relay": dict(relay_meta)} if relay_meta else None,
-        )
+        # The run arm has no queue entry, so the relay facts are applied directly
+        # to the user row it appends (``extra_meta`` is queue-only).
+        row_meta: dict[str, Any] = {}
+        if relay_meta:
+            row_meta["relay"] = dict(relay_meta)
+        if author:
+            row_meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
+        self.append("user", prompt, "msg msg-u", meta=row_meta or None)
     task = asyncio.create_task(run_chat_coro(state, self, prompt))
     self.task = task
     state._background_tasks.add(task)

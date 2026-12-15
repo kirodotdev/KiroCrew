@@ -81,27 +81,15 @@ describe('ChatInput', () => {
       expect(screen.getByPlaceholderText(/Gateway offline/)).toBeInTheDocument()
     })
 
-    it('makes the touch-device + control open the native file picker directly in a wide viewport', () => {
+    // "+" is one menu on every touch host: its upload tile opens the
+    // phone's own picker, and Sketch is a row in it, not a second pencil.
+    it.each([[true], [false]])('keeps the touch-device + menu, with Sketch inside it (collapsible: %s)', (collapsible) => {
       touchEnv.touch = true
-      // The collapsible host (the main chat): its overflow hosts Sketch, so "+"
-      // can open the picker directly.
-      renderWithProviders(<ChatInput {...defaultProps} collapsible onUploadFiles={vi.fn()} />)
-
-      const input = screen.getAllByLabelText('Attach files').find((element) => element.tagName === 'INPUT')
-      const mobilePlus = screen.getByTitle('Attach files').closest('label')
-      expect(input).toBeDefined()
-      expect(mobilePlus).toHaveAttribute('for', input?.id)
-      expect(screen.queryByRole('button', { name: 'Add files & options' })).not.toBeInTheDocument()
-      expect(screen.queryByText('Upload file')).not.toBeInTheDocument()
-    })
-
-    it('keeps the touch-device + menu on a host without the collapse, with Sketch inside it', () => {
-      touchEnv.touch = true
-      renderWithProviders(<ChatInput {...defaultProps} onUploadFiles={vi.fn()} />)
-      // One "+" and no second pencil button on the row.
+      renderWithProviders(<ChatInput {...defaultProps} collapsible={collapsible} onUploadFiles={vi.fn()} />)
       expect(screen.queryByRole('button', { name: /^Sketch\b/ })).not.toBeInTheDocument()
+      expect(screen.queryByTestId('composer-more-trigger')).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Add files & options' }))
-      expect(screen.getByText('Upload file')).toBeInTheDocument()
+      expect(screen.getByText('Photo or file')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /^Sketch\b/ })).toBeInTheDocument()
     })
   })

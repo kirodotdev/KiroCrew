@@ -43,7 +43,7 @@ from kiro_crew.computer_use import cursor_motion
 from kiro_crew.computer_use.app_identity import (
     REASON_DRIVER_CANNOT_CHECK,
 )
-from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.backend import ComputerUseBackend, running_refusal
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
@@ -54,7 +54,6 @@ from kiro_crew.computer_use.types import (
     DRAG_SHAPE_NOTE,
     ERR_ACTION_FAILED,
     ERR_APP_NOT_FOUND,
-    ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
@@ -62,9 +61,10 @@ from kiro_crew.computer_use.types import (
     LAUNCH_RESULT_NO_WINDOW,
     PERMISSION_GRANTED,
     PLATFORM_FAKE,
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     SECURE_SUBROLE,
-    TOOL_GET_STATE,
     TOOL_LIST_APPS,
     TRAIT_EDITABLE,
     AppRef,
@@ -72,6 +72,7 @@ from kiro_crew.computer_use.types import (
     ClickRequest,
     DragRequest,
     DriverResult,
+    EffectFact,
     ElementRec,
     LaunchIdentity,
     PermissionProbe,
@@ -441,12 +442,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
             )
         for app in self.apps:
             if needle in app.name.lower() or needle in app.bundle_id.lower():
-                return DriverResult(
-                    ok=False,
-                    text=ERR_LAUNCH_ALREADY_RUNNING.format(
-                        app=app.name, title=app.window_title, tool=TOOL_GET_STATE
-                    ),
-                )
+                return running_refusal(app.name, app)
         match = next((ref for ref in self.launchable if needle in ref.name.lower()), None)
         if match is not None and permit is not None:
             # The RESOLVED identity, mirroring ``backend.run_launch``: the fake exists so
@@ -686,7 +682,16 @@ class FakeComputerUseBackend(ComputerUseBackend):
         # the new value — the behavior a real AXValue write has, and what makes
         # a read-back assertion meaningful.
         self._restage_value(app, rec, value)
-        return DriverResult(ok=True, text=f"set element {rec.index}", app=app)
+        # Then read the element back from the model, as a native driver reads the
+        # control it wrote, so the confirmed path runs end to end. Every other verb
+        # here reads nothing back and so reports no fact.
+        root = self.trees.get(app.key)
+        read = None if root is None else _value_at(root, rec.index)
+        fact = None
+        if read is not None:
+            readback = READBACK_MATCHED if read == value else READBACK_INCONCLUSIVE
+            fact = EffectFact(readback=readback, same_handle=True)
+        return DriverResult(ok=True, text=f"set element {rec.index}", app=app, effect=fact)
 
     def scroll(
         self,
@@ -834,6 +839,22 @@ def _walk(
     return tuple(records), truncated, depth_truncated
 
 
+def _value_at(root: FakeNode, target: int) -> "str | None":
+    """The value of the *target*-th node of *root*, numbered as :func:`_walk` numbers it.
+
+    ``None`` when the tree has no such node.
+    """
+    stack = [root]
+    position = 0
+    while stack:
+        node = stack.pop()
+        if position == target:
+            return node.value
+        position += 1
+        stack.extend(reversed(node.children))
+    return None
+
+
 def _rewrite_nth(root: FakeNode, target: int, fn: Any) -> FakeNode:
     """Return a copy of *root* with *fn* applied to the *target*-th node.
 
@@ -850,3 +871,21 @@ def _rewrite_nth(root: FakeNode, target: int, fn: Any) -> FakeNode:
         return fn(out) if mine == target else out
 
     return visit(root)
+
+
+class FakeSleepInhibitor:
+    """Records ``set_active`` calls in place of :class:`kiro_crew.power.SleepInhibitor`.
+
+    The suite gives Computer Use's display-awake hold this inhibitor, so a fake
+    call never holds the runner's real display or sleep.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[bool] = []
+
+    @property
+    def active(self) -> bool:
+        return bool(self.calls) and self.calls[-1]
+
+    def set_active(self, active: bool) -> None:
+        self.calls.append(active)

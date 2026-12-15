@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from agent_plugins_helpers import install
+from named_cases_helpers import named_cases
 
 from kiro_crew.agent_plugins import discovery
 from kiro_crew.agent_plugins.model import Discovery
@@ -126,15 +127,27 @@ class TestUnchangedReads:
         _write_index(tmp_path, b"\xef\xbb\xbf" + text.encode("utf-8"))
         assert discovery.installed_names(tmp_path) == ["demo"]
 
-    def test_an_index_that_is_not_utf8_lists_nothing_and_is_no_read_failure(self, tmp_path):
-        _write_index(tmp_path, b'{"installedPowers": [{"name": "\xff"}]}')
-        assert discovery.discover(tmp_path) == Discovery()
-
-    def test_an_index_that_is_not_utf8_and_reports_no_size_gives_the_same(
-        self, tmp_path, reports_size_zero
+    @pytest.mark.parametrize(
+        "size_fixture",
+        [
+            *named_cases(
+                "test_an_index_that_is_not_utf8_lists_nothing_and_is_no_read_failure",
+                "size_fixture",
+                [None],
+                ids=["real-size"],
+            ),
+            *named_cases(
+                "test_an_index_that_is_not_utf8_and_reports_no_size_gives_the_same",
+                "size_fixture",
+                ["reports_size_zero"],
+                ids=["no-size"],
+            ),
+        ],
+    )
+    def test_an_index_that_is_not_utf8_lists_nothing_and_is_no_read_failure(
+        self, tmp_path, request, size_fixture
     ):
+        if size_fixture:
+            request.getfixturevalue(size_fixture)
         _write_index(tmp_path, b'{"installedPowers": [{"name": "\xff"}]}')
         assert discovery.discover(tmp_path) == Discovery()
-
-    def test_a_missing_index_lists_nothing(self, tmp_path):
-        assert discovery.discover(tmp_path / "absent") == Discovery()

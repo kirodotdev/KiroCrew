@@ -5,7 +5,9 @@
 ``seed_slot_approval`` with the stored value, so the chat opens on Reads with the
 ``mode_change:trust_reads`` record under ``chat_default_mode``. Every other creation
 path keeps the Normal it starts on today, a ceiling that denies Reads leaves the chat
-on Normal and says so in the reply, and a declared YOLO grant is never touched.
+on Normal and says so in the reply, and a declared YOLO grant is never touched. A
+stored Trust opens the owner's chat on Trust with the owner marker
+(``_trust_owner_set``), and no other creation path gets either.
 """
 
 from __future__ import annotations
@@ -33,6 +35,9 @@ class _SelRecorder:
         self.calls: list[dict[str, Any]] = []
 
     def log_api_access(self, **kw: Any) -> None:
+        self.calls.append(kw)
+
+    def log_tool_invocation(self, **kw: Any) -> None:
         self.calls.append(kw)
 
     def mode_changes(self) -> list[tuple[str, str]]:
@@ -209,13 +214,13 @@ async def test_opening_a_chat_never_touches_a_yolo_grant(state, sel, _floor_monk
     [
         ("trust_reads", "trust_reads"),
         ("normal", "normal"),
-        ("trust", "normal"),
+        ("trust", "trust"),
         ("yolo", "normal"),
         (1, "normal"),
         (None, "normal"),
     ],
 )
-def test_the_stored_value_reads_as_normal_unless_it_is_reads(raw: object, want: str) -> None:
+def test_the_stored_value_reads_as_normal_unless_it_is_a_start_mode(raw: object, want: str) -> None:
     built = _build_dashboard_config(set(), {"default_approval_mode": raw})
     assert built.default_approval_mode == want
     assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == want
@@ -224,3 +229,155 @@ def test_the_stored_value_reads_as_normal_unless_it_is_reads(raw: object, want: 
 def test_an_absent_key_reads_as_normal() -> None:
     assert _build_dashboard_config(set(), {}).default_approval_mode == "normal"
     assert chat_default_mode.configured_mode(SimpleNamespace()) == "normal"
+
+
+@pytest.mark.asyncio
+async def test_the_owners_plain_new_chat_starts_on_owner_set_trust(state, cfg, sel) -> None:
+    cfg.dashboard.default_approval_mode = "trust"
+    before = set(state._slots)
+
+    status, payload = await _create(state, NEW_CHAT)
+
+    assert status == 200
+    slot = _born(state, before)
+    assert slot._trust is True
+    # The owner chose it, so it answers override cards as their own press does.
+    assert slot._trust_owner_set is True
+    assert slot._trust_reads is False
+    assert "default_mode_refused" not in payload
+    assert sel.mode_changes() == [("chat_default_mode", "mode_change:trust")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="unmarked-create-such-as-an-app-page"),
+        pytest.param({**NEW_CHAT, "embed_app": "notes"}, id="app-page-chat"),
+    ],
+)
+async def test_a_stored_trust_reaches_no_create_but_the_owners_plain_one(
+    state, cfg, sel, body
+) -> None:
+    cfg.dashboard.default_approval_mode = "trust"
+    before = set(state._slots)
+
+    assert (await _create(state, body))[0] == 200
+
+    slot = _born(state, before)
+    assert slot._trust is False
+    assert slot._trust_owner_set is False
+    assert sel.mode_changes() == []
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_new_chat_never_takes_a_stored_trust(
+    state, cfg, sel, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import teammate_access
+
+    cfg.dashboard.default_approval_mode = "trust"
+    _floor_monkeypatch.setattr(teammate_access, "teammate_passes_owner_gate", lambda r: True)
+    before = set(state._slots)
+
+    status, _ = await _create(state, NEW_CHAT, headers={"X-Test-User": "kiro-user.teammate-ana"})
+
+    assert status == 200
+    slot = _born(state, before)
+    assert slot._trust is False
+    assert slot._trust_owner_set is False
+    assert sel.mode_changes() == []
+
+
+@pytest.mark.asyncio
+async def test_a_pane_relayed_create_never_starts_on_trust(state, cfg, sel) -> None:
+    """A relayed pane may give no standing grant, so a stored Trust does not reach it."""
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    cfg.dashboard.default_approval_mode = "trust"
+    before = set(state._slots)
+
+    status, _ = await _create(state, NEW_CHAT, headers={PANE_RELAY_MARKER: "1"})
+
+    assert status == 200
+    slot = _born(state, before)
+    assert slot._trust is False
+    assert slot._trust_owner_set is False
+    assert sel.mode_changes() == []
+
+
+@pytest.mark.asyncio
+async def test_a_ceiling_that_denies_trust_leaves_normal_and_says_why(
+    state, cfg, sel, _floor_monkeypatch
+) -> None:
+    from kiro_crew import approval_mode_policy
+
+    cfg.dashboard.default_approval_mode = "trust"
+    _floor_monkeypatch.setattr(
+        approval_mode_policy, "session_mode_permitted", lambda mode: mode != "trust"
+    )
+    before = set(state._slots)
+
+    status, payload = await _create(state, NEW_CHAT)
+
+    assert status == 200
+    slot = _born(state, before)
+    assert slot._trust is False
+    assert slot._trust_reads is False
+    assert payload["default_mode_refused"] == "policy"
+    assert sel.mode_changes() == []
+
+
+@pytest.mark.asyncio
+async def test_a_seed_by_default_never_writes_the_owner_marker(state, cfg, sel) -> None:
+    """A crewmate Profile or a code channel seeds Trust without the owner marker."""
+    from kiro_crew.dashboard.slot_approval_seed import seed_slot_approval
+
+    cfg.dashboard.default_approval_mode = "normal"
+    before = set(state._slots)
+    assert (await _create(state, NEW_CHAT))[0] == 200
+    slot = _born(state, before)
+
+    assert seed_slot_approval(state, slot, "trust", caller="test") is True
+
+    assert slot._trust is True
+    assert slot._trust_owner_set is False
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_cannot_set_the_owners_start_mode(
+    tmp_path, sel, _floor_monkeypatch
+) -> None:
+    """A Shared Crew teammate passes the owner gate but may not choose the owner's
+    start mode, so config.json never takes it from them."""
+    from unittest.mock import patch
+
+    from kiro_crew.dashboard.handlers import files as files_mod
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+    from kiro_crew.shared_crew import teammate_access
+
+    _floor_monkeypatch.setattr(teammate_access, "teammate_passes_owner_gate", lambda r: True)
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    app = web.Application()
+    app.router.add_put("/api/dashboard/config", files_mod.api_dashboard_config)
+    with patch("kiro_crew.config.loader.config_path", return_value=path):
+        async with TestClient(TestServer(as_owner(app))) as client:
+            teammate = {"X-Test-User": "kiro-user.teammate-ana"}
+            resp = await client.put(
+                "/api/dashboard/config", json={"default_approval_mode": "trust"}, headers=teammate
+            )
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "default_approval_mode_owner_only"
+            relayed = await client.put(
+                "/api/dashboard/config",
+                json={"default_approval_mode": "trust"},
+                headers={PANE_RELAY_MARKER: "1"},
+            )
+            assert relayed.status == 403
+            assert "default_approval_mode" not in path.read_text(encoding="utf-8")
+            owner = await client.put(
+                "/api/dashboard/config", json={"default_approval_mode": "trust"}
+            )
+            assert owner.status == 200
+            assert "default_approval_mode" in path.read_text(encoding="utf-8")

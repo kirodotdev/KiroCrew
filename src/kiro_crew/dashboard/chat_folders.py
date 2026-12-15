@@ -1366,18 +1366,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         icon_preview_avoid,
     )
     from kiro_crew.dashboard.chat_folders_paths import (  # noqa: F401
+        _DRIVE,
+        _WSL_SHARE,
         MAX_FOLDER_STEERING_DIR_LEN,
         MAX_FOLDER_STEERING_DIRS,
         _folder_declared_project,
         _folder_project_overlap_denied,
+        _mapped_shares,
         _refuse_principal_steering_dirs,
         _resolve_folder_project_dir,
         _resolve_folder_steering_dirs,
+        _resolve_project_dir,
         _sensitive_refusal,
+        _share_of,
         _validate_project_dir,
         _validate_steering_dirs,
+        _with_hint,
         resolve_folder_project_dir_off_loop,
         slot_steering_principal,
+        wsl_spelling_hint,
     )
     from kiro_crew.dashboard.chat_folders_records import (  # noqa: F401
         _KNOWN_INTERNAL_CALLERS,

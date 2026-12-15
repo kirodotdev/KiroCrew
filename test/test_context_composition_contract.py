@@ -113,7 +113,7 @@ _STABLE_TEXT_SHA256 = {
     "docs_section": "971b6008afbd9ff048c498c06cffecc6dafc7a58b0df75ff9db0b15cf9e26c09",
     "member_how_you_work": "f0e7cb96c704aca40a3b4a7c386d65591698eb48fa718563bbd16c77a2d7d227",
     "member_how_you_work_unavailable": "238b04903bf3021556dea3ea0af603d2e4e97eaabb49475a357402258d8165ca",
-    "reply_answer_only": "f0bd694165ff81cdbe123048042070588b846bd43a224b31adc79d9f8768bfce",
+    "reply_answer_only": "38e2d0932d68466dda5ebad77c863c659b849fff76c1b7138a9380307d9dddd2",
     "reply_concise": "5d3e25d89e682469332237e46373f0e9aac8516eefd63047134d1ec0575aac2a",
     "response_preferences_frame": "08ee149ae459c828213d47643f1cdbd6661d8a77a2223b8be5d0aa6fbb6cdc18",
     "ui_language_ja": "1ff57b08f963a1d5cab08ba0d58655ca56dd0bdcc81e7567fb00cf1d9ffed168",

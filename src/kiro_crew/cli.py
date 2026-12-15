@@ -32,7 +32,6 @@ drop_inherited_lib_path()
 
 import argparse
 import asyncio
-import faulthandler
 import functools
 import importlib
 import importlib.machinery
@@ -78,6 +77,7 @@ from kiro_crew.constants import (  # noqa: F401
     node_version_meets_floor,
     parse_node_version,
 )
+from kiro_crew.crash_guard import enable_faulthandler
 from kiro_crew.crash_guard import install as _install_crash_guard
 from kiro_crew.dashboard.loop_watchdog import disarm_inherited_alarm
 from kiro_crew.env import git_build_info
@@ -89,6 +89,7 @@ from kiro_crew.platform import (  # noqa: F401
     current_context,
 )
 from kiro_crew.platform_compat_offloop_spawn import gateway_loop_factory
+from kiro_crew.port_env import refuse_unusable_port
 from kiro_crew.preflight import run_preflight_checks
 from kiro_crew.project_dir import PROJECT_MARKERS, detect_project_dir
 from kiro_crew.seed import seed_cmd
@@ -491,24 +492,7 @@ def main() -> None:
     # unbindable port into a service definition and report success, leaving a
     # gateway that dies on every start. Rejecting here keeps ONE policy for
     # every entry point rather than a second one per consumer.
-    _raw_port = os.environ.get("KIROCREW_PORT")
-    if _raw_port is not None:
-        try:
-            _port_val = int(_raw_port)
-        except ValueError:
-            print(
-                f"❌ KIROCREW_PORT={_raw_port!r} is not a valid integer.\n"
-                f"   Unset it or provide a numeric port (e.g. KIROCREW_PORT=6777).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        if not 1 <= _port_val <= 65535:
-            print(
-                f"❌ KIROCREW_PORT={_raw_port!r} is outside the valid port range 1-65535.\n"
-                f"   Unset it or provide a bindable port (e.g. KIROCREW_PORT=6777).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+    refuse_unusable_port()
 
     parser = argparse.ArgumentParser(
         prog="kirocrew",
@@ -592,6 +576,9 @@ def main() -> None:
 
     _register_remote_control(sub)
     cli_parser_admin.register_telemetry_parser(sub)
+    from kiro_crew.project_settings_cli import register_parser as _register_project_settings
+
+    _register_project_settings(sub)
     cli_parser_admin.register_policy_parser(sub)
 
     register_perf_parser(sub)
@@ -617,6 +604,7 @@ def main() -> None:
     cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
+    cli_parser_gateway.register_grants_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
     cli_parser_gateway.register_logout_parser(sub)
     cli_parser_gateway.register_status_parser(sub)
@@ -998,7 +986,7 @@ def main() -> None:
         # log) on demand, and it is the signal the dashboard's stall watchdog
         # keys off to decide whether to arm itself (see start_dashboard). Cheap
         # and gateway-only — other CLI subcommands are short-lived and skip it.
-        faulthandler.enable()
+        enable_faulthandler()
         # Count crew-log records this process decodes per read (report mode by
         # default; see crew_log/read_budget.py). Gateway-only for the same reason as
         # faulthandler: a child or another subcommand never marks itself, so its
@@ -1146,9 +1134,14 @@ def main() -> None:
 
         _learn(args)
     elif args.command == "trace":
-        from kiro_crew.tracing.render import trace_show
+        if args.trace_action == "list":
+            from kiro_crew.tracing.render import trace_list
 
-        trace_show(args)
+            trace_list(args)
+        else:
+            from kiro_crew.tracing.render import trace_show
+
+            trace_show(args)
     elif args.command == "skills":
         from kiro_crew.cli_skills import _skills
 
@@ -1256,6 +1249,10 @@ def main() -> None:
         from kiro_crew.cli_commands import _tailnet
 
         _tailnet(args)
+    elif args.command == "project-settings":
+        from kiro_crew.project_settings_cli import run as _project_settings
+
+        _project_settings(args)
     elif args.command == "remote-control":
         from kiro_crew.remote_control.cli import run as _remote_control
 
@@ -1382,6 +1379,10 @@ def main() -> None:
         from kiro_crew.cli_server import _token
 
         _token(args)
+    elif args.command == "grants":
+        from kiro_crew.cli_server import _grants
+
+        _grants(args)
     elif args.command == "connected-computer":
         from kiro_crew.connected_computers.cli import run as connected_computer_cmd
 

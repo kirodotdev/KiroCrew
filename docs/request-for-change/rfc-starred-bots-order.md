@@ -1,11 +1,11 @@
 ---
 title: Starred Bots first in the Bots panel, in the left dock's order, reorderable
-status: in-progress
+status: implemented
 author: jingchaodev, with Kiro Crew
 created: 2026-12-08
-last-audited: 2026-12-08
-audited-at: b21a5abcbf
-doc-pr: null
+last-audited: 2026-12-11
+audited-at: 23d03e971a
+doc-pr: 48976
 implementation-prs: [36966]
 tracking-issues: [36088]
 supersedes: []
@@ -14,14 +14,13 @@ superseded-by: []
 
 # RFC: Starred Bots first in the Bots panel
 
-**Status:** in-progress. A maintainer's approval of this document's pull request
-is the design sign-off that [#36088](https://github.com/kirodotdev/KiroCrew/issues/36088)
-(`tier:T3`) waits for. The change is built in
-[#36966](https://github.com/kirodotdev/KiroCrew/pull/36966); nothing of it is on
-main. It changes the order the Bots panel lists Bots in under both of its sorts,
-so the First Principles lane needs this decision on the base branch before that
-pull request lands. Code read at main `b21a5abcbf` and at `c1c2c44c62`, the
-head of #36966. Where this document and the code differ, the code wins.
+**Status:** implemented. Maintainer iamwhatever accepted this design on 2026-12-11
+by approving and merging this document's pull request,
+[#48976](https://github.com/kirodotdev/KiroCrew/pull/48976), the design sign-off
+that [#36088](https://github.com/kirodotdev/KiroCrew/issues/36088) (`tier:T3`)
+waited for. [#36966](https://github.com/kirodotdev/KiroCrew/pull/36966) builds all
+of it. Code read at main `23d03e971a` with #36966 applied. Where this document and
+the code differ, the code wins.
 
 ## Summary
 

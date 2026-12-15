@@ -26,17 +26,20 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
 
 
-def _session_lesson_store(state: Any, session_key: str) -> Any:
-    """The vector store holding the lessons *session_key* reads, or None when it reads none."""
+def _session_lesson_store(state: Any, session_key: str) -> tuple[str, Any]:
+    """The store *session_key* reads its lessons from: its name, then its vector store.
+
+    The name is "" for the global store. The vector store is None when the session reads none.
+    """
     from kiro_crew.context import ContextBuilder
     from kiro_crew.dashboard.handlers._shared import _get_memory, _session_memory_store
     from kiro_crew.memory_provider.chokepoints import session_route
 
     named = _session_memory_store(state, session_key)
     if session_route(named, session_key or None).replaces:
-        return None
+        return named, None
     memory = ContextBuilder.get_memory_for(memory_store=named) if named else _get_memory(state)
-    return getattr(memory, "vector_store", None)
+    return named, getattr(memory, "vector_store", None)
 
 
 def _lessons_withheld(slot: Any) -> bool:
@@ -77,7 +80,7 @@ async def _lesson_triggers_advise(turn: _ChatTurn, event: Any) -> None:
             return
         if _lessons_withheld(turn.slot):
             return
-        store = await asyncio.to_thread(_session_lesson_store, turn.state, key)
+        named, store = await asyncio.to_thread(_session_lesson_store, turn.state, key)
         names = _ltr.trusted_names(
             str(getattr(event, "title", "") or ""),
             tool_identity=str(getattr(event, "tool_name", "") or ""),
@@ -89,9 +92,28 @@ async def _lesson_triggers_advise(turn: _ChatTurn, event: Any) -> None:
         logger.debug("lesson trigger check skipped", exc_info=True)
         return
     decision = await asyncio.to_thread(_ltr.check_call, store, names, tool_input, session_key=key)
+    if not decision.notice:
+        return
     # The steer helper reads the client's capability; an unsent notice is unmarked.
-    if decision.notice and not await _steer_repeat_loop_notice(turn.client, decision.notice):
+    if await _steer_repeat_loop_notice(turn.client, decision.notice):
+        await asyncio.to_thread(_stamp_trigger_notice, named)
+    else:
         _lt.WARN_LEDGER.forget(key, decision.shown_keys)
+
+
+def _stamp_trigger_notice(store: str) -> None:
+    """Tell Dreaming that the store named *store* showed a model a lesson no receipt names.
+
+    A trigger's notice is a steer, and a steer writes no injection receipt line, so the
+    store the lesson was read from is stamped, as a pinned lesson sent mid-turn stamps
+    its own. Never raises.
+    """
+    try:
+        from kiro_crew import injection_receipts
+
+        injection_receipts.stamp_unreceipted(store or None)
+    except Exception:  # noqa: BLE001 - an observation must never stop a tool call
+        logger.debug("lesson trigger notice not stamped", exc_info=True)
 
 
 async def _pre_tool_hooks_refused(

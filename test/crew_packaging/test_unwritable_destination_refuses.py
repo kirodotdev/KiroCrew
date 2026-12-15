@@ -17,9 +17,12 @@ import errno
 import os
 import pathlib
 import stat
+import sys
 from typing import Callable, Iterator
 
 import pytest
+
+from kiro_crew.testing.clock import ManualClock
 
 from .test_producer import load_build, make_crew, sign_plan
 
@@ -228,8 +231,15 @@ def test_a_forced_oserror_moving_the_previous_bundle_aside_refuses_the_rebuild(
 
 
 def test_a_rebuild_over_a_writable_previous_bundle_still_succeeds(
-    setup: _Setup, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    setup: _Setup,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manual_clock: ManualClock,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # manifest.json stamps created_at to the second: both builds read one frozen clock.
+    transaction = sys.modules[f"{setup.mod.__package__}.pipeline.transaction"]
+    manual_clock.install(monkeypatch, transaction, time=False, datetime=True)
     out, tree, _ = _first_build(setup, tmp_path)
     capsys.readouterr()
 

@@ -363,6 +363,7 @@ from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     open_turn_crew_log,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     stop_reason_landed,
 )
@@ -589,6 +590,7 @@ from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _SUCCESS_REMINDER_SECS,
     _VOLATILE_RE,
     _annotate_partial_block,
+    _cron_quiet_end,
     _cron_stopped_early,
     _dedup_text,
     _GateTally,
@@ -821,6 +823,10 @@ class GatewayOrchestrator:
     _tracking_channels: set[str]
     _open_channels: set[str]
     _slack_enabled: bool
+    #: ``slack.transport`` at boot: ``socket`` or ``relay``.
+    _slack_transport: str
+    #: Relay mode's Slack door (``slack.relay_inbound.SlackRelayDoor``), or None.
+    _slack_relay_door: Any
     _slack_seen: SeenCache | None
     _slack_team_id: str
     _slack_workspace_pinned: bool
@@ -1249,6 +1255,7 @@ class GatewayOrchestrator:
     _wheel_apply_module = staticmethod(_upd_sched._wheel_apply_module)
     _settle_update_work = _upd_sched._settle_update_work
     _unresumable_work = _upd_sched._unresumable_work
+    _look_again_tonight = _upd_sched._look_again_tonight
     _run_update_checks = _upd_sched._run_update_checks
     _check_for_updates = _upd_sched._check_for_updates
     _auto_update_effect = _upd_sched._auto_update_effect

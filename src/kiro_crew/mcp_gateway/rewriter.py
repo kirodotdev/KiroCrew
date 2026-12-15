@@ -1567,6 +1567,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _kept_per_chat,
         _named_in_tools,
         _refusing_stub_entry,
+        _report_withheld_env,
         is_unpoolable,
     )
     from kiro_crew.mcp_gateway.secret_uri import (  # noqa: F401

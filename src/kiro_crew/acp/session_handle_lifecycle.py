@@ -13,8 +13,9 @@ Instance fields written: ``_abandoned_steering``, ``_awaited_responses``,
 ``_steering_answers``.
 
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
-``_runtime``, ``_session_id``, ``_steering_settled``, ``defer_record_delete``,
-``delete_delay_secs``, ``keep_transcript``, ``memory_mode``, ``stub_session_token``.
+``_runtime``, ``_session_id``, ``_steering_settled``, ``crew_background``,
+``defer_record_delete``, ``delete_delay_secs``, ``keep_transcript``, ``memory_mode``,
+``start_pin_task``, ``stub_session_token``.
 """
 
 from __future__ import annotations
@@ -82,7 +83,9 @@ def _died(self: AcpSessionHandle, base: str) -> AcpProcessDied:
     LINES (``redacted_stderr_tail``), because the summary folds them behind
     a prefix that a per-line signature cannot match — the same reason the
     sandbox corroboration reads it. The typed message keeps one retained
-    cause instead of the tail's repeated copies.
+    cause instead of the tail's repeated copies, quoted through
+    ``shown_stderr_line`` so a key the child wrapped across two lines leaves
+    no half in it.
 
     A stdin-stall death is never re-attributed to a throttle: the host
     knows why the runtime died, and the transient verdict would license
@@ -95,7 +98,8 @@ def _died(self: AcpSessionHandle, base: str) -> AcpProcessDied:
         tail = getattr(self._runtime, "redacted_stderr_tail", lambda: "")()
         cause = registration_throttle_line(tail) if tail else None
         if cause is not None:
-            return registration_rate_limited_error(base, cause)
+            shown = getattr(self._runtime, "shown_stderr_line", lambda line: line)(cause)
+            return registration_rate_limited_error(base, shown)
     summary = getattr(self._runtime, "death_summary", lambda: None)()
     return AcpProcessDied(
         f"{base} — {summary}" if summary else base,
@@ -291,6 +295,10 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    # A start's early pin can still wait for a late answer (``kas_start_pin``).
+    _start_pin = getattr(self, "start_pin_task", None)
+    if _start_pin is not None:
+        _start_pin.cancel()
     # This session's agent binding leaves with it. On a shared runtime the pid
     # outlives the session, so the dead-pid eviction never fires for it; without
     # this, ``_BOUND_AGENTS`` would grow for every ephemeral session the runtime
@@ -420,15 +428,19 @@ def _cleanup_transcript(self: AcpSessionHandle) -> None:
     A host whose teardown verb keeps the record names Crew's own delete in
     ``TeardownPolicy.delete_disposable_record``. On codex that is the thread's
     rollout under the ``CODEX_HOME`` the runtime's child ran with, so the delete
-    gets the runtime's ``extra_env``, and only an incognito or temporary session's
-    rollout is deleted. This is the path for a subagent of such a chat on the
-    shared runtime, for ``new_conversation`` and for a late-start teardown, none of
-    which reach ``AcpProvider.cleanup_session``. A persistent session's rollout
-    stays, because ``session/load`` replays it.
+    gets the runtime's ``extra_env``. The rollout is deleted for an incognito or
+    temporary session and for Crew's own background one-liner (``crew_background``,
+    set by ``create_session`` with ``bg_runtime_start``), which nothing resumes.
+    This is the path for those and for a subagent of an incognito or temporary chat
+    on the shared runtime, none of which reach ``AcpProvider.cleanup_session``. A
+    start that times out (the ``StartCollector``'s late teardown) or fails after
+    ``session/new`` answered (``create_session``'s ``terminate_session`` arm) is
+    torn down without it. Every other persistent session's rollout stays,
+    because ``session/load`` replays it.
     """
     delete_record = _disposable_record_delete(self._runtime.acp_backend)
     if delete_record is not None:
-        if self.memory_mode != "persistent":
+        if self.memory_mode != "persistent" or getattr(self, "crew_background", False) is True:
             delete_record(self._session_id, getattr(self._runtime, "_extra_env", None))
         return
     self.cleanup_transcript_files(self._session_id)
@@ -475,18 +487,31 @@ async def leave_record_to_sweep(runtime: Any, session_id: object) -> bool:
     on KAS the teardown verb deletes the record by scanning the engine's whole
     store, which can outlast the teardown timeout and is then cut off by the
     kill. Returns True once the entry is stored, so the provider can kill first.
-    False, with nothing written, on a host whose teardown keeps the record, in a
-    process the sandbox launched (``released-sessions/`` is masked there), or
-    when the entry cannot be stored; the caller then sends the delete before
-    the kill.
+    Where this process's sweep serves another main backend it would never send
+    the entry (``released_sessions.swept_elsewhere``), so the delete is also sent
+    here and the entry dropped once the engine answers it; a delete refused, cut
+    off by its bound or cancelled leaves the entry, for the day that backend is
+    selected again. False, with nothing written or sent, on a host whose teardown
+    keeps the record, in a process the sandbox launched (``released-sessions/`` is
+    masked there), or when the entry cannot be stored; the caller then sends the
+    delete before the kill.
     """
     if not isinstance(session_id, str) or not session_id:
         return False
-    if not _teardown_deletes_record(getattr(runtime, "acp_backend", None)):
+    backend = getattr(runtime, "acp_backend", None)
+    if not _teardown_deletes_record(backend):
         return False
     from kiro_crew.kas_record_retirement import _schedule
 
-    return bool(await drained_to_thread(functools.partial(_schedule, session_id, delay_secs=0.0)))
+    if not await drained_to_thread(functools.partial(_schedule, session_id, delay_secs=0.0)):
+        return False
+    # The entry is written first, so no interruption of this delete leaves the
+    # record unnamed.
+    if released_sessions.swept_elsewhere(str(backend)) and await runtime.delete_session_record(
+        session_id
+    ):
+        await drained_to_thread(functools.partial(released_sessions.forget, session_id))
+    return True
 
 
 async def delete_native_record(runtime: Any, session_id: str) -> None:

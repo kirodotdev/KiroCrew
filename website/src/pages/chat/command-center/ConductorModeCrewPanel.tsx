@@ -34,7 +34,7 @@ import { CrewStatusDot } from '../../../components/crew/CrewModeMarks'
 import CrewApprovalCards, { crewApprovalRequests } from '../../../components/crew/CrewApprovalCards'
 import { crewRouteNotServed, crewSubDispatcher, crewWorkerGroup, mergeCrewWorkers, searchCrewWorkers } from '../../../lib/crewWorkers'
 import { fmtRelativeTime } from '../sessionOrder'
-import { CREW_FINISHED_OPEN_KEY, CREW_WORKER_SEARCH_MIN, CrewPanelBack, CrewShowOlder, CrewWorkerSearch, openCrewSession, reopenCrewWorker, useCrewWorkerQuery, useCrewWorkers, useLiveCrewWorkers } from './CrewWorkerList'
+import { CREW_FINISHED_OPEN_KEY, CREW_WORKER_SEARCH_MIN, CrewPanelBack, CrewShowOlder, CrewWorkerSearch, CrewWorkerSortSwitch, openCrewSession, reopenCrewWorker, useCrewWorkerQuery, useCrewWorkerSort, useCrewWorkers, type CrewWorkerSort, useLiveCrewWorkers } from './CrewWorkerList'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
@@ -127,8 +127,19 @@ export interface CrewTreeNode {
 /** The crew as ONE tree, finished and unfinished members together, each lead
  *  followed by its own crew in the given order. A member whose lead is not in
  *  the list is a top-level row, never indented under nothing. Cycle safe: a
- *  member only reachable through a cycle starts a tree of its own. */
-export function crewTree(workers: readonly CrewWorker[], root: string): CrewTreeNode[] {
+ *  member only reachable through a cycle starts a tree of its own.
+ *  `sort` orders every set of siblings by creation time (`default` keeps the
+ *  list's order); a member with no creation time follows the ones that have one. */
+export function crewTree(workers: readonly CrewWorker[], root: string, sort: CrewWorkerSort = 'default'): CrewTreeNode[] {
+  if (sort !== 'default') {
+    const sign = sort === 'newest' ? -1 : 1
+    // Array#sort is stable: equal and unknown times keep the list's order.
+    workers = [...workers].sort((a, b) => {
+      const x = a.created_at || 0, y = b.created_at || 0
+      if (!x || !y) return x ? -1 : y ? 1 : 0
+      return sign * (x - y)
+    })
+  }
   const keys = new Set(workers.map(w => w.key))
   const kids = new Map<string, CrewWorker[]>()
   const tops: CrewWorker[] = []
@@ -656,14 +667,19 @@ function RunLine({ state, run }: { state: ConductorModeRunState; run: ConductorM
  *  count and its subtree's needs-you and running counts, with the sidebar's glyphs.
  *  `gutter` keeps childless rows aligned beside rows that have a chevron.
  *  `pausedIn` (the paused root) marks a member Pause all stopped: its card shows
- *  "Paused" and its own Continue instead of the status dot. */
-function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn }: {
+ *  "Paused" and its own Continue instead of the status dot. Under a Newest or
+ *  Oldest `sort` the card's time is when the member started, the time the list is
+ *  ordered by; otherwise, or with no creation time, its last activity. */
+function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn, sort }: {
   node: CrewTreeNode; open: boolean; gutter: boolean; onToggle?: () => void
   /** Absent on a remote crew's row: its key names no session here to open. */
   onOpen?: () => void
-  current: boolean; pausedIn?: string
+  current: boolean; pausedIn?: string; sort: CrewWorkerSort
 }) {
   const { w, depth } = node
+  // `created_at` is epoch milliseconds; `fmtRelativeTime` reads a number as seconds.
+  const started = sort !== 'default' && w.created_at ? fmtRelativeTime(w.created_at / 1000) : ''
+  const time = started ? i18nT('commandCenter.worker_started_at', { time: started }) : w.last_activity && fmtRelativeTime(w.last_activity)
   const title = w.title || i18nT('commandCenter.worker_untitled')
   const indent = Math.min(depth, CREW_MAX_INDENT_DEPTH) * 16
   const done = crewWorkerGroup(w) === 'done'
@@ -709,7 +725,7 @@ function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn }: 
         {w.summary && <span className="block text-[12px] text-text/80 truncate mt-0.5">{w.summary}</span>}
         <span className="block text-[11px] text-muted truncate mt-0.5">
           <span data-testid="conductor-mode-member-location">{w.remote_crew || i18nT('sessionEnvironments.picker.thisMachine')}</span>
-          {w.last_activity && <> &middot; {fmtRelativeTime(w.last_activity)}</>}
+          {time && <> &middot; {time}</>}
         </span>
       </button>
       {pausedIn && <span className="pt-2 pl-1 shrink-0"><CrewMemberContinue root={pausedIn} worker={w.key} /></span>}
@@ -825,12 +841,14 @@ function PersonAskRow({ root, item, options, onAct, back }: { root: string; item
   )
 }
 
-export default function ConductorModeCrewPanel({ root, viewing, active, onAct }: {
+export default function ConductorModeCrewPanel({ root, viewing, active, onAct, onOpenSteering }: {
   root: string
   viewing: string | null
   active: boolean
   /** Put a reply into the main chat's composer (the side panel's composer insert). */
   onAct?: (text: string) => void
+  /** Open this chat's "Steering in this chat" list (the side panel's Context breakdown tab). */
+  onOpenSteering?: () => void
 }) {
   const dispatch = useAppDispatch()
   const store = useAppStore()
@@ -885,7 +903,11 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   const shown = searching ? searchCrewWorkers(workers, query) : workers
   // ONE tree: a finished member keeps its place under its lead and is only
   // styled. A top-level tree that is finished all through folds into Finished.
-  const tree = useMemo(() => crewTree(shown, root), [shown, root])
+  // The sort switch shows with the search box; a saved Newest or Oldest does not
+  // reorder a list too short to show the switch that would undo it.
+  const [chosenSort, setSort] = useCrewWorkerSort()
+  const sort = showSearch ? chosenSort : 'default'
+  const tree = useMemo(() => crewTree(shown, root, sort), [shown, root, sort])
   const unfinishedTops = tree.filter(n => !n.allDone)
   const finishedTops = tree.filter(n => n.allDone)
   const finishedCount = finishedTops.reduce((s, n) => s + n.size, 0)
@@ -910,7 +932,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   const memberRow = (n: CrewTreeNode) => (
     <MemberRow key={n.w.key} node={n} open={isOpen(n)} gutter={gutter} current={n.w.key === viewing}
       onToggle={searching ? undefined : () => toggleRow(n, pathToViewing.has(n.w.key))} onOpen={n.w.remote_crew ? undefined : () => open(n.w)}
-      pausedIn={pause?.stopped.includes(n.w.key) ? root : undefined} />
+      pausedIn={pause?.stopped.includes(n.w.key) ? root : undefined} sort={sort} />
   )
   // Kept per root for this browser tab: opening a worker remounts the Board.
   const [view, setView] = useCrewPanelView(root)
@@ -1102,7 +1124,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
           {/* (1) Overview: the ledger's goal in one line, and what "done" means. */}
           <section data-testid="conductor-mode-overview" className="space-y-0.5">
             {/* The chat's worker guidance chip; nothing while its preview is off. */}
-            {(!viewing || viewing === root) && <WorkerGuidanceChip conductor={root} />}
+            {(!viewing || viewing === root) && <WorkerGuidanceChip conductor={root} onOpenSteering={onOpenSteering} />}
             <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{i18nT('components.crewMode.conductor_mode_overview')}</h3>
             {runState && <RunLine state={runState} run={board.data?.run} />}
             <p className="text-[14px] font-semibold text-text [overflow-wrap:anywhere]" data-testid="conductor-mode-goal">{goalFull || i18nT('components.crewMode.conductor_mode_goal_none')}</p>
@@ -1179,7 +1201,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
         </div>
       ) : (
         <div className="relative flex-1 min-h-0 flex flex-col">
-        {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} />}
+        {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} trailing={<CrewWorkerSortSwitch sort={sort} onChange={setSort} />} />}
         {/* A paused crew can always be resumed, its root's tab closed or not; only Pause all needs a live root. */}
         {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5" data-testid="conductor-mode-list">

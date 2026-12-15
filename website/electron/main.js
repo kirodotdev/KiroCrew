@@ -41,6 +41,11 @@ const {
   selectLaunchPort,
 } = require("./host-config");
 const { isLocalGatewayEnabled } = require("./local-gateway");
+const {
+  createDesktopSharing,
+  menuVisibility,
+  sharingSwitchOn,
+} = require("./connected-computers-desktop");
 const { seedRenamedStore } = require("./store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("./store-file-mode");
 const { resolveHome } = require("./home-dir");
@@ -615,7 +620,46 @@ const gateway = createGatewaySupervisor({
   onOwnedGatewayChange: () => windows?.refreshTrayMenu(),
   currentThemeSplash: () => themeSplashUrl(app.getPath("userData")),
   readInternalSecret,
+  onConnectedComputersState: (state) => {
+    windows?.menu.setSharingMenu(menuVisibility(state));
+  },
 });
+
+// Connected computers (issue 29949), Linux only and only without a local
+// gateway (a window on a Remote Crew only): this app supervises the local
+// controller itself and offers it from the native menu; no page can reach it.
+// The preview switch is read by the host before it starts, off the main
+// thread; the menu items stay hidden unless the host runs, so with the preview
+// off nothing is shown and no host runs.
+const desktopSharing = process.platform !== "linux" || isLocalGatewayEnabled(store)
+  ? null
+  : createDesktopSharing({
+    dialog,
+    host: gateway.connectedComputers(),
+    getWindow: () => windows?.focusedDashboardWindow() || windows?.getMainWindow() || null,
+    getTargetPort: () => sharingTargetPort(),
+    getBundledCli: () => gateway.connectedComputersCli(),
+    log: glog,
+  });
+
+/** The local port of the focused dashboard's crew: its own forward, never a page value. */
+function sharingTargetPort() {
+  const win = windows?.focusedDashboardWindow();
+  const wc = win && win._mcView && win._mcView.webContents;
+  if (wc && !wc.isDestroyed()) {
+    const port = Number.parseInt(defaultedPort(wc.getURL()), 10);
+    if (Number.isInteger(port) && port > 0) return port;
+  }
+  return PORT;
+}
+
+/** A remote-crew edit: re-send the connections, or start the host for the first one. */
+function syncConnectedComputers() {
+  if (!desktopSharing || isQuitting) return;
+  const host = gateway.connectedComputers();
+  if (host.state() === "running") void host.syncInstances();
+  else host.start();
+}
 
 // Shared single-use registry of downloads the renderer explicitly asked for.
 // The ipc bridge registers an expectation when the export path announces a
@@ -639,7 +683,10 @@ windows = createWindowLifecycle({
   stopsGatewayOnQuit: () => gateway.stopsGatewayOnQuit(),
   connectWindow: (...args) => gateway.connect(...args),
   syncTunnel: () => gateway.syncTunnel(),
+  // Every saved or cleared connection, any window's: the sharing host lists them all.
+  onConnectionEdited: syncConnectedComputers,
   downloadExpectations,
+  desktopSharing,
 });
 
 const ipcRegistrar = createIpcRegistrar({
@@ -947,6 +994,16 @@ app.whenReady().then(async () => {
 
   await gateway.start();
   await gateway.connect(mainWindow);
+  // After the window's crew answers, so the host's first SSH use never races
+  // the launch's own tunnel. Never with the preview off (no desktopSharing);
+  // false (nothing started) off Linux or with no Remote Crew configured; the
+  // menu stays hidden then.
+  if (!desktopSharing || !gateway.connectedComputers().start()) {
+    // No host reads the switch this launch: read it here, off the main thread.
+    // A read that finds it off records the Off in the data home itself (every
+    // active grant is revoked there); an unknown read changes nothing.
+    void sharingSwitchOn({ readPreview: gateway.connectedComputersPreview });
+  }
   // Armed for every launch mode, including a service-managed or adopted
   // gateway, whose backend never reports a stale bundle to this process.
   shellBundleWatch.start();
@@ -1062,6 +1119,9 @@ app.on("before-quit", () => {
   } catch {
     // Best effort during quit.
   }
+  // Ends the host's stdin lifeline: its connectors stop, every grant is kept.
+  // Only a launch that started the host has one to stop.
+  if (desktopSharing) gateway.connectedComputers().stop();
   // A relaunch tells the gateway too, so the chats its stop cuts resume at the
   // next start even when the app comes back on the same build.
   gateway.stopOnQuit({

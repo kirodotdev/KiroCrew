@@ -17,8 +17,9 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
-from kiro_crew.hooks import TOOL_DENY, HookManager
+from kiro_crew.hooks import TOOL_DENY
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.bootstrap import build_default_context
@@ -59,7 +60,9 @@ def test_a_governance_ceiling_denial_is_not_a_security_deny() -> None:
         }
     )
 
-    result = HookManager().on_tool_call("Running: install-backdoor --now", session_key="cli_chat")
+    result = manager_with_builtins_on().on_tool_call(
+        "Running: install-backdoor --now", session_key="cli_chat"
+    )
 
     assert result.action == TOOL_DENY
     assert result.security_deny is False, (
@@ -75,7 +78,7 @@ def test_a_sensitive_path_denial_is_a_security_deny() -> None:
     a literal ``/home/u`` is only a credential path on a host whose home that is.
     """
     key = str(Path.home() / ".ssh" / "id_rsa")
-    result = HookManager().on_tool_call(f"Reading {key}", session_key="cli_chat")
+    result = manager_with_builtins_on().on_tool_call(f"Reading {key}", session_key="cli_chat")
 
     assert result.action == TOOL_DENY
     assert result.security_deny is True
@@ -83,7 +86,7 @@ def test_a_sensitive_path_denial_is_a_security_deny() -> None:
 
 def test_a_deny_pattern_block_is_a_security_deny() -> None:
     """The route that produced the original silent-cost bug."""
-    result = HookManager().on_tool_call("Running: rm -rf /", session_key="cli_chat")
+    result = manager_with_builtins_on().on_tool_call("Running: rm -rf /", session_key="cli_chat")
 
     assert result.action == TOOL_DENY
     assert result.security_deny is True

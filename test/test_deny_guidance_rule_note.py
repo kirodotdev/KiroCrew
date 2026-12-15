@@ -15,6 +15,7 @@ import dataclasses
 import re
 
 import pytest
+from denied_builtins_on import ALL_ON
 
 from kiro_crew import deny_guidance as dg
 from kiro_crew import security
@@ -82,8 +83,12 @@ def _mint_rule(note: str = _NOTE, **overrides: str) -> DeniedCommandRule:
 
 
 def _refusal(command: str = _MINT_COMMAND) -> str:
-    """The refusal the gate produces for *command* on the composed edition."""
-    effective = resolve_effective_denied_regexes(HooksConfig.from_dict({}))
+    """The refusal the gate produces for *command* on the composed edition.
+
+    The owner turned the edition's rule on: like a built-in, it ships off.
+    """
+    state = {"enabled_ids": [_MINT_ID, *ALL_ON]}
+    effective = resolve_effective_denied_regexes(HooksConfig.from_dict({"denied_commands": state}))
     reason = security.is_denied(command, denied_regexes=effective)
     assert reason, f"the composed rule did not refuse {command!r}"
     return reason

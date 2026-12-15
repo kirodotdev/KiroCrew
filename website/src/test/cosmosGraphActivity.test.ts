@@ -57,6 +57,8 @@ describe('lit marks in cosmos.gl point shader', () => {
     // Recall yields to a search, and the search runs first.
     expect(ACTIVITY_GLSL).toContain('kcSearch.y < 0.5')
     expect(out.indexOf(SEARCH_GLSL)).toBeLessThan(out.indexOf(ACTIVITY_GLSL))
+    // A mark packed KEPT_NO_HIT (-2), a clicked memory's own set, is not dimmed by the search.
+    expect(SEARCH_GLSL).toContain('* step(-1.5, imageIndex);')
   })
 
   it("inks a point's own alpha from one uniform, before any light reads it", () => {

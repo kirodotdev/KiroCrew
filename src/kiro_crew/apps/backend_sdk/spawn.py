@@ -7,12 +7,13 @@ too), or :data:`INSTALL_SANDBOX_MODE` (seam level 69), the tier the install's ow
 config and governance give the agent, resolved by the gateway and never looser than
 ``standard``. The private chokepoint's other parameters lift a mask, open a write window
 inside a sealed parent or reclassify the child, which is the gateway's decision
-for its own spawns and never an app's, so they are not offered. The three mask options
+for its own spawns and never an app's, so they are not offered. The four mask options
 offered only add: ``extra_hidden_dirs`` (seam level 18) hides more of the disk from the
-child, ``hide_data_home_secrets`` (seam level 21) hides the data home's secrets, and
+child, ``hide_data_home_secrets`` (seam level 21) hides the data home's secrets,
 ``hide_data_home`` (seam level 71) hides the whole data home but the four governance
-ceilings and a working directory inside the app's own ``data_dir``. None lifts anything
-the tier hides.
+ceilings and a working directory inside the app's own ``data_dir``, and
+``hide_kiro_home`` (seam level 94), beside it, hides kiro-cli's own folders the same way.
+None lifts anything the tier hides.
 
 :func:`run_sandboxed` and :func:`run_sandboxed_async` prepare, run and clean up in
 one call, with the gateway's resource limits applied after ``exec``; prefer them.
@@ -33,7 +34,7 @@ import contextlib
 import os
 import stat
 import subprocess
-from collections.abc import Iterable, Iterator
+from collections.abc import Awaitable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -135,6 +136,9 @@ def stricter_sandbox_mode(mode: str, floor: str) -> str:
 #: Bytes one step of a capped drain reads from a pipe. It bounds one allocation, so a
 #: child is stopped within one step of passing its cap.
 _PIPE_CHUNK_BYTES = 64 * 1024
+
+#: Seconds between two looks at a ``reap_group=True`` child's exit status.
+_EXIT_POLL_SECS = 0.05
 
 
 class OutputLimitExceeded(subprocess.SubprocessError):
@@ -297,6 +301,16 @@ def _checked_output_cap(cap: int | None) -> int | None:
     return cap
 
 
+def _checked_reap_group(reap_group: object) -> bool:
+    # Only a real bool turns the kill on. The child gets a process group of its own on
+    # POSIX alone, so Windows refuses the keyword rather than doing nothing.
+    if type(reap_group) is not bool:
+        raise TypeError(f"reap_group must be a bool, not {type(reap_group).__name__}")
+    if reap_group and not platform_compat.IS_POSIX:
+        raise ValueError("reap_group=True needs POSIX process groups; it is refused on Windows")
+    return reap_group
+
+
 def _ceiling_targets() -> tuple[str, ...]:
     """The data home's read-only leaves, as absolute paths, in each spelling the sandbox seals.
 
@@ -434,6 +448,12 @@ def _checked_secrets_flag(value: bool) -> bool:
     return value
 
 
+def _checked_keep_flag(value: bool) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"keep_session_services must be a bool, not {type(value).__name__}")
+    return value
+
+
 def _caller_hidden(hidden: tuple[str, ...], data_home_secrets: bool) -> tuple[str, ...]:
     """*hidden*, plus the data home's secrets when asked, or a ``ValueError``.
 
@@ -566,6 +586,16 @@ def _prepare_refusals(masks: SpawnMasks) -> Iterator[None]:
         ) from exc
 
 
+def _checked_kiro_home(value: object, data_home: bool | AppContext) -> bool:
+    """``hide_kiro_home`` as given: a bool, and ``True`` only beside ``hide_data_home``."""
+    if type(value) is not bool:
+        raise TypeError(f"hide_kiro_home must be a bool, not {type(value).__name__}")
+    if value and data_home is False:
+        # kiro-cli's folders are roots of the whole-data-home mask, which needs that mask.
+        raise ValueError("hide_kiro_home=True needs hide_data_home")
+    return value
+
+
 def _checked_data_home(value: object) -> bool | AppContext:
     """``hide_data_home`` as given: a bool, or the calling app's own context."""
     if isinstance(value, bool):
@@ -590,9 +620,9 @@ def _caller_of(
     neither, no app is named and no working directory in the data home is exempt.
     """
     if isinstance(data_home, bool):
-        from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV
+        from kiro_crew.apps.backend_sdk.audit import spawned_app_name
 
-        name = app_name if app_name is not None else os.environ.get(APP_NAME_ENV, "").strip()
+        name = app_name if app_name is not None else spawned_app_name()
         return (name, None) if name else None
     if app_name is not None and data_home.name != app_name:
         raise ValueError("hide_data_home was given another app's context")
@@ -606,8 +636,13 @@ def _resolved_masks(
     data_home: bool | AppContext,
     cwd: Any,
     app_name: str | None,
+    hide_kiro_home: bool = False,
 ) -> SpawnMasks:
-    """The checked masks for one spawn, or the refusal. It resolves paths, so it blocks."""
+    """The checked masks for one spawn, or the refusal. It resolves paths, so it blocks.
+
+    The caller's paths are checked against the ceilings before any root of the data home,
+    kiro-cli's folders included, is added, so those roots never meet that check.
+    """
     hidden = _caller_hidden(hidden, data_home_secrets or data_home is not False)
     if data_home is False:
         masks = SpawnMasks(hidden=hidden)
@@ -615,7 +650,9 @@ def _resolved_masks(
         # Imported here: the whole-data-home mask is loaded only by a spawn that asks.
         from kiro_crew.apps.backend_sdk import data_home_mask
 
-        masks = data_home_mask.whole_data_home(hidden, cwd, _caller_of(data_home, app_name))
+        masks = data_home_mask.whole_data_home(
+            hidden, cwd, _caller_of(data_home, app_name), hide_kiro_home=hide_kiro_home
+        )
     _require_mask_applies(masks.hidden, mode)
     return masks
 
@@ -627,13 +664,15 @@ def _masks_for(
     data_home: object = False,
     cwd: Any = None,
     app_name: str | None = None,
+    hide_kiro_home: object = False,
 ) -> SpawnMasks:
     hidden = _normalized_hidden_dirs(dirs)
     secrets = _checked_secrets_flag(data_home_secrets)
     whole = _checked_data_home(data_home)
+    kiro = _checked_kiro_home(hide_kiro_home, whole)
     if not (hidden or secrets or whole is not False):
         return SpawnMasks()
-    return _resolved_masks(hidden, mode, secrets, whole, cwd, app_name)
+    return _resolved_masks(hidden, mode, secrets, whole, cwd, app_name, kiro)
 
 
 async def _masks_off_loop(
@@ -643,13 +682,17 @@ async def _masks_off_loop(
     data_home: object = False,
     cwd: Any = None,
     app_name: str | None = None,
+    hide_kiro_home: object = False,
 ) -> SpawnMasks:
     hidden = _normalized_hidden_dirs(dirs)
     secrets = _checked_secrets_flag(data_home_secrets)
     whole = _checked_data_home(data_home)
+    kiro = _checked_kiro_home(hide_kiro_home, whole)
     if not (hidden or secrets or whole is not False):
         return SpawnMasks()
-    return await asyncio.to_thread(_resolved_masks, hidden, mode, secrets, whole, cwd, app_name)
+    return await asyncio.to_thread(
+        _resolved_masks, hidden, mode, secrets, whole, cwd, app_name, kiro
+    )
 
 
 def minimal_env(**extra: str) -> dict[str, str]:
@@ -677,6 +720,8 @@ def sandboxed_argv(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    keep_session_services: bool = False,
+    hide_kiro_home: bool = False,
 ) -> SpawnPlan:
     """``(wrapped argv, scrubbed environment, cleanup path)`` for running *argv*.
 
@@ -725,12 +770,45 @@ def sandboxed_argv(
     directory, so here nothing else is open. Pass ``True`` or the app's context
     (``ctx``); see :mod:`~kiro_crew.apps.backend_sdk.data_home_mask` for the rules and
     refusals.
+
+    ``keep_session_services=True`` (seam level 93) is for a call that starts, stops or
+    reads pods as user units (``kirocrew pod up|down|restart|status|ls``): the child's
+    plan leaves the user service manager and the session buses reachable, which every
+    other sandboxed child loses. It adds no reach to a caller already inside a sandbox
+    (a spawned backend, an MCP server), whose child passes through the sandbox it is
+    in. Pass a bool.
+
+    ``hide_kiro_home=True`` (seam level 94), beside *hide_data_home*, hides kiro-cli's own
+    folders too, ``~/.kiro`` and the folder ``KIRO_HOME`` names, each when it is a
+    directory, with the same four ceilings readable at every data home inside them and
+    nothing else open; a program installed in one of them cannot be run by the child. On
+    the names that take a working directory, one inside those folders must sit strictly
+    inside the app's own ``data_dir``, as one in the data home must. A folder that is or
+    holds the home directory raises :data:`SandboxUnavailableError`. A value that is not
+    a bool raises ``TypeError``, and ``True`` without *hide_data_home* raises
+    ``ValueError``; nothing is prepared on any of them.
     """
     checked = _checked_mode(mode)
+    _checked_keep_flag(keep_session_services)
     _platform.ensure_context()
     tier = _resolved_mode(checked)
-    masks = _masks_for(extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home)
+    masks = _masks_for(
+        extra_hidden_dirs,
+        tier,
+        hide_data_home_secrets,
+        hide_data_home,
+        hide_kiro_home=hide_kiro_home,
+    )
     with _prepare_refusals(masks):
+        if keep_session_services:
+            return sandbox.sandboxed_spawn_argv(
+                argv,
+                tier,
+                env=env,
+                strip_python_env=strip_python_env,
+                keep_session_services=True,
+                **masks.options(),
+            )
         return sandbox.sandboxed_spawn_argv(
             argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
         )
@@ -745,6 +823,8 @@ async def sandboxed_argv_async(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    keep_session_services: bool = False,
+    hide_kiro_home: bool = False,
 ) -> SandboxedPlan:
     """:func:`sandboxed_argv` prepared off the event loop.
 
@@ -752,20 +832,39 @@ async def sandboxed_argv_async(
     filesystem work, so it runs on a worker thread and is shielded from
     cancellation, which would otherwise leave its cleanup path behind.
     *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* are checked and
-    resolved as :func:`sandboxed_argv` does it, off the loop.
+    resolved as :func:`sandboxed_argv` does it, off the loop, and so is
+    *keep_session_services*.
+    *hide_kiro_home* is checked and resolved the same way.
 
     The ``(argv, env, cleanup)`` tuple comes back as a ``SandboxedPlan`` (seam level 75),
     the one value :func:`~kiro_crew.apps.backend_sdk.limited_spawn.spawn_limited`
     starts, once and unchanged, under a resource-limit profile.
     """
     checked = _checked_mode(mode)
+    _checked_keep_flag(keep_session_services)
     await _platform.ensure_context_off_loop()
     tier = await _resolved_mode_off_loop(checked)
-    masks = await _masks_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home)
+    masks = await _masks_off_loop(
+        extra_hidden_dirs,
+        tier,
+        hide_data_home_secrets,
+        hide_data_home,
+        hide_kiro_home=hide_kiro_home,
+    )
     with _prepare_refusals(masks):
-        wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
-            argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
-        )
+        if keep_session_services:
+            wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
+                argv,
+                tier,
+                env=env,
+                strip_python_env=strip_python_env,
+                keep_session_services=True,
+                **masks.options(),
+            )
+        else:
+            wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
+                argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
+            )
     return limited_spawn.issue_sandboxed_plan(wrapped, scrubbed, cleanup)
 
 
@@ -820,6 +919,67 @@ async def _stop_capped(proc: "asyncio.subprocess.Process", group: int | None) ->
     await platform_compat._run_cleanup_shielded(_cleanup())
 
 
+def _kill_exited_group(proc: "asyncio.subprocess.Process", group: int | None) -> None:
+    """Kill the process group *proc* leads, once *proc* has exited (``reap_group=True``).
+
+    The same kill :func:`_kill_tree` sends. *group* was read while the child was alive, and
+    a group's id is not handed to another process while any member of the group lives.
+    When it could not be read then, the child's own pid is that id (it started a session
+    of its own), signalled only while a member still holds it. A group with no member
+    left is not signalled.
+    """
+    if group is None:
+        if not platform_compat.pgroup_exists(proc.pid):
+            return
+        group = proc.pid
+    with contextlib.suppress(Exception):
+        platform_compat.kill_process_group(group, platform_compat.SIGKILL)
+
+
+async def _exited(proc: "asyncio.subprocess.Process") -> None:
+    """Return once *proc* has exited, whether or not its pipes are still open.
+
+    ``proc.wait()`` cannot serve: asyncio wakes its waiters only after every pipe has
+    closed, and a member left holding stdout keeps one open. ``proc.returncode`` is set
+    the moment the loop reaps the child, so it is polled instead, as the ACP runtime's
+    exit watcher does.
+    """
+    while proc.returncode is None:
+        await asyncio.sleep(_EXIT_POLL_SECS)
+
+
+async def _read_then_reap_group(
+    proc: "asyncio.subprocess.Process",
+    read: Awaitable[tuple[bytes, bytes]],
+    group: int | None,
+) -> tuple[bytes, bytes]:
+    """*read*, with the child's process group killed as soon as the child exits.
+
+    The read drains both pipes from the start, so a child that writes more than a pipe
+    holds before it exits is never held back. The group is killed at the child's exit,
+    not at the end of its pipes: a member left holding a pipe ends with the group,
+    instead of keeping the read open until the timeout. A read that fails first (past the
+    output cap) raises before any kill, and the caller's stop handles it as before.
+    """
+    reader = asyncio.ensure_future(read)
+    exited = asyncio.ensure_future(_exited(proc))
+    try:
+        await asyncio.wait((reader, exited), return_when=asyncio.FIRST_COMPLETED)
+        if not reader.done():
+            # The child exited with its pipes still open: end the group, which closes
+            # them unless a member left it with setsid().
+            _kill_exited_group(proc, group)
+            return await reader
+        output = reader.result()
+        # The read ended, so the child has exited: end what it left running.
+        _kill_exited_group(proc, group)
+        return output
+    finally:
+        for task in (reader, exited):
+            if not task.done():
+                task.cancel()
+
+
 def run_sandboxed(
     argv: list[str],
     *,
@@ -829,6 +989,7 @@ def run_sandboxed(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    hide_kiro_home: bool = False,
     **run_kwargs: Any,
 ) -> "subprocess.CompletedProcess[Any]":
     """Run *argv* to completion inside the sandbox, under the gateway's resource limits.
@@ -849,7 +1010,9 @@ def run_sandboxed(
     strictly inside the calling app's own ``data_dir``. The ``cwd`` is resolved once,
     the child starts in that resolved directory, and a directory that changed between
     the check and the start refuses the run. A ``cwd`` anywhere else in the data home
-    refuses it before anything is prepared.
+    refuses it before anything is prepared. *hide_kiro_home* (seam level 94) is checked
+    and resolved as :func:`sandboxed_argv` does it, ``cwd`` judged in kiro-cli's folders
+    as in the data home.
     """
     forwarded = _checked_run_kwargs(run_kwargs)
     checked = _checked_mode(mode)
@@ -861,6 +1024,7 @@ def run_sandboxed(
         hide_data_home_secrets,
         hide_data_home,
         forwarded.get("cwd"),
+        hide_kiro_home=hide_kiro_home,
     )
     if masks.cwd is not None:
         forwarded = {**forwarded, "cwd": masks.cwd}
@@ -938,6 +1102,8 @@ async def run_sandboxed_async(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    hide_kiro_home: bool = False,
+    reap_group: bool = False,
 ) -> "subprocess.CompletedProcess[bytes]":
     """:func:`run_sandboxed` for an event loop, with output captured.
 
@@ -962,15 +1128,31 @@ async def run_sandboxed_async(
 
     *extra_hidden_dirs* (seam level 18) and *hide_data_home_secrets* (seam level 21)
     are checked and resolved as :func:`sandboxed_argv` does it, off the loop and before
-    anything is prepared, and *hide_data_home* (seam level 71) as :func:`run_sandboxed`
-    does it, *cwd* included.
+    anything is prepared, and *hide_data_home* (seam level 71) and *hide_kiro_home* (seam
+    level 94) as :func:`run_sandboxed` does it, *cwd* included.
+
+    ``reap_group=True`` (seam level 82) kills that group when the child exits normally
+    too, before this returns, so nothing the child left running in its group outlives
+    the call. Both pipes are read while the child runs; once it exits the group is
+    killed, and what is still in the pipes is read to their end under what is left of
+    *timeout*, so a member left holding a pipe ends with the group instead of turning
+    the run into a timeout. A descendant that ``setsid()``-ed is outside the group, as
+    above. ``False``, the default, changes nothing. Anything but a bool raises
+    ``TypeError``, and ``True`` raises ``ValueError`` on Windows, where the child has no
+    process group of its own; both before anything is prepared.
     """
     cap = _checked_output_cap(max_output_bytes)
+    reap = _checked_reap_group(reap_group)
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
     tier = await _resolved_mode_off_loop(checked)
     masks = await _masks_off_loop(
-        extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home, cwd
+        extra_hidden_dirs,
+        tier,
+        hide_data_home_secrets,
+        hide_data_home,
+        cwd,
+        hide_kiro_home=hide_kiro_home,
     )
     with _prepare_refusals(masks):
         wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
@@ -998,6 +1180,8 @@ async def run_sandboxed_async(
         else:
             read = _communicate_capped(proc, input, cap)
             stop = _stop_capped
+        if reap:
+            read = _read_then_reap_group(proc, read, group)
         try:
             stdout, stderr = await asyncio.wait_for(read, timeout)
         except asyncio.TimeoutError:

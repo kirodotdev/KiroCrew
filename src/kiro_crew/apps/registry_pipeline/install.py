@@ -91,6 +91,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
     _restore_moved_aside,
     _sweep_stale_checkouts,
     app_source_dir,
+    checkout_write_carveout,
 )
 from kiro_crew.apps.registry_pipeline.sources import (
     _owner_designated_repo_target,
@@ -1130,6 +1131,8 @@ async def install_from_registry(
                 mode="standard",
                 _prepare=wrap_argv,
                 extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+                # The script builds in its own checkout; ``app-sources`` is read-only.
+                extra_writable_dirs=await asyncio.to_thread(checkout_write_carveout, clone_root),
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
             proc = await create_subprocess_limited(

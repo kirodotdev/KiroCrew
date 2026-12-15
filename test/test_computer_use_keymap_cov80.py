@@ -326,8 +326,9 @@ class TestParseSpecIsTheCrossPlatformSeam:
     def test_win_still_names_the_PHYSICAL_logo_key(self) -> None:
         """The one spelling that is about the key rather than the intent.
 
-        Folding it onto ctrl too would make ``win+d`` (Show Desktop) unreachable, so
-        the two must stay distinct.
+        Folding it onto ctrl too would make every logo-key chord unreachable, so the
+        two must stay distinct. Which logo-key chords Windows refuses is a policy
+        question (``policy.check_session_chord``), not a parsing one.
         """
         assert canonical_modifier("win") == "win"
         assert parse_spec("win+d") != parse_spec("ctrl+d")

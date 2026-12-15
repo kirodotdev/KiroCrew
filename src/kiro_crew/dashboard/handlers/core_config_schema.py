@@ -9,6 +9,9 @@ import and patch; this module never imports it."""
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 import kiro_crew.config.session_environments as _session_environments
 from kiro_crew.acp_backends import (
     CHAT_RUNTIME_SHARING_HARNESSES,
@@ -86,6 +89,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.config.service_sections import ON_BATTERY_MODES
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
 from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
+from kiro_crew.decision_model_id import MODEL_ID_RE as _DECISION_MODEL_ID_RE
 from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.instances.crew_ref import MAX_CREW_REF_LEN
 from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
@@ -859,9 +863,10 @@ _EDITABLE_CONFIG.update(
 # ``agent.role_models.*`` pins and the ``decisions.model_route`` tiers, because the
 # vocabulary is identically unknowable up front: the id must be one the provider
 # advertises to this account, and ``JUDGE_MODEL_DEFAULT`` INHERITS (the judge keeps
-# the model its agent already resolves). Its grammar stays the bare id, NOT
-# ``_MODEL_PIN_PATTERN``: the decision gate scrubs any model that fails
-# ``decisions.types.is_model_id`` (no ``/``), so a saved ``provider/model`` pin
+# the model its agent already resolves). Its grammar is the gate's own
+# ``MODEL_ID_RE`` plus the empty INHERIT value, NOT ``_MODEL_PIN_PATTERN``: the
+# decision gate scrubs any model that fails ``decisions.types.is_model_id`` (no
+# ``/``, no ``[1m]`` window suffix, no leading ``.`` or ``-``), so such a saved pin
 # would never reach the judge.
 _EDITABLE_CONFIG["decisions.nudge_wake.provider"] = {
     "type": "enum",
@@ -872,9 +877,35 @@ _EDITABLE_CONFIG["decisions.nudge_wake.provider"] = {
 _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"] = {
     "type": "str",
     "max_len": 64,
-    "pattern": r"^[A-Za-z0-9._\-\[\]]*$",
+    "pattern": rf"(?:{_DECISION_MODEL_ID_RE.pattern})?",
     "validate_fn": _validate_role_model,
 }
+
+
+def judge_pin_takes(model_id: object) -> bool:
+    """Whether Settings saves *model_id* as the ``decisions.nudge_wake.llm_model`` pin.
+
+    The PATCH route's own type, length bound and pattern for that key, read from its
+    spec above, so the model list marks exactly the ids that save refuses
+    (:func:`mark_judge_pin_refusals`). The entitlement check (``validate_fn``) is not
+    asked here.
+    """
+    spec = _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"]
+    return (
+        isinstance(model_id, str)
+        and len(model_id) <= spec["max_len"]
+        and re.fullmatch(spec["pattern"], model_id) is not None
+    )
+
+
+def mark_judge_pin_refusals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* for ``GET /api/models``, a row whose ``model_name`` :func:`judge_pin_takes`
+    refuses copied with ``"judge_pinnable": false``. The Decisions card's judge picker
+    leaves such a row out; every other picker lists it as before."""
+    return [
+        row if judge_pin_takes(row.get("model_name")) else {**row, "judge_pinnable": False}
+        for row in rows
+    ]
 
 
 # ``apps.<name>.model``, the model each app's row in Settings → Apps writes. Apps

@@ -226,6 +226,7 @@ from kiro_crew.dashboard.messaging_api.run_control import (  # noqa: F401
     _retry_failed_run,
     _settle_collected_on_slot,
     _spawn_scope_refusal,
+    _stop_only_not_running,
     api_spawn_delete,
     api_spawn_lost,
     api_spawn_mark_collected,
@@ -334,6 +335,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     PERSISTED_SUBAGENT_REPLAY_KEEP,
     PERSISTED_SUBAGENT_REPLAY_MAX_AGE_SECS,
     DashboardState,
+    _displaying_slot,
     _redact_note_value,
     load_window_off_loop,
 )

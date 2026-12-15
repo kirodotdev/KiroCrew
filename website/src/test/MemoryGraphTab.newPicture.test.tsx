@@ -168,9 +168,11 @@ const graph = () => cosmos.instances.at(-1)!
  * A loaded coverage worker can take longer than RTL's default second for that.
  */
 const LAZY_INIT = { timeout: 5000 }
-/** The canvas once the visible nodes are drawn. */
+/** The canvas once the visible nodes are drawn and the tab shows them: the select switch
+ *  mounts with the tab's own drawn state, which can commit after the positions land. */
 async function drawn(n = NODES.length) {
   await waitFor(() => expect(graph().positions.length).toBe(n * 2), LAZY_INIT)
+  await screen.findByRole('button', { name: 'Select an area' }, LAZY_INIT)
   return graph()
 }
 

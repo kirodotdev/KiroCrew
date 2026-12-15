@@ -204,7 +204,9 @@ reply answers and before the reply.
 A message that cannot be steered is queued: it carries files
 or a voice memo, it comes from a shared user or a trusted bot, the running reply
 answers a shared user's message (they approve its tool prompts, so it takes
-nobody else's words), the reply runs on the native handler
+nobody else's words), the reply was opened by a button click (an OPTIONS choice,
+an `action::` button, a forwarded message or a review revision), the reply runs
+on the native handler
 (`messaging.use_transport: false`), the backend has no
 steer, a `!stop` is still settling, the channel is in `review` mode, an earlier
 message is already queued, or the reply ended just as the message arrived. In a
@@ -351,7 +353,10 @@ thread linked to a dashboard session the choice reaches the agent word for word:
 an `@prompt`, `$skill` or quick-prompt name in it is not expanded. To send several at once, tap **Choose several…**
 at the end of the card, then tick them in the dialog and press Send. Once a
 card is answered its buttons give way to a line saying who chose what and when;
-a later click on it only gets a private "Already answered".
+a later click on it only gets a private "Already answered". A message you type
+while a choice is being answered is not steered into that reply (it answers a
+click, not a message of yours); it waits with ⏳ and is answered once that reply
+ends.
 
 ## Access control
 
@@ -463,6 +468,14 @@ confirmed by Slack: remove them, or fix what their row says, first.
   with the Slack user ID (`slack.message`, `resources=shared_access` on an
   admission), never the message text. List and switch changes are logged as
   `slack.shared_access.*`.
+
+**Approval mode in a shared user's turn.** A shared user's turn runs under the
+owner's approval mode. With the default `agent.approval_mode` of `auto`, or while
+the owner's `!yolo` is on, their tool calls run without a prompt. The deny rules,
+sensitive-path checks and governance ceiling still apply first. The owner's
+session Trust does not cover a shared user. Their own `!trust` covers only their
+own turns in that thread. They cannot turn `!yolo` on or off or change the mode.
+Only add people you would let run the owner's tools.
 
 The owner-only line is a judgment call recorded in the design note
 (`docs/request-for-change/rfc-slack-shared-access.md`); the agent itself still

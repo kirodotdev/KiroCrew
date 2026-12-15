@@ -66,6 +66,7 @@ function readPanel(file: string): string {
  * an unlisted file fails, so the choice is always conscious.
  */
 const UNMAPPED_PANELS: Record<string, string> = {
+  'SecurityPanelApprovalFlow.tsx': "the Security tab's How approvals work explainer: eight fixed example cases stepped through a drawing; it reads none of the user's rules and holds no setting",
   'MemoryPanel.tsx': 'Settings > Memory, the memory page for Global memory and each bot: records, profile docs and backups, no config setting',
   'remoteCrewTunnelError.tsx': "a Remote Crew row's connect-failure text (one sentence, the raw error folded under it); zero controls, no setting",
   'BrowserEngineSection.tsx': "the Browser tab's Engine row under More (Harness and Chromium versions) with a Redownload action; status and one action, no setting of its own",
@@ -218,7 +219,7 @@ describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
  *  the Radix compound select; native lowercase tags cover hand-rolled fields. */
 const BARE_CONTROL_TAGS = [
   'Toggle', 'Switch', 'Checkbox', 'SimpleSelect', 'SearchableSelect',
-  'SegmentedControl', 'Select', 'Input', 'input', 'select', 'textarea',
+  'SegmentedControl', 'Select', 'Input', 'Textarea', 'input', 'select', 'textarea',
 ] as const
 
 type BareCounts = Partial<Record<(typeof BARE_CONTROL_TAGS)[number], number>>
@@ -303,7 +304,7 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
   },
   'MemoryTab.tsx': {
-    counts: { Toggle: 1, SimpleSelect: 1, Input: 2, input: 2 },
+    counts: { Toggle: 1, SimpleSelect: 1, Input: 1, Textarea: 1, input: 2 },
     reason:
       'the Memory page: the Pinned memory Toggle (manual: memory.pinned-memory); the Lessons ' +
       'card\'s new-rule box and category picker and its per-row edit box, which edit lesson ' +
@@ -379,6 +380,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       '(manual: security.denied-commands); the Checkbox is a confirm-modal ack; ' +
       'Inputs are the rule search filter, the add-custom-deny form, and the ' +
       'edit-custom-deny dialog\'s pattern + note fields (manual: security.your-custom-denies)',
+  },
+  'SecurityPanelSoftConfirm.tsx': {
+    counts: { Toggle: 1, Input: 1 },
+    reason:
+      'one switch per catalog row, a data-driven list (the section title is the indexed anchor), ' +
+      'and the Input is the row filter',
   },
   'SecurityPanelTailnet.tsx': {
     counts: { Toggle: 1 },

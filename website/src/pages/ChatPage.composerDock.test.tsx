@@ -34,7 +34,7 @@ vi.mock('../components/ModelEffortDropdown', async (orig) => {
   }
 })
 vi.mock('../components/ChatInput', () => ({ default: (p: Captured) => { seen.chatInput = p; return null } }))
-vi.mock('../components/SessionControlHost', () => ({ default: (p: Captured) => { seen.sessionControl = p; return null } }))
+vi.mock('../components/LazySessionControlHost', () => ({ default: (p: Captured) => { seen.sessionControl = p; return null } }))
 vi.mock('../components/ErrorNotice', () => ({ default: () => null }))
 vi.mock('../components/KiroSignInPrompt', () => ({ default: () => null }))
 vi.mock('../components/FollowUpCard', () => ({ default: (p: Captured) => { seen.followUp = p; return null } }))
@@ -280,5 +280,23 @@ describe('ComposerDockView', () => {
     render(<ComposerDockView {...dockProps({ embedded: true, followUpNotes: ['Wait for CI'], followUpSourceKey: 'row-1' })} />)
     expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
     expect(seen.chatInput!.onFollowUpNote).toEqual(expect.any(Function))
+  })
+})
+
+describe('ComposerDockView app composer spots', () => {
+  it("hands the main chat page's composer the region for the session it shows", () => {
+    render(<ComposerDockView {...dockProps()} />)
+    const appSpots = seen.chatInput!.appSpots as (s: { empty: boolean; canSend: boolean }) => { props: Record<string, unknown> }
+
+    expect(appSpots({ empty: true, canSend: true }).props).toMatchObject({ sessionKey: 'slot-a', empty: true, canSend: true })
+  })
+
+  it.each([
+    ['embedded', { embedded: true, forkUnavailable: true }],
+    ['pop-out', { embedded: true, forkUnavailable: false }],
+  ] as const)('gives an %s chat page no region', (_kind, over) => {
+    render(<ComposerDockView {...dockProps(over)} />)
+
+    expect(seen.chatInput!.appSpots).toBeUndefined()
   })
 })

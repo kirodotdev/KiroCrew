@@ -39,6 +39,7 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "background_queued": false,
             "run_started_ts": null,
             "wake_starting": false,
             "turn": 0,
@@ -281,6 +282,14 @@
         }
       },
       {
+        "type": "chat.turn.completed",
+        "data": {
+          "slot": "chat-golden-1",
+          "turn": 0,
+          "result": "completed"
+        }
+      },
+      {
         "type": "slots",
         "data": [
           {
@@ -309,6 +318,7 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "background_queued": false,
             "run_started_ts": null,
             "wake_starting": false,
             "turn": 0,

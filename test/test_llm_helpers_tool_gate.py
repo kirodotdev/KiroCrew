@@ -35,8 +35,9 @@ async def _no_sleep(_seconds: float) -> None:
 
 # Tripped by the always-enforced deny checks in _resolve_permission, which run
 # for every approval policy — including AUTO_APPROVE, which is what a cron with
-# approval_mode="auto" uses.
-_DENIED_TITLE = "rm -rf /"
+# approval_mode="auto" uses. A self-protection floor with no toggle, so it refuses
+# with no built-in rule turned on (every built-in ships off).
+_DENIED_TITLE = "kirocrew restart"
 _BENIGN_TITLE = "Read README.md"
 
 

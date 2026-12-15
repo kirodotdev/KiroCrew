@@ -102,11 +102,21 @@ _OPENCODE_TASK_TOOL = "task"
 
 
 def _opencode_readback_remedy() -> str:
-    """What an operator does when the harness's config cannot be read back at all."""
+    """What an operator does when the harness's config cannot be read back at all.
+
+    The gateway's read-back is not the command a terminal runs: it carries Crew's
+    seeded permission in ``OPENCODE_CONFIG_CONTENT``, a scrubbed environment and the
+    sandbox wrap, so a plain run can pass while this one failed. The remedy says so,
+    and offers a retry in place before the plain run that only catches a broken install.
+    """
     return (
-        f"Run '{OPENCODE_BIN} {' '.join(_OPENCODE_CONFIG_READBACK_ARGS)}' in the "
-        "session's working directory to see what fails, and reinstall with "
-        f"'{OPENCODE_INSTALL_COMMAND}' if the command itself is broken."
+        "Kiro Crew runs this check with its own permission settings in "
+        f"{_ENV_OPENCODE_CONFIG_CONTENT}, a cleaned environment and, when one is on, "
+        "its sandbox, so a plain run in a terminal can pass where this one failed. "
+        "Send the message again to retry. If it keeps failing, run "
+        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_CONFIG_READBACK_ARGS)}' in the session's "
+        f"working directory and reinstall with '{OPENCODE_INSTALL_COMMAND}' if that "
+        "command fails too."
     )
 
 
@@ -1050,9 +1060,14 @@ class OpencodeLaunch(ProcessAdapter):
             # ``--version``. The refusal says what happened: the binary is
             # outside the tested major, and everything below was never measured
             # against it. Same type, so ``ensure_ready`` still catches it and the
-            # failed spawn's cleanup runs the same way with it.
+            # failed spawn's cleanup runs the same way with it. User-worded and
+            # non-transient, like Copilot CLI's version refusal, so every chat
+            # surface shows the reason and the remedy instead of its generic
+            # retry text: a respawn probes the same binary and refuses again.
             raise AcpToolGateUnroutable(
-                f"{self.backend} launch refused: {version_issue}. {version_remedy}"
+                f"{self.backend} launch refused: {version_issue}. {version_remedy}",
+                transient=False,
+                user_worded=True,
             ) from None
         # The routing seed, and the READ-BACK that is what this harness's Routing
         # member promises. OFF-LOOP: the read-back spawns a short-lived child, and a

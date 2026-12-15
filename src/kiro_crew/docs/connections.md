@@ -43,8 +43,9 @@ has no card, you can still add its MCP endpoint by hand as an ordinary remote se
 — you give up the curated scopes, the revoke link and the **Sign in** control, and
 you keep the tools. A vendor that admits clients by allowlist or waitlist (the last
 row above) is the exception on the Kiro Agent harness: until it admits Kiro, a row at
-its url reads **Sign-in unavailable**, unless its `oauth` block names a public client
-of your own.
+its url reads **Sign-in unavailable**, unless its `oauth` block names a `clientId`
+of your own. A confidential client's secret goes on that server's row on the
+**MCP Servers** page.
 
 ## Adding your own MCP server
 
@@ -95,7 +96,7 @@ provider's own card. Minting is deliberately fenced to catalogue providers, so a
 hand-added row — even one pointing at a vendor that *is* in the catalogue — is sent
 to chat instead. That is accurate routing, not a missing button. On the Kiro Agent
 harness, a row at the url of a vendor that admits clients by allowlist or waitlist
-reads **Sign-in unavailable** instead, unless its `oauth` block names a public client
+reads **Sign-in unavailable** instead, unless its `oauth` block names a `clientId`
 of your own (see [The vendor catalogue](#the-vendor-catalogue)).
 
 Two other ways to authorize a remote server:
@@ -315,8 +316,20 @@ containers and CI. Only the gateway reads that environment secret: agent process
 and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
 every operator who followed the runbook registered that exact string.
 
+The GitHub card asks for `repo`, `read:org` and `read:user`. GitHub's MCP server
+answers HTTP 403 to most repository tools, `list_issues` included, without `repo`,
+and `repo` also grants read and write on private repositories. A GitHub connection
+made before the card asked for `repo` keeps its old grant: press **Disconnect**,
+then **Connect**, so GitHub asks for the new access. **Reconnect** alone can ask
+for the old access again, because it keeps the scopes stored with the entry.
+
 Do not hand-write a client secret into a server entry instead. A secret there sits in
-plaintext in a file the agent can read. See [Secrets vault](secrets-vault.md) for what
+plaintext in a file the agent can read. For a remote server you added yourself whose
+`oauth` block names a `clientId`, enter the secret on its row on the **MCP Servers**
+page (the **Client secret** line): Kiro Crew keeps it in its encrypted MCP sign-in
+vault, never in `mcp.json`, and hands it to new Kiro Agent chats and Bot sessions.
+The line works only while MCP sign-in saving is on (`agent.kas_persist_mcp_sign_in`);
+a `clientSecret` still written in the entry wins over a saved one. See [Secrets vault](secrets-vault.md) for what
 the vault refuses the agent, and [Blocked commands](blocked-commands.md) for what
 happens when the agent tries to read one anyway.
 

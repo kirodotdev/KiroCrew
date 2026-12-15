@@ -9,9 +9,10 @@ data home and surfaces ``internal_auth_mismatch``. Nothing names the dead path.
 
 This module walks every agent spec JSON in :func:`kiro_agents_dir_path` and
 stats every absolute ``command`` path, absolute path-like arg, and absolute
-path-like env value. Values that only LOOK like paths are screened out first —
-separator-joined lists, the operands of flags that take an opaque identifier
-(see :data:`_IDENTIFIER_FLAGS`), and every arg of the WSL launcher, whose paths
+path-like env value. A missing env file under the live data home that the
+server has not written yet is not reported (see :func:`_not_yet_written`).
+Values that only LOOK like paths are screened out first — separator-joined
+lists, the operands of flags that take an opaque identifier (see :data:`_IDENTIFIER_FLAGS`), and every arg of the WSL launcher, whose paths
 live inside a Linux distro (see :func:`_runs_in_wsl`) — because a false
 "dead path" on a healthy install turns the whole check red and teaches
 operators to ignore it:
@@ -51,7 +52,7 @@ from pathlib import Path
 from kiro_crew import user_json
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files
-from kiro_crew.config.paths import kiro_agents_dir
+from kiro_crew.config.paths import kiro_agents_dir, peek_data_home
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE
 
@@ -265,6 +266,44 @@ def _path_is_dead(value: str) -> bool:
         return True
 
 
+def _not_yet_written(value: str) -> bool:
+    """Whether a missing env path is a file under the live data home not written yet.
+
+    A server can be told, through its env, where a file it creates on first use
+    will live (a sign-in credentials file at ``<data home>/<server>/<name>.json``).
+    Until then the path is missing, and the rebuild writes the same value back,
+    so flagging it would keep doctor red on a healthy install. Excused only when
+    all of these hold, so a removed venv, a reaped checkout or a dead data home
+    is still reported:
+
+    * the value resolves inside the data home this process resolves, which exists;
+    * its last part has a file suffix (``credentials.json``), so a gone folder
+      (``venvs/x``, ``apps/x``, ``scratch/<session>/repo/src``) is not excused;
+    * its folder exists, or that folder's own parent does (the server's folder
+      under the data home can be missing before its first sign-in too).
+
+    shortcut: a file with a suffix that was deleted from a live folder in the
+    data home is not reported; read the server's own manifest for the files it
+    writes if that ever matters.
+    """
+    try:
+        home = peek_data_home()
+        if not home.is_dir():
+            return False
+        real_home = os.path.normcase(os.path.realpath(home))
+        real_value = os.path.normcase(os.path.realpath(value))
+        if os.path.commonpath([real_home, real_value]) != real_home:
+            return False
+        parent = os.path.dirname(real_value)
+        return bool(os.path.splitext(os.path.basename(real_value))[1]) and (
+            os.path.isdir(parent) or os.path.isdir(os.path.dirname(parent))
+        )
+    except (OSError, ValueError, RuntimeError):
+        # ValueError: commonpath across drives on Windows, or a NUL byte.
+        # RuntimeError: no home directory to resolve the data home from.
+        return False
+
+
 #: Env KEY substrings that mark an entry's VALUE as potentially secret.
 #: Display-redaction only, biased toward redacting: the locator (``env[KEY]``)
 #: still names the entry, so a redacted report stays fully actionable, while a
@@ -336,6 +375,17 @@ def _runs_in_wsl(command: object) -> bool:
     return ntpath.basename(command).casefold().removesuffix(".exe") == "wsl"
 
 
+def _is_dead_candidate(where: str, path: str) -> bool:
+    """Whether one probed value is dead; an env file not yet written under the data home is not.
+
+    Only env values get the data-home excuse: a ``command`` or an arg under the
+    data home (an app's server script) that is gone is a real dead path.
+    """
+    if not _path_is_dead(path):
+        return False
+    return not (where.startswith("env[") and _not_yet_written(path))
+
+
 def _server_path_candidates(server: str, entry: dict) -> list[tuple[str, str, str]]:
     """``(where, path, shown)`` for every value of one ``mcpServers`` entry the walk would probe.
 
@@ -378,7 +428,7 @@ def _walk_server_paths(server: str, entry: dict) -> list[DeadPath]:
     return [
         DeadPath(spec="", server=server, where=where, path=shown)
         for where, path, shown in _server_path_candidates(server, entry)
-        if _path_is_dead(path)
+        if _is_dead_candidate(where, path)
     ]
 
 

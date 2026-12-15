@@ -178,33 +178,66 @@ def _offered_note_labels(text: str) -> list[str]:
     return labels
 
 
+def _is_retry_notice(row: dict) -> bool:
+    """Whether error *row* is an auto-retry notice, as the dashboard's ``isRetryNotice`` reads it."""
+    # circular import: chat_utils_injected_rows imports dashboard.state, which imports this module.
+    from kiro_crew.dashboard.chat_utils_injected_rows import TRANSIENT_RETRY_KIND
+
+    meta = row.get("meta")
+    return row.get("kind") == TRANSIENT_RETRY_KIND or (
+        isinstance(meta, dict) and meta.get("kind") == TRANSIENT_RETRY_KIND
+    )
+
+
+def _served_text(content: object) -> str:
+    """*content* as ``serialize_wire_content`` serves it."""
+    # circular import: chat_utils_display imports dashboard.state, which imports this module.
+    from kiro_crew.dashboard.chat_utils_display import serialize_wire_content
+
+    return serialize_wire_content(content)
+
+
 def note_offer_is_current(rows: Sequence[Any], label: str) -> bool:
     """Whether the newest reply in *rows* still offers the note chip *label*.
 
     The newest user or assistant row must be the agent's reply and its first
-    ``note=`` tag must carry *label*, with no chip note and no posted note that
-    offers choices written after it. A pick
+    ``note=`` tag must carry *label*, with no chip note, no posted note that
+    offers choices, no terminal error and no Stop card written after it. A pick
     from an older reply fails, so it cannot land below a newer one and answer it.
+    It answers as ``deriveFollowUpOptions(...).followUpNotes`` does; the note-offer
+    parity fixture holds both to one table.
     """
+    # circular import: dashboard.state imports this module.
+    from kiro_crew.dashboard.state import is_stop_event_row
+
     for message in reversed(rows):
         if not isinstance(message, dict):
             continue
         if is_option_note_row(message):
             return False
         # A newer note's own [OPTIONS:] ask is the offer the dashboard now draws.
-        if is_posted_note_row(message) and _note_offers_options(message):
+        if is_posted_note_row(message) and _text_offers_options(
+            _served_text(message.get("content"))
+        ):
             return False
         role = message.get("role")
+        # The turn ended unanswered, so nothing is running to wait for: the dashboard
+        # offers that reply's choices as sends, never as a note.
+        if is_stop_event_row(message) or (role == "error" and not _is_retry_notice(message)):
+            return False
+        if role == "user":
+            return False
         meta = message.get("meta") or {}
-        if role not in ("user", "assistant") or is_system_notice(role, meta):
+        # Served as the say-nothing reply (``_prepare_messages``), so the chip above stays.
+        if role != "assistant" or is_system_notice(role, meta) or is_stored_echo_row(message):
             continue
-        text = message.get("content") or ""
+        # A client is served a structured content as its JSON text, so that is what the
+        # chip reads; it is a drawn reply.
+        text = _served_text(message.get("content"))
         # As deriveFollowUpOptions calls it (steerChip: false): the chip above
         # such a row stays on screen, so a pick of it must be accepted.
         if not text or hidden_invisible_assistant_row(message, steer_chip=False):
             continue
-        if role != "assistant":
-            return False
         labels = _offered_note_labels(_strip_inline_thinking(text))
         return bool(labels) and labels[0] == label
     return False
@@ -214,11 +247,8 @@ def note_offer_is_current(rows: Sequence[Any], label: str) -> bool:
 _OPTION_HEAD_RE = re.compile(r"\[OPTIONS?:", re.IGNORECASE)
 
 
-def _note_offers_options(row: dict) -> bool:
-    """Whether posted note *row* carries an ``[OPTION(S):]`` marker with any choice."""
-    text = row.get("content") or ""
-    if not isinstance(text, str):
-        return False
+def _text_offers_options(text: str) -> bool:
+    """Whether note text *text* carries an ``[OPTION(S):]`` marker with any choice."""
     # The backend pattern reads only the uppercase plural head, so fold the rest into it.
     text = _OPTION_HEAD_RE.sub("[OPTIONS:", text)
     if "[OPTIONS:" not in text:
@@ -314,13 +344,21 @@ def is_posted_note_row(row: Any) -> bool:
     ``reconcile-note`` class lives only on the in-memory row. Other ``inject``
     rows (hook continuations, recovery prompts, cron and tool-block notices)
     carry neither, so ``role == "inject"`` alone would let them through.
+
+    The class is matched as a whole class of the list, as the dashboard's
+    ``isReconcileNote`` matches it: ``reconcile-note-draft`` is another class.
     """
     if not isinstance(row, dict) or row.get("role") != "inject":
         return False
+    cls = row.get("cls")
+    if isinstance(cls, str) and "reconcile-note" in _CLASS_LIST_SPLIT_RE.split(cls):
+        return True
     meta = row.get("meta")
-    return "reconcile-note" in str(row.get("cls") or "") or (
-        isinstance(meta, dict) and bool(meta.get("noteSession"))
-    )
+    return isinstance(meta, dict) and bool(meta.get("noteSession"))
+
+
+#: A ``cls`` class list splits on ASCII whitespace only, as the DOM's does.
+_CLASS_LIST_SPLIT_RE = re.compile(r"[\t\n\f\r ]+")
 
 
 def summarize_rows(

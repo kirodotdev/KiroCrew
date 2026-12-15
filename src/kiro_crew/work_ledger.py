@@ -558,7 +558,7 @@ def _rebuild_locked(
         if not record.round_started_at and existing.round_started_at:
             record = dataclasses.replace(record, round_started_at=existing.round_started_at)
         if existing.worker_guidance and not record.worker_guidance:
-            # The owner's choice rides no entry, so the cache's is kept.
+            # An older build's stored choice rides no entry, so the cache's is kept.
             record = dataclasses.replace(record, worker_guidance=dict(existing.worker_guidance))
         if existing.recorded_at:
             record = dataclasses.replace(record, recorded_at=existing.recorded_at)
@@ -1085,6 +1085,10 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
 )
 from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _EVENT_ID_SHAPE,
+    _PENDING_CLOSE_MEMO,
+    _PENDING_CLOSE_MEMO_LOCK,
+    _PENDING_CLOSE_MEMO_MAX,
+    _PENDING_CLOSE_SETTLED_NS,
     CLOSE_RETIRE_REASONS,
     CODE_RETIRED_HISTORY_FULL,
     CREW_STATES,
@@ -1099,9 +1103,11 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _board_dirs,
     _crew_seen_recently,
     _has_pending_close,
+    _items_stamp,
     _open_remote_items,
     _require_peer_text,
     _trim_history,
+    _walk_pending_close,
     apply_remote_bind,
     apply_remote_destroy,
     apply_remote_report,
@@ -1273,7 +1279,6 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     ensure_conductor,
     read_binding,
     read_work_brief,
-    set_worker_guidance,
 )
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.

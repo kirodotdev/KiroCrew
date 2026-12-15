@@ -324,7 +324,7 @@ class TestGptDowngradeFenceTable:
         anchor_re = re.compile(
             match.group(1)
             + r"|\bsecurity\b|residual/|harness-parity|no-test-side-effects"
-            + r"|yolo-and-trust-stay-unbound",
+            + r"|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in",
             re.IGNORECASE,
         )
         start = workflow.index("#   - NOT fenced (downgrade adjudication is the intended path):")
@@ -342,7 +342,12 @@ class TestGptDowngradeFenceTable:
         for rule in root["custom-rules"]:
             rid = rule["id"]
             fenced = anchor_re.search(f"Anchor: {rid}") is not None
-            if rid in ("harness-parity", "no-test-side-effects", "yolo-and-trust-stay-unbound"):
+            if rid in (
+                "harness-parity",
+                "no-test-side-effects",
+                "yolo-and-trust-stay-unbound",
+                "built-in-deny-rules-stay-opt-in",
+            ):
                 assert fenced, rid  # fenced by name, documented above the table
             elif fenced:
                 assert rid in by_vocab, f"{rid} is fenced but not listed as fenced"

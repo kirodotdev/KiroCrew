@@ -155,6 +155,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         reregister_app_mcp_servers,
         resolve_stdio_command,
         scrub_backend_mcp_url,
+        with_app_mcp_env,
     )
     from kiro_crew.apps.bridges_mcp_config import (  # noqa: F401
         _health_reconcile_guard,

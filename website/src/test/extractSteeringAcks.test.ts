@@ -81,4 +81,20 @@ describe('extractSteeringAcks', () => {
     expect(acks).toEqual(['switched plan'])
     expect(cleaned).toBe('Before\n\n```py\nx = 1\n\n\ny = 2\n```')
   })
+
+  it('looks for the closing bracket once for a run of rejected heads', () => {
+    const input = '[STEERING'.repeat(2000) + ']'
+    const indexOf = String.prototype.indexOf
+    let scans = 0
+    String.prototype.indexOf = function (this: string, search: string, from?: number) {
+      if (this === input && search === ']') scans++
+      return indexOf.call(this, search, from)
+    }
+    try {
+      expect(extractSteeringAcks(input)).toEqual({ cleaned: input, acks: [] })
+    } finally {
+      String.prototype.indexOf = indexOf
+    }
+    expect(scans).toBe(1)
+  })
 })

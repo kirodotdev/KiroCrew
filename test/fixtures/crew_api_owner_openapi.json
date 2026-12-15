@@ -548,8 +548,13 @@
           "reason": {"type": "string", "maxLength": 500, "description": "Redacted and cut short"},
           "arguments": {
             "type": "object",
-            "required": ["input"],
-            "properties": {"input": {"type": "string", "maxLength": 2000, "description": "The tool call's input as the approval card shows it: redacted and cut short"}}
+            "description": "input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.",
+            "required": ["input", "length", "truncated"],
+            "properties": {
+              "input": {"type": "string", "description": "The tool call's input as the approval card shows it, redacted: its first 1,000,000 characters while pending, its first 2,000 once ended"},
+              "length": {"type": "integer", "minimum": 0, "description": "The whole input's length in characters"},
+              "truncated": {"type": "boolean", "description": "Whether input is shorter than the whole input"}
+            }
           },
           "state": {"$ref": "#/components/schemas/ApprovalState"},
           "created_at": {"type": "integer", "description": "When the gateway gave the id"},
@@ -614,7 +619,6 @@
           "approval_mode": {"type": "string"},
           "worker_model": {"type": "string"},
           "worker_reasoning_effort": {"type": "string"},
-          "dynamic_capabilities": {"type": "boolean"},
           "avatar": {"type": "object"},
           "source": {"type": "string"},
           "starred": {"type": "boolean"},

@@ -103,6 +103,27 @@ class TestIdleRest:
         finally:
             emb.close()
 
+    def test_a_masked_proc_mem_keeps_the_rest_and_the_evictor(self, tmp_path: Path, monkeypatch):
+        import kiro_crew.embeddings_rest_buffers as bufs
+
+        real_open = os.open
+
+        def refuse_proc_mem(path, *args, **kwargs):
+            if str(path) == "/proc/self/mem":
+                raise PermissionError(1, "masked", str(path))
+            return real_open(path, *args, **kwargs)
+
+        emb = _mapped_embedder(tmp_path, monkeypatch)
+        try:
+            monkeypatch.setattr(bufs.os, "open", refuse_proc_mem)
+            before = emb.embed("same text")
+            emb._last_used -= 200
+            assert rest_if_idle(emb, 120) is True
+            assert emb._evict_thread is not None and emb._evict_thread.is_alive()
+            assert emb.embed("same text") == before
+        finally:
+            emb.close()
+
     def test_a_wake_maps_the_pages_back_before_any_embed(self, tmp_path: Path, monkeypatch):
         from kiro_crew.embeddings_rest import map_weight_pages
 

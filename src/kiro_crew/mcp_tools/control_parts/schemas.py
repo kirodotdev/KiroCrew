@@ -448,8 +448,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "a turn the user is waiting on, or "
                 "when work is still unfinished — the host REFUSES it on a turn a person "
                 "opened, unless its own note allows it, and the normal empty-reply "
-                "handling then runs. The optional note is recorded as a quiet transcript "
-                "step the user can inspect; it is not a message to them."
+                "handling then runs. The user can see the optional note in the chat's "
+                "steps pane, not as a chat reply; a linked thread may post it. Write it "
+                "in your reply language."
             ),
             "inputSchema": {
                 "type": "object",
@@ -458,8 +459,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "Optional one-line reason there is nothing to report, "
-                            "e.g. 'patrol: no new activity on the watched PRs'. Recorded "
-                            "on the transcript step only."
+                            "e.g. 'patrol: no new activity on the watched PRs'."
                         ),
                     },
                 },
@@ -1200,6 +1200,57 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                 },
                 "required": ["title"],
+            },
+        },
+        {
+            "name": "section_marker",
+            "description": (
+                "Record a labelled section end in the calling chat session's "
+                "transcript: a row carrying your label. The dashboard does not "
+                "show these rows yet, so never tell the user one appeared."
+                "\n\n"
+                "Use when a session walks a list of independent items one at a "
+                "time (reviewing a queue, triaging tickets) and you have just "
+                "finished one. The boundary is an assertion only you hold — "
+                "nothing in the transcript records where item N ended, and no "
+                "reader can infer it afterwards."
+                "\n\n"
+                "A marker SEPARATES TURNS, not regions within a turn. It is "
+                "appended at a turn boundary, normally the end of this turn, so "
+                "it lands after your closing message for the item just finished "
+                "and before anything for the next one. If one turn walks several "
+                "items, every marker it emits clumps at that turn's end, so "
+                "call this once per turn."
+                "\n\n"
+                "This changes only the transcript. It does not touch the "
+                "model's memory: use reset_conversation for that, and the two "
+                "compose — mark the section for the view, reset the conversation "
+                "for the context."
+                "\n\n"
+                "Restrictions: dashboard chat sessions only, because the effect "
+                "is a transcript row — a messaging-channel turn has no dashboard "
+                "transcript to hold it. Headless producers (cron "
+                "jobs, sub-agents, task runners) are refused too, and refused "
+                "EVEN when the session has an open dashboard tab: such a turn can "
+                "run on a user's slot and inherit a surface it did not open, and "
+                "writing a structural row into a human's transcript requires that "
+                "a human asked for it."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "label": {
+                        "type": "string",
+                        "description": (
+                            "Short heading for the section that is ENDING, e.g. "
+                            "the item id or name you just finished. The row "
+                            'stores it as "End of section: <label>", so write '
+                            "the bare id and let the row supply the direction — "
+                            'do not write "End of" yourself. Max 120 chars. Omit '
+                            'to write a generic "End of section" row instead.'
+                        ),
+                    },
+                },
             },
         },
         {

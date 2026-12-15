@@ -194,6 +194,28 @@ def _note(c: guard.Candidate, inputs: Inputs, **extra: Any) -> TreeNote:
     )
 
 
+def _without(c: guard.Candidate, chosen: guard.Candidate) -> guard.Candidate:
+    """*c* less the members of *chosen*, measured from the members it keeps."""
+    gone = set(chosen.targets)
+    kept = tuple(m for m in c.members if (m.pid, m.start) not in gone)
+    if len(kept) == len(c.members):
+        return c
+    label = c.label
+    heaviest = max(kept, key=lambda m: m.rss_mb, default=None)
+    if heaviest is not None and heaviest.names and c.tier != guard.TIER_TEST:
+        # shortcut: argv0 as ``comm`` cuts it (15 bytes); read the argv if a longer
+        # name matters here, where the trees could not be read again.
+        label = guard._safe_label(heaviest.names[0].encode("ascii", errors="ignore"))
+    return replace(
+        c,
+        label=label,
+        rss_mb=sum(m.rss_mb for m in kept),
+        procs=len(kept),
+        members=kept,
+        targets=tuple(t for t in c.targets if t not in gone),
+    )
+
+
 class TreeHold:
     """The guard's off-loop step, one instance per watchdog; daemon thread only.
 
@@ -252,6 +274,39 @@ class TreeHold:
             (c for c in found if c.rss_mb >= guard.TREE_FLOOR_MB), key=lambda c: -c.rss_mb
         )
         return tuple(_note(c, inputs) for c in ranked)
+
+    def _left(
+        self,
+        inputs: Inputs,
+        chosen: guard.Candidate,
+        ended: int,
+        scanned: list[guard.Candidate],
+    ) -> list[guard.Candidate]:
+        """The trees still left to stop after *chosen*'s stop, heaviest first.
+
+        Read again after every stop, whatever it returned (a tree can exit on its own
+        before the signal, and a stop that raised may have ended some first): a shell
+        or engine-child tree that held the stopped tree is measured with only the
+        processes still alive, so none is listed twice.
+        When the trees cannot be read, *scanned* stands, less *chosen*'s members only
+        when the stop ended every one of them.
+        """
+        try:
+            after = self._scan(inputs.runtimes, inputs.protected, inputs.spawned)
+        except Exception as exc:  # noqa: BLE001 - the stop is told either way
+            logger.info("Memory guard (loop silent): trees not read after the stop: %r", exc)
+            after = None
+        if after is None:
+            gone = ended >= len(chosen.targets)
+            after = [_without(c, chosen) if gone else c for c in scanned]
+        rest = [
+            c
+            for c in after
+            if (c.root_pid, c.root_start) not in self._tried
+            and c.rss_mb >= guard.TREE_FLOOR_MB
+            and c.tier in (guard.TIER_TEST, guard.TIER_TOOL, guard.TIER_ENGINE_CHILD)
+        ]
+        return sorted(rest, key=lambda c: -c.rss_mb)
 
     def step(self) -> Step:
         """Stop the one tree the guard would pick now; what was stopped and what is left.
@@ -316,14 +371,7 @@ class TreeHold:
             "-" if psi is None else f"{psi:.2f}",
             signal,
         )
-        rest = [
-            c
-            for c in open_
-            if c is not chosen
-            and c.rss_mb >= guard.TREE_FLOOR_MB
-            and c.tier in (guard.TIER_TEST, guard.TIER_TOOL, guard.TIER_ENGINE_CHILD)
-        ]
-        left = tuple(_note(c, inputs) for c in sorted(rest, key=lambda c: -c.rss_mb))
+        left = tuple(_note(c, inputs) for c in self._left(inputs, chosen, ended, open_))
         if ended:
             return Step(True, stopped=(note,), left=left)
         return Step(True, failed=(note,), left=left)

@@ -421,6 +421,55 @@ class TestForeignHomeDerivedSpecWrites:
             not in json.loads(global_mcp.read_text(encoding="utf-8"))["mcpServers"]["some-server"]
         ), "the refused toggle still wrote the registry flag"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("enabled", [False, True], ids=["disable", "enable"])
+    async def test_the_mcp_toggle_tool_reports_the_refusal(self, monkeypatch, tmp_path, enabled):
+        """A per-tool switch must not rewrite the Kiro global file either.
+
+        ``disabledTools`` lands in the file the owning home's kiro-cli and sessions
+        read, so a home that does not own the specs gets the same 409 as ``/toggle``.
+        """
+        import json
+        from unittest.mock import MagicMock
+
+        from aiohttp import web
+        from body_stream_helpers import attach_body
+
+        from kiro_crew import agent
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.dashboard.handlers.mcp import api_mcp_toggle_tool
+
+        shared = self._foreign_shared_dir(monkeypatch, agent, tmp_path)
+        monkeypatch.setattr(agent, "KIRO_AGENTS_DIR", shared)
+
+        global_mcp = tmp_path / "settings" / "mcp.json"
+        global_mcp.parent.mkdir(parents=True, exist_ok=True)
+        global_mcp.write_text(
+            json.dumps({"mcpServers": {"some-server": {"command": "x", "disabledTools": ["t0"]}}}),
+            encoding="utf-8",
+        )
+        before = global_mcp.read_bytes()
+        monkeypatch.setattr(mcp_mod, "_GLOBAL_MCP_JSON", global_mcp)
+        monkeypatch.setattr(mcp_mod, "_MCP_LOCK_PATH", global_mcp.with_suffix(".lock"))
+
+        async def _no_denial(request, operation):
+            return None
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.handlers._shared.require_owner_dashboard_request",
+            _no_denial,
+        )
+
+        body = {"server": "some-server", "tool": "t0" if enabled else "t1", "enabled": enabled}
+        request = MagicMock(spec=web.Request)
+        request.app = {"state": MagicMock()}
+        attach_body(request, body)
+        resp = await api_mcp_toggle_tool(request)
+
+        assert resp.status == 409, "a refused per-tool switch was reported as applied"
+        assert b"agent_home_not_owned" in resp.body
+        assert global_mcp.read_bytes() == before, "the refused switch still wrote the Kiro global"
+
     def test_the_spawn_gate_names_the_unowned_home(self, monkeypatch, tmp_path):
         """A refused mirror re-derive must not read as a generation mismatch.
 

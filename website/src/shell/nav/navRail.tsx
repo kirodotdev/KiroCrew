@@ -16,7 +16,7 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { isAppNavId } from '../../appNotificationBadges'
 import { NAV_ITEMS } from './navItems'
 import { isChatRoute } from './routeActive'
-import { RailBrandToggle, RailCommunityLinks } from './railChrome'
+import { RailBrandToggle, RailCommunityLinks, RailSectionRows, RailSectionToggle } from './railChrome'
 import { appPathname } from '../../lib/basePath'
 import { MOBILE_NAV_WIDTH, type AppShell } from '../appShell'
 import { NavItem, NavBadge, NavRowLayoutKey } from './navRow'
@@ -29,12 +29,18 @@ import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
 import { RAIL_SCROLLER_TOUCH_CLS, keepRailScrollLeftAtZero } from './railScroller'
 import { useState } from 'react'
+import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { AccountAvatar, ACCOUNT_AVATAR_RAIL_PX, ACCOUNT_AVATAR_TOUCH_PX } from '../../components/AccountAvatar'
+
+/** Whether the expanded rail's Apps section shows its rows. Absent reads as
+ *  open, so nothing changes for a person who never clicks the header. */
+const APPS_SECTION_OPEN_KEY = 'mc-apps-section-open'
 
 /**
  * The main navigation: the desktop rail, and the phone nav drawer with its scrim,
- * which share one body. Mostly markup: apart from the docked mates and the app
- * list's scroll-edge cue, every value it reads comes from {@link useAppShell}.
+ * which share one body. Mostly markup: apart from the docked mates, the Apps
+ * section's fold and the app list's scroll-edge cue, every value it reads comes
+ * from {@link useAppShell}.
  */
 export function ShellNavRail({ shell }: { shell: AppShell }) {
   const {
@@ -54,6 +60,12 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   const { openIsDocked } = useDockMates()
   const [matesSectionOpen, toggleMatesSection] = useDockMatesSectionOpen()
   const openMateLit = openIsDocked && (effectiveCollapsed || matesSectionOpen)
+  // The Apps header folds Discover, Library and the app list, "N more"
+  // included. The icon rail draws no header, so it lists its rows whatever the
+  // stored choice is. Put away, no row in the section lights for the page on
+  // screen, as for an app unpinned from the rail.
+  const [appsSectionOpen, setAppsSectionOpen] = usePersistedBool(APPS_SECTION_OPEN_KEY, true)
+  const appsRowsHidden = !effectiveCollapsed && !appsSectionOpen
   // Everything above the bottom block scrolls as ONE region: the menu row, the
   // primary destinations, the starred mates and the Apps list. Its scrollbar is
   // hidden, so the bottom edge fades while anything sits below the fold. The
@@ -66,6 +78,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
 
   // An installed app's update and attention marks. Host rows carry no `appName`.
   const appStatusOf = (n: { id: string; appName?: string }) => (n.appName ? railAppStatus[n.appName] : undefined)
+  // Put away, the header carries the mark the "N more" row carries for the
+  // rows behind it.
+  const appsHiddenMarked = appsRowsHidden && sortedAppGroup.some(n => hasRailMark(appStatusOf(n)))
 
   // Render one standard nav row (used by the top-fixed mains, the Apps list,
   // and the bottom-fixed section). Active-state, mobile close, chat pin
@@ -186,48 +201,56 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         <div className="shrink-0 flex flex-col gap-0.5 px-2">
           {/* Apps section: the old single "Explore" header link split into two
               nav rows — Discover (the storefront, /apps) and Library
-              (installed-app management, /apps/library). Expanded keeps the
-              muted "Apps" section label above them; collapsed renders the two
-              rows as regular icon rows like their neighbors. The unread-updates
+              (installed-app management, /apps/library). Expanded draws the
+              muted "Apps" section header above them, whose disclosure puts
+              both rows and the app list away; collapsed renders the two rows
+              as regular icon rows like their neighbors. The unread-updates
               badge rides Discover (navId "apps"), matching where update
               discovery lives. NavItem carries data-onboarding-nav={navId}, so
               the onboarding anchor "apps" stays on the Discover row. With
               "Show Discover in the sidebar" off (`discoverInRail`), the
-              Discover row is not drawn and the badge rides Library instead. */}
+              Discover row is not drawn and the badge rides Library instead;
+              with the section put away it rides the header. */}
           {!effectiveCollapsed ? (
             <>
-              <div className="nav-section flex items-center pl-3 pr-1 pt-3 pb-1">
-                <span
-                  // `overflow-hidden` + `whitespace-nowrap` means this clips
-                  // silently once the label grows — which it does in a longer
-                  // locale. The `title` keeps the full string reachable instead
-                  // of losing the tail with no affordance.
-                  title={i18nT('app.apps')}
-                  className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden"
-                >{i18nT('app.apps')}</span>
-              </div>
-              {discoverInRail && (
+              {/* The label clips silently once it grows, which it does in a
+                  longer locale; the `title` keeps the full string reachable. */}
+              <RailSectionToggle
+                label={i18nT('app.apps')}
+                title={i18nT('app.apps')}
+                open={appsSectionOpen}
+                onToggle={() => setAppsSectionOpen(v => !v)}
+                testId="apps-section-toggle"
+                marked={appsHiddenMarked}
+                // Put away, the updates count moves to the header rather than
+                // going away, as it moves to Library with Discover off: the
+                // sidebar updates badge has no off switch.
+                badge={appsSectionOpen ? undefined : <NavBadge navId="apps" collapsed={false} appBadges={discoverBadges} />}
+              />
+              <RailSectionRows open={appsSectionOpen} className="flex flex-col gap-0.5">
+                {discoverInRail && (
+                  <NavItem
+                    navId="apps"
+                    path="/apps"
+                    label={i18nT('nav.discover')}
+                    icon={<Compass size={20} />}
+                    active={discoverNavActive}
+                    collapsed={false}
+                    onClick={closeMobileNav}
+                    badge={<NavBadge navId="apps" collapsed={false} appBadges={discoverBadges} />}
+                  />
+                )}
                 <NavItem
-                  navId="apps"
-                  path="/apps"
-                  label={i18nT('nav.discover')}
-                  icon={<Compass size={20} />}
-                  active={discoverNavActive}
+                  navId="apps-library"
+                  path="/apps/library"
+                  label={i18nT('nav.library')}
+                  icon={<LayoutGrid size={20} />}
+                  active={libraryNavActive}
                   collapsed={false}
                   onClick={closeMobileNav}
-                  badge={<NavBadge navId="apps" collapsed={false} appBadges={discoverBadges} />}
+                  badge={discoverInRail ? undefined : <NavBadge navId="apps" collapsed={false} appBadges={discoverBadges} />}
                 />
-              )}
-              <NavItem
-                navId="apps-library"
-                path="/apps/library"
-                label={i18nT('nav.library')}
-                icon={<LayoutGrid size={20} />}
-                active={libraryNavActive}
-                collapsed={false}
-                onClick={closeMobileNav}
-                badge={discoverInRail ? undefined : <NavBadge navId="apps" collapsed={false} appBadges={discoverBadges} />}
-              />
+              </RailSectionRows>
             </>
           ) : (
             <motion.div
@@ -264,7 +287,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
 
         {/* Apps list: the last part of the rail's scroll region. */}
         <div className="shrink-0 px-2">
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
+          <RailSectionRows open={!appsRowsHidden} className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
             {(() => {
               const fullList = sortedAppGroup
               // Collapse a long Apps list behind a "N more" toggle (both expanded
@@ -336,7 +359,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
               )}
               </>)
             })()}
-          </div>
+          </RailSectionRows>
         </div>
         </div>
         </div>
