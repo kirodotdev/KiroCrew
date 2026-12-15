@@ -57,7 +57,7 @@ default mode, whose snapshot lists the default mode's tools, not the probe's. Th
 snapshot of each kind wins.
 
 The report states which source carried the MCP tools (`carried_by`: `didChange`,
-`status`, `both` or `neither`). On 0.66.117, 0.66.127 and 0.66.157 every capture reads `both`. Captured 2.22.0
+`status`, `both` or `neither`). On 0.66.117, 0.66.127, 0.66.157 and 0.66.173 every capture reads `both`. Captured 2.22.0
 (KAS 0.66.0) put MCP tools only in the catalog, so a version that reads `status` is
 measured on the catalog alone.
 
@@ -205,7 +205,11 @@ KAS on the bundle route, engine 0.66.117 (`KAS_PIN_AL2_VERSION`
 re-captured 2026-12-05 on engine 0.66.127 (`KAS_PIN_VERSION` `0.66.127-node22.23.4`,
 linux-arm64) and 2026-12-07 on engine 0.66.157 (`KAS_PIN_VERSION`
 `0.66.157-node22.23.4`, linux-arm64), each with the same verdict, sent entry, offered
-tools and calls on every row; the committed fixtures are the 0.66.157 captures.
+tools and calls on every row. The eight "no run" rows were re-captured 2026-12-15 on
+engine 0.66.173 (`KAS_PIN_VERSION` `0.66.173-node22.23.4`, linux-x64) with the same
+verdict, sent entry and offered tools; their committed fixtures are the 0.66.173
+captures. The four "prompt" rows' committed fixtures are still the 0.66.157 captures
+until they are re-run on 0.66.173 with a sign-in.
 "No run" rows sent no prompt; their verdict rests on the sent entry and both offered
 sources only. A sub-agent's own calls are judged against the same bound: the run is
 the parent's.
@@ -354,8 +358,8 @@ runtime) is refused at session start, both with `no_enforcing_harness`.
   `include-mcp-json-absent`, `include-mcp-json-true` and `wildcard`. Their no-run rows
   stand on the sent entry and both offered sources.
 - `powers` with a real Power installed in the scratch home.
-- Any engine other than 0.66.117, 0.66.127 and 0.66.157, and the 0.66.157 AL2 pin
-  `0.66.157-node22.23.4-al2.2` (same engine release, same parsed version, not run on this host).
+- Any engine other than 0.66.117, 0.66.127, 0.66.157 and 0.66.173, and the 0.66.173 AL2 pin
+  `0.66.173-node22.23.4-al2` (same engine release, same parsed version, not run on this host).
 - macOS and Windows hosts.
 - Claude Code: a local plugin serving an MCP server (no offline plugin set up) and any
   adapter other than 0.113.0. A `claude` binary other than the one the agent SDK
