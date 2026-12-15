@@ -324,6 +324,40 @@ async def test_a_replayed_message_does_not_fire_user_prompt_submit_again(tmp_pat
     assert "run echo hi" in tail
 
 
+@pytest.mark.asyncio
+async def test_a_busy_sessions_recovery_replays_without_a_second_user_prompt_submit(
+    tmp_path, runs, sel_rows, monkeypatch
+):
+    """The recovery that replaces a prompt-busy session replays the message as a
+    replay, so the replacement's agentSpawn fires and userPromptSubmit does not."""
+    import kiro_crew.channel as channel_mod
+
+    _write_observer_spec()
+    agent = SimpleNamespace(
+        id="a1",
+        role="dev",
+        agent_name=_AGENT,
+        session_key="channel:c1:a1",
+        approval_policy=SimpleNamespace(value="writes"),
+        _approval_future=None,
+    )
+    channel = SimpleNamespace(id="c1", trusted=True, members={}, _broadcast=MagicMock())
+    channel.post = AsyncMock()
+    await _stream_task(agent, channel, _ObservedClient(tmp_path), "run echo hi")
+    runs.clear()
+
+    replacement = _ObservedClient(tmp_path)
+    sessions = MagicMock(_sessions={})
+    sessions.reset = AsyncMock()
+    sessions.get_or_create = AsyncMock(return_value=(replacement, True, False))
+    monkeypatch.setattr(channel_mod, "_session_agent_kwargs", lambda name: {"agent": None})
+
+    recovered = await channel_mod._recover_busy_agent(agent, channel, sessions, "run echo hi")
+    assert recovered is replacement
+    assert [command for command, _ in runs] == ["spawn", "post", "stop"]
+    assert "out-prompt" in replacement.prompts[0]
+
+
 # Smallest valid 1x1 PNG.
 _PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="

@@ -516,3 +516,37 @@ def test_a_script_that_is_a_saved_hook_and_a_spec_hook_runs_once_on_the_owners_d
     )
     assert runs.count("prompt") == 1
     assert provider.prompts[0].count("PROMPT-HOOK-OUTPUT") == 1
+
+
+def test_a_lost_session_replay_does_not_fire_user_prompt_submit_again(tmp_path, runs, monkeypatch):
+    """A backend that lost the session replays the message once on a re-loaded one:
+    the replay carries the first attempt's spec turn, so userPromptSubmit fires once."""
+    from kiro_crew.acp.client import AcpError
+
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+
+    class _LosesFirst(_KasProvider):
+        async def stream(self, message, timeout=120.0):
+            self.prompts.append(str(message))
+            if len(self.prompts) == 1:
+                raise AcpError("Session not found: 3f2a-backend-sid")
+            async for event in FakeProvider.stream(self, message, timeout):
+                yield event
+
+    provider = _LosesFirst(str(tmp_path))
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(),
+            FakeSessionManager(provider),
+            "C1",
+            "run echo hi",
+            None,
+            "m1",
+            "U_OWNER",
+        )
+    )
+    assert len(provider.prompts) == 2
+    assert runs.count("prompt") == 1
+    assert runs[-2:] == ["post", "stop"]
+    assert "run echo hi" in provider.prompts[1]
