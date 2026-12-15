@@ -272,11 +272,13 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
     # A host name is resolved here and the worker connects only to what was approved,
     # so the name cannot be pointed somewhere else between this check and the socket.
+    # A name that did not resolve here goes with no address: the worker looks it up
+    # itself and holds its answers to the same rule (``helper_worker._checked_answers``).
     # A request urllib sends to a proxy keeps no pin (``helper_worker._PinnedOpen``).
     check = await ctx.check_host(url)
     if check is not None and check.inward:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
-    pin = {"addresses": list(check.addresses)} if check is not None and check.addresses else {}
+    pin = {"addresses": list(check.addresses)} if check is not None else {}
     headers = _headers(args.get("headers"))
     if isinstance(headers, str):
         return _ops.refusal("bad_headers", headers)
@@ -293,6 +295,8 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         timeout=float(min(timeout, HTTP_TIMEOUT_MAX_S)),
         **pin,
     )
+    if isinstance(text, dict) and text.get("inward"):
+        return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
     return _answer(text)
 
 

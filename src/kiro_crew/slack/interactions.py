@@ -251,6 +251,22 @@ async def dispatch(payload: dict) -> None:
     if action_id == SESSION_LINK_ACTION:
         return
 
+    # ── Slack shared access: Save / Cancel on a role or permission card ──
+    # New action ids, on neither list a shared user may press, so the access check
+    # above already refused a listed person. The handler admits the owner's press on
+    # a waiting card only (slack.permission_cards).
+    from kiro_crew.slack import permission_cards
+
+    if action_id in permission_cards.ACTION_IDS:
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack permission card press dropped: denied by channels governance")
+            return
+        await permission_cards.handle_press(_orch, payload)
+        return
+
     # ── Slack Code channel: the Workers tab's buttons ──
     # Open in dashboard is a url button (no server work, like the session link
     # above); Stop stops ONE worker's turn after the channel buttons' own gates,

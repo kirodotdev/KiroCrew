@@ -80,10 +80,12 @@ continue and then fails. On the dashboard each continue is its own turn, so a
 continue that fails before its first token takes the zero-activity ladder above;
 the swap after activity covers a continue that streamed and then failed. The
 sub-agent counts activity across the whole run, so its continue takes the
-post-activity branch. One case is sent again instead: on a run that applied no
-candidate, a continue that a throttle or capacity error refused before any event,
-with no candidate taking the error, waits on the dependency scope and is sent
-again when the coordinator holds the run, at most `TRANSIENT_RETRIES` times
+post-activity branch. A continue goes out again instead when, on a run that
+applied no candidate, a throttle or capacity error that no candidate takes ends a
+continue: the run waits on the dependency scope and sends a continue when the
+coordinator holds the run, at most `TRANSIENT_RETRIES` times for a continue
+refused before any event and as many for one that streamed first, because the
+sub-agent's whole run is one turn and its one continue would never renew
 ([subagent.md](subagent.md)).
 `stream_and_collect` does not swap after activity: its
 retry replays the original prompt, which could repeat a tool's side effect.
@@ -604,12 +606,19 @@ with no text still count it. A channel turn's `messaging/driver.TurnDriver`
 cuts the same run from the reply it returns. It first releases what its text
 filters and redactor hold, keeps the run's leading whitespace (the tool-call
 break), and hands the cut text to the renderer as `REFUSAL_HOP`.
-`Renderer.on_refusal_hop` takes it back only while the renderer still holds it
-unsent (iMessage, Weixin, Feishu and Teams hold the whole reply until the turn
-ends, through `take_back_buffered`); the default keeps what was shown. A
-`refusal` terminal with no text after the hop sends `REFUSAL_KEPT`, which puts
-the text back on a renderer that took it. Not cut yet (#42779): `kirocrew chat`
-(`cli_chat.py`) and the renderers that show text as it arrives; and cron's
+`Renderer.on_refusal_hop` takes it back only while the run is an exact tail of
+what the renderer still holds or edits, and returns whether it did; the default
+keeps what was shown. iMessage, Weixin, Feishu, Teams and Slack's channel
+renderer hold the whole reply until the turn ends. Discord, Telegram, WhatsApp,
+WeCom and Webex cut it from the message they still edit and redraw it; a run a
+rotation, seal or fold already put on a message of its own stays, and WhatsApp
+settles a flush in flight before it decides. A `refusal` terminal with no text
+after the hop sends `REFUSAL_KEPT`, which puts the text back on a renderer that
+took it. `kirocrew chat` (`cli_chat.py`) cannot take printed text back: plain
+mode prints a note on stderr at the hop, and another when no model answered
+after it; `--json` and the Stop hook get the reply with the run cut. The
+dashboard's live view of a channel turn (`messaging/dashboard_live.py`) keeps its
+streamed copy until the reply row replaces it. Not cut yet (#42779): cron's
 post-token resume (`slack/gateway_runtime/cron_dispatch.py`), which keeps the
 partial from `on_chunk` ahead of the continuation's text after a transient error.
 

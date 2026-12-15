@@ -127,6 +127,13 @@ def validate_alert_after_failures(value: Any) -> int:
     return limit
 
 
+#: The grant-epoch key a job's allowed deny rules are pinned under: the job id with
+#: this prefix, so it never collides with the job's secret-grant epoch.
+DENY_ALLOW_EPOCH_PREFIX = "deny-allow:"
+#: The key of the never-reused generation counter each allow pin is minted from.
+DENY_ALLOW_GEN_PREFIX = "deny-allow-gen:"
+
+
 @dataclass
 class CronSchedule:
     """Schedule definition — ``every``, ``at``, or ``cron``."""
@@ -468,6 +475,12 @@ class CronJob:
     # stored field, which costs nothing: it only ever suppresses or permits a
     # REQUEST, and nothing is granted without the operator's approval.
     secret_env_resurfaced_pin: str = ""
+    # Deny rules the owner allowed for this job alone, by refusal key, from the
+    # card a refused run raises (``dashboard.cron_deny_allow``). The store is
+    # agent-writable, so the list counts only while ``deny_rule_allows_pin``, a
+    # keyed HMAC under an epoch kept beside the grant epochs, verifies.
+    deny_rule_allows: list[str] = field(default_factory=list)
+    deny_rule_allows_pin: str = ""
 
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.

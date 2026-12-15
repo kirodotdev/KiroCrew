@@ -426,7 +426,12 @@ def init(self: VectorMemoryStore) -> None:
         # memory, an old copy) keeps every read on the shared connection.
         with self._db_lock:
             row = self.db.execute("PRAGMA journal_mode").fetchone()
-        if row is not None and str(row[0]).lower() == "wal":
+            main = self.db.execute("PRAGMA database_list").fetchone()
+        in_wal = row is not None and str(row[0]).lower() == "wal"
+        # SQLite names the -wal and -shm after the path it opened, which database_list gives.
+        opened = str(main[2]) if in_wal and main is not None and main[2] else ""
+        self._wal_files = (opened, _wal_files_on_disk(opened)) if opened else None
+        if in_wal:
             self._readers.enable(self._db_path)
     except BaseException:
         try:
@@ -746,6 +751,7 @@ def close(self: VectorMemoryStore) -> None:
             if self._db:
                 db, self._db = self._db, None
                 _close_shared(db, wal_kept_on_close=self._wal_kept_on_close)
+            self._wal_files = None
             self._space_generation += 1
             self._faiss_index = None
             self._faiss_id_map.clear()
@@ -766,6 +772,48 @@ def close(self: VectorMemoryStore) -> None:
             self._count_cache_ignored = 0
         finally:
             self._release_store_use_lock()
+
+
+def _wal_files_on_disk(db_path: str) -> tuple[tuple[int, int] | None, ...]:
+    files: list[tuple[int, int] | None] = []
+    for suffix in ("-wal", "-shm"):
+        try:
+            st = Path(f"{db_path}{suffix}").stat()
+        except FileNotFoundError:
+            files.append(None)
+            continue
+        files.append((st.st_dev, st.st_ino))
+    return tuple(files)
+
+
+def reopen_if_wal_unlinked(self: VectorMemoryStore) -> None:
+    """Reopen the store when the ``-wal`` or ``-shm`` it holds is not the one on disk.
+
+    Another opener's close can delete both while this process still holds them
+    (``sqlite_wal.keep_wal_on_close`` says how). Commits then go to a file no new
+    connection reads, and closing it loses them. A checkpoint through the held
+    connection copies them into the database first. A file missing when the store
+    opened means another connection here still maps the deleted one, so the next
+    call tries again, as it does when the checkpoint cannot finish.
+    """
+    held = self._wal_files
+    if held is None or (None not in held[1] and _wal_files_on_disk(held[0]) == held[1]):
+        return
+    logger.error(
+        "memory store %s: its -wal or -shm was deleted while open; reopening", self._db_path
+    )
+    from contextlib import nullcontext
+
+    # The namespace lock before _db_lock, the order init() and every other caller take them.
+    named = self._memory_store_name
+    with memory_stores.memory_store_namespace_lock() if named else nullcontext():
+        with self._db_lock:
+            if self._wal_files != held:  # closed or reopened meanwhile
+                return
+            if not sqlite_wal.wal_truncated(self.db):
+                logger.error("memory store %s: checkpoint busy; kept open for now", self._db_path)
+                return
+            self.init()
 
 
 def _close_shared(db: sqlite3.Connection, *, wal_kept_on_close: bool) -> None:

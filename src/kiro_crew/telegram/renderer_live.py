@@ -22,6 +22,7 @@ import time
 from typing import TYPE_CHECKING
 
 from kiro_crew.constants import strip_control_comments
+from kiro_crew.messaging.renderer import take_back_buffered
 from kiro_crew.messaging.steer_ack import find_steering_acks
 from kiro_crew.telegram.renderer_display import (
     _extract_options,
@@ -57,6 +58,18 @@ async def on_text_chunk(self: TelegramRenderer, text: str) -> None:
     await self._rotate_on_length()
     # 3) Live-stream the current segment: edit the message in place (throttled).
     await self._stream_live()
+
+
+async def on_refusal_hop(self: TelegramRenderer, text: str) -> bool:
+    """Take the refused text off the live segment; the next frame or seal shows the rest.
+
+    Only while it is all in the open segment: a run a rotation already sealed is on
+    a message of its own and stays.
+    """
+    if not take_back_buffered(self._buf, text):
+        return False
+    await self._stream_live(force=True)
+    return True
 
 
 def _materialize_chip(self: TelegramRenderer) -> None:

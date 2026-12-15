@@ -879,6 +879,7 @@ def enqueue_or_run_prompt(
     author: dict[str, Any] | None = None,
     gateway_prompt_kind: str = "",
     at_head: bool = False,
+    behind_waiting: bool = False,
 ) -> bool:
     """Queue *prompt* if busy, otherwise start an agent turn.
 
@@ -915,6 +916,10 @@ def enqueue_or_run_prompt(
     unconsumed-steer requeue (``_requeue_unconsumed_steers``) has them.
     Ignored on the run arm.
 
+    *behind_waiting* also queues *prompt* on an idle slot whose queue already
+    holds entries (a held queue, or a held steer a failed turn handed on), so it
+    never runs ahead of them. The caller then starts the queue's drain.
+
     Concurrency: the check (``self.running``) and mutation (``self.task = ...``)
     run synchronously on the asyncio event loop with no ``await`` between them,
     so two concurrent callers targeting the same slot cannot both observe
@@ -934,7 +939,7 @@ def enqueue_or_run_prompt(
     # whether the slot is idle or busy.
     if gateway_prompt_kind and gateway_prompt_kind not in GATEWAY_PROMPT_INJECT_KINDS:
         raise ValueError(f"unknown gateway prompt kind: {gateway_prompt_kind!r}")
-    if self.running or crew_pause.holds_slot(self):
+    if self.running or crew_pause.holds_slot(self) or (behind_waiting and self._queue):
         # circular import: session_control imports this module at module level.
         from kiro_crew.dashboard.chat_delivery import start_queue_persist
         from kiro_crew.dashboard.session_control import containment_meta

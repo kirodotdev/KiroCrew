@@ -1520,6 +1520,7 @@ class TelegramRenderer(Renderer):
 
     # Bound from renderer_live: chunk intake and the live frame.
     on_text_chunk = _renderer_live.on_text_chunk
+    on_refusal_hop = _renderer_live.on_refusal_hop
     _materialize_chip = _renderer_live._materialize_chip
     _rotate_at_markers = _renderer_live._rotate_at_markers
     _open_new_message = _renderer_live._open_new_message

@@ -49,6 +49,14 @@ log.
 > talks to people you name — and only in private chats.
 
 - Trusted numeric IDs go in `allowed_user_ids`; an empty list means nobody.
+- **Everyone on `allowed_user_ids` runs your tools.** Their turns follow
+  `agent.approval_mode`: under the default `auto`, their tool calls run without a
+  prompt, as yours do. The deny rules, sensitive-path checks, governance ceiling
+  and OS sandbox still apply to them as they do to you. Only add people you would
+  let run your tools. To have their calls that need approval denied, set
+  `agent.approval_mode` to `interactive` and `telegram.owner_user_id` to your own
+  ID, then restart the gateway: you get the prompt for your own calls, and theirs
+  are denied (see [Approving a tool](#approving-a-tool)).
 - Direct messages always work. A **group** is served only when it is a supergroup
   with Topics on, `allow_forum` is `true`, AND its `chat_id` is in
   `allowed_forum_chat_ids` — then each Topic becomes its own conversation, the
@@ -193,7 +201,9 @@ When the agent wants to run something that needs your say-so, you get three
 buttons: **Approve** this one, **Deny** it, or **Trust this conversation** —
 which auto-approves the rest of this conversation's tools. The prompt shows the
 tool's actual arguments, so "approve bash?" becomes "approve `rm -rf
-/tmp/build`?", which is the difference between a decision and a guess.
+/tmp/build`?", which is the difference between a decision and a guess. These
+prompts appear only while `agent.approval_mode` is `interactive`; under the
+default `auto`, no prompt is shown.
 
 Trust is the same per-session grant Slack's Trust button gives, and it is
 narrower than `/yolo`: one conversation, held in memory only, gone on restart.
@@ -206,7 +216,9 @@ Only the owner (the same person `/yolo` names) answers these prompts. A turn
 someone else on `allowed_user_ids` started gets no prompt, so a tool that needs
 approval is denied, and their press on Approve or Trust counts as Deny. The same
 holds while the owner's `/yolo` grant is on or the conversation is trusted: neither
-approves a tool for someone else on the list. Teams and Webex follow the same rule.
+approves a tool for someone else on the list. Teams and Webex keep the same owner
+rule but still post the prompt, in the chat the turn runs in, and anyone else's
+press there counts as Deny.
 
 Answer-choice buttons are tied to the conversation that created them. If you
 start a new conversation, switch agents, or press an old button after that
@@ -280,7 +292,7 @@ Everything lives in the `telegram` section of `config.json`:
 | Setting | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | Turns the channel on |
-| `allowed_user_ids` | `[]` | Numeric IDs allowed to chat (empty = nobody) |
+| `allowed_user_ids` | `[]` | Numeric IDs allowed to use this Crew; they run your tools (empty = nobody) |
 | `soft_threshold_pct` | `80` | Context % where the bot suggests `/compact` |
 | `show_thinking` | `false` | Post the model's reasoning after each answer as a collapsed, expandable quote. Off by default: Telegram's rate limit is per chat and shared with the streaming edits the answer already spends, so this costs one extra message per turn |
 | `voice_replies` | `false` | Speak each answer as a voice/audio message alongside the text, using the global `voice_reply` provider settings. The default for a new conversation; toggle one conversation with `/voice on\|off`. Off because it costs a second message per turn and TTS may not be installed |

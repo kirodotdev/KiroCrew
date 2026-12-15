@@ -97,6 +97,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior once its readers land: read through
+    # kiro_crew.usage_limit_contract.usage_limit_windows_on.
+    "usage_limit_windows",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on

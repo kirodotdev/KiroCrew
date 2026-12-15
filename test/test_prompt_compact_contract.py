@@ -294,6 +294,19 @@ def test_the_scratch_worktree_recipe_forbids_a_prune_in_a_shared_clone() -> None
     )
 
 
+def test_a_path_for_an_mcp_tool_is_staged_outside_scratch() -> None:
+    """A shared MCP server runs in a sandbox of its own, with no window onto any
+    session's scratch, so a scratch path passed to its tool reads as missing."""
+    _require(
+        _section(_read(), "## Rules"),
+        r"A tool of an MCP server the user added is the other exception: the gateway usually "
+        r"runs such a server once for all chats, and on Linux and macOS it cannot see any "
+        r"session's scratch",
+        r"into a new folder under `~/\.kiro/crew/workspace/`, pass that path, "
+        r"and delete the copy when you are done with it; Kiro Crew's own tools are not affected",
+    )
+
+
 def test_a_compaction_summary_cancel_is_carved_out_of_the_stop_rule() -> None:
     """A compaction's "cancelled" is not a Stop; every other cancelled turn still is.
 
@@ -420,7 +433,7 @@ def test_browser_keeps_the_gate_takeover_and_ref_rules() -> None:
         r"next op simply waits until they hand back",
         r"`screenshot` writes a PNG and returns its absolute path",
         r"policy denial.*is final",
-        r"Subagents.*share the parent's session browser",
+        r"Each chat browses in a window of its own.*subagent.*own window.*`reporting`, read-only",
     )
     for token in ("navigate", "snapshot", "click", "drag", "scroll", "type", "tabs", "web-browse"):
         assert token in browser

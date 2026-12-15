@@ -539,6 +539,26 @@ class TestPeer:
         assert HUMAN_TURN_META_KEY not in (rows[0].get("meta") or {})
 
     @pytest.mark.asyncio
+    async def test_a_peer_send_the_drain_starts_past_a_restored_card_counts_as_started(self, state):
+        """An unsent restored card waits for the person; the peer text behind it runs."""
+        from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+
+        slot = state.get_or_create_slot("idle")
+        slot.queue_append("restored card")
+        slot._queue[-1][RESTORED_QUEUE_KEY] = True
+        ran: list[str] = []
+
+        async def _fake_run_chat(_state, _slot, prompt, **_kwargs):
+            ran.append(prompt)
+
+        with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
+            out = await sd.deliver(state, slot, "peer text", sd.peer(steer=False))
+            await slot.task
+        assert out == sd.DELIVERED_TURN
+        assert ran == ["peer text"]
+        assert [entry["content"] for entry in slot._queue] == ["restored card"]
+
+    @pytest.mark.asyncio
     async def test_a_steer_that_finds_the_turn_ended_delivers_nothing(self, state):
         """The steer arm alone: the caller's fallback is the one delivery."""
         slot = state.get_or_create_slot("idle")

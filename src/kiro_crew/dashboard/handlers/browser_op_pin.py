@@ -20,7 +20,7 @@ def pin_to_judged_browser(
 
     ``names()`` answers the running browser's mapped names and records that browser
     the first time. It is read at the check, not at bind time: the op may wait on
-    ``_OP_LOCK`` while the browser restarts onto another set. ``helper`` sends every
+    its chat window's lock while the browser restarts onto another set. ``helper`` sends every
     later call to that same browser, so a restart between the check and the request
     refuses the op (:class:`BrowserRestarted`) instead of sending it.
     """

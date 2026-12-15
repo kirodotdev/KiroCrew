@@ -45,6 +45,8 @@ import type { TurnItem, DisplayItem } from '../pages/chat/types'
 import { durableMessageId, type UnreadRun } from '../chat-core/transcript/caughtUpMarker'
 import NewMessagesDivider from './NewMessagesDivider'
 import { withLiveThinking } from './liveThinking'
+import { useChatSetting } from '../hooks/useChatSetting'
+import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { isToolRefusedRow } from '../lib/toolRowContract'
 
 // ── Types ──
@@ -394,6 +396,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   // Resolve each row through the registry. Host entries are searched first, so
   // the same lookup serves a plain embed and a store-connected dashboard.
   const activeRenderers = useMemo(() => mergeRenderers(renderers), [renderers])
+  const showSectionMarkers = useChatSetting('showSectionMarkers')
 
   // The row the host's JumpRevealContext names wears the landing ring, and
   // the words of the sent `>` quote that jumped there.
@@ -464,6 +467,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       </div>
     )
 
+    if (!showSectionMarkers && isSectionMarkerRow(m)) return null
     const entry = resolveRenderer(m, activeRenderers)
     if (!entry) return null
 
@@ -506,7 +510,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     return searchRows && node != null
       ? <MessageSearchScope key={key} messageIdx={i}>{node}</MessageSearchScope>
       : node
-  }, [versioned, queued, running, contentWidth, onFileOpen, onFolderOpen, onArtifactOpen, onQuote, onAsk, onQuoteMessage, onForkMessage, onJumpToQuote, onJumpToQuotedText, revealTs, revealMid, revealQuoted, threads, renderTool, autoDeniedIds, hideCardOwnedOAuth, handOff, toolDetails, activeRenderers, unreadRun, searchRows, messageKeys])
+  }, [versioned, queued, running, contentWidth, onFileOpen, onFolderOpen, onArtifactOpen, onQuote, onAsk, onQuoteMessage, onForkMessage, onJumpToQuote, onJumpToQuotedText, revealTs, revealMid, revealQuoted, threads, renderTool, autoDeniedIds, hideCardOwnedOAuth, handOff, toolDetails, activeRenderers, unreadRun, searchRows, messageKeys, showSectionMarkers])
 
 
   // Render a TurnItem (single or group)

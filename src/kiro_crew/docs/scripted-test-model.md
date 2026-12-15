@@ -56,7 +56,7 @@ Fields of an entry:
 | `text` | The reply. A long reply is sent as several message chunks, so it arrives whole whatever its size. |
 | `tools` | Tool calls shown before the reply. Each has a `title`, and optionally `kind` (default `other`), `input` (an object) and `status` (`completed`, the default, or `failed`). The stand-in shows these calls; it does not run them. A call larger than 1 Mi characters once serialized is left out with a warning. |
 | `stop` | How the turn ends: `end_turn` (default), `max_tokens` or `refusal`. |
-| `error` | Fail the turn with this message instead of replying. It cannot be combined with `text` or `tools`, and a message larger than 1 Mi characters is left out with a warning. |
+| `error` | Fail the turn with a JSON-RPC error instead of replying: a string is its message, and an object is the error itself, a string `message` with an optional integer `code` and an optional `data` object. It cannot be combined with `text` or `tools`, and an error larger than 1 Mi characters is left out with a warning. |
 
 A script never makes a turn fail on its own, apart from an `error` entry. A file
 that cannot be read or is not valid JSON, and any entry that breaks the rules

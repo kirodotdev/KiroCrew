@@ -59,6 +59,9 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
+    # cron job, remove it, or allow it once and run the job now.
+    ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
     # Owner dashboard only (handlers/soft_confirm_rows.py). The write turns one
     # soft-confirm row on or off in the keystone denied_commands.json.
     ("GET", "/api/security/soft-confirm"): RouteAccess("security.soft_confirm.list", UNSTABLE),
@@ -83,6 +86,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/aws_access.py). It confirms an
     # AWS identity only against an approval the permission gate recorded.
     ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
+    # Strict internal path: the ``permissions`` tool's gateway leg, called with the
+    # internal secret for an attested session (handlers/permissions.py). It posts a
+    # card and stores nothing; only the owner's press in Slack stores a role or a line.
+    ("POST", "/api/slack/permissions"): RouteAccess("slack.permissions.ask", UNSTABLE),
     # Strict internal path: the ``propose_hook`` tool's gateway leg, called with the
     # internal secret for an attested session; it raises a card and writes nothing
     # (handlers/request_hook.py).
@@ -228,6 +235,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.
     ("GET", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.list", PREVIEW),
+    # Owner gate, then the machine owner alone (crew_api_entry_grants): make an entry
+    # grant and answer its secret once. Contract test: test_crew_api_entry_grants.py.
+    ("POST", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.create", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_grant_changes): pause a grant or
     # remove its Bots, and resume it. Contract test: test_crew_api_grant_pause_routes.py.
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): RouteAccess("crew_api.grants.update", PREVIEW),
@@ -493,6 +503,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # knowledge:read (crew_api_scopes judges it). Contract test:
     # test_crew_api_knowledge.py.
     ("POST", "/v1/crew/knowledge/search"): RouteAccess("crew_api.knowledge.search", PREVIEW),
+    # The machine owner, and an app credential that holds notifications.send and
+    # notifications:send (crew_api_scopes judges it). Contract test:
+    # test_crew_api_notifications.py.
+    ("POST", "/v1/crew/notifications"): RouteAccess("crew_api.notifications.send", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -512,6 +526,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Runs one setup step: installs, verifies or restarts the driver, resets setup, or sets
     # the keystone's ``driver`` back to ``auto``.
     ("POST", "/api/computer-use/setup"): RouteAccess("computer_use.setup.run", UNSTABLE),
+    # The owner's live stream of the window the agent drives. The machine owner alone
+    # (handlers/computer_use_live): 403 for the internal secret, an app token, a
+    # teammate and a non-owner. Visibility starts or stops a stream; ack records a paint.
+    ("POST", "/api/computer-use/live/visibility"): RouteAccess(
+        "computer_use.live.visibility", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/live/ack"): RouteAccess("computer_use.live.ack", UNSTABLE),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.
     # Contract test: test_crew_api_instance.py.
@@ -525,6 +546,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # first-party session is answered 404. Reads only.
     # Contract test: test_crew_api_grant_self.py.
     ("GET", "/v1/crew/grant"): RouteAccess("crew_api.grant.read", PREVIEW),
+    # No bearer, entry port only: an entry grant's client id and secret buy a 5-minute
+    # token (crew_api_entry_grants); 404 anywhere else. Contract test:
+    # test_crew_api_entry_grants.py.
+    ("POST", "/v1/crew/token"): RouteAccess("crew_api.token.create", PREVIEW),
     # A verified app credential lists the Bots of its grant; otherwise the owner gate
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
@@ -533,6 +558,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # whose grant holds the chat list scope, or the owner gate and then the machine owner
     # alone. Reads only. Contract test: test_crew_api_chats.py.
     ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
+    # One listed chat's finished turns as output items (crew_api_chat_items): the owner
+    # gate and then the machine owner alone; no app. Reads only.
+    # Contract test: test_crew_api_chat_items.py.
+    ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
@@ -596,6 +625,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),
+    # Owner dashboard only, from this machine's own browser; never an app token or
+    # an internal caller (slack_shared_access.py). Writes one listed person's role
+    # or name to the people record.
+    ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
+        "slack.shared_access.set_person", UNSTABLE
+    ),
 }
 
 

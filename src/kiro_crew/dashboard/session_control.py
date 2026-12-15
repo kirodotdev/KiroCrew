@@ -473,6 +473,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _deny_operation,
         _live_target_refusal,
         _not_creator_reason,
+        _not_open_reason,
         _owner_dm_clauses,
         _refuse_ineligible_creator,
         _refuse_moved_caller_identity,

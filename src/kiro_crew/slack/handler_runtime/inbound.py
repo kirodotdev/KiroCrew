@@ -1447,6 +1447,20 @@ async def _route_linked_thread(
             from kiro_crew.slack.turn_requester import note_turn_requester
 
             note_turn_requester(_chat_task, user_id)
+        # The same opening, for the ``permissions`` tool: it answers a card request
+        # only while this task runs a turn the owner's own typed message opened.
+        from kiro_crew.slack.code_channels.binding import mirror_post_thread
+        from kiro_crew.slack.permission_cards import note_slack_opener
+
+        note_slack_opener(
+            effective_session_key(_linked_slot),
+            user_id,
+            typed=interpret_commands and not turn_context,
+            channel=channel,
+            reply_ts=reply_ts,
+            post_thread_ts=mirror_post_thread(channel, reply_ts),
+            task=_chat_task,
+        )
         _dashboard_state._background_tasks.add(_chat_task)  # type: ignore[attr-defined]
         _chat_task.add_done_callback(_dashboard_state._background_tasks.discard)  # type: ignore[attr-defined]
         if _seated is not None:

@@ -290,7 +290,7 @@ stops waiting for that session and moves to the next. The reply is per target:
 📣 Queued for 2/6 session(s):
   ✅ `chat-7` — queued until its turn ends
   ✅ `chat-8` — started a turn on it
-  ❌ `chat-9` — no open session matches 'chat-9' (target_not_found)
+  ❌ `chat-9` — no open session matches 'chat-9'. If it is a closed session, find it with session_history_list and reopen it with session_revive; a closed session needs no session_close (target_not_found)
   ❌ `chat-10` — timed out; pending or queued, do not re-send (delivery_timeout)
   ❌ `chat-11` — timed out before hand-over, safe to re-send (delivery_timeout)
   ❌ `chat-12` — timed out and unavailable to inspect, outcome unknown (delivery_timeout)
@@ -307,9 +307,10 @@ believe reached everyone.
 `delivery_timeout` means only that this side stopped waiting. The gateway
 records the delivery's own progress instead of reconstructing it from target state:
 
-- **Before authorization:** the steer await was never entered, so the delivery did
-  not reach hand-over. Re-sending the same text is safe.
-- **Inside or after the steer await:** the outcome is unknown. Do not re-send; the
+- **Before authorization:** the hand-over await (the steer, or the plain send that
+  may drain the target's queue) was never entered, so the delivery did not reach
+  hand-over. Re-sending the same text is safe.
+- **Inside or after the hand-over await:** the outcome is unknown. Do not re-send; the
   instruction may already have executed.
 - **Pending or queued:** retained text is additional evidence that it may still
   run. Do not re-send it; a duplicate could run too. Empty containers do not prove
@@ -319,7 +320,7 @@ records the delivery's own progress instead of reconstructing it from target sta
 
 Every timeout row avoids claiming delivery or certain execution. Cancellation at
 the SEL and configuration prewarms remains distinguishable from cancellation in
-or after the steer await.
+or after the hand-over await.
 
 The target's transcript tags the message as a broadcast rather than a plain send,
 so a worker can tell an instruction its siblings also received from one aimed at
@@ -1319,7 +1320,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 
 | Code | Meaning |
 |---|---|
-| `target_not_found` | No open session matches that key or title. A closed tab is out of scope for every verb except session_revive, whose target is precisely an archived session |
+| `target_not_found` | No open session matches that key or title. A closed tab is out of scope for every verb except session_revive, whose target is precisely an archived session. The message names that way back (session_history_list, then session_revive) in the same words for every target, so it never says whether this one was closed |
 | `target_already_live` | session_revive only: the session is open already. The message carries its live key — address it directly |
 | `ambiguous_target` | The string matches more than one session across the three forms below. Address it by its session key |
 | `self_target` | A session cannot control itself. session_close and session_release are the exceptions: both accept the caller as the target |
@@ -1339,7 +1340,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `too_many_targets` | A broadcast reaches at most 50 sessions. Refused, never truncated — name a subset |
 | `target_required` | The broadcast selected no session. Name the sessions, or pass `all: true`. Leaving the target list out, or sending an empty one, reaches nobody |
 | `audience_conflict` | The broadcast named sessions and also passed `all: true`. Pass one of the two |
-| `delivery_timeout` | One target exceeded its per-delivery bound, so the broadcast cancelled that call and continued. Re-send only when the row says the steer await was never entered (the hand-over was not reached). Inside or after the steer await the outcome is unknown: do not re-send. Pending or queued text may still run: never re-send. An unavailable original slot means the outcome is unknown and the row advises neither action. No case claims delivery or certain execution |
+| `delivery_timeout` | One target exceeded its per-delivery bound, so the broadcast cancelled that call and continued. Re-send only when the row says the hand-over await was never entered (the hand-over was not reached). Inside or after the hand-over await the outcome is unknown: do not re-send. Pending or queued text may still run: never re-send. An unavailable original slot means the outcome is unknown and the row advises neither action. No case claims delivery or certain execution |
 | `caller_unidentified` | The calling session could not be resolved from the connection, so nothing was done |
 | `caller_changed_mid_read` | session_status: the calling session moved workspace while its roster was read. Call again |
 | `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt, and so is a dashboard chat whose Slack link is a thread the gateway itself opened in the owner's Slack DM; the refusal names which fact withheld the exemption. After a gateway restart, send one message in the Discord or Telegram DM first |

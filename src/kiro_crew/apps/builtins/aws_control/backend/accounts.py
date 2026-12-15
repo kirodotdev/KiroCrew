@@ -54,10 +54,13 @@ _PROBE_CONCURRENCY = 4
 _KIND_SSO_SESSION = "sso_session"
 _KIND_SSO_START_URL = "sso_start_url"
 _KIND_CREDENTIAL_PROCESS = "credential_process"
+#: The line ``aws login`` writes into the profile it signs in.
+_KIND_LOGIN_SESSION = "login_session"
 
 #: Profile auth kinds, in the order the UI cares about them.
 KIND_SSO = "sso"
 KIND_CREDENTIAL_PROCESS = "credential-process"
+KIND_LOGIN = "login"
 KIND_OTHER = "other"
 
 #: LoopBoundLock, not asyncio.Lock: a module-global asyncio primitive binds
@@ -189,6 +192,9 @@ async def classify_profile(name: str) -> str:
     command line is configuration the user wrote, but the portal only needs
     the SHAPE (which Reconnect path applies), so nothing beyond the kind is
     kept or returned.
+
+    ``login_session`` is read last, so a profile that is ``sso`` or
+    ``credential-process`` today keeps that answer whatever else it holds.
     """
     if not aws_consent._PROFILE_RE.match(name or ""):
         return KIND_OTHER
@@ -196,6 +202,7 @@ async def classify_profile(name: str) -> str:
         (_KIND_SSO_SESSION, KIND_SSO),
         (_KIND_SSO_START_URL, KIND_SSO),
         (_KIND_CREDENTIAL_PROCESS, KIND_CREDENTIAL_PROCESS),
+        (_KIND_LOGIN_SESSION, KIND_LOGIN),
     ):
         try:
             rc, out, _err = await asyncio.to_thread(
@@ -251,6 +258,8 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
       phase; until that lands, the honest offer is the exact command.
     * ``credential-process`` — the process is the user's own tooling; only
       terminal guidance applies.
+    * ``login`` — an ``aws login`` profile; the sign-in is the user's own step
+      in a terminal, so the offer is the exact command.
     * ``other`` — static keys or an ambient chain; nothing to re-run, point
       at ``aws configure``.
 
@@ -279,6 +288,12 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
             "method": "terminal",
             "kind": kind,
             "command": f"aws sts get-caller-identity --profile {name}",
+        }
+    if kind == KIND_LOGIN:
+        return {
+            "method": "terminal",
+            "kind": kind,
+            "command": f"aws login --profile {name}",
         }
     return {
         "method": "terminal",
