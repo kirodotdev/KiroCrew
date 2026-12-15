@@ -241,7 +241,8 @@ def session_activity_at(self: AcpRuntime, session_id: str) -> float | None:
     Counts only frames with an owner: a session-tagged frame, or a child's
     frame observed for the session that owns the child, even if dropped.
     An ownerless broadcast says nothing about which tenant is working,
-    so it is not counted.
+    so it is not counted, and neither is a re-sent state frame
+    (``session_frame_queue.is_resent_state``), which reaches idle sessions too.
     """
     return self._session_activity_at.get(session_id)
 

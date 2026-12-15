@@ -1208,6 +1208,11 @@ started in a new process, runs on whatever account the vault holds then.
   back to kiro-cli's. For a vault that cannot be read, doctor's `crew vault:` line
   (`auth/bridge.describe_vault_identity`) reads `sign-in vault could not be read ->
   NOT usable -- sign in again or sign out`, so the cause is not left to a log record.
+  From a confined shell (an agent's shell: the sandbox hides the `kas` leaf, which on
+  macOS refuses the read) a refused vault read is not that verdict: the doctor's KAS
+  vault rows, the `kas auth:` row and the LTS `sign-in:` row print the
+  `⏭  skipped — <file> is not readable from this shell` row instead, with no sign-in
+  or sign-out remedy and no issue (`doctor_checks/confinement._crew_vault_hidden`).
 - The Kiro account tab is about the account signed in to Kiro Crew. On any harness
   but Kiro CLI the card names only that sign-in and says nothing about a kiro-cli
   sign-in on the same computer, whether sessions run on it or not: with a sign-in

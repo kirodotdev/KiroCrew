@@ -289,6 +289,21 @@ Linux distribution bundles in `_CA_CANDIDATES`, then certifi's bundle. The found
 bundle is exported as `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` for the children that
 cannot inherit a process-local injection (kiro-cli, Node MCP servers).
 
+`requests` reads neither `SSL_CERT_FILE` nor OpenSSL's default paths (`verify=True`
+trusts `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, then certifi), and the operator and
+default-cafile branches above export nothing. So the in-process `requests` clients take
+their CA file from `requests_trust_file()`: the file `ssl.get_default_verify_paths()`
+names, which `ssl` clients load (the operator's `SSL_CERT_FILE`, else the default cafile,
+which Windows skips). `requests` takes that file alone, without the default directory
+(Debian, Ubuntu) or the Windows system store `ssl` clients also trust, so an operator's
+`SSL_CERT_FILE` is the whole CA set for these clients, as `REQUESTS_CA_BUNDLE` is. It is
+none when either `requests` variable is set, and on macOS while truststore is injected,
+which leaves system trust to truststore: a file handed to its contexts would add every
+root in it as a static anchor. The OTLP metric and span exporters pass it as
+`certificate_file` unless an `OTEL_EXPORTER_OTLP_*CERTIFICATE` variable is set, and the
+Kiro telemetry session as `verify`. No variable changes, so children see the same
+environment either way.
+
 The certifi export is **install-pinned**: `certifi.where()` is
 `<prefix>/lib/pythonX.Y/site-packages/certifi/cacert.pem` inside the running install.
 The in-app restart seams hand the successor this process's environment

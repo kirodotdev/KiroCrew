@@ -7,7 +7,7 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_input_wait_emitted``,
+Instance fields written: ``_counted_tool_call_ids``, ``_input_wait_emitted``,
 ``_native_child_call_subtask``, ``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
 ``_status_rejected``, ``_tool_dispatched``, ``_tool_output_seen``, ``last_infra_error``.
 
@@ -25,6 +25,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard, kas_approve_for_me
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
@@ -617,6 +618,17 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             self._stale_eligible = False
             self._tool_dispatched = True
             self._prompt_or_tool_seen = True
+            # The turn's own calls, once each, for its usage row and "Turn complete"
+            # line: a repeated tool_call id is the same call, and an ownerless fan-out
+            # copy may be a co-tenant's. A child's call, or a spawn shown as its card,
+            # never gets here (the child-routed branch, ``frame_sid != self._session_id``,
+            # and the sub-agent branches above return first). Title and kind are the
+            # parser's redacted values.
+            _call_id = ev.tool_call_id
+            if not msg.fanout_no_owner and _call_id not in self._counted_tool_call_ids:
+                if _call_id:
+                    self._counted_tool_call_ids.add(_call_id)
+                self.last_prompt_stats.tool_calls.append((ev.tool_kind or "", ev.title or ""))
             # The L1 verdict describes the LAST tool result, so a newly
             # dispatched call retires the previous one's. Clearing here and
             # not only on the next result is what covers a call that
@@ -675,7 +687,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 interactive_risk=(interactive.risk if interactive else INTERACTIVE_NONE),
                 silence_class=_silence_class,
                 silence_server=_silence_server,
-                last_activity_ts=_dispatch_ts,
+                last_activity_ts=platform_compat.awake_now(),
                 activity_parked=self._park_baseline(_dispatch_ts),
             )
             # The shared hand-off rule stores the call by id and makes it the

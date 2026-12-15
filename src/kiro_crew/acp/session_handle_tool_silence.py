@@ -38,6 +38,7 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_wire
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
@@ -121,6 +122,8 @@ def _hold_beyond_parks(
 def _park_baseline(self: AcpSessionHandle, now: float) -> float:
     """The time at *now* no call is charged for: the turn's consumer park and its holds.
 
+    *now* is on the park's own clock, ``time.monotonic()``, not the call's.
+
     A park still open is included: a stamp can land while the consumer holds an
     event (a keepalive arrives over HTTP), and ``_parked_total`` banks a park only
     when it ends. So is a hold still open (``_sync_silence_hold``). An instant both
@@ -149,8 +152,7 @@ def note_tool_call_activity(self: AcpSessionHandle, tool_call_id: object) -> boo
     state = self._held_state(tool_call_id)
     if state is None:
         return False
-    now = time.monotonic()
-    return stamp_activity(state, now, self._park_baseline(now))
+    return stamp_activity(state, platform_compat.awake_now(), self._park_baseline(time.monotonic()))
 
 
 def _retire_call_timer(self: AcpSessionHandle, tool_call_id: object) -> bool:
@@ -194,8 +196,8 @@ def note_subagent_frame(self: AcpSessionHandle) -> int:
     sub-agent's chatter must never stand in for a lost file edit beside it.
     Returns how many calls it stamped.
     """
-    now = time.monotonic()
-    parked = self._park_baseline(now)
+    now = platform_compat.awake_now()
+    parked = self._park_baseline(time.monotonic())
     stamped = 0
     for _call_id, state in self._tool_tracker.states():
         if state.silence_class == SILENCE_CLASS_SUBAGENT and stamp_activity(state, now, parked):
@@ -218,15 +220,17 @@ def note_tool_heartbeat(
     every call in flight on Kiro Crew's own servers: the route is authenticated
     and session-scoped, so it came from one of them. *activity_at* (monotonic,
     never later than now) is when the work the tool waits on last moved, for a
-    tool that waits on sub-agents; None means now. A stamp earlier than now keeps
+    tool that waits on sub-agents; None means now. The call is stamped that long
+    before now on its own clock (``awake_now``). A stamp earlier than now keeps
     the call's earlier park baseline: a park between that activity and now is time
     the call was not charged for, and moving the baseline to now would subtract it
     from the wrong side. That fails toward a longer timer. Returns how many calls
     it stamped.
     """
-    now = time.monotonic()
-    at = now if activity_at is None else min(float(activity_at), now)
-    parked = self._park_baseline(now)
+    now = platform_compat.awake_now()
+    mono_now = time.monotonic()
+    at = now if activity_at is None else now - max(0.0, mono_now - float(activity_at))
+    parked = self._park_baseline(mono_now)
     calls = self._tool_tracker.states()
     key = liveness_key(tool_call_id) if tool_call_id else ""
     targets = [state for call_id, state in calls if key and call_id == key]
@@ -513,6 +517,7 @@ def note_ask_answered(self: AcpSessionHandle, tool_call_id: str) -> None:
 def _silent_tool_call(self: AcpSessionHandle, now: float) -> SilentCall | None:
     """The in-flight call furthest past its silence bound at *now*, or None.
 
+    *now* is on ``platform_compat.awake_now()``, the clock of the calls' stamps.
     Read by the dispatch loop while it runs, so no consumer park is open. No call
     is judged while the hold is open (``_sync_silence_hold``), a call is not
     judged while an ask for it waits (``_held_calls``), a sub-agent call is not
@@ -528,7 +533,7 @@ def _silent_tool_call(self: AcpSessionHandle, now: float) -> SilentCall | None:
     self._retire_unreachable_crew_timers()
     held, _unnamed = self._held_calls()
     child_call_open = bool(self._child_open_calls) or self._child_calls_overflow
-    paused = self._park_baseline(now)
+    paused = self._park_baseline(time.monotonic())
     found: SilentCall | None = None
     for call_id, state in self._tool_tracker.states():
         bound = silence_bound(self._watchdog, state.silence_class)

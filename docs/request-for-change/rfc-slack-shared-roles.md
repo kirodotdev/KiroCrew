@@ -1,12 +1,12 @@
 ---
 title: Slack shared access -- a role and permission lines for each listed person, with memory by role, on the Slack route only
-status: draft
+status: partial
 author: iamwhatever
 created: 2026-12-14
 last-audited: 2026-12-14
 audited-at: 9dc016de4a
-doc-pr: null
-implementation-prs: []
+doc-pr: 53030
+implementation-prs: [53245, 53444]
 tracking-issues: [53024]
 supersedes: []
 superseded-by: []
@@ -14,9 +14,15 @@ superseded-by: []
 
 # RFC: Slack shared access: roles, memory and permissions
 
-**Status:** draft. Nothing is built, and this document changes no code. It answers
-[#53024](https://github.com/kirodotdev/KiroCrew/issues/53024). Design sign-off is requested from a
-maintainer: the design, the Slack-only boundary (§9) and the four-PR split (§13).
+**Status:** partial. Accepted 2026-12-15 by maintainer iamwhatever in
+[the decision on #53024](https://github.com/kirodotdev/KiroCrew/issues/53024#issuecomment-7742003505);
+CrysisDeu approved the document on [#53030](https://github.com/kirodotdev/KiroCrew/pull/53030). It
+answers [#53024](https://github.com/kirodotdev/KiroCrew/issues/53024). The decision covers the
+design as written, memory access by role (§7) included. On main: PR 1
+([#53245](https://github.com/kirodotdev/KiroCrew/pull/53245), the two records and the setup page)
+and PR 2 ([#53444](https://github.com/kirodotdev/KiroCrew/pull/53444), a role or a line changed
+from Slack on a card). Open: PR 3 (memory by role, the stamp and the consolidation gate, §7) and
+PR 4 (the sender block, the sender line and the owner's notice, §8).
 
 **Where the code facts come from.** Every statement about main was read at `origin/main`
 `9dc016de4a`. A citation names the file and a symbol in it, not a line number, as the docs rules

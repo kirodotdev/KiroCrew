@@ -47,7 +47,7 @@ from kiro_crew.acp.runtime_frame_accounting import (
 )
 from kiro_crew.acp.runtime_host_requests import _UNREGISTERED_REJECT_REASON
 from kiro_crew.acp.runtime_wire import answer_read_hooks
-from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked
+from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked, is_resent_state
 from kiro_crew.acp.session_handle import (
     AcpFrameTooLarge,
     AcpModeNotFound,
@@ -914,7 +914,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 elif queue is not None:
                     if msg.is_method(METHOD_AGENT_SWITCHED):
                         self._note_switched_model(session_id, msg.params)
-                    self._session_activity_at[session_id] = time.monotonic()
+                    if not is_resent_state(msg):
+                        # The engine re-sends that state to idle sessions too, so
+                        # it must not keep one off the idle sweep.
+                        self._session_activity_at[session_id] = time.monotonic()
                     # An idle session holds every frame until its next turn:
                     # its catalogs share one copy with the frames before it,
                     # and a parked queue keeps one of each re-sent state.
