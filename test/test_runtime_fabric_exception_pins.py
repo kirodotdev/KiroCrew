@@ -4,7 +4,8 @@ Each test goes red when its exception widens: S2 (the eight stored fabric settin
 keys), S5 (the one environment variable an off gateway hands its children), S6 (the
 private names that moved out of their old modules) and the in-flight report a server
 declares only together with offloaded calls, and S12 (the names the agent_sdk sharing
-module answers). Only ``test_s6_the_rows_are_every_private_name_main_binds_and_the_tree_lacks``
+module answers), and S16 (at a depth-1 checkout of CI's merge, which G4 findings
+Guard 4 may set aside). Only ``test_s6_the_rows_are_every_private_name_main_binds_and_the_tree_lacks``
 reads main's source, at ``MAIN_BASE``; it skips, naming MAIN_BASE, when this clone lacks
 that commit (CI's depth-2 merge holds it only while it is main's tip).
 """
@@ -18,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -815,3 +817,92 @@ def test_s15_off_a_helper_loads_mains_modules_plus_only_the_ruled_splits():
         if name.rsplit(".", 1)[-1].startswith("fabric") or name.endswith("_fabric")
     )
     assert fabric == []
+
+
+# ── S16: at a depth-1 checkout of CI's merge (macOS) the G4 rows main moved are not
+#    judged; the depth-2 jobs (Linux, Windows) judge them ──
+
+
+def _merge_guard():
+    spec = importlib.util.spec_from_file_location(
+        "rf_switch_guards_merge_s16", REPO / "scripts" / "rf_switch_guards_merge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _git_in(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=s16", "-c", "user.email=s16@example.invalid", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def s16_merge(tmp_path: Path) -> SimpleNamespace:
+    """A repo whose ``merged`` branch is a merge (first parent ``main``) and whose
+    ``single`` branch is not."""
+    src = tmp_path / "src"
+    src.mkdir()
+    _git_in(src, "init", "-q", "-b", "main")
+    for name in ("base", "main"):
+        (src / f"{name}.txt").write_text(name, encoding="utf-8")
+        _git_in(src, "add", f"{name}.txt")
+        _git_in(src, "commit", "-q", "-m", name)
+        if name == "base":
+            _git_in(src, "branch", "ours")
+    _git_in(src, "checkout", "-q", "ours")
+    (src / "ours.txt").write_text("ours", encoding="utf-8")
+    _git_in(src, "add", "ours.txt")
+    _git_in(src, "commit", "-q", "-m", "ours")
+    _git_in(src, "branch", "single")
+    _git_in(src, "checkout", "-q", "main")
+    _git_in(src, "merge", "-q", "--no-ff", "-m", "merge", "ours")
+    _git_in(src, "branch", "merged")
+
+    def clone(branch: str, depth: int | None) -> Path:
+        dest = tmp_path / f"{branch}-{depth}"
+        extra = ["--depth", str(depth)] if depth else []
+        _git_in(tmp_path, "clone", "-q", *extra, "--branch", branch, src.as_uri(), str(dest))
+        return dest
+
+    return SimpleNamespace(clone=clone, plain=tmp_path)
+
+
+def test_s16_only_a_depth_one_merge_without_its_first_parent_gives_a_reason(s16_merge):
+    gm = _merge_guard()
+    why = gm.merge_parent_missing(s16_merge.clone("merged", 1))
+    assert why is not None and "depth 1" in why and sys.platform in why
+    assert gm.merge_parent_missing(s16_merge.clone("merged", 2)) is None
+    assert gm.merge_parent_missing(s16_merge.clone("merged", None)) is None
+    assert gm.merge_parent_missing(s16_merge.clone("single", 1)) is None
+    assert gm.merge_parent_missing(s16_merge.plain) is None  # not a repository: a git error
+
+
+def test_s16_only_g4_drift_on_a_row_with_a_main_digest_is_set_aside():
+    gm = _merge_guard()
+    rows = {
+        ("kiro_crew.m", "covered"): SimpleNamespace(main_digest="abc"),
+        ("kiro_crew.m", "absolute"): SimpleNamespace(main_digest=""),
+    }
+
+    def finding(rule: str, fn: str) -> SimpleNamespace:
+        return SimpleNamespace(rule=rule, detail=f"kiro_crew.m:{fn}: off projection x, pinned y")
+
+    aside = finding("G4-drift", "covered")
+    kept = [
+        finding("G4-drift", "absolute"),
+        finding("G4-stale", "covered"),
+        finding("G4-not-main", "covered"),
+        finding("G4-unpinned", "covered"),
+        finding("G4-drift", "unknown"),
+    ]
+    assert gm.main_side_findings([aside, *kept], rows) == [aside]

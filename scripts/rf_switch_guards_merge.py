@@ -15,6 +15,12 @@ Once the PR lands, main holds the rows file, :func:`merge_main` returns None and
 is a plain digest ratchet again. Rows whose ``main_at`` names another function (our copy
 lives elsewhere, so main's edit does not merge into it) store no ``main_digest`` and stay
 absolute-only.
+
+At a depth-1 checkout of that merge (CI's macOS job) the first parent is not in the clone,
+so :func:`merge_main` cannot name it and main's side cannot be read. Written exception
+S16: there, and only there (:func:`merge_parent_missing`), the G4-drift findings of rows
+that store a ``main_digest`` are set aside (:func:`main_side_findings`); the depth-2
+jobs (Linux, Windows) judge them on the same PR.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ import difflib
 import hashlib
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 ROWS_FILE = "test/runtime_fabric_guard4_rows.tsv"
@@ -50,6 +57,54 @@ def merge_main(repo: Path) -> str | None:
     if _git(repo, "cat-file", "-e", f"{first}:{ROWS_FILE}").returncode == 0:
         return None
     return first
+
+
+def merge_parent_missing(repo: Path) -> str | None:
+    """Why main's side cannot be read, when HEAD is a merge commit at the shallow boundary
+    whose first parent this clone does not hold; else None (not a merge, the parent
+    present, or any git error, so nothing is set aside). Read from the commit object,
+    whose parent lines stay when a shallow graft hides them."""
+    try:
+        raw = _git(repo, "cat-file", "-p", "HEAD")
+        head = _git(repo, "rev-parse", "--verify", "-q", "HEAD")
+        shallow = _git(repo, "rev-parse", "--git-path", "shallow")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if raw.returncode or head.returncode or shallow.returncode:
+        return None
+    parents = [line.split()[1] for line in raw.stdout.splitlines() if line.startswith("parent ")]
+    boundary = Path(shallow.stdout.strip())
+    try:
+        cut = set(
+            (boundary if boundary.is_absolute() else repo / boundary)
+            .read_text(encoding="utf-8")
+            .split()
+        )
+        present = _git(repo, "cat-file", "-e", parents[0]).returncode == 0 if parents else True
+        depth = _git(repo, "rev-list", "--count", "HEAD").stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if len(parents) != 2 or head.stdout.strip() not in cut or present:
+        return None
+    return (
+        f"HEAD is a merge whose first parent {parents[0][:11]} is not in this clone "
+        f"(depth {depth}, {sys.platform})"
+    )
+
+
+def main_side_findings(found: list, rows: dict) -> list:
+    """The findings :func:`merge_parent_missing` lets a clone set aside: G4-drift on a row
+    that stores a ``main_digest``. Every other finding (G4-stale, an unpinned seam or
+    function, G4-not-main, an absolute-only row) stays."""
+
+    def row_of(finding):
+        return rows.get(tuple(finding.detail.split(": ", 1)[0].split(":", 1)))
+
+    return [
+        f
+        for f in found
+        if f.rule == "G4-drift" and (row := row_of(f)) is not None and row.main_digest
+    ]
 
 
 def delta_digest(main_text: str, ours: str) -> str:
