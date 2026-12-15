@@ -12958,6 +12958,7 @@
       "search_in_folder_placeholder": "{{folder}} içinde ara…",
       "search_meaning_indexing": "Anlam araması bazı oturumları hâlâ dizine ekliyor.",
       "search_older_sessions": "Eski oturumlarda ara…",
+      "search_open_marker": "Açık",
       "search_related": "İlgili",
       "search_related_hint": "Anlama göre bulundu: bu konuşmanın sözcüklerinizi içermesi gerekmez.",
       "search_results_count_one": "{{count}} eşleşme, en iyi önce",

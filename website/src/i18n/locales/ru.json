@@ -12790,6 +12790,7 @@
       "search_meaning_indexing": "Поиск по смыслу ещё индексирует некоторые сеансы.",
       "search_related": "Похожее",
       "search_related_hint": "Найдено по смыслу: в этом разговоре может не быть твоих слов.",
+      "search_open_marker": "Открыт",
       "sessions_from_instance_unavailable": "Сеансы с {{names}} сейчас недоступны.",
       "checking_remote_instances": "Проверка удалённых команд…",
       "machine_group_local": "Локально",

@@ -39,7 +39,7 @@ import { ListDock } from '../components/ListDock'
 import { LIST_SHELL_CLS } from '../components/listShell'
 import MoveUndoBar from '../components/MoveUndoBar'
 import TagManagerList from '../components/TagManagerList'
-import type { ChatFolder } from '../types'
+import type { ChatFolder, ChatSlot } from '../types'
 import { useSessionRowWindowRoot } from './chat/sessionRowWindow'
 import { useSessionSort } from './chat-sidebar/sessionSort'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -100,6 +100,7 @@ import { createFolderBlocks } from './chat-sidebar/folderBlocks'
 import { createListLanes } from './chat-sidebar/listLanes'
 import { createBoardLane } from './chat-sidebar/boardLane'
 import ErrorNotice from '../components/ErrorNotice'
+import { isChatPageSurface, isLegacySlackSlotKey } from '../utils/channelOrigin'
 import { renderSidebarHeader } from './chat-sidebar/SidebarHeader'
 import { renderSearchDock } from './chat-sidebar/SearchDock'
 export { FILTER_LABEL_KEY, FILTER_DESCRIPTION_KEY, SORT_LABEL_KEY, FOLDER_SORT_LABEL_KEY } from './chat-sidebar/SearchDock'
@@ -371,7 +372,23 @@ function ChatSidebarBody({
   const cleanupOpenSlot = useRowStatusSelect(cleanupOpen ? selectActiveSlot : selectNoSlot)
   const sessionCleanup = useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot: cleanupOpenSlot, dispatch, queryClient })
 
-  const dashboardSlots: Slot[] = useAppSelector(s => s.dashboard.slots)
+  const dashboardSlots: (Slot & Pick<ChatSlot, 'history_key' | 'linked_session_key'>)[] = useAppSelector(s => s.dashboard.slots)
+  // The tab an Older Sessions hit is open in (`HistoryPane`): a live slot here, the ones
+  // the Sessions list hides included, that reads the hit's transcript and that the chat
+  // page can show. A hit's key is that transcript's file stem: the server folds the
+  // transcript key a slot reports (`history._safe_key`), keeps a pre-migration Slack
+  // thread under its bare `<ts>` (`transcript_stems`) and collapses the stacked
+  // `dashboard_` prefix a resume round trip leaves (`_canonical_key`). A slot's own name
+  // is no proof, since a dashboard chat can be named like another transcript's stem.
+  const openHitSlot = useCallback((hitKey: string): string | null => {
+    const stems = (key: string) => {
+      const bare = key.startsWith('slack:') ? key.slice('slack:'.length) : ''
+      return [key.replace(/[^\p{L}\p{N}_.-]/gu, '_'), ...(isLegacySlackSlotKey(bare) ? [bare] : [])]
+    }
+    const hitKeys = [hitKey, hitKey.replace(/^(?:dashboard_)+(?=.)/, 'dashboard_')]
+    return dashboardSlots.find(s => !s.peer_id && isChatPageSurface(s.surface ?? s.mode) && [s.history_key, s.linked_session_key]
+      .some(key => !!key && stems(key).some(stem => hitKeys.includes(stem))))?.key ?? null
+  }, [dashboardSlots])
   const bulkSlots = useMemo(() => dashboardSlots.filter(s => !s.peer_id), [dashboardSlots])
   const bulkModel = useBulkModelSwitch({ localSlots, slots: bulkSlots })
   const resumeAll = useResumeAll({ localSlots, connected })
@@ -1109,7 +1126,7 @@ function ChatSidebarBody({
     laneSwitchLabel, lineage, listNarrowed, localSlots, missingLanes, modelFilterInverted, modelFilterRows,
     moveByDrag, moveFolderTo, nativeSessionDrag, navigate, newChatError, newChatMenuOpen, nextLane, prStatusRefreshError,
     onDropSessionRef, onShowSessionInPane, onMenuCloseAutoFocus, onOpenSlotInNewTab, onSelectSlot,
-    openHistoryPane, orderedColumns, paintedSidebarWidth, pinned, pinnedBandCaption, pinnedOrderError, popoverPos, queryClient, rawColumns,
+    openHistoryPane, openHitSlot, orderedColumns, paintedSidebarWidth, pinned, pinnedBandCaption, pinnedOrderError, popoverPos, queryClient, rawColumns,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, refetchTags,
     remoteCrewChatPreview, remoteCrewError, remoteCrewErrorId, remoteSessionsError, renameCommit,
     renameError, reorderColumnsMutation, reportDndActive, restorePreBoardWidth, resumeAll, revealedContainers,

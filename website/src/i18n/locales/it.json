@@ -12498,6 +12498,7 @@
       "search_meaning_indexing": "La ricerca per significato sta ancora indicizzando alcune sessioni.",
       "search_related": "Correlata",
       "search_related_hint": "Trovata per significato: questa conversazione può non contenere le tue parole.",
+      "search_open_marker": "Aperta",
       "sessions_from_instance_unavailable": "Le sessioni di {{names}} non sono disponibili al momento.",
       "checking_remote_instances": "Controllo delle crew remote…",
       "machine_group_local": "Locale",

@@ -8,7 +8,7 @@ import FolderGlyph from '../../components/FolderGlyph'
 import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import { offlineProps } from '../../utils/offline'
-import { fetchHistory, resumeFromHistory } from '../../store/chatSlice'
+import { fetchHistory, resumeFromHistory, switchSlot } from '../../store/chatSlice'
 import { SEARCH_MIN_CHARS } from '../../api/client'
 import { groupHistoryByFolder } from '../../utils/groupHistoryByFolder'
 import { slotChannelLabel, slotChannelNamespace } from '../../utils/channelOrigin'
@@ -33,7 +33,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
   const { clearClosedSessionsWithConfirm, collapsedHistoryGroups, connected, defaultAgent,
     deleteHistorySessionWithConfirm, dispatch, folderSortMode, allFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
-    historySearchScan, historySearchSemantic, openHistoryPane, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
+    historySearchScan, historySearchSemantic, onSelectSlot, openHistoryPane, openHitSlot, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
     tintAgents } = shell
   // Older sessions have no place in the manual order (it orders the open ones),
   // and none is running, so under Manual and "In progress, then newest" this pane
@@ -261,10 +261,20 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   const relatedSnippet = searchActive && isMeaningRow(searchHit)
                     ? (typeof searchHit.snippet === 'string' ? searchHit.snippet.trim() : '')
                     : null
+                  // A local hit is open while a tab here reads its transcript, a channel chat
+                  // the Sessions list hides included. A crew's row is never open here.
+                  const openKey = searchActive && !remoteInstanceId ? openHitSlot(s.key) : null
                   const activateRow = () => {
                     // A remote row never resumes here, so it can never produce the
                     // unresumable notice above — the pane switch IS its outcome.
                     if (remoteInstanceId) { selectInstance(remoteInstanceId); return }
+                    // An open hit goes to its tab, as a Sessions row and the tab strip do. A hit
+                    // with no tab here resumes like any other row.
+                    if (openKey) {
+                      dispatch(switchSlot({ key: openKey, announceOnMissing: true, gesture: true }))
+                      onSelectSlot?.(openKey)
+                      return
+                    }
                     // No post-resolve check here: `resumeFromHistory` itself
                     // records an undisplayable-surface answer on the slice
                     // (#5925), which is what the notice above renders. Keeping
@@ -337,7 +347,11 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                           )}
                           {s.memory_mode === 'incognito' && <span className="text-muted" role="img" aria-label={i18nT('pages.chatSidebar.incognito_no_memory_writes')} title={i18nT('pages.chatSidebar.incognito_no_memory_writes')}><EyeOff size={10} /></span>}
                           {s.memory_mode === 'temporary' && <span className="text-aim" role="img" aria-label={i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes')} title={i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes')}><VenetianMask size={10} /></span>}
-                          {displayDate && <span className="ml-auto text-[11px] text-muted font-normal shrink-0">{displayDate}</span>}
+                          {/* An open session found by the search says "Open" where a row shows its
+                              date, so it does not read as an older one. */}
+                          {openKey
+                            ? <span className="ml-auto text-[11px] text-muted font-normal shrink-0" data-testid="history-search-open">{i18nT('pages.chatSidebar.search_open_marker')}</span>
+                            : displayDate && <span className="ml-auto text-[11px] text-muted font-normal shrink-0">{displayDate}</span>}
                         </div>
                         <div className="text-[13px] leading-snug line-clamp-2 break-words">{sessionDisplayTitle(s)}</div>
                       </div>

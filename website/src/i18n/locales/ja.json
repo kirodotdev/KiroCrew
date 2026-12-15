@@ -11914,6 +11914,7 @@
       "search_meaning_indexing": "意味検索はまだ一部のセッションをインデックス中です。",
       "search_related": "関連",
       "search_related_hint": "意味で見つかりました。この会話に入力した語が含まれているとは限りません。",
+      "search_open_marker": "開いています",
       "sessions_from_instance_unavailable": "{{names}} のセッションは現在利用できません。",
       "checking_remote_instances": "リモートクルーを確認しています…",
       "machine_group_local": "ローカル",

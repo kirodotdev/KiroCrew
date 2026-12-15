@@ -12206,6 +12206,7 @@
       "search_meaning_indexing": "অর্থভিত্তিক অনুসন্ধান এখনও কিছু সেশন সূচিবদ্ধ করছে।",
       "search_related": "সম্পর্কিত",
       "search_related_hint": "অর্থ দিয়ে পাওয়া গেছে: এই কথোপকথনে তোমার শব্দগুলি না-ও থাকতে পারে।",
+      "search_open_marker": "খোলা",
       "sessions_from_instance_unavailable": "{{names}} থেকে সেশনগুলি এই মুহূর্তে অনুপলব্ধ।",
       "checking_remote_instances": "রিমোট ক্রু যাচাই করা হজ্ছে…",
       "machine_group_local": "লোকাল",

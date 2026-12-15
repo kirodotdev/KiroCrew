@@ -12206,6 +12206,7 @@
       "search_meaning_indexing": "अर्थ आधारित खोज अभी भी कुछ सत्रों को इंडेक्स कर रही है।",
       "search_related": "संबंधित",
       "search_related_hint": "अर्थ से मिला: ज़रूरी नहीं कि इस बातचीत में तुम्हारे शब्द हों।",
+      "search_open_marker": "खुला",
       "sessions_from_instance_unavailable": "{{names}} के सत्र इस समय अनुपलब्ध हैं।",
       "checking_remote_instances": "रिमोट क्रू जाँचे जा रहे हैं…",
       "machine_group_local": "लोकल",

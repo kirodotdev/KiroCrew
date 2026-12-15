@@ -11914,6 +11914,7 @@
       "search_meaning_indexing": "의미 검색이 아직 일부 세션을 색인하는 중입니다.",
       "search_related": "관련",
       "search_related_hint": "의미로 찾았습니다. 이 대화에 입력한 단어가 없을 수도 있습니다.",
+      "search_open_marker": "열림",
       "sessions_from_instance_unavailable": "{{names}}의 세션을 현재 사용할 수 없습니다.",
       "checking_remote_instances": "원격 크루 확인 중…",
       "machine_group_local": "로컬",
