@@ -465,11 +465,15 @@ class MemoryStore:
     @named_store_operation
     def add_preference(self, preference: str) -> None:
         """Append a preference line, avoiding duplicates."""
+        if not preference.strip():
+            return
         line = f"- {preference}"
         # Compare-and-swap: a writer that lands between our read and write makes the
         # write return False, and we merge into the new content instead of over it.
         for _ in range(_ADD_PREFERENCE_ATTEMPTS):
-            content = self.read_preferences()
+            # V2 reads keep CRLF but the compare-and-swap reads with universal newlines,
+            # so fold to "\n" here or the baseline never matches.
+            content = self.read_preferences().replace("\r\n", "\n").replace("\r", "\n")
             if line in (raw.strip() for raw in content.splitlines()):
                 return
             updated = content if not content or content.endswith("\n") else content + "\n"

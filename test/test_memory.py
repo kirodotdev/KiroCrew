@@ -93,10 +93,7 @@ class TestMemoryStore:
             me = threading.get_ident()
             if me not in met:
                 met.add(me)
-                try:
-                    gate.wait()
-                except threading.BrokenBarrierError:
-                    pass
+                gate.wait()
             return content
 
         store.read_preferences = read_then_meet
@@ -109,6 +106,21 @@ class TestMemoryStore:
         prefs = real_read()
         assert "- aaa\n" in prefs
         assert "- bbb\n" in prefs
+
+    def test_add_preference_on_v2_store_with_crlf_file(self, tmp_path):
+        store = MemoryStore(workspace=tmp_path)
+        store._memory_version = 2
+        store.write_preferences("# Prefs\n")
+        store._preferences_file.write_bytes(b"# Prefs\r\n- a\r\n")
+        store.add_preference("b")
+        assert store.read_preferences().replace("\r\n", "\n") == "# Prefs\n- a\n- b\n"
+
+    @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
+    def test_add_preference_ignores_blank_input(self, tmp_path, blank):
+        store = MemoryStore(workspace=tmp_path)
+        store.write_preferences("# Prefs\n")
+        store.add_preference(blank)
+        assert store.read_preferences() == "# Prefs\n"
 
     def test_projects(self, tmp_path):
         store = MemoryStore(workspace=tmp_path)
