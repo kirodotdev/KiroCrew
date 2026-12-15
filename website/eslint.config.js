@@ -430,6 +430,9 @@ export default [
           // components/chat/warmBriefWaiting.css (imported by WarmBriefWaiting.tsx,
           // outside index.css's @source graph): the catch-up's waiting cards.
           'wb-wait-*',
+          // components/laundry/laundry.css (imported by WaitGame.tsx, outside
+          // index.css's @source graph): the wait game's scope and its parts.
+          'laundry-*',
           // pages/settings/approvalFlow/approvalFlow.css (imported by
           // SecurityPanelApprovalFlow.tsx, outside index.css's @source graph): the
           // "How approvals work" figure's scope. Its drawing is sanitized SVG
