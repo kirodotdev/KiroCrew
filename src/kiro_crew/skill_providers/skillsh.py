@@ -12,13 +12,18 @@ implementation.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.skill_providers import _http
 from kiro_crew.skill_providers.base import SkillProviderError, SkillSearchResult
+
+_KEY_DIGEST_CHARS = 12
+_KEY_LABEL_CHARS = 32
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +92,26 @@ class SkillsShProvider:
     @property
     def name(self) -> str:
         return "skillsh"
+
+    def install_slug(self, skill_id: str) -> str:
+        """The local key for *skill_id*: a readable label plus a digest of the id.
+
+        The handler's default ``_slugify(id)`` lowercases, folds ``/`` onto ``-``
+        and cuts at 64 characters, so distinct ids (``a/b-c/d`` and ``a-b/c/d``,
+        or two skills of one long ``owner/repo``) share a key and a Reinstall
+        replaces the other skill. The digest covers the exact id, so they cannot.
+        """
+        ident = skill_id.strip()
+        if not ident:
+            return ""
+        digest = hashlib.sha256(ident.encode("utf-8")).hexdigest()[:_KEY_DIGEST_CHARS]
+        label = re.sub(r"[^a-z0-9._-]+", "-", ident.rsplit("/", 1)[-1].lower())
+        label = label.strip("-._")[:_KEY_LABEL_CHARS].strip("-._")
+        return f"{label}-{digest}" if label else digest
+
+    def legacy_install_slug(self, skill_id: str) -> str:
+        """The key installs used before ``install_slug`` existed (the handler's default)."""
+        return skill_id
 
     @property
     def display_name(self) -> str:
