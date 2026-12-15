@@ -890,10 +890,21 @@ def test_rows_round_trip_through_the_tsv(tmp_path: Path) -> None:
 def test_every_seam_keeps_its_pinned_off_projection() -> None:
     """Tree and data only, so it runs at any clone depth: every row, kind main too,
     holds its off projection's digest. On CI's merge (first parent main without this PR)
-    a digest that is only main's edit merged passes; once the PR lands, a plain ratchet."""
+    a digest that is only main's edit merged passes; once the PR lands, a plain ratchet.
+    S16: at a depth-1 checkout of that merge, the G4-drift of rows that store a main
+    digest is set aside and named in the skip; every other finding still fails."""
     seams = g.guard4_seams(REPO, DATA)
-    found = g.check_projection(seams, g.read_rows(), DATA, REPO, None, g._gm.merge_main(REPO))
-    assert not found, "\n".join(map(str, found))
+    rows = g.read_rows()
+    found = g.check_projection(seams, rows, DATA, REPO, None, g._gm.merge_main(REPO))
+    why = g._gm.merge_parent_missing(REPO)
+    aside = g._gm.main_side_findings(found, rows) if why else []
+    rest = [f for f in found if f not in aside]
+    assert not rest, "\n".join(map(str, rest))
+    if aside:
+        pytest.skip(
+            f"S16: {len(aside)} G4-drift row(s) that need main's side are not judged here: "
+            f"{why}; the depth-2 jobs (Linux, Windows) judge them"
+        )
 
 
 @_DRAFT
