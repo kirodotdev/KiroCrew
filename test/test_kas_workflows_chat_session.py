@@ -268,7 +268,7 @@ async def test_a_load_that_turns_workflows_off_forgets_the_chats_record(monkeypa
     rt, sent = _kas_runtime(monkeypatch, tools=["fs_read"])
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
 
-    # Then: the load says off, and the chat is no longer recorded with workflows
+    # Then: the load says off, and the chat is not recorded with workflows
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
     assert not chat.started_with_workflows("chat-abc", "sid-1")
 
