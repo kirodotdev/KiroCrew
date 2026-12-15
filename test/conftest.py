@@ -290,6 +290,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
 from conftest_redos import (  # noqa: E402,F401 -- bound for pytest and importers
+    REDOS_BASELINE_SPAN_SECONDS,
     REDOS_LARGE_BUDGET_SECONDS,
     REDOS_LARGE_PUMPS,
     REDOS_SCALING_FLOOR_SECONDS,
