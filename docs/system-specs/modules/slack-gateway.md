@@ -1234,7 +1234,9 @@ take the hold in `cli.main` after argument parsing.
   badge and logs a pointer to Update and `kirocrew update`, never the pip or wheel hint
   for the bundled interpreter. The boot apply, for an arm this version has not reached, stages
   and verifies the installer in `<data home>/desktop-update/` (feed sha512 and size,
-  `Get-AuthenticodeSignature` `Valid`, an RFC 3161 timestamp, a signer in the app's
+  `Get-AuthenticodeSignature` `Valid` (Windows PowerShell must run in FullLanguage, as
+  the helper below must: in Constrained Language Mode the probe refuses and names the
+  mode, and that host updates from the app or by hand), an RFC 3161 timestamp, a signer in the app's
   pinned `publisherName`, read from the `app-update.yml` that electron-builder writes
   into the installed app's resources folder, the feed's version strictly newer than the
   running build (the installer's own version is not read), the app's executable present
