@@ -11,7 +11,7 @@ gateway serves today. A planned operation enters the client when the spec marks 
 | `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview), released to npm under the `preview` dist-tag |
 | `typescript/src/generated/` | Types and one function per operation. Generated |
 | `typescript/src/index.ts` | The hand-written part: address, Bearer credential, `Crew-API-Version`, typed errors, streaming |
-| `../kirocrew-client-py/kirocrew_client/` | The Python client (preview, not published) in the `kirocrew-client` package, beside its App Kit client |
+| `../kirocrew-client-py/kirocrew_client/` | The Python client (preview) in the `kirocrew-client` package, released to PyPI as a pre-release, beside its App Kit client |
 | `../kirocrew-client-py/kirocrew_client/_generated/` | Pydantic models and one function per operation, sync and async. Generated |
 | `tools/` | `build_spec.py` (bundles the spec), the pinned generators, `gen_python_ops.py`, `regenerate.sh` |
 
@@ -93,3 +93,8 @@ version; the third is the client's own fixes.
 when a maintainer pushes a `kiro-crew-ts-v<version>` tag that matches `package.json`;
 install it with `npm i @aws/kiro-crew@preview`. Until its first release is on npm,
 or to use changes that are not released, build it from `typescript/`.
+
+`kirocrew-client` is released to PyPI by `.github/workflows/publish-client-py.yml`
+when a maintainer pushes a `kirocrew-client-v<version>` tag that matches `pyproject.toml`;
+install it with `pip install --pre kirocrew-client`. Until its first release is on PyPI,
+or to use changes that are not released, install it from `../kirocrew-client-py/`.
