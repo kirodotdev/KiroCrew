@@ -369,3 +369,80 @@ def test_a_read_that_fails_other_than_not_there_is_read_again(tmp_path, monkeypa
     assert str(root / "real") not in failed
     assert read_again == sandbox_workspace._resolution_entries(str(root / "link" / "x"))
     assert str(root / "real") in read_again
+
+
+def test_a_walk_that_reaches_its_object_reports_what_realpath_answers(tmp_path):
+    root = tmp_path.resolve()
+    (root / "real" / "kiro" / "agents").mkdir(parents=True)
+    (root / "real" / "kiro" / "agents" / "spec.json").write_text("{}", encoding="utf-8")
+    (root / "links").mkdir()
+    (root / "links" / "current").symlink_to(root / "real" / "kiro")
+    (root / "xl").symlink_to(root / "links")
+    (root / ".kiro").symlink_to("xl/../links/current")
+    (root / "rel").symlink_to("real/kiro/agents/spec.json")
+    (root / "loop").symlink_to("/".join(["loop"] * 200))
+    (root / "dangling").symlink_to(root / "nowhere")
+    reached_paths = [
+        ".kiro/agents",
+        ".kiro/agents/spec.json",
+        "xl/current/agents",
+        "real/kiro/../kiro/agents",
+        "links/current",
+        "rel",
+        "",
+    ]
+    links: dict[str, str | bool] = {}
+
+    for rel in reached_paths * 2:
+        path = str(root / rel) if rel else str(root)
+        reached: list[str] = []
+        sandbox_workspace._resolution_entries(path, links, reached)
+        assert reached == [os.path.realpath(path)], path
+    # A walk that does not reach an object leaves *reached* alone: the caller asks
+    # ``realpath`` itself.
+    for rel in ("absent/name", "absent", ".kiro/absent/deeper", "loop/agents", "dangling"):
+        reached = []
+        sandbox_workspace._resolution_entries(str(root / rel), links, reached)
+        assert reached == [], rel
+
+
+def test_the_plan_resolves_its_masks_and_app_pins_as_realpath_under_a_linked_home(
+    tmp_path, monkeypatch
+):
+    from kiro_crew import sandbox_argv
+
+    real_home = tmp_path.resolve() / "real-home"
+    real_home.mkdir()
+    linked_home = tmp_path.resolve() / "home"
+    linked_home.symlink_to(real_home)
+    crew = linked_home / ".kiro" / "crew"
+    crew.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(linked_home))
+    monkeypatch.setenv("KIROCREW_HOME", str(crew))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    monkeypatch.setattr(credential_masks, "config_dir", lambda: crew)
+    credential_masks.clear_cache()
+    sandbox.reset_backend()
+    _install(crew, "alpha", {"credentialMasks": ["token.json", "keys/"]})
+    (crew / "apps" / "alpha" / "data" / "keys").mkdir()
+    try:
+        request = sandbox_plan.SandboxRequest(tier="standard")
+        host = sandbox_argv._live_plan_host(request)
+        caps = sandbox_plan.CAPABILITIES[request.backend]
+        sources = sandbox_plan._mask_sources(sandbox_plan._tier_dirs(request, host, caps), host)
+    finally:
+        sandbox.reset_backend()
+        credential_masks.clear_cache()
+
+    expected = tuple(
+        dict.fromkeys(
+            resolved
+            for source in sources
+            if os.path.exists(source) and (resolved := os.path.realpath(source)) != source
+        )
+    )
+    assert host.mask_target_spellings == expected
+    assert any(spelling.startswith(str(real_home)) for spelling in expected)
+    # The app's folder is pinned after the masks once, under whichever spelling reached it.
+    alpha = os.path.realpath(crew / "apps" / "alpha")
+    assert [os.path.realpath(pin) for pin in host.mask_parent_pins].count(alpha) == 1
