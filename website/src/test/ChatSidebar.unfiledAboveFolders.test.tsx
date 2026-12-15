@@ -256,11 +256,15 @@ describe('with the setting off the tree lane is unchanged (characterization)', (
     expect(rootLane.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex', 'flex-col', 'flex-1', 'min-h-0']))
     const bucket = hint(container).parentElement as HTMLElement
     expect([...rootLane.children]).toEqual([folderBlock(container, 'fa'), folderBlock(container, 'fb'), bucket])
-    // `flex-1` is what makes the bucket the whole-lower-area drop target.
-    expect(bucket.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0']))
+    // `flex-1` is what makes the bucket the whole-lower-area drop target. No
+    // `min-h-0`: the root lane is only as tall as the sidebar, so once the
+    // folders fill it a shrinkable bucket collapses to zero height and its rows
+    // paint outside every unfile target.
+    expect(bucket.className.split(/\s+/)).toContain('flex-1')
+    expect(bucket.className.split(/\s+/)).not.toContain('min-h-0')
     // The off-mode bucket carries exactly one attribute, its class list.
     expect([...bucket.attributes].map(a => a.name)).toEqual(['class'])
-    expect(bucket.className).toBe('flex flex-col flex-1 min-h-0 rounded-md transition-all ')
+    expect(bucket.className).toBe('flex flex-col flex-1 rounded-md transition-all ')
     expect(dnd.mounted.get('root-group')).toBe(1)
     expect(dnd.data.get('root-group')).toEqual({ type: 'folder-drop', folderId: null })
     expect(dnd.mounted.has('root-lane-tail')).toBe(false)
@@ -298,7 +302,8 @@ describe('with the setting on, unfiled sessions sit above the folders', () => {
     expect(before(row(container, 'u2'), folderBlock(container, 'fa'))).toBe(true)
     expect(before(folderBlock(container, 'fb'), tail)).toBe(true)
     expect(bucket.className.split(/\s+/)).not.toContain('flex-1')
-    expect(tail.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0']))
+    expect(tail.className.split(/\s+/)).toContain('flex-1')
+    expect(tail.className.split(/\s+/)).not.toContain('min-h-0')
     // The dormant section stays with the unfiled rows. The hint moves to the
     // tail, still after the dormant expander and still the lane's last row
     // (no crew groups in this fixture).

@@ -332,7 +332,18 @@ export const sidebarCollision: CollisionDetection = (input) => {
   if (headerHit) return [headerHit]
   const within = pointerWithinDeepest({ ...args, droppableContainers: sidebarContainers })
   if (within.length) return withPinPlace(within, activeData, args.pointerCoordinates, args.droppableRects)
-  const paneWithin = pointerWithinDeepest(args)
+  // Only the pane zones here (the chat pane and the Split View panes). The rows
+  // filtered out above are still in `args`, so reading every droppable let a row
+  // from ANOTHER container win this step: a session dragged out of a folder onto
+  // an unfiled row that no eligible target contained resolved to that row, the
+  // drop handler ignored it, and the session stayed in its folder.
+  const paneWithin = pointerWithinDeepest({
+    ...args,
+    droppableContainers: args.droppableContainers.filter(c => {
+      const type = (c.data?.current as { type?: string } | undefined)?.type
+      return type === CHAT_PANE_DROP_TYPE || type === SPLIT_PANE_DROP_TYPE
+    }),
+  })
   if (paneWithin.length) return paneWithin
   // No pointer coordinates (keyboard / synthetic) and no sidebar droppable at
   // all: the pane is the only conceivable target, so degrade to closestCenter
