@@ -1917,11 +1917,14 @@ ignores at startup, so the program a handover execs would inherit both ignored
 sets both back to their defaults inline, since its source must stay standard
 library only. The stub fallback, `kas_env_shim` and `managed_env/mint_and_attach`
 call `inherited_signal_ignores.default_interpreter_ignores()` as the last step
-before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. The Linux
-namespace launcher is itself a Python process and `exec_agent` does not reset
-them, so a program started through it still starts with both ignored. A test that runs one of
+before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. A test that runs one of
 these in the pytest process requests `keep_interpreter_signals`, which makes the
-call a no-op.
+call a no-op. The spawn shim and the Linux namespace launcher's `exec_agent` are
+Python processes that also run standard library only, so each sets both back
+inline right before its exec, and ignores them again when the exec fails so that
+its own failure report cannot die of SIGPIPE. The shim's terminal path resets
+every ignored signal instead, as login does.
+`test_startup_signal_ignores.py` pins both.
 
 ### Data home owned by another account
 
