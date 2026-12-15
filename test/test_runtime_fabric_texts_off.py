@@ -327,7 +327,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # main a0c32180523 value: sha256 of `git show a0c32180523:src/kiro_crew/<path>`;
-# config/prompt.md, docs/configuration.md and docs/session-control.md are 6a53730cb95's.
+# config/prompt.md and docs/session-control.md are 6a53730cb95's;
+# docs/agent-spec-fields.md and docs/configuration.md are bfb5429fcc3's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "e49d66936bd5da87915278ff31445b6b3ce9c41d584f72a947b0cb7a1b4fae43",
@@ -337,8 +338,8 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "82ebe9db3575d17466141779a45e3d842eaf61cce102abbe141337e5a5552949",
-    "docs/configuration.md": "a4ede9c2b708eed16487f1eabe126eabaa829515844f255ea6bb14750f572858",
+    "docs/agent-spec-fields.md": "208f5c5dd803b0dae4f50e57db9e534afad7e23a873d7b8f30a5a1a0991e61c3",
+    "docs/configuration.md": "7b55e15983af597874d4fa8bab1de36648479a0c3d8a2492139820237520280c",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
     "docs/session-control.md": "ad13d260f09662ae3378be190d3aeec3e5d1456d16a9843ded6f4b8dd0fb7fd2",
