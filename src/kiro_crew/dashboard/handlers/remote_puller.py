@@ -9,7 +9,7 @@ report is filed as an ordinary recorded report, so the hold and the gate see it
 on that same tick and wake the conductor exactly as for a local one. The pull
 itself spends no model turn.
 
-Only a board with an open crew-bound item (or a retired slot still to close) is
+Only a board with an open crew-bound item (or a peer slot still to close) is
 pulled; a board with only local items makes no peer call. Each crew is read in one batch call per tick
 (``remote_batch_pull``). Nothing new crosses the
 tunnel: the hub still pulls and the peer never connects back, through the same
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING
 
 from kiro_crew import work_ledger
@@ -105,7 +106,7 @@ def _close_window(boards: list[str]) -> list[str]:
 
 
 def _boards_to_close() -> list[str]:
-    """Boards with a retired slot not yet closed, clean cache, switch on. BLOCKING."""
+    """Boards with a peer slot still to close, clean cache, switch on. BLOCKING."""
     from kiro_crew.remote_dispatch import remote_dispatch_enabled
 
     if not remote_dispatch_enabled():
@@ -129,7 +130,7 @@ async def sweep_closes(state: "DashboardState") -> list[str]:
     tick, with no timer of its own. Each board's items are read SETTLED, under its
     board lock as ``ingest_board`` reads them, so a retire still being recorded
     (and possibly rolled back) never closes its worker. The whole sweep is cut off
-    at :data:`BOARD_TIMEOUT_SECS`.
+    at :data:`BOARD_TIMEOUT_SECS`. :func:`_retire_left_bound` first retires closed items left bound.
 
     shortcut: with no conductor patrolling anywhere, a crew that reconnects after
     boot is closed only at the next boot or patrol tick; add a tunnel-connect hook
@@ -155,10 +156,75 @@ async def _sweep(state: "DashboardState", swept: list[str]) -> None:
                 if await asyncio.to_thread(work_ledger.cache_dirty, board) is not None:
                     continue
                 items = await asyncio.to_thread(work_ledger.list_work_items, board)
+            items = await _retire_left_bound(state, board, items)
             remote_ingest._schedule_closes(state, board, items)
             swept.append(board)
         except Exception:  # noqa: BLE001 - one board must never stop the rest
             logger.warning("remote close sweep failed for one board", exc_info=True)
+
+
+#: How long a closed item may stay bound to its crew before a sweep records its
+#: retire itself: the close's own step (``remote_ingest.close_remote_item``) records
+#: it right after the close, with that turn's reason. shortcut: an age, not a
+#: handshake, so a step stalled past it loses ``owner_closed``; mark it if that shows.
+LEFT_BOUND_GRACE_SECS = 600.0
+
+#: When a sweep may next try each left-bound slot's retire, on the awake clock. Its
+#: own map, so no close of that slot waits on it (``remote_ingest._CLOSE_RETRY``).
+_LEFT_BOUND_DUE: dict[tuple[str, str], float] = {}
+
+
+def _left_bound(item: work_ledger.WorkItem, started: int) -> bool:
+    """Whether *item* is closed and still bound to a crew, with no close step to wait for.
+
+    That is, closed before this process started (*started*, whole epoch seconds) or
+    at least the grace ago. A ``closed_at`` that does not parse counts as old.
+    """
+    if not (item.is_terminal and item.worker_instance_id and item.worker_session_key):
+        return False
+    closed = work_ledger.parse_stamp(item.closed_at or "")
+    stamp = closed.timestamp() if closed else 0.0
+    return stamp < started or time.time() - stamp >= LEFT_BOUND_GRACE_SECS
+
+
+async def _retire_left_bound(
+    state: "DashboardState", board: str, items: list[work_ledger.WorkItem]
+) -> list[work_ledger.WorkItem]:
+    """*items*, each closed one still bound to a connected crew retired first. Never raises.
+
+    A hub that stopped before a close's own step, or a retire there that did not
+    land, leaves the item bound with no ``retired`` entry, so its crew keeps the
+    worker open and its estimate reserved. This records the entry with the wake
+    reason (``item_closed``), so the slot closes as a wake close does. One try an
+    hour per slot (:data:`_LEFT_BOUND_DUE`), cut off or refused: its audit row does
+    not repeat each sweep, and a second sweep meanwhile leaves it to this one. Only while
+    the crew reads connected, so a close can follow: a crew down or removed keeps it as is.
+    """
+    from kiro_crew.dashboard.handlers import remote_ingest
+
+    started = int(state.start_time)
+    mgr = getattr(state, "instances_manager", None)
+    out: list[work_ledger.WorkItem] = []
+    for item in items:
+        key = (item.worker_instance_id or "", item.worker_session_key or "")
+        now = remote_ingest._monotonic()
+        if (
+            _left_bound(item, started)
+            and remote_ingest._crew_state(mgr, key[0]) == "connected"
+            and _LEFT_BOUND_DUE.get(key, now) <= now
+        ):
+            _LEFT_BOUND_DUE[key] = now + remote_ingest.CLOSE_RETRY_MAX_SECS
+            try:
+                resp = await remote_ingest._record_retire(
+                    state, board, item, remote_ingest.CLOSE_BY_WAKE
+                )
+                if remote_ingest._landed(resp):
+                    _LEFT_BOUND_DUE.pop(key, None)
+                    item = await remote_ingest.settled_item(board, item.item_id) or item
+            except Exception:  # noqa: BLE001 - the first sweep past the hour tries again
+                logger.warning("remote close sweep: one retire not recorded", exc_info=True)
+        out.append(item)
+    return out
 
 
 async def on_patrol_tick(state: "DashboardState", board: str) -> None:

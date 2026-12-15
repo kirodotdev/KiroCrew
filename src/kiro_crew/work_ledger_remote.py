@@ -357,7 +357,7 @@ def _items_stamp(items: Path) -> tuple[int, int] | None:
 
 
 def _has_pending_close(board_dir: Path) -> bool:
-    """Whether *board_dir* holds an item with a ``retired`` binding. Never raises.
+    """Whether *board_dir* holds a peer slot still to close. Never raises.
 
     Reads the item files only when the items directory changed since the answer
     kept in :data:`_PENDING_CLOSE_MEMO`.
@@ -387,7 +387,7 @@ def _has_pending_close(board_dir: Path) -> bool:
 
 
 def _walk_pending_close(items: Path) -> tuple[bool, bool]:
-    """``(found, whole)``: whether a file in *items* holds a ``retired`` binding, and
+    """``(found, whole)``: whether a file in *items* holds a slot still to close, and
     whether every file was read. Never raises."""
     try:
         with os.scandir(items) as listing:
@@ -405,7 +405,12 @@ def _walk_pending_close(items: Path) -> tuple[bool, bool]:
             raw = None
         if not isinstance(raw, dict):
             whole = False
-        elif any(b["state"] == "retired" for b in WorkItem.from_dict(raw).retired_bindings):
+            continue
+        item = WorkItem.from_dict(raw)
+        # A closed item left bound has no retire yet: a sweep records it once its crew is connected.
+        if any(b["state"] == "retired" for b in item.retired_bindings) or (
+            item.is_terminal and item.worker_instance_id and item.worker_session_key
+        ):
             return True, whole
     return False, whole
 
@@ -436,9 +441,9 @@ def open_remote_bindings() -> dict[str, int]:
 def board_has_open_remote(slot_key: str) -> bool:
     """Whether *slot_key*'s ledger needs a pull from its crews. BLOCKING.
 
-    A ledger qualifies with an open crew-bound item, or with a retired binding
-    whose peer slot is not yet closed (wave 8), so a reconnect closes it. Such an
-    entry reserves nothing (:func:`open_remote_bindings`). A ledger with only local
+    A ledger qualifies with an open crew-bound item, or with a peer slot still to
+    close (wave 8), closed by a sweep once its crew is connected. Such a slot
+    reserves nothing (:func:`open_remote_bindings`). A ledger with only local
     items answers ``False``, so its patrol tick makes no peer call. Never raises.
     """
     try:
@@ -449,7 +454,7 @@ def board_has_open_remote(slot_key: str) -> bool:
 
 
 def boards_with_pending_close() -> list[str]:
-    """The conductor keys of every ledger here holding a retired, not yet closed slot. BLOCKING.
+    """The conductor keys of every ledger here holding a peer slot still to close. BLOCKING.
 
     Local file reads only. Walks every board, its closed items included, so a slot
     retired before its item closed is still found once that conductor's patrol has
@@ -561,7 +566,7 @@ RETIRE_REASONS: frozenset[str] = frozenset({"crew_unreachable", *WORK_CONDUCTOR_
 #: close (rfc §5c): ``owner_closed`` when the close came in a turn the owner sent,
 #: so the slot is closed as soon as its crew is connected; ``item_closed`` from any
 #: other turn, so the slot is closed only once it is idle and its worker reported
-#: ``done``. These, and only these, are admitted on a closed item.
+#: ``done`` (idle is enough for an ``accepted`` item). These alone are admitted on a closed item.
 CLOSE_RETIRE_REASONS: frozenset[str] = frozenset({"owner_closed", "item_closed"})
 
 
