@@ -495,6 +495,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/github/commands/{command_id}"): RouteAccess(
         "crew_api.github.commands.run", PREVIEW
     ),
+    # The machine owner, and an app credential that holds knowledge.read and
+    # knowledge:read (crew_api_scopes judges it). Contract test:
+    # test_crew_api_knowledge.py.
+    ("POST", "/v1/crew/knowledge/search"): RouteAccess("crew_api.knowledge.search", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
