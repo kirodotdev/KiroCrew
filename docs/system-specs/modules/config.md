@@ -2383,7 +2383,8 @@ reader:
 
 - An omitted key that does not read the field default:
   - `agent.sandbox_allow_unsandboxed_exec` folds in the platform default
-    (`unsandboxed_exec_platform_default`).
+    (`unsandboxed_exec_platform_default`), except while a present config file
+    could not be read: that file may hold the declaration, so it reads `false`.
   - `agent.kas_bundle` reads `False` when omitted, but is still a resolved key:
     a packaged build PREFERS Kiro Crew's own engine for an unset key, per spawn,
     never by folding a value into the field (`acp/kas_build_default`, `kas_route`
