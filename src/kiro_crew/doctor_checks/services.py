@@ -645,8 +645,11 @@ def _doctor_remote_access_hint(port: int) -> None:
         return
     server = urls.ssh_server_address()
     placeholder = "<the host you ssh to>" if is_ssh else "<the host you reach this box on>"
+    # The forward's target is resolved on this host: the literal the gateway holds
+    # while it holds one loopback family only (``urls.ssh_forward_spec``).
+    forward = urls.ssh_forward_spec(port)
     print("\n  💡 Remote access: Run on your LOCAL machine:")
-    print(f"     ssh -NL {port}:localhost:{port} {server or placeholder}")
+    print(f"     ssh -NL {forward} {server or placeholder}")
     if server is None and (mh := cli_doctor.machine_hostname()):
         print(f"     (this machine calls itself {mh})")
     if not is_ssh:

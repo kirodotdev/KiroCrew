@@ -393,7 +393,11 @@ async def _handle_dashboard(self: WebexDispatcher, inbound: "WebexInbound") -> N
         owner_mint_extra,
         parse_duration,
     )
-    from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+    from kiro_crew.dashboard.urls import (
+        dashboard_origin,
+        login_link_host,
+        parse_dashboard_url,
+    )
 
     # Positive test against the named constant, not ``!= "direct"``: a Webex
     # room type this code has not seen must not inherit what a direct room
@@ -445,7 +449,7 @@ async def _handle_dashboard(self: WebexDispatcher, inbound: "WebexInbound") -> N
             # No configured dashboard.url: fall back to the local port
             # (parse_dashboard_url applies the KIROCREW_PORT override).
             _, port = parse_dashboard_url(self.cfg.dashboard.url)
-            origin = f"http://localhost:{port}"
+            origin = f"http://{login_link_host('localhost', port)}:{port}"
         # Credential issuance MUST be audited (backend-security-controls).
         sel().log_api_access(
             caller=caller,

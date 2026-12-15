@@ -2332,6 +2332,27 @@ and because several call sites compare the configured origin string by exact
 equality. The second bind is best-effort and degrades with one log line, in which
 case the coverage requirement simply refuses and the user signs in.
 
+The one sender that cannot read the sidecars first is a login link, which carries
+its token to whatever the browser reaches. So the second bind's outcome is
+published too: when the gateway does not end up holding the address (the bind
+fails with any error but `EADDRNOTAVAIL`, `EAFNOSUPPORT` or an address-family
+lookup error, which mean this host has no such family, or the bound site cannot
+start), it logs a WARNING and writes `run/gateway-<port>.login-host` holding the
+loopback literal it does hold. So does a Windows gateway whose second listener
+dies and cannot be bound again (`_secondary_listener_given_up`).
+`urls.login_link_host` reads it, so every link that names `localhost` for this
+host's listener names that literal instead: the startup link and the auto-open,
+`kirocrew token`, the `kirocrew restart` banner, the Slack DM link and the
+channel `/dashboard` links without a `dashboard.url`. The startup lines of an SSH
+or SSM session keep `http://localhost` for the laptop's end of the forward, and
+their `ssh -NL` forward target, which this host resolves, names the literal, as
+does `kirocrew doctor`'s remote-access hint (`urls.ssh_forward_spec`, which
+double-quotes the spec when it names `[::1]` so the user's shell never globs it). A
+configured `dashboard.url` or host is printed as configured. Every other outcome
+removes the record at boot, as `clear_marker()` does at shutdown, so links are
+`localhost` whenever both families are held or the other one does not exist on
+the host.
+
 The server's host-canonical 302 (`should_canonicalize_host`) converges the
 loopback names AND literals for the SPA's per-origin settings, since every
 spelling in that set reaches this same gateway. What it never does is move a

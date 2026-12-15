@@ -683,7 +683,11 @@ class WeixinDispatcher:
             generate_token,
             owner_mint_extra,
         )
-        from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+        from kiro_crew.dashboard.urls import (
+            dashboard_origin,
+            login_link_host,
+            parse_dashboard_url,
+        )
 
         ttl_secs = DEFAULT_DASHBOARD_TTL_SECS
         try:
@@ -702,7 +706,7 @@ class WeixinDispatcher:
                 # No configured dashboard.url: fall back to the local port
                 # (parse_dashboard_url applies the KIROCREW_PORT override).
                 _, port = parse_dashboard_url(self.cfg.dashboard.url)
-                origin = f"http://localhost:{port}"
+                origin = f"http://{login_link_host('localhost', port)}:{port}"
             # Credential issuance MUST be audited (backend-security-controls),
             # like every other channel's dashboard_token row.
             sel().log_api_access(
