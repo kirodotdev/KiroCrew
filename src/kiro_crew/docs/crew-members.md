@@ -400,6 +400,13 @@ has one set: adding another agent that has directions replaces them (the
 preview says **Replaces current**), and **Remove** clears them. Later edits to that agent do not reach the
 Bot. Nothing added can lift the worker past your security policy and
 profile. **Add abilities** appears for a Bot that owns its own config.
+What you add reaches only the worker, its permission rules included. The
+Bot's own chat runs on an agent built from Kiro Crew's default agent, which
+pre-approves Kiro Crew's own tools (sending messages, the browser, memory and
+the rest), `web_fetch` and `web_search`, among others. On the Kiro CLI and KAS
+those run there without asking whatever the Bot's **Permissions** mode;
+[Security model](security-model.md#interactive-approval) lists them and how to
+make them ask.
 
 ### Goals
 
