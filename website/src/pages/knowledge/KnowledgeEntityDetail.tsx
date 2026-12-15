@@ -54,8 +54,8 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, onClos
   const [expanded, setExpanded] = useState(false)
   // Escape on the sheet goes back to the card, before the graph's own layer ends the open.
   useEscapeLayer(phone && expanded, () => setExpanded(false))
-  // Rows without a source name are still listed; the notice says why the names are missing.
-  const failure = read.error ?? (sources ? null : sourcesError)
+  // Rows stay listed under the notice; a failed refresh over cached names says the names may be stale.
+  const failure = read.error ?? sourcesError
   const error = failure && <ErrorNotice askAgent testId={read.error ? 'knowledge-entity-items-error' : 'knowledge-entity-sources-error'} className="mb-2"
     title={i18nT(read.error ? 'pages.knowledge.index.entity_items_load_failed' : 'pages.knowledge.knowledgeGraph.sources_load_failed')}
     message={errMessage(failure) || i18nT('pages.knowledge.index.error_no_reason')} />

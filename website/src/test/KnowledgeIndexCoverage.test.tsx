@@ -579,7 +579,8 @@ describe('KnowledgePage — graph tab', () => {
   it('mounts the graph lazily with no entity open, and keeps the one it opens', async () => {
     render(<KnowledgePage />, { wrapper: Wrapper })
     await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    expect(await screen.findByText('selected:none')).toBeInTheDocument()
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    expect(await screen.findByText('selected:none', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'stub-graph-pick' }))
     expect(await screen.findByText('selected:Ledger')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'stub-graph-close' }))
@@ -589,7 +590,8 @@ describe('KnowledgePage — graph tab', () => {
   it('opening a document from the graph returns to the list tab with that document open', async () => {
     render(<KnowledgePage />, { wrapper: Wrapper })
     await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-open-doc' }))
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-open-doc' }, LAZY_GRAPH_IMPORT()))
     expect(await screen.findByText('detail:i9')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'stub-back' }))
     await waitFor(() => expect(screen.queryByText('detail:i9')).not.toBeInTheDocument())
@@ -602,7 +604,8 @@ describe('KnowledgePage — graph tab', () => {
     // The suggestion row carries the entity type and name, nothing else.
     const hit = await screen.findByRole('button', { name: 'concept Ledger' })
     await userEvent.click(hit)
-    expect(await screen.findByText('selected:Ledger')).toBeInTheDocument()
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    expect(await screen.findByText('selected:Ledger', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
   })
 
   it('an autocomplete row shows no count, even for a stray mention_count of 0', async () => {
