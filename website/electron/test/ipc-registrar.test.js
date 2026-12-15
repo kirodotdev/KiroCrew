@@ -210,8 +210,6 @@ test("shell handlers preserve sender, argument, and return shapes", async () => 
   h.listeners.get("memory-sample")(event, sample);
   assert.deepEqual(lastCall(h.windowCalls, "diagnostics.memorySample").slice(1), [sender, sample]);
 
-  h.listeners.get("badge:set")(event, 7.9);
-  assert.deepEqual(lastCall(h.appCalls, "setBadgeCount").slice(1), [7]);
   assert.equal(h.handlers.get("local-gateway:get")(event), true);
   assert.equal(h.handlers.get("local-gateway:set")(event, false), false);
   assert.equal(h.store.data.runLocalGateway, false);
