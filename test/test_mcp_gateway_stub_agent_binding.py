@@ -693,6 +693,20 @@ def test_the_daemon_binding_table_drops_the_oldest_live_one_with_a_warning(
     assert "tok-b" not in warnings[0], "the bearer token itself is never logged"
 
 
+@pytest.mark.parametrize(
+    ("registered", "expected"),
+    [("gen-1", frozenset({OWN_AGENT})), ("gen-2", frozenset()), (None, frozenset())],
+)
+def test_a_tokened_agent_binding_needs_the_same_register_time_token(
+    registered: str | None, expected: frozenset[str]
+) -> None:
+    """A register-time token that could not be read cannot show the pid still
+    names the process the binding was made for, so it resolves no agents."""
+    gw._AGENT_BINDINGS.clear()
+    gw._bind_agents(TOKEN, frozenset({OWN_AGENT}), RUNTIME_PID, "gen-1")
+    assert gw._token_agents(TOKEN, [RUNTIME_PID], {RUNTIME_PID: registered}) == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reply", "expected"),
