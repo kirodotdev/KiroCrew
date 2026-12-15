@@ -429,7 +429,7 @@ after the client is ready.
 
 | What happens | Why the next prompt carries the block again |
 |---|---|
-| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on every harness |
+| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on KAS and kiro-cli (`keeps_history_on_unanswered_failure`); every other harness voids them on any failed turn |
 | a start, a reload, a new provider | the provider's `start` invalidates; a new provider has a new delivery |
 | a new engine session, a fresh conversation on a warm process, a replaced client or process | the acknowledgment names another `context_incarnation` |
 | `/clear`, `/compact`, a compaction Kiro Crew starts, a cancel (not on KAS or Claude Code) | invalidated before the send (`prepare_command`, `invalidate`) |

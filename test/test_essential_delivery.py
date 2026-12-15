@@ -446,11 +446,25 @@ async def test_a_kept_cancel_after_output_holds_what_it_carried(env):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["error_stop", "exception"])
-async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(env, failure):
+@pytest.mark.parametrize(
+    ("backend", "resent"),
+    [
+        # kiro-cli logs a prompt only once it is answered; KAS rewinds an unanswered one.
+        (ACP_BACKEND_KIRO, 0),
+        (ACP_BACKEND_KAS, 0),
+        # Nothing shows this harness keeps the conversation: the failure voids them.
+        (ACP_BACKEND_CLAUDE, 1),
+    ],
+)
+async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(
+    env, failure, backend, resent
+):
     """A failure before the first token (a throttle, a dropped connection) never
-    reached the model, so the conversation still holds what earlier turns gave it:
-    the next turn carries no second copy."""
-    target = provider(env.project)
+    reached the model. Where the harness keeps the conversation across it
+    (``keeps_history_on_unanswered_failure``), the conversation still holds what
+    earlier turns gave it and the next turn carries no second copy; elsewhere the
+    next turn sends the snapshot again."""
+    target = provider(env.project, backend)
     good = target.client.events
     await send(target, build(env, target, fresh=True))
     target.client.events = {
@@ -463,7 +477,7 @@ async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(env, f
         assert failure == "exception"
     target.client.events = good
     await send(target, build(env, target))
-    assert [m.count(HEADER) for m in target.client.messages] == [1, 0, 0]
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0, resent]
 
 
 @pytest.mark.asyncio

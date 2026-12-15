@@ -1,9 +1,10 @@
 """A Bot's thread is not sent its session-start blocks again when nothing removed them.
 
 Three turns each hold a conversation that still has them. A resume after idle expiry
-runs on a new provider, which adopts the receipts its native session earned. A turn
-that a steer's grace cancels on a harness that keeps cancelled turns is landed, so
-the steer's own turn is warm. A turn that fails before its first token leaves the
+runs on a new provider, which adopts the receipts its native session earned, except
+the ``[RUNTIME]`` line's. A turn that a steer's grace cancels on a harness that keeps
+cancelled turns is landed, so the steer's own turn is warm. A turn that fails before
+its first token, on a harness that keeps the conversation across it, leaves the
 earlier receipts standing. Each case, and the compaction case that must still
 re-send, is pinned here.
 """
@@ -27,6 +28,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.context_assembly.sections import runtime_refresh_blocks
 from kiro_crew.messaging.turn_bracket import rearm_reinjection
 
 # The shared member fixture and the home isolation, bound here so pytest registers them.
@@ -56,8 +58,11 @@ async def test_a_resume_whose_history_holds_them_carries_no_member_essentials(en
     await send(resumed, build(env, resumed, fresh=True, resumed=True, needs_reinjection=False))
     (sent,) = resumed.client.messages
     assert HEADER not in sent
-    assert "[SESSION RESUMED" in sent
     assert AGENT_PROMPT not in sent
+    # The resume anchors still go out: the marker, the re-anchored critical rules and
+    # the refreshed date line.
+    for anchor in ("[SESSION RESUMED", "[CRITICAL RULES", "[CURRENT DATE] "):
+        assert sent.count(anchor) == 1, anchor
 
 
 @pytest.mark.asyncio
@@ -88,29 +93,27 @@ async def test_a_resume_with_an_unread_mark_still_carries_them(env):
 
 
 @pytest.mark.asyncio
-async def test_a_minimal_heartbeat_resume_carries_only_its_note(env):
-    resumed = await _expired_thread(env)
-    message = build(
-        env, resumed, fresh=True, resumed=True, needs_reinjection=False, resume_anchors=False
-    )
-    await send(resumed, message)
-    (sent,) = resumed.client.messages
-    assert "CURRENT_REQUEST_中文" in sent
-    for block in (HEADER, "[SESSION RESUMED", "[CRITICAL RULES", AGENT_PROMPT, "[Skills:]"):
-        assert block not in sent, block
-    # The built message still carries the snapshot, so a changed one reaches the model.
-    assert message.count(HEADER) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_minimal_heartbeat_resume_after_a_compaction_carries_them(env):
-    resumed = await _expired_thread(env)
+async def test_a_resume_from_another_surface_leaves_the_next_turns_runtime_line_owed(env):
+    """A resume builds no ``[RUNTIME]`` follow-up line and its header names its own
+    surface, so the dashboard line the old provider's conversation acknowledged is not
+    adopted: the turn back on the dashboard names the dashboard again."""
+    dashboard = runtime_refresh_blocks("dashboard:private", "dashboard")[0]
+    old = provider(env.project)
+    await send(old, build(env, old, fresh=True, runtime_source="dashboard"))
+    for _ in range(2):
+        await send(old, build(env, old, runtime_source="dashboard"))
+    # Bound in this conversation: sent once, then held.
+    assert [dashboard in m for m in old.client.messages[1:]] == [True, False]
+    resumed = provider(env.project)
     await send(
         resumed,
-        build(env, resumed, fresh=True, resumed=True, needs_reinjection=True, resume_anchors=False),
+        build(
+            env, resumed, fresh=True, resumed=True, needs_reinjection=False, runtime_source="slack"
+        ),
     )
-    (sent,) = resumed.client.messages
-    assert sent.count(HEADER) == 1
+    assert "[RUNTIME] Slack" in resumed.client.messages[0]
+    await send(resumed, build(env, resumed, needs_reinjection=False, runtime_source="dashboard"))
+    assert dashboard in resumed.client.messages[-1]
 
 
 def _cancelled_turn(backend: str, *, emitted: bool = True) -> SimpleNamespace:

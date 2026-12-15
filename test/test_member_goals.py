@@ -687,12 +687,7 @@ def test_each_check_in_is_dispatched_as_a_plain_hidden_turn(
     assert asyncio.run(goal_reminder.fire(state, Job())) == "started"
     ((args, kwargs),) = sent
     assert args[1] is slot
-    assert kwargs == {
-        "human_seen": False,
-        "mirror_reply_only": False,
-        "sound_automation": True,
-        "resume_anchors": True,
-    }
+    assert kwargs == {"human_seen": False, "mirror_reply_only": False, "sound_automation": True}
 
 
 @pytest.mark.parametrize("cadence", ["daily", "weekly", "monthly", "heartbeat"])
@@ -1375,7 +1370,6 @@ def test_the_reminder_fires_one_hidden_turn_in_the_crewmates_own_thread(_floor_m
         "human_seen": False,
         "mirror_reply_only": False,
         "sound_automation": True,
-        "resume_anchors": True,
     }
     prompt = args[2]
     assert "Keep docs current" in prompt

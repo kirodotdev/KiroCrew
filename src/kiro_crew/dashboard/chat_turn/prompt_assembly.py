@@ -1417,8 +1417,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"auto_approves": True} if _auto_approves else {}),
                 **_reply_language_kwargs,
                 **_slack_user_kwargs,
-                # Passed only when off, like the flags above.
-                **({} if turn._resume_anchors else {"resume_anchors": False}),
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)

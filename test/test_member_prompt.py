@@ -16,18 +16,14 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew import agent_sdk
-from kiro_crew.acp.types import PROVIDER_LABEL_KAS
 from kiro_crew.config.loader import KiroCrewAgentConfig
 from kiro_crew.context import _MEMBER_HOW_YOU_WORK, ContextBuilder, _scrub_member_payload
-from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.members import (
     MEMBER_BRIEFING_MAX_CHARS,
     MEMBER_BRIEFING_TRUNCATION_MARKER,
@@ -709,45 +705,6 @@ class TestMemberSectionInjection:
                 member=CREW,
                 resumed=True,  # ...restored via session/load (slim resume)
             )
-        assert "[MEMBER IDENTITY]" in full
-        assert "Ask before deploying." in full
-
-    def test_an_anchorless_held_resume_still_carries_the_current_rules(
-        self, tmp_path, _floor_monkeypatch
-    ):
-        """A minimal check-in's resume of a session nothing compacted
-        (``resume_anchors=False``) drops the resume anchors, not the member
-        section: a V1 member has no essentials receipt, so rules edited while
-        the session idled reach the model only through this section."""
-        _floor_monkeypatch.setattr(agent_sdk, "context_provider_of", lambda value: value)
-        write_member_rules(CREW, member=CREW, text="Ask before deploying.")
-        provider = SimpleNamespace(
-            reports_compaction=True,
-            session_head_started=False,
-            session_head_held=False,
-            essential_delivery=EssentialDelivery(),
-            context_provider_type=PROVIDER_LABEL_KAS,
-            context_incarnation=1,
-            cwd="",
-            native_context_documents={},
-            native_steering=True,
-            member_dispatch_mounted=None,
-            loads_project_memory=False,
-            served_model="",
-        )
-        with patch("kiro_crew.context.KiroCrewConfig.load", return_value=_fake_config()):
-            full, _ = _builder(tmp_path).build_message(
-                "hello again",
-                True,
-                "dashboard:member-code-reviewer",
-                agent=CREW,
-                member=CREW,
-                resumed=True,
-                needs_reinjection=False,
-                resume_anchors=False,
-                context_provider=provider,
-            )
-        assert "[SESSION RESUMED" not in full
         assert "[MEMBER IDENTITY]" in full
         assert "Ask before deploying." in full
 

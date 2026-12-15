@@ -432,13 +432,6 @@ def test_a_goal_check_in_runs_in_the_bots_thread_whatever_its_flags_say(
     ((args, kwargs),) = sent
     assert args[1] is slot and slot.key == members_mod.DM_SLOT_KEY_PREFIX + slug
     assert args[2].startswith("[Heartbeat]")
-    # A goal check-in is runtime-authored, so its routine finish plays no chime. Its
-    # minimal_context is the one flag the wake reads: a resume of a thread nothing
-    # compacted since is built like a warm turn (no session-start block).
-    assert kwargs == {
-        "human_seen": False,
-        "mirror_reply_only": True,
-        "sound_automation": True,
-        "resume_anchors": False,
-    }
+    # A goal check-in is runtime-authored, so its routine finish plays no chime.
+    assert kwargs == {"human_seen": False, "mirror_reply_only": True, "sound_automation": True}
     assert gateway.acquired == [] and gateway.builds == []

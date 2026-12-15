@@ -150,7 +150,6 @@ def build_message(
     sender_tags_from: int | None = None,
     auto_approves: bool = False,
     auto_reply_language: str = "",
-    resume_anchors: bool = True,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -190,12 +189,6 @@ def build_message(
     *auto_reply_language* is the chat's stored reply language while
     ``dashboard.preferred_language`` is Auto (``reply_language.turn_language``):
     the reply-language frame and the per-turn refresh name it. ``""`` adds nothing.
-
-    *resume_anchors* off builds a slim resume whose restored history holds the
-    session start (nothing compacted since it was sent) like a warm turn: no
-    ``[SESSION RESUMED]`` block, so no re-anchored critical rules, date lines or
-    reply-style frame. A Bot's minimal-context Heartbeat passes it. A resume after
-    a compaction, or on a harness Crew cannot see compact, re-sends as before.
 
     Set *sender_tags* on any turn of a Crew others can write in: a line of the
     ``[from: ...]`` sender tag's shape in the text a person supplied (from the
@@ -707,38 +700,27 @@ def build_message(
                 # Preferences, lessons and steering carry rules the user set; a held
                 # resume (``_held_resume`` above) has them in its restored history.
                 _resend_rules = not minimal_context and not reinject_on_resume and not _held_resume
-                if _held_resume and not resume_anchors:
-                    # Built like a warm turn: the essentials go out as on one, so
-                    # the delivery takes out an unchanged snapshot and a changed one
-                    # still reaches the model. A V1 member has no essentials, and
-                    # its current section (rules edited while the session idled)
-                    # has no receipt to compare against, so it goes out whole.
-                    if _essentials:
-                        parts.append(_essentials)
-                    if _resume_member:
-                        parts.append(_resume_member)
-                else:
-                    # Names no place for the session start: an engine that holds the
-                    # agent prompt as its own never had it in the history, and a head
-                    # re-send puts it before this note.
-                    parts.append(
-                        "[SESSION RESUMED — this conversation continues from its "
-                        "stored history, which may have been compacted. What this "
-                        "session was given when it started (the agent system prompt, "
-                        "and memory and the skills index where this session carries "
-                        "them) is not repeated, except what this message carries "
-                        "again. The critical rules and date/identity follow"
-                        + (
-                            "; the owner's preferences, standing lessons and steering "
-                            "are still in the stored history, and still apply.]\n"
-                            if _held_resume
-                            else ", and the owner's preferences, standing lessons and "
-                            "steering, when there are any, are re-sent after them.]\n"
-                        )
-                        + _resume_rules
-                        + session_ctx
-                        + _resume_member
+                # Names no place for the session start: an engine that holds the
+                # agent prompt as its own never had it in the history, and a head
+                # re-send puts it before this note.
+                parts.append(
+                    "[SESSION RESUMED — this conversation continues from its "
+                    "stored history, which may have been compacted. What this "
+                    "session was given when it started (the agent system prompt, "
+                    "and memory and the skills index where this session carries "
+                    "them) is not repeated, except what this message carries "
+                    "again. The critical rules and date/identity follow"
+                    + (
+                        "; the owner's preferences, standing lessons and steering "
+                        "are still in the stored history, and still apply.]\n"
+                        if _held_resume
+                        else ", and the owner's preferences, standing lessons and steering, "
+                        "when there are any, are re-sent after them.]\n"
                     )
+                    + _resume_rules
+                    + session_ctx
+                    + _resume_member
+                )
                 # Re-sent under the post-compaction gates, which keep them out of
                 # minimal turns. The post-compaction parts carry them when they are
                 # re-sent there.
@@ -850,10 +832,8 @@ def build_message(
         # Mint trusted reply-style framing only after the session-context
         # payload has been scrubbed. Its own markers are intentionally in the
         # scrub set, so placing it inside ``session_ctx`` would erase it.
-        if (
-            not reinject_on_resume
-            and not (_held_resume and not resume_anchors)
-            and ctx._response_preferences_apply(session_key or "", runtime_source)
+        if not reinject_on_resume and ctx._response_preferences_apply(
+            session_key or "", runtime_source
         ):
             from kiro_crew.config import load_memo
 
@@ -900,7 +880,7 @@ def build_message(
     # turn is all English text, and the session-start frame alone loses to it.
     # A post-compaction turn re-sends the whole frame below, so it skips this.
     if (
-        (not is_new_session or (_held_resume and not resume_anchors))
+        not is_new_session
         and not needs_reinjection
         and ctx._response_preferences_apply(session_key or "", runtime_source)
     ):

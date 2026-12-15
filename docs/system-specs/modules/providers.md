@@ -1697,12 +1697,16 @@ revert, and on 2026-12-14 a steer's cancel of a slim resume left that prompt and
 its partial answer in place (its pause event read `aborted`, with no tombstone). The
 `checkpoint_revert` tombstones in such logs follow `error` turns that never
 answered: Crew rewinds that one prompt before it re-sends
-(`discard_unanswered_prompt`), and everything before it stays. A turn that fails
-before any model output (no text, no tool call: a throttle, a dropped connection,
-an exception) therefore leaves the earlier acknowledgments standing on every
-harness, and its own candidates unacknowledged; a turn that failed after output
-still voids every receipt. On kiro-cli the same holds by its own log contract: it
-appends a prompt to its session log only once the model has answered it
+(`discard_unanswered_prompt`), and everything before it stays. So on a harness
+whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS and
+kiro-cli), a turn that fails before any model output (no text, no tool call: a
+throttle, a dropped connection, an exception) leaves the earlier acknowledgments
+standing, and its own candidates unacknowledged; a turn that failed after output
+still voids every receipt. Every other harness voids every receipt on any failed
+turn: nothing shows its conversation survives one, and a second copy is the safe
+error. Both prompt paths pass the capability as `EssentialDelivery.stream`'s
+`unanswered_failure_keeps_history`. On kiro-cli the rule holds by its own log
+contract: it appends a prompt to its session log only once the model has answered it
 (`replay.build_interrupted_turn_preamble`, the rule `_native_session_lacks_the_prompt`
 reads), so an unanswered prompt never enters the history the next turn runs on; and
 a failure that kills the process serving the turn leaves a new `context_incarnation`
@@ -1737,9 +1741,13 @@ the session start (the re-injection mark read and unset, on a provider that
 reports compaction) adopts them for its own incarnation
 (`EssentialDelivery.adopt_retained`) and binds its essentials unforced, so an
 unchanged snapshot and unchanged send-once lines are not sent again after an idle
-expiry; a changed one still differs in digest and goes out. A resume after a
-compaction, with an unread mark, or after a gateway restart (nothing kept) sends
-in full as before.
+expiry; a changed one still differs in digest and goes out. The `[RUNTIME]`
+line's receipt (`RUNTIME_SLOT`) is the one it does not adopt: a resume builds no
+`[RUNTIME]` follow-up line, while its session header names the resume's own
+surface, so the earlier provider's digest would take the line out of the next
+turn when that turn is back on the earlier surface (a resume from a linked Slack
+thread, then a dashboard turn). A resume after a compaction, with an unread mark,
+or after a gateway restart (nothing kept) sends in full as before.
 
 `EssentialDelivery.report_next_send(prompt, report)` is how the Context tab's
 "Prompt as sent" (`prompt_trace`, [metrics](metrics.md)) learns what the agent

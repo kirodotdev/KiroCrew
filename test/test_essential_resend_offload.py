@@ -91,30 +91,39 @@ async def test_a_change_outside_the_briefing_sends_the_whole_envelope():
     assert wire.sent[1] == "before HEAD|[NOTES one]|REST2 after"
 
 
+_ERROR_STOP = [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("failure", "next_send"),
+    ("failure", "keeps", "next_send"),
     [
         # Failed after the model answered: nothing tells what the history kept.
         (
-            [
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason="error"),
-            ],
+            [AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"), *_ERROR_STOP],
+            True,
             "before HEAD|[NOTES two]|REST after",
         ),
-        # Failed before any output: the model never read it, so the rest is still held
-        # and only the changed briefing goes again.
-        ([AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")], "before [NOTES two] after"),
+        # Failed before any output, on a harness that keeps the conversation across
+        # it: the model never read it, so the rest is still held and only the changed
+        # briefing goes again.
+        (_ERROR_STOP, True, "before [NOTES two] after"),
+        # The same failure where the harness is not known to keep it (no answer, or
+        # a False one): the whole envelope goes again.
+        (_ERROR_STOP, False, "before HEAD|[NOTES two]|REST after"),
+        (_ERROR_STOP, None, "before HEAD|[NOTES two]|REST after"),
     ],
 )
-async def test_a_briefing_only_send_that_fails_sends_what_the_history_may_lack(failure, next_send):
+async def test_a_briefing_only_send_that_fails_sends_what_the_history_may_lack(
+    failure, keeps, next_send
+):
     delivery, wire = EssentialDelivery(), _Recorder()
-    await _drain(delivery, _bind(delivery, "[NOTES one]"), wire)
+    kwargs = {} if keeps is None else {"unanswered_failure_keeps_history": lambda: keeps}
+    await _drain(delivery, _bind(delivery, "[NOTES one]"), wire, **kwargs)
     wire.events = failure
-    await _drain(delivery, _bind(delivery, "[NOTES two]"), wire)
+    await _drain(delivery, _bind(delivery, "[NOTES two]"), wire, **kwargs)
     wire.events = list(_DONE)
-    await _drain(delivery, _bind(delivery, "[NOTES two]"), wire)
+    await _drain(delivery, _bind(delivery, "[NOTES two]"), wire, **kwargs)
     assert wire.sent[1:] == ["before [NOTES two] after", next_send]
 
 

@@ -165,7 +165,8 @@ class EssentialDelivery:
         compacted since those receipts were earned: each slot this delivery has not
         acknowledged itself takes the kept digest for *incarnation*, so a send whose
         content is unchanged carries none of it, and a changed one goes out as a
-        warm turn's would. Returns whether anything was adopted.
+        warm turn's would. The ``[RUNTIME]`` line's receipt is not taken (below).
+        Returns whether anything was adopted.
         """
         with self._lock:
             if self._conversation is None:
@@ -174,6 +175,12 @@ class EssentialDelivery:
                 kept = dict(_RETAINED.get(self._conversation) or {})
             adopted = False
             for slot, (digest, volatile_digest) in kept.items():
+                # A resume builds no [RUNTIME] follow-up line, while its session
+                # header names the resume's own surface: an adopted digest from the
+                # earlier provider would strip the next turn's line when that turn
+                # is back on the earlier surface.
+                if slot == RUNTIME_SLOT:
+                    continue
                 if slot not in self._acknowledged:
                     self._acknowledged[slot] = (incarnation, digest, self._epoch, volatile_digest)
                     adopted = True
@@ -307,6 +314,7 @@ class EssentialDelivery:
         *,
         requests_model: bool = True,
         cancel_keeps_history: Callable[[], bool] | None = None,
+        unanswered_failure_keeps_history: Callable[[], bool] | None = None,
     ) -> AsyncGenerator[EventT, None]:
         """Deduplicate only trusted, byte-matched builder content on the wire.
 
@@ -320,6 +328,14 @@ class EssentialDelivery:
         once the engine has ended the turn ``cancelled``, and a True answer
         leaves the earlier acknowledgments standing.
         What the cancelled message carried itself is still not acknowledged.
+
+        *unanswered_failure_keeps_history* answers the same for a turn that failed
+        before any model output, by an error stop or an exception
+        (``SessionCapabilities.keeps_history_on_unanswered_failure``); it is asked
+        only for a turn that ended or raised with no text and no tool call, and not
+        for a cancel or a completed turn. Without a True answer such a failure voids
+        every receipt, as any failed turn does. What the failed message carried is
+        not acknowledged either way.
         """
         from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPLETED as EVENT_COMPLETE
         from kiro_crew.agent_sdk import CONTEXT_EVENT_TEXT as EVENT_TEXT_CHUNK
@@ -406,18 +422,26 @@ class EssentialDelivery:
             # Collectors may close immediately after consuming a raw terminal.
             raise
         except BaseException as exc:
+            # An exception before any model output is judged in ``finally``, with
+            # the error stops.
             if productive or not isinstance(exc, Exception):
                 self._invalidate_attempt(attempt, epoch)
             raise
         finally:
             kept = cancelled and cancel_keeps_history is not None and cancel_keeps_history()
-            # A failure before any model output leaves the conversation the earlier
-            # receipts describe: the model never answered, and the harness holds
-            # or drops only this prompt (KAS rewinds an unanswered one before a
-            # retry, ``discard_unanswered_prompt``; kiro-cli logs a prompt only once
-            # it is answered). A replaced process has another incarnation, which
-            # voids them anyway. A cancel is judged by ``kept`` alone.
-            unanswered = not productive and not cancelled and not completed
+            # A failure before any model output, on a harness that keeps the
+            # conversation across it (*unanswered_failure_keeps_history*), leaves
+            # the conversation the earlier receipts describe: the model never
+            # answered, and the harness holds or drops only this prompt. A replaced
+            # process has another incarnation, which voids them anyway. A cancel is
+            # judged by ``kept`` alone.
+            unanswered = (
+                not productive
+                and not cancelled
+                and not completed
+                and unanswered_failure_keeps_history is not None
+                and unanswered_failure_keeps_history()
+            )
             if not (completed and productive) and not kept and not unanswered:
                 self._invalidate_attempt(attempt, epoch)
 
