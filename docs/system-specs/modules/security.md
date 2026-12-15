@@ -971,6 +971,14 @@ anything, since it is fresh per process and travels only in the launcher plan. A
 fails closed: each writing process rewrites the whole record under its own nonce, so a save
 from another process (`kirocrew config set` in a terminal) both refuses a gateway spawn whose
 window it lands in, as before, and drops the gateway's earlier entries until its next save.
+A cron script or command run refused that way runs once more from the start
+(`cron_script_procs._once_more_after_a_config_save`). `sandbox.refused_by_config_save` answers
+yes only when the launcher left its mark that it stopped before the exec (one byte on a pipe
+named by `KIROCREW_LAUNCH_REFUSED_FD`, which the exec closes, so a started command cannot write
+it or have its printed refusal line taken), and only for the pin's refusal of a changed object of
+the same kind at a published config name that held a regular file before the launch was built
+and holds a different one now. The second run takes its own pass and pin, so the pin admits
+nothing it did not admit before, and a second refusal is that run's answer.
 
 A record Kiro Crew ITSELF rewrites often therefore lives inside a sealed DIRECTORY
 instead of being sealed as a file: an `atomic_write` inside a directory renames over the
