@@ -64,6 +64,7 @@ from kiro_crew.browser_harness import (
     local_network,
     sign_in_guard,
     user_agent,
+    user_browser_proof,
 )
 from kiro_crew.browser_harness.earlier_chromium import held_profile_detail, prepare_profile
 from kiro_crew.browser_harness.env import daemon_env
@@ -1098,7 +1099,9 @@ class HarnessSupervisor:
             cfg = {}
         if discover.configured_choice(cfg) != discover.CHOICE_AUTO:
             return False
-        if choice.user_data_dir is not None and await _devtools_ws_url(choice.user_data_dir):
+        if choice.user_data_dir is not None and await _user_browser_url(
+            choice.user_data_dir, choice.kind
+        ):
             return False
         logger.info(
             "browser: %s is not accepting debugging connections; trying the next browser",
@@ -1111,7 +1114,7 @@ class HarnessSupervisor:
         name = "Chrome" if choice.kind == "user_chrome" else "Edge"
         if profile is None:
             raise BrowserUnavailable(f"{name} has no profile directory on this machine")
-        url = await _devtools_ws_url(profile)
+        url = await _user_browser_url(profile, choice.kind)
         if url is None:
             self._set(DISCONNECTED, f"turn on {name}'s remote debugging")
             raise BrowserUnavailable(
@@ -1609,6 +1612,19 @@ async def _devtools_ws_url(profile: Path) -> str | None:
     except OSError:
         pass
     return f"ws://{_LOOPBACK}:{port}{path}"
+
+
+async def _user_browser_url(profile: Path, kind: str) -> str | None:
+    """:func:`_devtools_ws_url` of the person's browser *kind* at *profile*, ``None`` also
+    when the program holding that port may not be attached (:mod:`.user_browser_proof`)."""
+    url = await _devtools_ws_url(profile)
+    if url is None:
+        return None
+    why = await asyncio.to_thread(user_browser_proof.listener_refusal, url, _PORT_PROBE_SECS)
+    if why:
+        logger.info("browser: %s debugging port is not attached: %s", kind, why)
+        return None
+    return url
 
 
 def _fd_at_or_above(fd: int, floor: int) -> int:
