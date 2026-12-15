@@ -9777,7 +9777,12 @@ rather than silently succeeding, so the UI shows a failed toggle instead of a
 no-op it reports as applied. The key it strips before rewriting is matched at
 column 0 only: an indented `inject_on_trigger:` sits inside a block scalar (a
 description that documents the flag, say), and deleting that line would rewrite
-the skill's prose while changing a setting. Every outcome is SEL-audited, rejections included —
+the skill's prose while changing a setting. Turning injection on also strips a line the
+loader reads alone as the opt-out (`inject_on_trigger : false`). A spaced key whose
+value is a block scalar stays, and the toggle returns False and writes nothing. It also
+returns False when the loader would read any other field differently: removing a line
+between a block scalar and an indented line would join that line to the block.
+Every outcome is SEL-audited, rejections included —
 turning injection off changes what the agent is guaranteed to see, so "who made
 this skill advisory, and when" has to be answerable.
 
