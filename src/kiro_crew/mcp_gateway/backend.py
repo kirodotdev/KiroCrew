@@ -585,12 +585,28 @@ class Backend:
     _parse_ui_contents = _backend_mcp_apps._parse_ui_contents
 
 
-def _default_work_dir() -> Optional[Path]:
-    """The gateway's default work dir, ``workspace_root()/_default``, or ``None``.
+def _windows_work_dir() -> Path:
+    """The gateway's default work dir on Windows: ``<data home>/run/mcp-work``.
 
-    The one ``--work-dir`` the rewriter writes into every stub, and the one cwd the
-    daemon spawns a backend in (``daemon.launch.env_target_resolver``) and is willing
-    to recreate (``_restore_default_work_dir``).
+    Windows starts every backend without a sandbox, so it does not start in
+    ``_default``, the folder chats with no session key work in: a file an agent
+    writes into a backend's start folder must not become part of how that backend
+    starts. The agent's file tools can neither read nor write ``run``. Named
+    without creating anything; the rewrite pass creates it. Real-path spelled, as
+    ``workspace_root`` is, because the stub registers its ``--work-dir`` resolved.
+    """
+    from kiro_crew.config.paths import peek_data_home
+
+    return Path(os.path.realpath(peek_data_home() / "run" / "mcp-work"))
+
+
+def _default_work_dir() -> Optional[Path]:
+    """The gateway's default work dir, or ``None``.
+
+    ``workspace_root()/_default``, or :func:`_windows_work_dir` on Windows. The one
+    ``--work-dir`` the rewriter writes into every stub, and the one cwd the daemon
+    spawns a backend in (``daemon.launch.env_target_resolver``) and is willing to
+    recreate (``_restore_default_work_dir``).
 
     The gateway hands the daemon the exact directory its rewrite used
     (``manager.BACKEND_WORK_DIR_ENV``), and that wins: resolving it again here
@@ -609,6 +625,8 @@ def _default_work_dir() -> Optional[Path]:
         return Path(pinned)
 
     try:
+        if platform_compat.IS_WINDOWS:
+            return _windows_work_dir()
         return workspace_root(create=False) / "_default"
     except (OSError, ValueError):
         return None
@@ -617,8 +635,8 @@ def _default_work_dir() -> Optional[Path]:
 def _restore_default_work_dir(work_dir: str, server_name: str) -> None:
     """Recreate the gateway's default work dir when it is *work_dir* and has vanished.
 
-    Every stub the rewriter writes registers ``workspace_root()/_default`` as its
-    ``--work-dir``, and only the rewrite pass creates it, so once it is removed
+    Every stub the rewriter writes registers that default as its ``--work-dir``,
+    and only the rewrite pass creates it, so once it is removed
     every cold spawn would fail on its cwd until a restart re-runs the rewrite.
 
     The rule is deliberately narrow. *work_dir* arrives in a stub's register
