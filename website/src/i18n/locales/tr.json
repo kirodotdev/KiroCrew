@@ -3103,6 +3103,7 @@
       "list_title_add": "“{{item}}” öğesini şuraya ekle: {{label}}",
       "list_title_remove": "“{{item}}” öğesini şuradan kaldır: {{label}}",
       "mcp_server_learn_more": "Daha fazla bilgi",
+      "mcp_server_restart_cost": "Bu sunucu paylaşıldığı ya da artık paylaşılmadığı için, yeniden başlatma kutusu işaretli olmasa bile “Uygula” düğmesine bastığınızda açık sohbetleriniz yeniden başlatılır. Yanıt veren bir sohbet, yanıtı bitince yeniden başlatılır.",
       "mcp_server_share": "Bu sunucuyu diğer sohbetlerle ve Bot'larla paylaş",
       "mcp_server_use_now": "Kullanmak için açık sohbetleri yeniden başlatın",
       "mcp_server_use_now_remove": "Kullanımı bırakmak için açık sohbetleri yeniden başlatın",

@@ -181,6 +181,7 @@
     "components.changeCards.import_name_empty": "Hint under the name field of a bot import card when the field is empty.",
     "components.changeCards.import_name_invalid": "Error under the name field of a bot import card when the server refuses the typed name.",
     "components.changeCards.import_name_taken": "Error under the name field of a bot import card: another bot has this name, or was first created with it (a rename keeps the original name reserved).",
+    "components.changeCards.mcp_server_restart_cost": "Line under the options of an MCP server change card, shown when its Apply restarts open chats whatever the restart box says (the card shares the server, changes a shared one, or stops sharing it). \"The restart box\" is the \"Restart open chats\" option right above the line. A busy chat is one in the middle of a reply. A consequence, not an instruction.",
     "components.changeCards.memory_new": "Small label before a memory's replacement text on a bot's memory cleanup card row that edits it; means 'the text it will have after Apply'.",
     "components.changeCards.memory_now": "Small label before a memory's current text on a bot's memory cleanup card row that edits it; means 'the text as it is today'.",
     "components.changeCards.reason_why": "Label of the row on an MCP server change card that shows why the agent asks for the change; a noun heading meaning 'reason', not a question.",

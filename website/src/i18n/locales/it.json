@@ -7953,6 +7953,7 @@
       "mcp_server_use_now_remove": "Riavvia le chat aperte per smettere di usarlo",
       "mcp_server_share": "Condividi questo server con altre chat e Bots",
       "mcp_server_learn_more": "Scopri di più",
+      "mcp_server_restart_cost": "Poiché questo server è condiviso, o smette di esserlo, le tue chat aperte si riavviano quando premi Applica, anche se la casella del riavvio non è spuntata. Una chat che sta rispondendo si riavvia quando finisce la risposta.",
       "reason_why": "Perché",
       "carried_show_code": "Mostra codice",
       "kind_workflow_save": "Workflow da salvare",

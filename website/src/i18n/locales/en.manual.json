@@ -4389,6 +4389,7 @@
       "mcp_server_use_now_remove": "Restart open chats to stop using it",
       "mcp_server_share": "Share this server with other chats and Bots",
       "mcp_server_learn_more": "Learn more",
+      "mcp_server_restart_cost": "Because this server is shared, or stops being shared, pressing Apply restarts your open chats, even with the restart box unticked. A busy chat restarts when its reply ends.",
       "reason_why": "Why",
       "carried_show_code": "Show code",
       "kind_workflow_save": "Workflow to save",
