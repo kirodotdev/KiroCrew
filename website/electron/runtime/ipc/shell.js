@@ -1277,6 +1277,23 @@ function registerShell(deps) {
       const pane = paneForSender(event, "relay-crew:pane-close", endpointId);
       if (pane) pane.close();
     });
+    // Connected computers (29949): the native consent for sharing this
+    // computer with one of the local gateway's Remote Crews. The page passes
+    // only that crew's id; the crew name, local tools and folder all come from
+    // a consent-only desktop host this process spawns and the OS picker here,
+    // and only that host writes the grant, so a page cannot widen what is
+    // granted and no HTTP caller can grant at all. Registered only where the
+    // preload exposes its bridge (Linux with a local gateway).
+    if (deps.connectedComputersEnabled === true) {
+      deps.ipcMain.handle("connected-computers:share", async (event, instanceId) => {
+        await (0, deps.assertLocalDashboard)(event, "connected-computers:share");
+        return deps.connectedComputers.shareFromDashboard(instanceId, {
+          dialog: deps.dialog,
+          window: deps.windows.windowForWebContents(event.sender) || null,
+          openHost: deps.openConnectedComputersConsentHost,
+        });
+      });
+    }
     deps.ipcMain.handle("zoom:get", (event) =>
       deps.windows.chrome.getZoom(event.sender));
     deps.ipcMain.handle("zoom:set", (event, factor) =>

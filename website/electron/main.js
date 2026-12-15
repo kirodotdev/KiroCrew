@@ -631,6 +631,12 @@ const gateway = createGatewaySupervisor({
 // The preview switch is read by the host before it starts, off the main
 // thread; the menu items stay hidden unless the host runs, so with the preview
 // off nothing is shown and no host runs.
+// The dashboard's share bridge (preload `connectedComputersAPI`): Linux with a
+// local gateway, the case the native menu does not serve. Every share starts a
+// consent-only desktop host, which reads the switch at its hello and refuses
+// when the preview is off.
+const CONNECTED_COMPUTERS_BRIDGE = process.platform === "linux" && isLocalGatewayEnabled(store);
+
 const desktopSharing = process.platform !== "linux" || isLocalGatewayEnabled(store)
   ? null
   : createDesktopSharing({
@@ -687,6 +693,7 @@ windows = createWindowLifecycle({
   onConnectionEdited: syncConnectedComputers,
   downloadExpectations,
   desktopSharing,
+  connectedComputersBridge: CONNECTED_COMPUTERS_BRIDGE,
 });
 
 const ipcRegistrar = createIpcRegistrar({
@@ -705,6 +712,8 @@ const ipcRegistrar = createIpcRegistrar({
   readInternalSecret,
   fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
+  connectedComputersEnabled: CONNECTED_COMPUTERS_BRIDGE,
+  openConnectedComputersConsentHost: () => gateway.connectedComputersConsentHost(),
 });
 
 /**

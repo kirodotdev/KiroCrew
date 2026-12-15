@@ -427,6 +427,24 @@ function createGatewaySupervisor({
     clearTimeoutFn,
   });
 
+  // A fresh consent-only host for one share asked for from the local gateway's
+  // dashboard (connected-computers.js). The host reads the switch itself at
+  // hello and answers "disabled" when it is off, so no preview query runs here.
+  function createConnectedComputersConsentHost() {
+    return createConnectedComputersHost({
+      enabled: () => true,
+      consentOnly: true,
+      spawn,
+      resolveBin: resolveGatewayBin,
+      getEnv: connectedComputersHostEnv,
+      getInstances: () => instancesFromStore(store),
+      supported: processObj.platform === "linux",
+      log: glog,
+      setTimeoutFn,
+      clearTimeoutFn,
+    });
+  }
+
   // How long a launch waits for a managed forward to come up before asking the
   // port. ssh's own connect budget is 15s (DEFAULT_CONNECT_TIMEOUT_SECS on the
   // Python side); a little over it lets one full attempt land.
@@ -1535,6 +1553,7 @@ function createGatewaySupervisor({
     // no local gateway does (issue 29949; main.js decides when to start it).
     connectedComputers: () => connectedComputersHost,
     connectedComputersPreview: readConnectedComputersPreview,
+    connectedComputersConsentHost: createConnectedComputersConsentHost,
     // The AppImage's bundled launcher, so recovery text names a command that runs.
     connectedComputersCli: () => appImageBundledCliPath(processObj.env, resolveGatewayBin),
   });

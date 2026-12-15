@@ -554,7 +554,13 @@ left as the user set it.
 
 ### Sharing this computer
 
-Connected computers is a default-off, Linux-only preview. Without a local
+Connected computers is a default-off, Linux-only preview. A local dashboard
+asks to share with one of its gateway's Remote Crews through
+`connected-computers:share`, passing only that crew's id. The desktop shell
+checks the sender through the existing local-dashboard gate, starts a
+consent-only desktop host for that one share, reads the crew name and local
+tools from it, asks for a folder and each local tool in native dialogs, and
+hands the answers to that host, which writes the grant. Without a local
 gateway, the Connection menu offers Share This Computer, Sharing Status and
 Turn Off Sharing. The target is the focused window's saved Remote Crew
 connection, never a renderer-supplied host or folder. The desktop host reads

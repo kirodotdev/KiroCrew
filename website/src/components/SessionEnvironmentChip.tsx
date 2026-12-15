@@ -10,6 +10,9 @@ import { ApiError, apiErrorCode } from '../api/apiError'
 import ErrorNotice from './ErrorNotice'
 import { SLOT_ENVIRONMENT_RETRY, START_POLL_MS, slotEnvironmentQueryKey, useEnvironmentStartLabel } from './sessionEnvironmentHooks'
 import { agentSwitchFailureMessage } from '../utils/agentSwitchFeedback'
+import { usePreviewFlag } from '../hooks/usePreviewFlag'
+import { PREVIEW_CONNECTED_COMPUTERS } from '../utils/previewFlags'
+import { BoundComputerNote, ConnectedComputerDetail, ConnectedComputerGlyph, isConnectedComputer } from './connectedComputerEnvironment'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -100,6 +103,8 @@ interface Props {
  *  exist (or on an app caller's 403). */
 /** The provider's decorative brand mark; an unknown provider keeps the generic cloud. */
 function ProviderGlyph({ provider, size }: { provider?: string; size: number }) {
+  const connectedComputersOn = usePreviewFlag(PREVIEW_CONNECTED_COMPUTERS)
+  if (connectedComputersOn && isConnectedComputer(provider)) return <ConnectedComputerGlyph size={size} />
   const mark = provider === 'coder' ? <CoderIcon size={Math.round(size * 0.8)} />
     : provider === 'sprites' ? <FlyIcon size={size} />
       : provider === 'boxd' ? <BoxdIcon size={size} />
@@ -119,6 +124,7 @@ export default function SessionEnvironmentChip(props: Props) {
 }
 
 function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
+  const connectedComputersOn = usePreviewFlag(PREVIEW_CONNECTED_COMPUTERS)
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const key = slotEnvironmentQueryKey(slot)
@@ -227,10 +233,22 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
 
   // Which locked status follows where the chat is BOUND, not a pick still in
   // flight: a switch the lock overtook never ran, so it gets no health card.
-  if (locked && data.profile == null) {
+  const bound = data.profiles.find((p) => p.id === data.profile)
+  // One of the user's own computers: no machine metrics are read from it, and a
+  // chat bound to it that cannot run there says so instead of moving (B10, B12).
+  const ownComputer = connectedComputersOn && data.profile != null && isConnectedComputer(data.provider ?? bound?.provider)
+  const computerNote = ownComputer && pending === undefined
+    ? <BoundComputerNote profile={bound} name={bound?.name ?? data.profile ?? ''} />
+    : null
+  // With a note the group may shrink and wrap, so the sentence breaks onto its
+  // own line inside a narrow pane instead of pushing the shelf past its edge.
+  const groupClass = computerNote
+    ? 'flex flex-wrap items-center min-w-0 shrink pr-2 border-r border-border'
+    : 'flex items-center min-w-0 shrink-0 pr-2 border-r border-border'
+  if (locked && (data.profile == null || ownComputer)) {
     // A muted status with a lock, so it does not read as the picker.
     return (
-      <div className="flex items-center min-w-0 shrink-0 pr-2 border-r border-border">
+      <div className={groupClass}>
         <span
           data-testid="composer-environment-chip"
           title={title}
@@ -242,6 +260,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
           {/* Said in words, not by the padlock alone; the full sentence is the name. */}
           {!compact && <span aria-hidden className="text-[11px]">{t('sessionEnvironments.picker.fixedLabel')}</span>}
         </span>
+        {computerNote}
         {/* A switch refused because the chat locked meanwhile still says why. */}
         {chooseError}
         {announce}
@@ -266,7 +285,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   }
 
   return (
-    <div className="flex items-center min-w-0 shrink-0 pr-2 border-r border-border">
+    <div className={groupClass}>
       <DropdownMenu onOpenChange={(open) => { if (open) void refetch() }}>
         <DropdownMenuTrigger asChild>
           <button
@@ -302,14 +321,23 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
             {data.profiles.map((p) => (
-              <DropdownMenuRadioItem key={p.id} value={p.id} title={p.workdir} disabled={choose.isPending}>
+              <DropdownMenuRadioItem
+                key={p.id}
+                value={p.id}
+                title={connectedComputersOn && isConnectedComputer(p.provider) && p.label_is_shared
+                  ? `${p.workdir} · ${t('connectedComputers.deviceId', { id: p.id })}`
+                  : p.workdir}
+                disabled={choose.isPending}
+              >
                 <ProviderGlyph provider={p.provider} size={14} />
                 <span className="flex flex-col min-w-0 flex-1">
                   <span className="truncate">{p.name}</span>
                   {/* Profiles often share a folder; the template tells them apart. */}
-                  <span className="truncate text-[12px] text-muted font-mono">
-                    {p.template || p.workdir}
-                  </span>
+                  {connectedComputersOn && isConnectedComputer(p.provider) ? <ConnectedComputerDetail profile={p} /> : (
+                    <span className="truncate text-[12px] text-muted font-mono">
+                      {p.template || p.workdir}
+                    </span>
+                  )}
                 </span>
                 {mark(p.id)}
               </DropdownMenuRadioItem>
@@ -321,6 +349,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
           </p>
         </DropdownMenuContent>
       </DropdownMenu>
+      {computerNote}
       {chooseError}
       {/* Announces each STAGE once. The visible label ticks every second, so
           it must not be the live region itself. */}
