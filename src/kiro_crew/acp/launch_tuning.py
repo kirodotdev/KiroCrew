@@ -164,7 +164,8 @@ async def switch_launch_model(
     as unavailable, so a picker answers 4xx and a fallback walk skips it. *effort*,
     when given, rides the same relaunch.
     """
-    if _foreign_to(client, model_id):
+    # Off the loop: a Strands id is checked against the saved provider list.
+    if await asyncio.to_thread(_foreign_to, client, model_id):
         raise AcpModelUnavailable(model_id, [], backend=client.backend)
     if not await switch_launch_tuning(client, model=model_id, effort=effort):
         return

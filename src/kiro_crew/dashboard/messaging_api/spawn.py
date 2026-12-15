@@ -313,7 +313,12 @@ async def _requested_backend(
 
 
 def _qualified_model_refusal(
-    request: web.Request, model: str, backend: str | None, raw_backend: object
+    request: web.Request,
+    model: str,
+    backend: str | None,
+    raw_backend: object,
+    *,
+    strands_foreign: bool = False,
 ) -> web.Response | None:
     """Refuse a ``provider/model`` id that the backend this request names cannot take.
 
@@ -321,13 +326,13 @@ def _qualified_model_refusal(
     check alone. A backend takes such ids when the models picker lists its models:
     one that resolves its model from an advertised list, or one that takes its model
     at launch (Strands, whose every model but ``auto`` is ``<provider>/<model>``), for
-    an id :func:`strands_model_is_foreign` reads as its own: the launch drops any other.
+    an id :func:`strands_model_is_foreign` reads as its own (*strands_foreign*, computed off
+    the loop by the caller): the launch drops any other.
     Once a backend has advertised a list, the id must be on it, read as the models
     picker reads it. An empty list is trusted.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
     from kiro_crew.agent_sdk.capabilities import capabilities_for
-    from kiro_crew.agent_sdk.drivers.acp import strands_model_is_foreign
     from kiro_crew.dashboard.handlers.agents import _advertised_backend_models
 
     if backend is None or "/" not in model:
@@ -336,7 +341,7 @@ def _qualified_model_refusal(
     # narrowed to the ids the Strands launch keeps.
     if not (
         capabilities_for(backend).resolves_model_from_advertised_list
-        or (backend in ACP_BACKENDS_MODEL_AT_LAUNCH and not strands_model_is_foreign(model))
+        or (backend in ACP_BACKENDS_MODEL_AT_LAUNCH and not strands_foreign)
     ):
         return web.json_response(
             {
@@ -678,7 +683,16 @@ async def api_spawn(request: web.Request) -> web.Response:
         return backend_refusal
     # The name of the backend the run starts on, as the request spells it.
     ran_on = _backend_name(backend) if backend is not None else None
-    model_refusal = _qualified_model_refusal(request, cleaned.get("model") or "", backend, ran_on)
+    requested_model = cleaned.get("model") or ""
+    from kiro_crew.agent_sdk.drivers.acp import strands_model_is_foreign
+
+    # Off the loop: a Strands id is checked against the saved provider list.
+    strands_foreign = "/" in requested_model and await asyncio.to_thread(
+        strands_model_is_foreign, requested_model
+    )
+    model_refusal = _qualified_model_refusal(
+        request, requested_model, backend, ran_on, strands_foreign=strands_foreign
+    )
     if model_refusal is not None:
         return model_refusal
     parent_session = body.get("parent_session", "")

@@ -386,8 +386,8 @@ Each item's pane in Settings → Secrets has a **Used by** card. It lists the pl
   entries Kiro Crew keeps for an owner-added remote server.
 - **File**: a `secret://NAME` line on a credential key of the data-home `.env`.
 - **Scheduled job**: an approved secret grant on the job.
-- **Setting**: `agent.deepseek_env`, `agent.strands_env` or
-  `tunnel.relay_lease_credential`.
+- **Setting**: `agent.deepseek_env`, `agent.strands_env`, the key of an
+  `agent.strands_providers` entry, or `tunnel.relay_lease_credential`.
 - **Connection**: the sign-in entries of a Connections card.
 - **Integration**: the Bitbucket Server host token, the Linear API key, the Jev
   decision key (while referenced and consented to) and vault-sourced

@@ -63,7 +63,13 @@ from kiro_crew.acp.harness.strands_keys import (
     remove_keys_dir,
     write_keys_file,
 )
-from kiro_crew.acp.harness.strands_presets import strands_chat_wire
+from kiro_crew.acp.harness.strands_presets import (
+    ANTHROPIC_AUTH_FLAG,
+    OPENAI_WIRE_CHAT,
+    OPENAI_WIRE_FLAG,
+    strands_chat_wire,
+    strands_preset_flags,
+)
 from kiro_crew.acp.harness.strands_project_pin import project_pin_issue
 from kiro_crew.acp.mcp_startable import prune_unstartable
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
@@ -638,6 +644,72 @@ def _strands_configured_model() -> str:
     return strands_configured_model(agent.strands_provider, agent.strands_model)
 
 
+# ── agent.strands_providers: the user's own provider list ──
+
+
+def _strands_provider_entry_for(model: str) -> dict[str, Any] | None:
+    """The ``agent.strands_providers`` entry a ``<id>/<model>`` launch names. Blocking.
+
+    ``None`` for a built-in ``<provider>/<model>`` id and for no model. A prefix that
+    is neither a built-in provider nor a listed entry -- an entry removed since the
+    chat picked it -- raises :exc:`ValueError` naming the entry, as does an entry
+    the rules refuse, so the session is refused rather than started elsewhere.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.strands_providers import (
+        strands_provider_entry,
+        strands_provider_entry_issue,
+    )
+
+    prefix, sep, rest = model.partition("/")
+    if not sep or not rest or prefix in STRANDS_PROVIDERS:
+        return None
+    entry = strands_provider_entry(KiroCrewConfig.load().agent.strands_providers, prefix)
+    if entry is None:
+        raise ValueError(
+            f"This chat runs on the Strands provider {prefix!r}, which "
+            "agent.strands_providers no longer lists. Pick another model for this chat, "
+            "or add the provider again under Settings > Agent Harness > Strands > Your "
+            "providers."
+        )
+    issue = strands_provider_entry_issue(entry)
+    if issue:
+        raise ValueError(f"agent.strands_providers entry {prefix!r} {issue}.")
+    return entry
+
+
+def strands_entry_flags(entry: dict[str, Any]) -> dict[str, str]:
+    """The key-file flags an entry launches with: its preset's, then its own wire's.
+
+    The entry's wire wins over the preset's row: ``openai-chat`` always writes the
+    Chat flag, and every other wire drops it.
+    """
+    flags = strands_preset_flags(entry.get("preset", ""))
+    if entry["wire"] == "openai-chat":
+        flags[OPENAI_WIRE_FLAG] = OPENAI_WIRE_CHAT
+    else:
+        flags.pop(OPENAI_WIRE_FLAG, None)
+    return flags
+
+
+def strands_entry_names(entry: dict[str, Any], flags: dict[str, str]) -> dict[str, str]:
+    """The entry's settings by key-file name: the key a reference, the rest plain."""
+    from kiro_crew.config.strands_providers import strands_entry_key_names
+
+    return strands_entry_key_names(entry, bearer=flags.get(ANTHROPIC_AUTH_FLAG) == "bearer")
+
+
+def _strands_entry_env(names: dict[str, str]) -> dict[str, str]:
+    """An entry's settings resolved from the vault. Blocking.
+
+    Every failure is a :exc:`ValueError` naming the setting, never the value.
+    """
+    resolved, _secret_keys = resolve_secret_uris(
+        names, Path(config_dir()), subject="agent.strands_providers"
+    )
+    return resolved
+
+
 def _state_dir(home: Path) -> str:
     """Where the CLI stores this harness's sessions: under its own ``~/.strands/cli``.
 
@@ -749,7 +821,26 @@ def strands_model_is_foreign(model: str) -> bool:
     provider, sep, rest = model.partition("/")
     if sep and rest and provider in STRANDS_PROVIDERS:
         return False
+    # A user's own provider entry is Strands' own too, even when another harness's
+    # catalog happens to list the same ``<id>/<model>`` spelling.
+    if sep and rest and provider in _strands_provider_entry_ids():
+        return False
     return bool(model_scope.foreign_namespaces(model, "strands"))
+
+
+def _strands_provider_entry_ids() -> frozenset[str]:
+    """The ids of ``agent.strands_providers``; empty when the config cannot be read.
+
+    Blocking: reads the config. Async callers run it off the loop.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        entries = KiroCrewConfig.load().agent.strands_providers
+    except Exception:  # noqa: BLE001 -- an unreadable config names no entry
+        logger.debug("Strands: provider list unreadable for the model check", exc_info=True)
+        return frozenset()
+    return frozenset(str(e.get("id", "")) for e in entries)
 
 
 def strands_model_args(model: str | None) -> list[str]:
@@ -1124,6 +1215,9 @@ class StrandsLaunch(ProcessAdapter):
         # (``strands_presets.strands_preset_flags``). The built-in agent.strands_env
         # names no preset, so it has none.
         self._preset_flags: dict[str, str] = {}
+        # The agent.strands_providers entry this launch runs on, by key-file name
+        # (the key still a ``secret://`` reference). Empty: the built-in settings.
+        self._entry_names: dict[str, str] = {}
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Resolve the CLI, check its Node, seal the gate, write MCP, then prove the gate."""
@@ -1155,7 +1249,6 @@ class StrandsLaunch(ProcessAdapter):
             )
         try:
             self._project, self._project_pin = await asyncio.to_thread(_strands_user_project)
-            vault_env_names = await asyncio.to_thread(_strands_vault_env_names)
         except ValueError as exc:
             raise AcpError(str(exc), transient=False, user_worded=True) from None
         self._state_dir = _state_dir(ctx.home)
@@ -1164,6 +1257,21 @@ class StrandsLaunch(ProcessAdapter):
             model_args = await asyncio.to_thread(
                 strands_launch_model_args, ctx.model or session._model, _strands_configured_model
             )
+            picked = strands_launched_model(model_args)
+            entry = await asyncio.to_thread(_strands_provider_entry_for, picked)
+            if entry is None:
+                self._preset_flags, self._entry_names = {}, {}
+                vault_env_names = await asyncio.to_thread(_strands_vault_env_names)
+            else:
+                # The CLI knows only its built-in prefixes: run the entry's model on
+                # its wire's, with only the entry's own settings in the key file.
+                from kiro_crew.config.strands_providers import STRANDS_PROVIDER_WIRE_PREFIX
+
+                self._preset_flags = strands_entry_flags(entry)
+                self._entry_names = strands_entry_names(entry, self._preset_flags)
+                vault_env_names = tuple(sorted(self._entry_names))
+                wire_prefix = STRANDS_PROVIDER_WIRE_PREFIX[entry["wire"]]
+                model_args = ["--model", f"{wire_prefix}/{picked.partition('/')[2]}"]
         except ValueError as exc:
             raise AcpError(str(exc), transient=False, user_worded=True) from None
         sdk_issue = await asyncio.to_thread(
@@ -1182,7 +1290,7 @@ class StrandsLaunch(ProcessAdapter):
         ]
         # What the session reports as its model is what it launched with: a pin
         # this harness left out (another harness's) never ran, so it is not kept.
-        session._model = strands_launched_model(model_args) or DEFAULT_MODEL
+        session._model = picked or DEFAULT_MODEL
         # The session's projected array, translated into the launch file. The wire
         # array stays empty: the CLI refuses a non-empty one in project mode. This
         # launch reads the spec as it is now, so an MCP change marked before this
@@ -1355,7 +1463,10 @@ class StrandsLaunch(ProcessAdapter):
         """
         self.apply_spawn_env(env)
         try:
-            vault_env = await to_thread(_strands_vault_env)
+            if self._entry_names:
+                vault_env = await to_thread(_strands_entry_env, self._entry_names)
+            else:
+                vault_env = await to_thread(_strands_vault_env)
         except ValueError as exc:
             _refuse(str(exc))
         withheld = sorted({*vault_env, *STRANDS_CREDENTIAL_NAMES, *STRANDS_HOST_PROVIDER_NAMES})

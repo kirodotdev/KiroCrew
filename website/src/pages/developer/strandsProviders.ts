@@ -102,6 +102,95 @@ export function readStrandsModel(cfg: unknown): string {
   return model === STRANDS_MODEL_AUTO ? '' : model
 }
 
+/** The config path of the user's own provider list (`agent.strands_providers`). */
+export const STRANDS_PROVIDERS_KEY = 'agent.strands_providers'
+
+/** How a list entry talks to its vendor. The first three carry a base URL; the
+ *  last three are the built-in prefixes, so OpenAI, Anthropic, Bedrock and Gemini
+ *  can be entries too. */
+export type StrandsWire = 'openai-responses' | 'openai-chat' | 'anthropic' | 'bedrock' | 'bedrock-mantle' | 'google'
+
+export const STRANDS_WIRES: readonly StrandsWire[] = [
+  'openai-responses', 'openai-chat', 'anthropic', 'bedrock', 'bedrock-mantle', 'google',
+]
+
+/** One entry of `agent.strands_providers`, in the config's own spelling. */
+export interface StrandsProviderEntry {
+  /** Slug; a chat picks `<id>/<model>`. */
+  id: string
+  /** The preset it was made from, or `custom`. */
+  preset: string
+  wire: StrandsWire
+  /** Empty for the wires that take none. */
+  base_url: string
+  /** `secret://<name>`, or empty (a loopback server with no key). */
+  key: string
+  models: string[]
+  /** Only for the two Bedrock wires. */
+  region: string
+}
+
+/** Whether *wire* sends to a base URL the user names. */
+export function wireTakesBaseUrl(wire: StrandsWire): boolean {
+  return wire === 'openai-responses' || wire === 'openai-chat' || wire === 'anthropic'
+}
+
+/** Whether *wire* needs a region. */
+export function wireNeedsRegion(wire: StrandsWire): boolean {
+  return wire === 'bedrock' || wire === 'bedrock-mantle'
+}
+
+function text(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : ''
+}
+
+/** `agent.strands_providers` as entries; a malformed row is skipped. */
+export function readStrandsProviderEntries(cfg: unknown): StrandsProviderEntry[] {
+  const agent = (cfg as { agent?: unknown } | undefined)?.agent
+  const raw = (agent as { strands_providers?: unknown } | undefined)?.strands_providers
+  if (!Array.isArray(raw)) return []
+  const out: StrandsProviderEntry[] = []
+  for (const row of raw) {
+    if (!row || typeof row !== 'object') continue
+    const r = row as Record<string, unknown>
+    const id = text(r.id)
+    const wire = text(r.wire) as StrandsWire
+    if (!id || !STRANDS_WIRES.includes(wire)) continue
+    out.push({
+      id,
+      preset: text(r.preset),
+      wire,
+      base_url: text(r.base_url),
+      key: text(r.key),
+      models: Array.isArray(r.models) ? r.models.map(text).filter(Boolean) : [],
+      region: text(r.region),
+    })
+  }
+  return out
+}
+
+/** The vault entry a new key for entry *id* goes under: the first of
+ *  `STRANDS_P_<id>_KEY`, `..._KEY_2`, `..._KEY_3`, ... that the vault does not hold
+ *  (*taken*). A save never overwrites a vault entry, so neither the key the entry
+ *  names now nor one another setting still reads can be lost to a refused save. */
+export function strandsEntryVaultName(id: string, taken: readonly string[] = []): string {
+  const first = ['STRANDS_P', id, 'KEY'].join('_')
+  if (!taken.includes(first)) return first
+  for (let n = 2; ; n++) {
+    const name = `${first}_${n}`
+    if (!taken.includes(name)) return name
+  }
+}
+
+/** Why *id* cannot name a new entry, or null. The gateway checks the same rules;
+ *  this only answers before the round trip. */
+export function strandsEntryIdProblem(id: string, taken: readonly string[]): 'format' | 'builtin' | 'taken' | null {
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) return 'format'
+  if (STRANDS_PROVIDERS.some(p => p.id === id)) return 'builtin'
+  if (taken.includes(id)) return 'taken'
+  return null
+}
+
 /**
  * Whether new sessions need a model named for *provider*. With `auto` the backend
  * passes no `--model`, and the project then runs its own default, a Bedrock model,

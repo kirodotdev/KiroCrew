@@ -1595,7 +1595,10 @@ def test_resolve_spawn_records_the_launched_model_not_the_pin() -> None:
 
     source = inspect.getsource(strands_mod.StrandsLaunch.resolve_spawn)
     after = source[source.index("strands_launch_model_args") :]
-    assert "session._model = strands_launched_model(model_args) or DEFAULT_MODEL" in after
+    # ``picked`` is the launched model before a provider entry's id is swapped for
+    # its wire's prefix, so the picker keeps showing the ``<entry>/<model>`` chosen.
+    assert "picked = strands_launched_model(model_args)" in after
+    assert "session._model = picked or DEFAULT_MODEL" in after
 
 
 def test_aws_profile_is_not_a_mapping_the_sandboxed_child_could_use() -> None:

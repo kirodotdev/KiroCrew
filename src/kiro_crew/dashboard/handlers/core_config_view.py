@@ -225,6 +225,14 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
     _walk(masked, JSON_SCHEMA)
 
+    # ``agent.strands_providers[].key`` holds a ``secret://`` reference, which the
+    # card reads to show the key as saved. A hand-edited plain-text key is masked:
+    # the list is not a sensitive field as a whole, because its URLs and models are not.
+    for entry in (masked.get("agent") or {}).get("strands_providers") or []:
+        key = entry.get("key") if isinstance(entry, dict) else None
+        if isinstance(key, str) and key and not key.startswith("secret://"):
+            entry["key"] = _SENSITIVE_MASK
+
     # ``hooks`` is a free-form dict outside the schema, so the walk above cannot
     # see the legacy bearer token kept there. Masked the same way. No write path
     # of this endpoint can echo the mask back: the PATCH allowlist names no

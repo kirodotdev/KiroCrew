@@ -55,6 +55,7 @@
         "strands_project_sha256": "",
         "strands_provider": "bedrock",
         "strands_model": "auto",
+        "strands_providers": [],
         "sweep_agents_backups": false,
         "sandbox": "auto",
         "harness_sandbox": {},
@@ -868,6 +869,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": "auto"
+    },
+    {
+      "path": "agent.strands_providers",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Strands providers",
+      "help": "Your own model providers for the Strands harness ('strands' backend), each a vendor with its own key, base URL and models, set up under Settings > Agent Harness > Strands > Your providers. Each entry has 'id' (a lowercase slug, not a built-in provider name), 'preset', 'wire' (openai-responses, openai-chat, anthropic, bedrock, bedrock-mantle or google), 'base_url' (https, or http to this machine; only for the first three wires), 'key' (a 'secret://<vault name>' reference; empty only for a server on this machine), 'models' (model ids) and 'region' (the two Bedrock wires only). A chat picks '<id>/<model>' in its model picker; that launch hands the harness only this entry's settings, never agent.strands_env. A chat on a removed entry is refused at its next start. Ignored by every other backend.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "agent.strands_providers.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "agent.sweep_agents_backups",

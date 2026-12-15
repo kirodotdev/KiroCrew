@@ -56,7 +56,7 @@ def _app(crons: _FakeCrons) -> web.Application:
 
 def _config(deepseek: dict[str, str] | None = None) -> SimpleNamespace:
     return SimpleNamespace(
-        agent=SimpleNamespace(deepseek_env=deepseek or {}, strands_env={}),
+        agent=SimpleNamespace(deepseek_env=deepseek or {}, strands_env={}, strands_providers=[]),
         tunnel=SimpleNamespace(relay_lease_credential=""),
         dashboard=SimpleNamespace(bitbucket_server_hosts=[]),
         decisions=SimpleNamespace(provider=SimpleNamespace(api_key="", endpoint="")),
