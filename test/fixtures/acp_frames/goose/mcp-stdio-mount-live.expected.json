@@ -156,7 +156,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "chatcmpl-6",
+        "message_id": "chatcmpl-5",
         "text": "Done."
       }
     ],
@@ -171,7 +171,7 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      1232,
+      1223,
       1,
       0,
       0
