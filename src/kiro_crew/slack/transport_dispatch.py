@@ -574,6 +574,7 @@ async def handle_message_transport(
             show_thinking=show_thinking,
             user_display_name=user_display_name,
             start_priority=start_priority,
+            inbound_route=inbound_route,
         )
         return
     _shared_asks_every_call = _shared_trust not in (None, SHARED_TRUST_OWNER)

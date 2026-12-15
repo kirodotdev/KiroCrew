@@ -631,3 +631,30 @@ def test_thread_follow_admits_a_reply_in_a_chat_users_own_session(monkeypatch):
 
     assert _admits(FRIEND)
     assert not _admits(PAL)  # another person's reply is not theirs to follow
+
+
+def test_a_chat_turn_reads_the_live_slack_settings_and_keeps_its_spool_route(monkeypatch):
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.messaging.inbound_spool import InboundRoute
+
+    cfg = _cfg()
+    cfg.slack.reactions_enabled = False
+    cfg.slack.show_thinking = False
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+    renderer = MagicMock()
+    monkeypatch.setattr(shared_chat_turn, "SlackRenderer", renderer)
+    seen: list = []
+
+    async def _drive(turn, *, sessions, ctx_builder):
+        seen.append(turn)
+
+    monkeypatch.setattr(shared_chat_turn, "drive_turn", _drive)
+    route = InboundRoute(conversation_id="C1", text="hi", user_id=FRIEND, thread_id=KEY_TS)
+    asyncio.run(
+        shared_chat_turn.run_shared_chat_turn(
+            MagicMock(), MagicMock(), "C1", "hi", None, KEY_TS, FRIEND, inbound_route=route
+        )
+    )
+    kw = renderer.call_args.kwargs
+    assert kw["reactions_enabled"] is False and kw["show_thinking"] is False
+    assert seen[0].inbound_route is route

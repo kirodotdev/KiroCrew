@@ -21,6 +21,7 @@ from typing import Any
 
 from kiro_crew.messaging.dispatch import TOOLLESS_TURN_AGENT, ChannelTurn, drive_turn
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
+from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.queue_drain import owner_token
 from kiro_crew.slack.renderer import SlackRenderer
 from kiro_crew.start_priority import StartPriority
@@ -45,12 +46,26 @@ async def run_shared_chat_turn(
     user_id: str,
     *,
     context_builder: Any = None,
-    reactions_enabled: bool = True,
-    show_thinking: bool = True,
+    reactions_enabled: bool | None = None,
+    show_thinking: bool | None = None,
     user_display_name: str | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    inbound_route: InboundRoute | None = None,
 ) -> None:
-    """Run one tool-less turn for *user_id* and post the answer in the thread."""
+    """Run one tool-less turn for *user_id* and post the answer in the thread.
+
+    *reactions_enabled* and *show_thinking* unset read the live Slack settings.
+    *inbound_route* is what a shutdown refusal spools, so a message refused while
+    the gateway restarts is replayed rather than lost.
+    """
+    if reactions_enabled is None or show_thinking is None:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        if reactions_enabled is None:
+            reactions_enabled = cfg.slack.reactions_enabled
+        if show_thinking is None:
+            show_thinking = cfg.slack_show_thinking(channel)
     reply_ts = thread_ts or msg_ts
     session_key = chat_session_key(user_id, channel, reply_ts)
     renderer = SlackRenderer(
@@ -82,6 +97,7 @@ async def run_shared_chat_turn(
             audit_caller=f"slack:{user_id}",
             user_display_name=user_display_name,
             start_priority=start_priority,
+            inbound_route=inbound_route,
         ),
         sessions=sessions,
         ctx_builder=context_builder,
@@ -101,6 +117,7 @@ async def served_as_chat_user(
     context_builder: Any = None,
     user_display_name: str | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    inbound_route: InboundRoute | None = None,
 ) -> bool:
     """Whether *user_id* is a ``chat`` user, whose message the native path handed off.
 
@@ -132,5 +149,6 @@ async def served_as_chat_user(
         context_builder=context_builder,
         user_display_name=user_display_name,
         start_priority=start_priority,
+        inbound_route=inbound_route,
     )
     return True
