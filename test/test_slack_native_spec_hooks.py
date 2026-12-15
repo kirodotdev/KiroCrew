@@ -550,3 +550,39 @@ def test_a_lost_session_replay_does_not_fire_user_prompt_submit_again(tmp_path, 
     assert runs.count("prompt") == 1
     assert runs[-2:] == ["post", "stop"]
     assert "run echo hi" in provider.prompts[1]
+
+
+def test_a_transient_compaction_replay_does_not_fire_user_prompt_submit_again(
+    tmp_path, runs, monkeypatch
+):
+    """A turn abandoned on a transient compaction failure is replayed on a reset
+    session: the replay carries the first attempt's spec turn, so userPromptSubmit
+    fires once."""
+    from kiro_crew.acp.types import STOP_REASON_COMPACTION_FAILED
+
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+
+    class _CompactionFailsFirst(_KasProvider):
+        last_compaction_transient = True
+
+        async def stream(self, message, timeout=120.0):
+            self.prompts.append(str(message))
+            if len(self.prompts) == 1:
+                yield LLMEvent(kind="complete", stop_reason=STOP_REASON_COMPACTION_FAILED)
+                return
+            async for event in FakeProvider.stream(self, message, timeout):
+                yield event
+
+    provider = _CompactionFailsFirst(str(tmp_path))
+    sessions = FakeSessionManager(provider)
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(), sessions, "C1", "run echo hi", None, "m1", "U_OWNER"
+        )
+    )
+    assert len(provider.prompts) == 2
+    assert any(r.startswith("reset:") for r in sessions.removed)
+    assert runs.count("prompt") == 1
+    assert runs[-2:] == ["post", "stop"]
+    assert "run echo hi" in provider.prompts[1]
