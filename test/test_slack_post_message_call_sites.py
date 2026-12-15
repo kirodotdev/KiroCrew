@@ -184,6 +184,10 @@ BASELINE: dict[str, tuple[int, str]] = {
         1,
         "the renderer's Thinking reply, posted above the answer before it opens",
     ),
+    "slack/roles_notice.py": (
+        1,
+        "the owner's one fixed notice that the people they share Slack access with are guests",
+    ),
     "slack/transport.py": (1, "the Slack transport adapter: forwards content the caller rendered"),
     "slack/transport_dispatch.py": (
         5,

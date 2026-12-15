@@ -1340,6 +1340,15 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _slack_user_kwargs: dict[str, Any] = (
             {"user_display_name": _slack_user} if _slack_user else {}
         )
+        if _slack_user:
+            # A Slack message opened this turn: its sender's role line and block,
+            # and the owner's one notice that the people they share with are guests.
+            # A row whose fields name different people names nobody.
+            from kiro_crew.slack import roles_notice
+            from kiro_crew.slack.turn_requester import row_sender_id
+
+            _slack_user_kwargs["slack_sender"] = row_sender_id(_current_replay_message)
+            await roles_notice.send_if_due(state.slack_client)
         # A Slack thread reply that names the bot nowhere and may go unanswered
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:
