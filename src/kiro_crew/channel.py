@@ -455,14 +455,15 @@ class Channel:
             member.is_orchestrator = member.id == agent_id
         self.orchestrator_id = agent_id
 
-    def _hand_orchestrator_to_earliest_seat(self) -> None:
+    def _hand_orchestrator_to_earliest_seat(self, named: str | None = None) -> None:
         # Only the orchestrator receives an unmentioned top-level human post, so a room left
         # without one silently drops every such post. The earliest-joined seat still running
         # takes over, since routing skips a finished or failed one. A restored room has every
-        # seat finished, so its earliest seat takes over.
+        # seat finished, so the seat its file names takes over, else its earliest seat.
         seats = list(self.members.values())
-        successor = next((s for s in seats if s.state not in ("done", "failed")), None)
-        successor = successor or next(iter(seats), None)
+        running = [s for s in seats if s.state not in ("done", "failed")]
+        named_seat = self.members.get(named) if isinstance(named, str) else None
+        successor = named_seat or next(iter(running + seats), None)
         if successor is None:
             self.orchestrator_id = None
             return
@@ -759,14 +760,14 @@ class Channel:
             )
             ch.members[aid] = agent
         ch.departed = restore_departed(data.get("departed"), ch.members)
-        # A saved room can carry several flagged seats; keep the one orchestrator_id names.
+        # Routing reads the flag, so a flagged seat wins; orchestrator_id picks among them.
         flagged = [aid for aid, member in ch.members.items() if member.is_orchestrator]
         if flagged:
             ch._make_sole_orchestrator(
                 ch.orchestrator_id if ch.orchestrator_id in flagged else flagged[0]
             )
         else:
-            ch._hand_orchestrator_to_earliest_seat()
+            ch._hand_orchestrator_to_earliest_seat(ch.orchestrator_id)
         for md in data.get("messages", []):
             msg = ChannelMessage(
                 id=md["id"],
