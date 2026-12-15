@@ -752,16 +752,16 @@ def test_watch_agent_turns_off_answers_false_and_opens_no_turn(monkeypatch):
     """Off, a KAS chat on the shared runtime has main's SessionFrameQueue: the answer is
     False as on main and nothing is registered on the handle; the callback is only held
     on the provider (the written unseen difference)."""
+    from session_handle_helpers import bare_session_handle
+
     from kiro_crew.acp.session_frame_queue import SessionFrameQueue
-    from kiro_crew.acp.session_handle_class import AcpSessionHandle
     from kiro_crew.acp.session_provider import AcpSessionProvider
     from kiro_crew.providers.acp_turns import watch_agent_turns
 
     monkeypatch.setenv(ENV, "0")
     client = object.__new__(AcpSessionProvider)
     client._runtime = SimpleNamespace(acp_backend="kas")
-    handle = object.__new__(AcpSessionHandle)
-    handle._queue = SessionFrameQueue()
+    handle = bare_session_handle(_queue=SessionFrameQueue())
     client._handle = handle
     calls: list[int] = []
 
