@@ -357,6 +357,7 @@ async def retire_kiro_identity_sessions(
                         del owner._sessions[key]
                         owner._advance_session_generation(key)
                         owner._compact_cooldown_until.pop(key, None)
+                        owner._compact_timeout_backoff.pop(key, None)
                         self._suppress_replay.discard(key)
                         self._origin_links.pop(key, None)
                         self.state.stop_requests.pop(key, None)
@@ -509,6 +510,7 @@ async def retire_kiro_identity_sessions(
                             del owner._sessions[key]
                             owner._advance_session_generation(key)
                             owner._compact_cooldown_until.pop(key, None)
+                            owner._compact_timeout_backoff.pop(key, None)
                             self._suppress_replay.discard(key)
                             self._origin_links.pop(key, None)
                             self.state.stop_requests.pop(key, None)

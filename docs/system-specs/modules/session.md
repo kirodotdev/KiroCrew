@@ -2361,7 +2361,7 @@ against sweep completeness, and are torn down at `close_all`.
     failed or `KAS_TIMEOUT_BACKOFF_SECS` (30 min) pass, because the next turn
     end would send the same call on a larger context and run out the same
     clock. The entry is bound to the provider it was armed on, so a recycled
-    session on the key is not held, and an effective compaction clears it.
+    session on the key is not held. Effective compaction or session teardown clears it.
     Every other backend keeps the host budget and the 60 s failure cooldown.
     A harness-managed backend
     outside `ACP_BACKENDS_COMPACT` stays declined, with or without an explicit

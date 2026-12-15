@@ -94,11 +94,11 @@ async def _managed(cfg: KiroCrewConfig, kas: _Kas):
         await mgr.close_all()
 
 
-async def _live(mgr: SessionManager) -> Any:
-    provider, _, _ = await mgr.get_or_create(KEY)
-    mgr.release(KEY)
+async def _live(mgr: SessionManager, key: str = KEY) -> Any:
+    provider, _, _ = await mgr.get_or_create(key)
+    mgr.release(key)
     # An explicit threshold: the only way Crew sends KAS ``/compact`` itself.
-    mgr.set_autocompact_pct(KEY, 20.0)
+    mgr.set_autocompact_pct(key, 20.0)
     return provider
 
 
@@ -173,6 +173,32 @@ class TestTimeoutArmsTheLongBackoff:
 
             kas.statuses = ["completed"]
             assert await mgr.compact_if_needed(KEY) == "ok"
+
+    @pytest.mark.asyncio
+    async def test_destroy_releases_only_its_timeout_backoff(self, cfg) -> None:
+        kas = _Kas(40.0)
+        kas.statuses = ["failed"]
+        other_key = f"{KEY}-other"
+        async with _managed(cfg, kas) as mgr:
+            backoffs = mgr._compaction.state.timeout_backoff
+            for key in (KEY, other_key):
+                provider = await _live(mgr, key)
+                assert await mgr.compact_if_needed(key) == "failed"
+                assert backoffs[key].provider is provider
+
+            await mgr.destroy(KEY)
+            assert set(backoffs) == {other_key}
+
+    @pytest.mark.asyncio
+    async def test_close_all_releases_timeout_backoffs(self, cfg) -> None:
+        kas = _Kas(40.0)
+        kas.statuses = ["failed"]
+        async with _managed(cfg, kas) as mgr:
+            provider = await _live(mgr)
+            assert await mgr.compact_if_needed(KEY) == "failed"
+            assert mgr._compaction.state.timeout_backoff[KEY].provider is provider
+
+        assert not mgr._compaction.state.timeout_backoff
 
 
 class TestRefusalKeepsTheShortCooldown:
