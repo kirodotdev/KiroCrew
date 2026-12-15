@@ -731,6 +731,52 @@ class TestSessionSharingSpawn:
         await _wait_until_awaited(handle.destroy, "handle.destroy")
 
     @pytest.mark.asyncio
+    async def test_a_shared_shutdown_that_never_returns_still_frees_the_slot(self):
+        """The slot is released once the bounded shutdown wait runs out."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        shutdown_started = asyncio.Event()
+        shutdown_cancelled = asyncio.Event()
+
+        async def _shutdown_that_never_returns(_provider):
+            shutdown_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                shutdown_cancelled.set()
+                raise
+
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.2),
+            patch.object(AcpSessionProvider, "shutdown", _shutdown_that_never_returns),
+        ):
+            info = manager.spawn("test task", parent_session_key="dashboard:slot1")
+            await _wait_until_done(info)
+            await async_wait_until(
+                shutdown_started.is_set, describe=lambda: "the shared shutdown never started"
+            )
+            await async_wait_until(
+                lambda: manager._running_count == 0 and info.id not in manager._tasks,
+                describe=lambda: f"slot still held: running={manager._running_count}",
+            )
+            await async_wait_until(
+                shutdown_cancelled.is_set, describe=lambda: "the hung shutdown was not cancelled"
+            )
+
+        # Cancelling the teardown's shutdown spends no recovery budget.
+        assert not info._cancel_retry_used
+        # A completed run keeps its clean record; the unfinished close is logged.
+        assert info.outcome == "completed"
+        assert not info.error
+
+    @pytest.mark.asyncio
     async def test_legacy_path_when_sharing_off(self):
         """When session_sharing=False, legacy get_or_create path is used."""
         sessions = _mock_sessions(sharing_eligible=True)
