@@ -366,6 +366,78 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     assert started == [os.path.normcase(real)]
 
 
+@pytest.mark.parametrize(
+    "program",
+    [r"C:\tools\npx.cmd", r"C:\tools\run.BAT", r"C:\tools\run.cmd.", r"C:\tools\run.bat . "],
+)
+@pytest.mark.parametrize("hostile", list(kas_env_shim.BATCH_FILE_METACHARACTERS))
+def test_a_batch_file_argument_cmd_would_re_read_is_refused(program, hostile):
+    reason = kas_env_shim.batch_file_argument_refusal(program, ["plain", f"x{hostile}y"])
+    assert reason is not None
+    assert repr(hostile) in reason
+
+
+@pytest.mark.parametrize(
+    ("program", "args"),
+    [
+        (r"C:\tools\npx.cmd", ["-y", "@scope/server", r"C:\Users\Jo Smith\data", "--port=8080"]),
+        (r"C:\tools\server.exe", ["https://h/x?a=1&b=2", "%OS%"]),
+        (r"C:\tools\server.exe.", ["https://h/x?a=1&b=2"]),
+        (r"C:\tools\run.cmd.exe", ["%OS%"]),
+        ("/usr/bin/server", ["https://h/x?a=1&b=2"]),
+    ],
+)
+def test_a_plain_batch_argument_or_any_other_program_is_left_alone(program, args):
+    assert kas_env_shim.batch_file_argument_refusal(program, args) is None
+
+
+@pytest.mark.parametrize("launcher", ["kas_env_shim", "stub_fallback"])
+@pytest.mark.parametrize("arg", ["https://h/x?q=1&r=2", "%OS%"])
+def test_a_windows_launch_never_hands_cmd_a_batch_argument_it_would_re_read(
+    monkeypatch, tmp_path, capsys, launcher, arg
+):
+    """A ``.cmd`` server whose argument ``cmd.exe`` would cut or expand never starts.
+
+    Both Windows launchers share the refusal: the KAS one ends with the one line
+    every unstartable command prints, the stub's fallback raises as ``execvpe``
+    would.
+    """
+    from kiro_crew.mcp_gateway import stub_fallback
+
+    started: list[list[str]] = []
+
+    def _popen(argv, **_kwargs):
+        started.append(argv)
+        return _Proc(0)
+
+    resolved = str(tmp_path / "mcp-server.cmd")
+    monkeypatch.setattr(kas_env_shim, "windows_child_command", lambda _c, _e: resolved)
+    monkeypatch.setattr(stub_fallback, "windows_child_command", lambda _c, _e: resolved)
+    monkeypatch.setattr(subprocess, "Popen", _popen)
+    monkeypatch.setattr(os, "_exit", _exit_raises)
+    if launcher == "kas_env_shim":
+        with pytest.raises(SystemExit) as exc:
+            kas_env_shim._spawn_child(["mcp-server", arg], {"PATH": str(tmp_path)})
+        assert exc.value.code == 127
+        err = capsys.readouterr().err
+        assert err.startswith("kirocrew: MCP server command 'mcp-server' could not be started: ")
+        assert err.count("\n") == 1
+    else:
+        with pytest.raises(OSError) as raised:
+            stub_fallback._fallback_spawn_child(["mcp-server", arg], {"PATH": str(tmp_path)})
+        assert raised.value.errno == errno.EINVAL
+    assert started == []
+
+    with pytest.raises(SystemExit):
+        spawn = (
+            kas_env_shim._spawn_child
+            if launcher == "kas_env_shim"
+            else stub_fallback._fallback_spawn_child
+        )
+        spawn(["mcp-server", "plainarg"], {"PATH": str(tmp_path)})
+    assert started == [[resolved, "plainarg"]]
+
+
 class _Kernel32:
     """A fake kernel32 that records the job calls the launcher makes."""
 
