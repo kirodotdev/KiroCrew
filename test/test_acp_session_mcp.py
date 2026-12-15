@@ -1231,6 +1231,16 @@ class TestLocalSettingsSeed:
         # while still forwarding the server would widen the tool surface.
         assert "mcp__srv__danger" in data["permissions"]["deny"]
 
+    def test_a_claude_builtin_in_excluded_tools_reaches_the_deny_list(self, tmp_path, agents_dir):
+        excluded = ["@builtin/Workflow", "@builtin/shell", "@builtin/use_aws", "@builtin/*"]
+        excluded += ["@builtin/Web*", "@builtin/Bash(rm:*)"]
+        spec = {"name": "kirocrew", "excludedTools": excluded}
+        (agents_dir / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
+        self._client(tmp_path, agent="kirocrew")._write_claude_local_settings()
+        data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+        # Only the plain Claude Code name is a rule; kiro-cli names, globs and forms add none.
+        assert data["permissions"].get("deny") == ["Workflow"]
+
     def test_a_file_crew_created_is_removed_on_reset(self, tmp_path):
         client = self._client(tmp_path)
         client._write_claude_local_settings()
