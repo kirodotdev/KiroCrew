@@ -30,8 +30,8 @@ State lives in :func:`kiro_crew.config.loader_locations.memory_provider_migratio
 ``<job>.json`` and ``<job>.ledger.jsonl``, holding counts, ids and text hashes only,
 never memory text. The last 20 jobs are kept. A job found ``running`` when the
 gateway starts was interrupted: a real move reads as ``paused`` and resumes from its
-checkpoint, and a dry-run plan reads as ``cancelled`` (plan again). The job body
-carries ``resumable``, the one rule the resume route applies.
+checkpoint, while a dry-run plan or a file import reads as ``cancelled`` (plan again,
+or import the file again), since the resume route refuses both.
 
 The export format is JSONL ``kirocrew-memory/1``: a header line, one item per line
 in the contract's wire form (``revisions`` added when asked for), and a trailer line
