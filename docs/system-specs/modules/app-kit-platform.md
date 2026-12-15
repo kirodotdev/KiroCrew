@@ -10673,7 +10673,17 @@ staged family, explicit-only ones included, except an unattended or pods grant, 
 holds for its owner, each of which keeps only the owner's stored
 approval, "Unattended tasks (level 44)", `builtin_adoption_checks.OWNER_HELD_FAMILIES`,
 §55 and § 34; the frozen row's hold is read from its `deletedCopy.hostGrants` by
-`deleted_copy_baseline`). Once the copy is gone
+`deleted_copy_baseline`). A build before the `pods` and `api` holds stored both entries
+with the rest of the copy, so the stored set alone cannot show the owner approved them:
+every read of a built-in's set (`manager_records._approved_grants`, for a name a pin row
+names or whose shipped row holds an entry) counts its `pods` entry and the `api` entries
+its row holds only where `member-records/app-grants/<app>.owner-held.json` names them
+(`builtin_owner_held.without_unconsented`), and only the owner's approval on the app's
+page writes that record (`enable_app(grants_consent=...)`, before the set). An entry a
+start, the carry from the app tree, a set that defers to the manifest, an adoption or a
+downgraded build stored reads as waiting, the next write of the set leaves it out, and a
+record that cannot be read names nothing (`test_builtin_owner_held_upgrade.py`). An
+uninstall removes the record. Once the copy is gone
 nothing rewrites them, so a host that never booted the last release with the copy keeps
 an older, narrower record. The release that deletes a copy therefore adds `deletedCopy`
 to its

@@ -292,6 +292,11 @@ def enable_app(
                 revoked_snapshot = protected_app_state.revoked_tools_snapshot(name)
                 protected_app_state.update_revoked_agent_tools(name, remove=turned_on)
             try:
+                # Function-local, so this facade owner gains no module name.
+                from kiro_crew.apps.builtin_owner_held import record_consent  # noqa: PLC0415
+
+                # Before the set: a held entry it stores counts only once this names it.
+                record_consent(name, approved, grants_consent)
                 _write_approved_grants(name, approved)
             except (OSError, ValueError):
                 if turned_on:

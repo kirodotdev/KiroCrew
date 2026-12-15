@@ -1,0 +1,120 @@
+"""Which of a built-in's stored ``pods`` and held ``api`` entries are its owner's approval.
+
+``manager.builtin_approved_grants`` keeps a built-in's ``permissions.pods`` entry, and the
+``api`` entries its host-grants row holds for its owner
+(``builtin_host_grants.held_api_entries``), only where the record's stored set holds
+them. A build from before that hold stored both with everything else the copy shipped,
+and the set itself cannot tell such an entry from the owner's approval. Nor can it tell
+one the one-time carry from the app tree wrote (``manager_records._import_app_tree_grants``)
+or a set that defers to the manifest fixed (``manager_records._freeze_declared``), and
+an adoption carries whatever the set holds (``builtin_adoption_baseline.no_copy_baseline``).
+
+So the owner's approval on the app's page also names each such entry in a record beside
+the set (``protected_app_state.add_owner_held_consent``), and every read of the set
+(``manager_records._approved_grants``) counts one only where that record names it
+(:func:`without_unconsented`). Each entry another writer stored reads as waiting for the
+owner, and the next write of the set leaves it out. A record that cannot be read names
+nothing.
+
+Only a built-in's set is read this way: a name a pin row names, or one whose shipped
+host-grants row holds an entry for its owner. A third-party app's install and update
+consent write its set themselves.
+``unattended`` is not among them: the build before already held it for the owner, so
+its stored entry is theirs.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping, Sequence
+
+from kiro_crew.apps import protected_app_state
+
+logger = logging.getLogger(__name__)
+
+API = "api"
+
+
+def _built_in(name: str) -> bool:
+    """Whether a pin row names app *name* or its shipped host-grants row holds an entry.
+
+    Read from wheel data alone, never from a record the app can write. A pin table that
+    cannot be read could name it.
+    """
+    # Deferred: the store's readers run on the MCP servers' listing path.
+    from kiro_crew.apps.builtin_host_grants import owner_held_api_entries  # noqa: PLC0415
+
+    if owner_held_api_entries(name):
+        return True
+    try:
+        from kiro_crew.apps.builtin_adoption_pins import adoption_pin_names  # noqa: PLC0415
+
+        return name in adoption_pin_names()
+    except Exception:  # noqa: BLE001 - a table that cannot be read could name it
+        return True
+
+
+def _held(name: str, grants: Mapping[str, Sequence[str]]) -> dict[str, frozenset[str]]:
+    """The entries of *grants* only app *name*'s owner approves, by family.
+
+    Every ``pods`` entry, and every ``api`` entry its live or frozen host-grants row
+    holds (``builtin_host_grants.held_api_entries``). While the pin rows cannot be read,
+    a shipped row's entries, or with no shipped row every ``api`` entry of the app's own
+    namespace, where a frozen row's entries are (``builtin_host_grants.in_own_namespace``).
+    """
+    # Deferred, as the rest: only a set that holds such an entry reads them.
+    from kiro_crew.apps.builtin_host_grants import (  # noqa: PLC0415
+        held_api_entries,
+        in_own_namespace,
+        owner_held_api_entries,
+    )
+    from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS  # noqa: PLC0415
+
+    pods = frozenset(grants.get(PODS, ()))
+    own = frozenset(e for e in grants.get(API, ()) if in_own_namespace(name, e.removeprefix("=")))
+    if not (pods or own) or not _built_in(name):
+        return {}
+    held_api = held_api_entries(name)
+    if held_api is None:
+        held_api = owner_held_api_entries(name) or own
+    return {PODS: pods, API: own & held_api}
+
+
+def without_unconsented(name: str, grants: dict[str, list[str]]) -> dict[str, list[str]]:
+    """*grants*, app *name*'s stored set, less each held entry its owner has not approved."""
+    held = _held(name, grants)
+    if not any(held.values()):
+        return grants
+    try:
+        approved = protected_app_state.read_owner_held_consent(name)
+    except (OSError, ValueError):
+        # A constant line: the name derives from stored data.
+        logger.warning("Could not read an app's owner-held approvals; its held entries wait")
+        approved = {}
+    return {
+        family: [
+            e
+            for e in entries
+            if e not in held.get(family, frozenset()) or e in approved.get(family, frozenset())
+        ]
+        for family, entries in grants.items()
+    }
+
+
+def record_consent(
+    name: str, approved: Mapping[str, Sequence[str]], shown: Mapping[str, object]
+) -> None:
+    """Name each held entry of *approved* the owner was *shown* as their approval.
+
+    *approved* is the set the owner's approval on app *name*'s page stores, *shown* the
+    entries that page put in front of them. Raises ``OSError``/``ValueError`` when the
+    record cannot be written, so the approval is not saved.
+    """
+    added: dict[str, frozenset[str]] = {}
+    for family, entries in _held(name, approved).items():
+        offered = shown.get(family)
+        names = {e for e in offered if isinstance(e, str)} if isinstance(offered, list) else set()
+        if entries & names:
+            added[family] = entries & names
+    if added:
+        protected_app_state.add_owner_held_consent(name, added)

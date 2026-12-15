@@ -11,7 +11,10 @@ file tools refuse (:mod:`kiro_crew.member_records`):
   approved. ``manager_records`` reads and writes it through
   ``_read_approved_grants`` / ``_write_approved_grants``. Beside it,
   ``app-grants/<app>.agent-tools-revoked.json`` names the ``agentTools`` the owner
-  turned off on the app's page; only the owner's revoke and turn-on write it.
+  turned off on the app's page; only the owner's revoke and turn-on write it. And
+  ``app-grants/<app>.owner-held.json`` names the entries of a built-in's set only its
+  owner approves that they approved on the app's page (``apps.builtin_owner_held``);
+  only that approval writes it.
 * ``app-disabled/<app>`` -- present while the owner's disable of the app stands. Every
   read of an app's ``installed.json`` reports the app disabled while it exists, whatever
   the file says; only the owner-authenticated enable and an uninstall remove it.
@@ -466,8 +469,49 @@ def restore_app(app_name: str, snapshot: tuple[str | None, bool, str | None, str
     _write_revoked_text(app_name, revoked_text)
 
 
+def _owner_held_path(app_name: str) -> Path:
+    return _record_path(APP_GRANTS_KIND, app_name, ".owner-held.json")
+
+
+def read_owner_held_consent(app_name: str) -> dict[str, frozenset[str]]:
+    """The entries, by family, of *app_name*'s set only its owner approves that they approved.
+
+    Raises ``OSError``/``ValueError`` when the record cannot be read, so a caller that
+    approves from it fails closed (``apps.builtin_owner_held``).
+    """
+    try:
+        data = json.loads(_owner_held_path(app_name).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("an app's owner-held approvals record is not a mapping")
+    return {
+        family: frozenset(e for e in entries if isinstance(e, str))
+        for family, entries in data.items()
+        if isinstance(entries, list)
+    }
+
+
+def add_owner_held_consent(app_name: str, entries: dict[str, frozenset[str]]) -> None:
+    """Add *entries* to *app_name*'s owner-held approvals, under one lock.
+
+    Only the owner's approval on the app's page calls this. Raises ``OSError``/
+    ``ValueError`` when the record cannot be read or written.
+    """
+    path = _owner_held_path(app_name)
+    with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
+        held = read_owner_held_consent(app_name)
+        merged = {
+            f: sorted(held.get(f, frozenset()) | entries.get(f, frozenset()))
+            for f in {*held, *entries}
+        }
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, json.dumps({f: e for f, e in sorted(merged.items()) if e}) + "\n")
+
+
 def forget_grants(app_name: str) -> None:
-    """Remove the approved set, the startup approval and the revoked tools, for an uninstall.
+    """Remove the approved set, the startup approval, the revoked tools and the owner-held
+    approvals, for an uninstall.
 
     A later app under the name starts clean. The disable record stays until the
     uninstall commits (``uninstall_app`` removes it then), so the app is never
@@ -477,6 +521,7 @@ def forget_grants(app_name: str) -> None:
         write_grants_text(app_name, None)
         _record_path(APP_STARTUP_KIND, app_name, ".json").unlink(missing_ok=True)
         _write_revoked_text(app_name, None)
+        _owner_held_path(app_name).unlink(missing_ok=True)
 
 
 def secret_path(app_name: str) -> Path:

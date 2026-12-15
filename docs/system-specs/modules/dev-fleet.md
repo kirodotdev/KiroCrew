@@ -183,7 +183,9 @@ host sign-in grant `/api/pods/host-sign-in/*`, `=/api/apps`, `network`, `termina
 `pods`) and the same `agentTools`, so E9 refuses nothing. A built-in's copy approves no
 `pods` (`builtin_adoption_checks.OWNER_HELD_FAMILIES`) and no `pod-relay` entry (its
 `owner_held_api_entries`), so the swap carries both held until the owner approves them
-once on the app's page. Neither declares the retired
+once on the app's page. A data home a build before that hold registered stored both with
+the rest of the copy; they read as waiting there too until that approval, which alone
+records them (`apps/builtin_owner_held`, app-kit-platform). Neither declares the retired
 `make-live` and `restart-gateway` entries, which no route serves. Its backend starts
 from a launcher file in the adopted tree. The grants in the table above are keyed by the
 installed name and read from the shipped package, so the adopted record keeps them while

@@ -244,7 +244,13 @@ def test_the_app_token_reaches_the_list_and_the_backend_routes_alone(registered,
         assert not allowed(path), path
     stored = manager._read_approved_grants(NAME)
     assert stored is not None
+    # A set naming the relay with no approval of the owner's, as a start before the hold
+    # stored it, still holds it back, and the next start leaves it out.
     manager._write_approved_grants(NAME, {**stored, "api": stored["api"] + OWNER_HELD_API})
+    assert not allowed(RELAY)
+    manager.register_builtin_apps()
+    assert not allowed(RELAY)
+    assert manager.enable_app(NAME, grants_consent={"api": OWNER_HELD_API, "events": []}).ok
     manager.register_builtin_apps()
     for path in BACKEND_CALLS:
         assert allowed(path), path

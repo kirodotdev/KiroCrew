@@ -21,6 +21,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.apps.builtins.dev_fleet import live, pointer_broker
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -147,6 +148,8 @@ class TestRemovalLeasesInTheGateway:
         acquisition is refused (the ordinary ``busy`` answer) and recovers once a lease
         is released or its barrier passes."""
         leases = clean_leases
+        clock = ManualClock()
+        clock.install(monkeypatch, leases)
         cap = leases._REMOVAL_LEASE_MAX_OUTSTANDING
         tokens = [self._acquire(f"/wt/{i}") for i in range(cap)]
         assert all(tokens)
@@ -156,8 +159,7 @@ class TestRemovalLeasesInTheGateway:
         assert self._acquire("/wt/again") is not None
         assert self._acquire("/wt/overflow") is None
         # Expiry past the grace barrier frees the slots too.
-        far = time.monotonic() + live._REMOVAL_LEASE_TTL_SECS + live._REMOVAL_LEASE_GRACE_SECS + 1
-        monkeypatch.setattr(leases.time, "monotonic", lambda: far)
+        clock.advance(live._REMOVAL_LEASE_TTL_SECS + live._REMOVAL_LEASE_GRACE_SECS + 1)
         assert self._acquire("/wt/late") is not None
 
     def test_the_cap_exceeds_the_parallel_prune_width(self, clean_leases) -> None:
