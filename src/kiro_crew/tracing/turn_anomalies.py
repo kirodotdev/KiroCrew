@@ -10,6 +10,10 @@ It skips a frame the shared runtime fanned out to every session on one process
 own, not even the session it came from. An MCP registration frame
 (:data:`_MCP_REGISTRATION_KINDS`) is read whatever that flag says.
 
+The part of a dashboard turn before its stream opens is not seen here:
+:mod:`kiro_crew.turn_timing` writes that turn's ``slow_preparation`` line
+through :func:`write`, so both kinds share the tag and the rate limit.
+
 A normal turn writes nothing. A turn logs one WARNING line, tagged
 :data:`TAG` and carrying a JSON object, when any of these holds:
 
@@ -121,8 +125,13 @@ def _admit(session_key: str, now: float) -> tuple[bool, int]:
 
 
 def write(record: dict[str, Any]) -> bool:
-    """Write *record* as one line, subject to the rate limit. ``True`` if written."""
-    allowed, suppressed = _admit(str(record.get("session_key", "")), _now())
+    """Write *record* as one line, subject to the rate limit. ``True`` if written.
+
+    The limit is per ``session_key``, or per ``slot`` for a record that names only
+    its chat slot (``turn_timing``'s ``slow_preparation`` line).
+    """
+    key = record.get("session_key") or record.get("slot") or ""
+    allowed, suppressed = _admit(str(key), _now())
     if not allowed:
         return False
     if suppressed:

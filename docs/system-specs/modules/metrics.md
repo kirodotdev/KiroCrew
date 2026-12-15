@@ -2648,6 +2648,27 @@ diagnostics bundle carries it with `gateway.log` when logs are included. One ses
 writes at most 5 lines a minute; its next line after that carries `suppressed: <n>`.
 Tests: `test/tracing/test_turn_anomalies.py`.
 
+A dashboard turn's preparation, the part before its stream opens, is outside
+`watched`. `kiro_crew/turn_timing.py` keeps its per-turn record for every
+top-level turn (the TTFT histogram's population) and every turn that carries a
+monitor completion hook (`origin: "monitor"`; a structured monitor wake runs at
+`_prompt_depth=1` in its own task) whether or not `KIROCREW_TURN_TIMING=1` is
+set; the flag only adds the
+per-turn INFO line. A nested `/prompts get` turn has no record of its own; its
+stream opening is marked on its outer turn's record (`turn_timing.mark_hidden`),
+because it streams that turn's reply. When the time from the record's start to
+the stream opening, or to the turn's end for a turn that never opened one
+(refused, stopped, failed, or cancelled by a gateway shutdown; a killed process
+writes nothing), reaches `SLOW_PREPARATION_SECS` (60 s), `emit` writes one
+`turn-anomaly` line through the same writer and per-slot rate limit with
+`stage: "preparation"`, `reasons: ["slow_preparation"]`, the slot, the origin,
+the outcome, `reached_provider`,
+`preparation_s`, and `spans_s`, `waits_s` and `phases_s`: every span, start-gate
+wait and provider start phase the turn reached, in seconds. The spans split
+`build_prompt` into `dispatch_prep`, `build_admission`, `replay`, `inputs`,
+`prewarm`, `context_build` and `build_finish`, so the line names the step a
+stalled turn waited in. Tests: `test/test_turn_timing.py`.
+
 ## Circular-import rule
 
 `metrics/provider.py` imports `config.loader` at module top; call sites reached
