@@ -509,9 +509,13 @@ class DefaultExternalAccessPolicy:
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.
 
-    The one exception is cloud deployment on native Windows: every deploy route
-    refuses there (the deploy scripts need bash), so admitting it would advertise
-    a deploy page and a Publish destination that always fail.
+    The one exception is cloud deployment on native Windows, where the deploy
+    scripts need bash. Deploy, pending confirm and verify already answered 400
+    there with a "use WSL" message, so admitting it would advertise a deploy page
+    and a Publish destination that always fail. Withholding it makes
+    ``_cloud_gated`` answer 403 ``cloud_deployment_denied`` on those routes and on
+    the deploy config save and profile add, edit and delete routes, which had no
+    Windows check. Recall, destroy and teardown stay ungated.
     """
 
     def admits_registry(self, kind: str, name: str, api_base: str) -> bool:
