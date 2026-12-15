@@ -852,11 +852,13 @@ async def api_spawn(request: web.Request) -> web.Response:
     except Exception:
         pass
     # The effort receipt keeps ``None`` for a run that starts on the gateway
-    # default, which its verdicts describe as the Kiro family; only a start the
-    # admitted execution moves off that default is judged on its own backend.
+    # default, which its verdicts describe as the Kiro family. A run that names a
+    # kind is judged on the backend the admitted execution moves it to, where its
+    # kind's model is scoped; a run that names none keeps its receipt as it was.
     receipt_backend = backend
     if (
-        backend is None
+        cleaned.get("task_kind")
+        and backend is None
         and start_backend is not None
         and config is not None
         and start_backend != config.agent.acp_backend

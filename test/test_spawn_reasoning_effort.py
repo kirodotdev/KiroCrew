@@ -867,6 +867,21 @@ class TestApiSpawnEffortDropped:
         )
         assert "output_config.effort" in data.get("effort_applied", "")
 
+    def test_a_run_that_names_no_kind_keeps_its_receipt_on_a_moved_start(self):
+        """Only a run that names a kind is judged on the backend its admitted
+        execution moves it to; any other run reports as it did before kinds."""
+        body = {
+            "task": "x",
+            "model": "sonnet-test-model",
+            "reasoning_effort": "high",
+            "parent_session": "dashboard:1",
+        }
+        baseline = self._spawn(dict(body))
+        with patch("kiro_crew.mate_worker.subagent_start_backend", return_value="claude"):
+            moved = self._spawn(dict(body))
+        assert moved.get("effort_applied") == baseline.get("effort_applied")
+        assert "output_config.effort" in moved.get("effort_applied", "")
+
     @pytest.mark.parametrize(
         "selection",
         [
