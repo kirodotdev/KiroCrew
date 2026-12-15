@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import time
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.agent_sdk import request_limit as request_limit_gate
 from kiro_crew.dashboard import turn_credit_cap
@@ -129,12 +129,15 @@ async def _recover_posttoken_transient(
     _stop_pressed: Callable[[], bool],
     retry_delay: float,
     throttled: bool = False,
+    window_closed: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
     """Resume a turn whose stream died on a transient backend error after output.
 
     The partial is already persisted. One CONTINUE re-prompt of the same live
     session is queued after *retry_delay* seconds, unless the user intervened during
-    the wait; the one-shot allowance is spent only by a real enqueue.
+    the wait; the one-shot allowance is spent only by a real enqueue. For a continue
+    past the one-shot, *window_closed* is read after the wait: True says it ended the
+    turn on the error card, so nothing is queued.
     """
     # The live session already holds this turn's assembled prompt and history
     # (tokens streamed — ``_turn_emitted`` — and the ACP process stays alive across
@@ -223,7 +226,9 @@ async def _recover_posttoken_transient(
             # that never runs cannot spend it — an allowance burned here
             # silently disarms the next real recovery. The persisted
             # partial stays (append-only).
-        else:
+        elif window_closed is None or not await window_closed():
+            if not slot._posttoken_continue_started:
+                slot._posttoken_continue_started = time.monotonic()
             slot._posttoken_retry_used = True
             _queue_recovery(
                 0,
@@ -1109,6 +1114,40 @@ def _paced_resend_open(slot: _ChatSlot, exc: BaseException, delay: float) -> boo
     return request_limit_gate.recovery_open(exc, _ladder_started(slot), delay=delay)
 
 
+def _posttoken_continue_open(
+    slot: _ChatSlot, exc: BaseException, delay: float | None = None
+) -> bool:
+    """Whether a turn whose one continue is spent continues again after output.
+
+    Only on an unattended slot, for a throttle that the request limit gate paces, when
+    the continue goes, *delay* seconds from now (by default the ladder's pause for the
+    rest of the cool-down), before ``agent.request_limit_wait_secs`` has passed since
+    the turn's first continue. Each continue waits at the gate, so this sets how long
+    the turn keeps going, never how fast it sends. A one-shot spent without a start
+    (the provider-budget banner's continue) opens no window.
+    """
+    started = slot._posttoken_continue_started
+    if delay is None:
+        delay = request_limit_gate.retry_delay(0.0)
+    return (
+        slot.unattended
+        and started > 0.0
+        and request_limit_gate.recovery_open(exc, started, delay=delay)
+    )
+
+
+async def _posttoken_window_closed(turn: _ChatTurn, exc: BaseException) -> bool:
+    """End *turn* on the error card when its continue window has closed; True when it did.
+
+    Read after the continue's wait, because another session's throttle can move the
+    cool-down's end past the window meanwhile.
+    """
+    if _posttoken_continue_open(turn.slot, exc, request_limit_gate.cool_left()):
+        return False
+    await _on_acp_error_card(turn, exc)
+    return True
+
+
 def _keeps_pending_row(exc: BaseException, in_recovery_window: bool) -> bool:
     """Whether a re-send keeps the standing pending row instead of adding one more.
 
@@ -1582,6 +1621,9 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # continues) instead of double-running a side-effecting tool. We allow
     # EXACTLY ONE such retry per turn and model (_posttoken_retry_used one-shot; a
     # fallback swap after a capacity or throttle error re-arms it for the candidate).
+    # One exception: an unattended slot continues again after Kiro's per-user limit
+    # while the request limit gate paces it, inside a time bound
+    # (`_posttoken_continue_open`).
     #
     # PARITY NOTE: the subagent path carries a hand-maintained copy of
     # this ladder (subagent.py `_stream_with_transient_retry`) with
@@ -1591,7 +1633,8 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # divergence: the subagent copy sends a continue again, after a wait on the
     # dependency scope, when a throttle or capacity error ends its continue, whether
     # that continue streamed first or not, since its whole run is one turn
-    # (docs/system-specs/modules/subagent.md, the in-turn ladder).
+    # (docs/system-specs/modules/subagent.md, the in-turn ladder). The unattended-slot
+    # exception above is the dashboard's alone: it reads ``_ChatSlot.unattended``.
     #
     # ACCEPTED TRADEOFF (owner decision — do NOT re-add a
     # tool-call fail-fast guard): a mid-stream 5xx is rare, and the
@@ -1613,7 +1656,8 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # throttle error moves the session to the next fallback candidate, and
     # the synthetic recovery turn is excluded from the per-turn reset, so
     # the flag stays True across the recovery and a repeat post-token 5xx
-    # surfaces instead of re-queueing forever.
+    # surfaces instead of re-queueing forever. The unattended exception ends when
+    # `agent.request_limit_wait_secs` has passed since the turn's first continue.
     #
     # APPEND-ONLY design: never retract the streamed partial. We PRESERVE
     # it — finalize it as a normal assistant message exactly like
@@ -1652,6 +1696,12 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         _announce_fallback_swap(turn, exc, _fb_candidate)
         slot._posttoken_retry_used = False
     _throttled = acp_error_is_throttle(exc)
+    # Only a continue past the one-shot has a window to read again after its wait.
+    _window_closed = (
+        functools.partial(_posttoken_window_closed, turn, exc)
+        if slot._posttoken_retry_used
+        else None
+    )
     # A throttle waits out the provider's window before the same model hears the
     # continue; a move to a fallback candidate keeps the short wait, as the
     # pre-token swap does.
@@ -1670,6 +1720,7 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         _stop_pressed=functools.partial(_stop_pressed, turn),
         retry_delay=_retry_delay,
         throttled=_throttled,
+        window_closed=_window_closed,
     )
     if _fb_candidate and not slot._posttoken_retry_used:
         # The candidate's continue was dropped (Stop, a follow-up or a steer during the

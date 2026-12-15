@@ -515,7 +515,7 @@ without a restart.
    Resume. Resume can send again only a message that a person typed in the
    dashboard, so any other message that already waits at the gate then stays
    there until it is sent. A throttle after the first token keeps today's single
-   continue.
+   continue, except on an unattended slot (§5 item 2).
 8. Sub-agents. A per-user throttle takes one dependency scope,
    `provider:kiro-user`, whatever model it names (`scope_for` in
    `taskq/adapters/acp_provider.py`). Its `retry_at` is never earlier than the
@@ -566,7 +566,13 @@ two cool-offs.
    continue is a chat turn of its own, so it waits for admission, and a throttle
    before its own output takes §4.3. It is not a throttle replay, so it gets a
    ceiling of its own, as it does today, and carries no deadline from the turn
-   it continues.
+   it continues. One exception, for Kiro's per-user limit while the §4.6 gate
+   is active: on an unattended slot (item 7), the turn continues again after
+   each such throttle after output, while the next continue, at the end of the
+   cool-down, goes before `agent.request_limit_wait_secs` has passed since the
+   turn's first continue. Each continue waits at the §4.6 gate, so this changes
+   how long the turn keeps going, never how fast it sends. An attended slot
+   keeps the single continue.
 3. `agent.fallback_model` keeps its place. When it is set, the chat ladder swaps
    after the normal re-sends, as it does today. The fallback model has its own
    scope. The queue applies when no swap applies or the chain is spent. The
@@ -593,8 +599,10 @@ two cool-offs.
    in the gate would hold its permit, and the other unattended turns would wait
    up to 1800 s for one and then end without starting. So the chat runner sets
    no mark on an unattended slot in v1. Its turns are report-only and keep
-   today's ladder (open question 5). A `session_send` delivery into a person's
-   chat runs on an attended slot and is marked as usual.
+   today's ladder (open question 5). The post-token continue of item 2 reads the
+   same predicate (`_ChatSlot.unattended`) and needs no mark of its own. A
+   `session_send` delivery into a person's chat runs on an attended slot and is
+   marked as usual.
 
 ## 6. What the user sees
 
@@ -789,4 +797,10 @@ cron ended on the throttle.
    the Shared Crew admission or the background-turn permit, and take it again
    when the gate admits the turn. v1 keeps such turns on today's path (§5 items
    6 and 7). The per-user gate of §4.6 holds such turns too, and in v1 they keep
-   what they hold while they wait.
+   what they hold while they wait. A continue after output is a queued turn of
+   its own, which the queue drain starts outside `run_background_turn`, so it
+   holds no background-turn permit while it waits at the gate or runs, as the
+   single continue does on main. The §4.6 gate then paces such continues, as it
+   paces the single continue. An unattended turn that Kiro's per-user limit
+   throttles after output therefore continues again (§5 item 2) without this
+   question being settled.

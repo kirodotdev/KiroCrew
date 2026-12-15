@@ -876,6 +876,7 @@ async def _refresh_genuine_turn_allowances(
     """
     if message not in _SYNTHETIC_RECOVERY_MSGS:
         slot._posttoken_retry_used = False
+        slot._posttoken_continue_started = 0.0
         # Clear the last turn's structural-terminal verdict at the START of a
         # GENUINE new turn. The auto-nudge fire path reads this to refuse
         # re-firing an identical context the backend rejected for its shape;

@@ -650,6 +650,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_person_stops": ("value", "0"),
     "_poisoned_reset_used": ("value", "False"),
     "_overflow_images_stripped": ("value", "False"),
+    "_posttoken_continue_started": ("value", "0.0"),
     "_posttoken_retry_used": ("value", "False"),
     "_prefetch_ttl_task": ("value", "None"),
     "_prestream_exhausted_cycles": ("value", "0"),

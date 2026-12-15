@@ -163,6 +163,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_request_timeout,
     _overflow_recovered,
     _overflow_superseded,
+    _posttoken_continue_open,
     _pre_token_transient_step,
     _settle_first_turn_history,
     _strippable_sid,
@@ -1825,7 +1826,11 @@ async def _run_chat(
             await _on_acp_error_card(turn, exc)
         elif await _pre_token_transient_step(turn, exc):
             pass
-        elif turn._turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
+        elif (
+            turn._turn_emitted
+            and acp_error_is_transient(exc)
+            and (not slot._posttoken_retry_used or _posttoken_continue_open(slot, exc))
+        ):
             await _on_acp_posttoken_transient(turn, exc)
         elif (
             turn._turn_emitted

@@ -6440,6 +6440,25 @@ flight. The rules below apply while it is on.
   connection ladder binds no expiry either, so its re-send waits at the gate as before. The
   throttle row does not count toward the poisoned-conversation streak
   (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
+- **After output.** A turn that Kiro throttled after it streamed output gets one
+  continue (`_on_acp_posttoken_transient`). The continue is a queued turn of its own:
+  the queue drain starts it, so it holds no background-turn permit, and its prompt waits
+  at the gate with no expiry, because Resume cannot send a continue again. On an
+  unattended slot (`_ChatSlot.unattended`: an app owns it and no person has typed into
+  it in the dashboard) the turn continues again after each such throttle while the gate
+  is active and the next continue, at the end of the cool-down, goes before
+  `agent.request_limit_wait_secs` has passed since the turn's first continue
+  (`_posttoken_continue_open`; `slot._posttoken_continue_started`, set when the first
+  continue is queued and cleared when a genuine turn starts). Nobody is there to press
+  Continue. The window is read again after the continue's own backoff
+  (`_posttoken_window_closed`), because another session's throttle can move the
+  cool-down's end meanwhile. Past that wait, on an attended slot, with the gate off, or
+  after a provider-budget banner continue spent the one continue without a start, the
+  turn ends on the error card: no fallback swap takes this limit, which every model
+  shares. A turn that its credit cap ends (`turn_credit_cap.ends_on_error`) ends on the
+  error card before either. A continue runs, and waits, outside the background-turn
+  permit. Each one takes again the in-flight tool risk that the single continue
+  accepts ([providers.md](providers.md), post-token recovery).
 - **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
   prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt
   waits, then armed again with `first_event_ms` restarted when the gate admits it. The

@@ -312,6 +312,7 @@ class _ChatSlot:
         "_model_access_fallback_used",
         "_model_access_swap_unserved",
         "_posttoken_retry_used",
+        "_posttoken_continue_started",
         "_last_turn_structural_terminal",
         "_last_turn_structural_terminal_loop_id",
         "_last_turn_structural_terminal_loop_gen",
@@ -880,6 +881,7 @@ class _ChatSlot:
     _model_access_fallback_used: bool
     _model_access_swap_unserved: bool
     _posttoken_retry_used: bool
+    _posttoken_continue_started: float
     _last_turn_structural_terminal: bool
     _last_turn_structural_terminal_loop_id: str
     _last_turn_structural_terminal_loop_gen: int

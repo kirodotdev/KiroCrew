@@ -20,7 +20,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_last_turn_structural_terminal_loop_gen``, ``_last_turn_structural_terminal_loop_id``,
 ``_model_access_fallback_used``, ``_model_access_swap_unserved``, ``_native_subagent_output``,
 ``_native_subagent_tracker``, ``_notice_segment_cut``, ``_pending_steers``, ``_pending_subagent_failures``,
-``_pending_synthesis``, ``_poisoned_reset_used``, ``_posttoken_retry_used``,
+``_pending_synthesis``, ``_poisoned_reset_used``, ``_posttoken_continue_started``,
+``_posttoken_retry_used``,
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
@@ -275,6 +276,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # ONCE on a transient 5xx (and only when no tool call fired). Reset on a
     # completed turn alongside _transient_5xx_retries.
     self._posttoken_retry_used = False
+    # time.monotonic() when the current genuine turn queued its first post-token
+    # continue; 0.0 for none. An unattended slot keeps continuing after Kiro's
+    # per-user limit while ``agent.request_limit_wait_secs`` has not passed since.
+    self._posttoken_continue_started = 0.0
     # True after the slot's LAST turn ended on a STRUCTURAL terminal error
     # (a malformed-request rejection: the backend refused the payload's
     # SHAPE, so re-sending the identical context reproduces it). Read by the
