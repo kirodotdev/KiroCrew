@@ -5322,12 +5322,20 @@ and reject a note containing `DENY_REASON_MATCH_PREFIX` (`note_forges_reason`), 
 is the guard that holds for a keystone file edited by hand.
 
 The file is on `_SENSITIVE_HOME_DIRS` (read+write block) AND the governance
-boot-integrity `required` tuple, so the agent can neither READ nor WRITE its own
-deny ceiling via any shell form — it inherits the mature `is_sensitive_path`
+boot-integrity `required` tuple, so the agent's file tools can neither READ nor
+WRITE its own deny ceiling — they inherit the mature `is_sensitive_path`
 gate (variable-indirection, symlinks, `KIROCREW_HOME`, interpreters, casefold,
-realpath), at the same protection level as `security_policy.json`. This is why
-NO bespoke bash write-matcher is needed (a matcher over shell text can never be
-provably complete, and the keystone floor closes the whole class). The OS sandbox seals it
+realpath), at the same protection level as `security_policy.json`. NO bespoke
+bash write-matcher is added (a matcher over shell text can never be provably
+complete): a shell's control is the OS sandbox. A shell that runs unconfined
+(for example under `agent.sandbox: "off"` when no floor, lock or delegation
+confines it, or on a host with no backend, such as native Windows, where
+`agent.sandbox_allow_unsandboxed_exec` or the platform default allows an
+unsandboxed spawn) has the user's own rights, as a write from outside the sandbox
+does for the authorization-carrying `config.json` leaves named above. Where
+`loosening_provenance.enforcement_active` and the gateway holds an endorsed copy
+of the file, such a write is held pending. The OS
+sandbox seals the file
 read-only at spawn, and because the Linux seal can only bind a file that exists, an
 absent one is pre-created as `{}` before each namespace spawn
 (`sandbox_precreate._CREW_PRECREATE_READONLY_FILE_LEAVES`): `{}` reads exactly like

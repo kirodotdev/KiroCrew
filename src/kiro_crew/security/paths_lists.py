@@ -146,10 +146,10 @@ _SENSITIVE_HOME_DIRS: list[str] = [
 #   denied_commands.json          denied-command opt-out ceiling — if an
 #                                 auto-approved/YOLO agent shell could WRITE it,
 #                                 it could set ``disable_all=true`` and defeat
-#                                 the whole deny gate after a restart, so it must
-#                                 be neither readable nor writable via any shell
-#                                 form (operator edits it out-of-band via the
-#                                 dashboard ``/api/security/…`` endpoints)
+#                                 the whole deny gate after a restart, so the
+#                                 file tools refuse it and the OS sandbox mounts
+#                                 it read-only for a shell it confines (operator
+#                                 edits it via the dashboard ``/api/security/…``)
 #   oauth_endpoints.json          operator OAuth consent-endpoint extension —
 #                                 each entry widens the banner-only OAuth
 #                                 entropy carve-out, so a writable file would
