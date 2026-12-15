@@ -11669,6 +11669,7 @@
       "resume_all_reason_approval": "承認を待っています。",
       "resume_all_reason_error": "エラーで停止しました。セッションを開いて［再開］を押してください。",
       "resume_all_reason_other": "今は再開できませんでした。セッションを開いて［再開］を押してください。",
+      "resume_all_reason_slot_empty": "続きから再開できるメッセージがありません。セッションを開いてメッセージを送信してください。",
       "resume_all_skip_finished": "再開されていません。最後のターンはすでに終了していました。",
       "resume_all_skip_running": "再開されていません。すでに実行中でした。",
       "resume_all_skip_queued": "再開されていません。待機中のメッセージがあります。",

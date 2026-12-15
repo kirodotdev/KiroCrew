@@ -54,6 +54,25 @@ walks every dashboard symbol and pins each direct or shared-helper reader by
 `(module, symbol)` to the predicate it uses; the same census enumerates every
 non-null `slot.task` publisher so a new unguarded admission site fails the test.
 
+Continue's guard (`_has_conversation`, whose rows rule is
+`state_parts/transcript_rows.holds_conversation`) also counts a window that holds
+tool rows but no floor when rows older than the window exist (`_disk_older_count`
+or `_disk_older_durable_count`, read after the window so a lazy window has loaded
+them). A turn of 499 or more tool rows pushes its own request out of the 500-row
+window, and `is_turn_interrupted` still reads a trailing error row there as an
+interruption, so the bulk Resume offers the chat. An error row or notices alone
+over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
+same guard and reads that request from the saved rows off the loop
+(`card_send.older_request_is_card`) only for its Dashboard-card mark, which the
+continuation keeps. On a window with no floor, a request the read does not find
+(a heartbeat prompt opened the turn, or the request is more than
+`PROMPT_ABOVE_SCAN_ROWS` rows up) is taken as a card's, so the continuation never
+gets a person's authority the request may not have had. When the read fails or an
+older-row count moved before the guard runs, the window alone decides. The slot
+row carries the guard's answer as `has_conversation`, which
+`selectContinuable` takes when the rows the tab loaded hold no floor, and the bulk
+Resume's notice gives `slot_empty` a sentence of its own.
+
 A dashboard turn also says which Bot it runs as. Once `_turn_admit` has settled the
 turn's execution (after the memory mode is tightened), it calls
 `running_bot_turns.begin(turn, execution)`, and the `finally` of `_run_chat` calls

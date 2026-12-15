@@ -12203,6 +12203,7 @@
       "resume_all_reason_approval": "Elle attend une approbation.",
       "resume_all_reason_error": "Une erreur l'a arrêtée. Ouvre la session et appuie sur « Reprendre ».",
       "resume_all_reason_other": "Elle n'a pas pu être reprise pour l'instant. Ouvre la session et appuie sur « Reprendre ».",
+      "resume_all_reason_slot_empty": "Elle n'a aucun message à partir duquel continuer. Ouvre la session et envoie un message.",
       "resume_all_skip_finished": "Non reprise. Son dernier tour était déjà terminé.",
       "resume_all_skip_running": "Non reprise. Elle était déjà en cours.",
       "resume_all_skip_queued": "Non reprise. Elle a des messages en attente.",

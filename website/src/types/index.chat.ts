@@ -506,6 +506,10 @@ export interface ChatSlot extends TurnIdentityFields {
    * button. Always false while `running`. Lets the sidebar stop rendering a
    * goal-loop session as actively working when it is actually stalled. */
   interrupted?: boolean
+  /** The server's Continue guard on its own rows (`_has_conversation`): the
+   * transcript holds a turn to continue from, older rows than the window
+   * included. Absent from an older gateway. */
+  has_conversation?: boolean
   /** The interrupted turn ended on a sign-in error with nothing after it
    * (`newest_error_is_sign_in`), so the sidebar row names the sign-in first. */
   interrupted_by_sign_in?: boolean
