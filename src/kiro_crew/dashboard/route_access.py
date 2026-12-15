@@ -59,6 +59,9 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
+    # cron job, remove it, or allow it once and run the job now.
+    ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
     # Owner dashboard only (handlers/soft_confirm_rows.py). The write turns one
     # soft-confirm row on or off in the keystone denied_commands.json.
     ("GET", "/api/security/soft-confirm"): RouteAccess("security.soft_confirm.list", UNSTABLE),

@@ -2277,6 +2277,10 @@ fire time:
   the UI; plaintext never leaves the vault. Grants and revokes are
   SEL-audited (`cron.secret_grant` / `cron.secret_revoke`, names only).
 
+#### Allowed deny rules (`deny_rule_allows` / `deny_rule_allows_pin`)
+
+A run a turned-on deny rule refuses stays refused; `_GateTally.deny_hits` keeps the first refused call per rule and `cron_deny_allow.tell_refused` tells the owner, in the bell and on the job's own channel. For a rule a person may override, the note links to `/schedule?job=<id>&denyRule=<rule>`, and the job's dialog (`ScheduleDenyRules.tsx`) offers Always allow for this job, Allow once and rerun now, and Dismiss, and lists the allowed rules with Remove. The dialog names the refused command, and what the rule guards against (a built-in rule's description, an operator rule's own note: `cron_deny_allow.rule_about`, carried as the note's `about` param), from the newest refusal note for that job and rule in the bell list (`refusalOf`), never from the link, and says only the rule when no such note is left. A line under the answers says Always allow stays on until it is removed from the job. The bell note says it too, when the rule has one (`cron_deny_refused_offer_body_about`, `cron_deny_refused_body_about`). The list is sent to the owner only (`null` for anyone else). The pin, the epoch and how each run applies the keys: [security](security.md), "A cron job's allowed rules".
+
 #### Auto-pause applies to `agent` (message) crons too
 
 Auto-pause is not script/command-only. An `agent` cron's turn signals failure in
