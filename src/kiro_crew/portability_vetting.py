@@ -31,6 +31,7 @@ from kiro_crew.snapshot import (
     EXPORT_MANIFEST_VERSION,
     _is_host_local,
     _may_hold_host_local,
+    _windows_cannot_write,
 )
 from kiro_crew.zip_vet import ZipInventoryRejected, vet_zip_inventory
 
@@ -110,6 +111,28 @@ def validate_import_zip(zip_path: Path) -> tuple[bool, str, dict]:
             for info in infos:
                 if _is_link_entry(info):
                     return False, f"Rejected link entry: {info.filename}", {}
+
+            # `zipfile` renames such a name on Windows as it extracts, or writes it over
+            # another member, so the import would install a different tree there.
+            if platform_compat.IS_WINDOWS:
+                files_seen: dict[str, str] = {}
+                unwritable = [
+                    info.filename
+                    for info in infos
+                    if not _skipped_on_import(PurePosixPath(info.filename).parts)
+                    and _windows_cannot_write(
+                        PurePosixPath(info.filename).parts, not info.is_dir(), files_seen
+                    )
+                ]
+                if unwritable:
+                    more = len(unwritable) - 10
+                    return (
+                        False,
+                        f"Rejected: Windows cannot write {len(unwritable)} name(s) in this "
+                        f"archive as given: {', '.join(unwritable[:10])}"
+                        + (f" and {more} more" if more > 0 else ""),
+                        {},
+                    )
 
             # Find manifest
             try:
