@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, NamedTuple
 from aiohttp import web
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard import agent_ipc
     from kiro_crew.dashboard.server import (
         _TIME_WAIT_BUDGET_SECS,
         AGENT_SOCKET_HOLDER_KEY,
@@ -32,6 +31,7 @@ if TYPE_CHECKING:
         RECLAIMED,
         SECONDARY_LOOPBACK_FOR,
         DashboardState,
+        agent_ipc,
         chmod_socket_0600,
         dashboard_socket_path,
         logger,
