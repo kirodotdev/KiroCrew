@@ -9546,6 +9546,7 @@
       "share": "Paylaş",
       "save_all_one": "{{count}} görseli kaydet",
       "save_all_other": "{{count}} görselin tümünü kaydet",
+      "save_row": "Tek görsel olarak kaydet",
       "share_text_one": "{{productName}} ile {{year}} yılım: Ajanlarım {{hours}} saat çalıştı. Kendi ekibinizi kurun: {{url}}",
       "share_text_other": "{{productName}} ile {{year}} yılım: Ajanlarım {{hours}} saat çalıştı. Kendi ekibinizi kurun: {{url}}",
       "share_text_plain": "{{productName}} ile {{year}} yılım. Kendi ekibinizi kurun: {{url}}",

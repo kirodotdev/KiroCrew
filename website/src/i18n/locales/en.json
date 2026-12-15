@@ -9897,6 +9897,7 @@
       "share": "Share",
       "save_all_one": "Save {{count}} image",
       "save_all_other": "Save all {{count}}",
+      "save_row": "Save as one image",
       "share_text_one": "My {{year}} with {{productName}}: {{hours}} hour of agent work. Make your own crew: {{url}}",
       "share_text_other": "My {{year}} with {{productName}}: {{hours}} hours of agent work. Make your own crew: {{url}}",
       "toast_saved": "Saved {{name}}",

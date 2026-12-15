@@ -21231,6 +21231,7 @@
       "share": "শেয়ার করো",
       "save_all_one": "{{count}}টি ছবি সেভ করো",
       "save_all_other": "সব {{count}}টি সেভ করো",
+      "save_row": "একটি ছবি হিসেবে সংরক্ষণ করুন",
       "share_text_one": "{{productName}}-এর সঙ্গে আমার {{year}}: এজেন্টের কাজ {{hours}} ঘণ্টা। তুমিও তোমার ক্রু বানাও: {{url}}",
       "share_text_other": "{{productName}}-এর সঙ্গে আমার {{year}}: এজেন্টের কাজ {{hours}} ঘণ্টা। তুমিও তোমার ক্রু বানাও: {{url}}",
       "toast_saved": "{{name}} সেভ হয়েছে",

@@ -21231,6 +21231,7 @@
       "share": "शेयर करो",
       "save_all_one": "{{count}} इमेज सेव करो",
       "save_all_other": "सभी {{count}} सेव करो",
+      "save_row": "एक इमेज के रूप में सहेजें",
       "share_text_one": "{{productName}} के साथ मेरा {{year}}: {{hours}} घंटे का एजेंट काम। अपना क्रू बनाओ: {{url}}",
       "share_text_other": "{{productName}} के साथ मेरा {{year}}: {{hours}} घंटे का एजेंट काम। अपना क्रू बनाओ: {{url}}",
       "toast_saved": "{{name}} सेव हो गया",

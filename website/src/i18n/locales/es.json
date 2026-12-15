@@ -21742,6 +21742,7 @@
       "save_all_one": "Guardar {{count}} imagen",
       "save_all_many": "Guardar las {{count}}",
       "save_all_other": "Guardar las {{count}}",
+      "save_row": "Guardar como una imagen",
       "share_text_one": "Mi {{year}} con {{productName}}: {{hours}} hora de trabajo de agentes. Crea tu propio equipo: {{url}}",
       "share_text_many": "Mi {{year}} con {{productName}}: {{hours}} horas de trabajo de agentes. Crea tu propio equipo: {{url}}",
       "share_text_other": "Mi {{year}} con {{productName}}: {{hours}} horas de trabajo de agentes. Crea tu propio equipo: {{url}}",

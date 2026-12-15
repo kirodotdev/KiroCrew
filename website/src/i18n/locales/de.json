@@ -21231,6 +21231,7 @@
       "share": "Teilen",
       "save_all_one": "{{count}} Bild speichern",
       "save_all_other": "Alle {{count}} speichern",
+      "save_row": "Als ein Bild speichern",
       "share_text_one": "Mein {{year}} mit {{productName}}: {{hours}} Stunde Agentenarbeit. Stell deine eigene Crew zusammen: {{url}}",
       "share_text_other": "Mein {{year}} mit {{productName}}: {{hours}} Stunden Agentenarbeit. Stell deine eigene Crew zusammen: {{url}}",
       "toast_saved": "{{name}} gespeichert",

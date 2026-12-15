@@ -13,7 +13,8 @@ import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
-import { saveBlob } from '../../utils/download'
+import { isAndroidWebView, saveBlob } from '../../utils/download'
+import { zipStore } from '../../utils/zipStore'
 import { buildIntentUrl, copyImageWithText, permittedShareSites, readShareSites, SHARE_REPO_URL, SHARE_SITES } from '../chat/share/shareSupport'
 import { STAT_IDS, WrappedCard, WrappedSummary, type StatId } from './WrappedCards'
 import {
@@ -226,6 +227,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   }
   const exportOne = useRef<HTMLDivElement>(null)
   const exportAll = useRef<HTMLDivElement>(null)
+  const exportRow = useRef<HTMLDivElement>(null)
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 2400); return () => clearTimeout(id) }, [toast])
   const dlg = useRef<HTMLDivElement>(null)
   const onEscape = useCallback(() => { if (menu) setMenu(false); else onClose() }, [menu, onClose])
@@ -252,14 +254,29 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
     setToast('')
     try { setToast(await f()) } catch (e) { setError(i18nT('pages.wrapped.toast_failed', { reason: e instanceof Error ? e.message : String(e) })) } finally { setBusy(false) }
   }
+  const rowName = `kiro-crew-wrapped-${d.year}-row.png`
+  const zipName = `kiro-crew-wrapped-${d.year}.zip`
+  const rowBlob = () => nodeToBlob(exportRow.current!.firstElementChild as HTMLElement)
+  const saveRow = async () => {
+    await saveBlob(await rowBlob(), rowName)
+    return i18nT('pages.wrapped.toast_saved', { name: rowName })
+  }
+  // The cards leave as ONE zip: a browser asks before a second download, and
+  // a Crew opened inside the desktop app gets a Save dialog per download that
+  // takes only the first. An Android in-app browser can hand off only a PNG
+  // (saveBlob), so it still saves the cards one by one.
   const saveAll = async () => {
     const blobs = await allBlobs()
-    for (let i = 0; i < blobs.length; i++) {
-      await saveBlob(blobs[i], allName(i))
-      // A browser drops back-to-back downloads it has not been asked about.
-      await new Promise(r => setTimeout(r, 250))
+    if (isAndroidWebView()) {
+      for (let i = 0; i < blobs.length; i++) {
+        await saveBlob(blobs[i], allName(i))
+        await new Promise(r => setTimeout(r, 250))
+      }
+      return i18nT('pages.wrapped.toast_saved_all', { count: blobs.length })
     }
-    return blobs.length
+    const files = await Promise.all(blobs.map(async (b, i) => ({ name: allName(i), bytes: new Uint8Array(await b.arrayBuffer()) })))
+    await saveBlob(zipStore(files), zipName)
+    return i18nT('pages.wrapped.toast_saved', { name: zipName })
   }
   const shareText = mode === 'all' || (isSum ? on.hours : init.card === 1)
     ? i18nT('pages.wrapped.share_text', { year: d.year, count: Math.round(d.hours), hours: fmtNumber(Math.round(d.hours)), url: SHARE_REPO_URL })
@@ -272,7 +289,8 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   }
   const onDownload = () => run(async () => { await saveBlob(await oneBlob(), oneName); return i18nT('pages.wrapped.toast_saved', { name: oneName }) })
   const onCopy = () => run(copyOne)
-  const onSaveAll = () => run(async () => { const n = await saveAll(); return i18nT('pages.wrapped.toast_saved_all', { count: n }) })
+  const onSaveAll = () => run(saveAll)
+  const onSaveRow = () => run(saveRow)
 
   // Prepare files ahead of the tap where the device can share them, so the tap
   // reaches navigator.share with no wait in between (user activation is short).
@@ -324,7 +342,8 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
     })
   }
   // A web page cannot attach an image to another site's post box, so the image
-  // goes onto the clipboard (one image) or to disk (5 cards, or Instagram) first.
+  // goes onto the clipboard (one image) or to disk (the row of all 5 cards, or
+  // Instagram) first.
   // The tab is reserved inside the tap, since a later window.open is blocked.
   const toSite = ({ id: site, name }: (typeof SITES)[number]) => {
     setMenu(false)
@@ -341,7 +360,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
           const blob = await oneBlob()
           copied = site !== 'instagram' && await copyImageWithText(blob, shareText)
           if (!copied) await saveBlob(blob, oneName)
-        } else await saveAll()
+        } else await saveRow()
         // Every site, Instagram included, needs its own id in a fresh read.
         const allowed = await currentPolicy()
         if (!allowed.includes(site)) throw new Error(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
@@ -351,10 +370,9 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
       }
       tab.opener = null
       tab.location.href = site === 'instagram' ? 'https://www.instagram.com/' : buildIntentUrl(site, shareText)
-      const count = mode === 'one' ? 1 : CARD_COUNT
       return copied
         ? i18nT('pages.wrapped.toast_site_paste', { site: name })
-        : i18nT('pages.wrapped.toast_site_saved', { site: name, count })
+        : i18nT('pages.wrapped.toast_site_saved', { site: name, count: 1 })
     })
   }
 
@@ -368,7 +386,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
           {policy && !policy.failed && SITES.filter(({ id }) => policy.sites.includes(id)).map(site => (
             <KwBtn key={site.id} role="menuitem" disabled={busy || held} className="kw-menu-item" data-site={site.id} onClick={() => toSite(site)}>{site.name}</KwBtn>
           ))}
-          <KwBtn role="menuitem" disabled={busy || held} data-testid={mode === 'one' ? 'wrapped-copy' : undefined} className="kw-menu-item" onClick={() => { setMenu(false); if (mode === 'one') onCopy(); else onSaveAll() }}>
+          <KwBtn role="menuitem" disabled={busy || held} data-testid={mode === 'one' ? 'wrapped-copy' : 'wrapped-save-all'} className="kw-menu-item" onClick={() => { setMenu(false); if (mode === 'one') onCopy(); else onSaveAll() }}>
             {mode === 'one' ? t('pages.wrapped.copy') : t('pages.wrapped.save_all', { count: CARD_COUNT })}
           </KwBtn>
         </div>
@@ -420,7 +438,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
               ))}
             </div>
             <div className="kw-acts">
-              <KwBtn className="kw-act kw-primary" disabled={busy || held} data-testid="wrapped-save-all" onClick={onSaveAll}>{t('pages.wrapped.save_all', { count: CARD_COUNT })}</KwBtn>
+              <KwBtn className="kw-act kw-primary" disabled={busy || held} data-testid="wrapped-save-row" onClick={onSaveRow}>{t('pages.wrapped.save_row')}</KwBtn>
               {shareBtn}
             </div>
           </>
@@ -433,6 +451,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
       <div className="kw-offscreen" aria-hidden="true">
         <div ref={exportOne}>{isSum ? <WrappedSummary d={d} on={on} /> : <WrappedCard i={init.card} d={d} credits={credits} flat />}</div>
         {mode === 'all' && <div ref={exportAll}>{Array.from({ length: CARD_COUNT }, (_, i) => <WrappedCard key={i} i={i} d={d} credits={credits} flat />)}</div>}
+        {mode === 'all' && <div ref={exportRow}><div className="kw-row" data-testid="wrapped-row">{Array.from({ length: CARD_COUNT }, (_, i) => <WrappedCard key={i} i={i} d={d} credits={credits} />)}</div></div>}
       </div>
       {toast && <div className="kw-toast" role="status"><Check size={16} className="kw-toast-icon" />{toast}</div>}
     </div>

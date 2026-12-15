@@ -403,7 +403,7 @@ describe('Wrapped', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
 
     expect(await within(sheet).findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent('config unreachable')
-    expect(screen.getByTestId('wrapped-save-all')).toBeDisabled()
+    expect(screen.getByTestId('wrapped-save-row')).toBeDisabled()
     expect(screen.getByTestId('wrapped-share')).toBeDisabled()
     expect(toBlobMock).not.toHaveBeenCalled()
   })
@@ -607,5 +607,55 @@ describe('Wrapped', () => {
     const arg = (share.mock.calls[0] as unknown as [{ files: File[] }])[0]
     expect(arg.files.map(f => f.name)).toEqual([1, 2, 3, 4, 5].map(n => `kiro-crew-wrapped-2026-${n}.png`))
     expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
+  })
+
+  /** Opens the sheet on "All 5 cards" with no device share panel. */
+  const openAllCards = async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    const sheet = await screen.findByRole('dialog', { name: /2026/ })
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+    return sheet
+  }
+  /** The blob and file name of each download the page started. */
+  const downloads = () => {
+    const blobs = vi.mocked(URL.createObjectURL).mock.calls.map(c => c[0] as Blob)
+    return { blobs, names: clicked.map(a => a.download) }
+  }
+  let clicked: HTMLAnchorElement[] = []
+  beforeEach(() => {
+    clicked = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { clicked.push(this) })
+  })
+
+  it('saves all five cards as ONE zip download, in order', async () => {
+    await openAllCards()
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const item = await screen.findByTestId('wrapped-save-all', {}, EXPORT_CHAIN)
+    await waitFor(() => expect(item).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(item)
+
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent('Saved kiro-crew-wrapped-2026.zip')
+    const { blobs, names } = downloads()
+    expect(names).toEqual(['kiro-crew-wrapped-2026.zip'])
+    expect(blobs[0].type).toBe('application/zip')
+    const text = new TextDecoder('latin1').decode(await blobs[0].arrayBuffer())
+    const order = [1, 2, 3, 4, 5].map(n => text.indexOf(`kiro-crew-wrapped-2026-${n}.png`))
+    expect(order.every(i => i >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+
+  it('saves all five cards side by side as one image', async () => {
+    await openAllCards()
+    const save = screen.getByTestId('wrapped-save-row')
+    await waitFor(() => expect(save).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(save)
+
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent('Saved kiro-crew-wrapped-2026-row.png')
+    expect(downloads().names).toEqual(['kiro-crew-wrapped-2026-row.png'])
+    const row = screen.getByTestId('wrapped-row')
+    expect(toBlobMock).toHaveBeenLastCalledWith(row, expect.anything())
+    expect(row.children).toHaveLength(5)
   })
 })

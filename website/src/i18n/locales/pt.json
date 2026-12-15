@@ -21751,6 +21751,7 @@
       "save_all_one": "Salvar {{count}} imagem",
       "save_all_many": "Salvar todas as {{count}}",
       "save_all_other": "Salvar todas as {{count}}",
+      "save_row": "Salvar como uma imagem",
       "share_text_one": "Meu {{year}} com {{productName}}: {{hours}} hora de trabalho de agentes. Monte sua própria equipe: {{url}}",
       "share_text_many": "Meu {{year}} com {{productName}}: {{hours}} horas de trabalho de agentes. Monte sua própria equipe: {{url}}",
       "share_text_other": "Meu {{year}} com {{productName}}: {{hours}} horas de trabalho de agentes. Monte sua própria equipe: {{url}}",

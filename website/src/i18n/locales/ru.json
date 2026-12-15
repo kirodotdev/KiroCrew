@@ -22253,6 +22253,7 @@
       "save_all_few": "Сохранить {{count}} изображения",
       "save_all_many": "Сохранить все {{count}} изображений",
       "save_all_other": "Сохранить все {{count}} изображения",
+      "save_row": "Сохранить одним изображением",
       "share_text_one": "Мой {{year}} с {{productName}}: {{hours}} час работы агентов. Собери свою команду: {{url}}",
       "share_text_few": "Мой {{year}} с {{productName}}: {{hours}} часа работы агентов. Собери свою команду: {{url}}",
       "share_text_many": "Мой {{year}} с {{productName}}: {{hours}} часов работы агентов. Собери свою команду: {{url}}",
