@@ -2179,11 +2179,18 @@ enforcement chokepoint reads `current_context().governance`.
 Under *"secure by default, not by mandate"* there is **no compiled-in floor** —
 the entire posture is operator-editable. The only invariant is the
 **agent-vs-operator split**: the agent cannot edit the policy/profile files.
-This is enforced solely by adding them to `security._SENSITIVE_HOME_DIRS`
+This is enforced by adding them to `security._SENSITIVE_HOME_DIRS`
 (`~/.kiro/crew/security_policy.json`, `~/.kiro/crew/profiles`,
 `~/.kiro/crew/admission_policy.json`) — `is_sensitive_path` is the shared
-read+write gate across every surface. `assert_governance_paths_protected()` is a
-boot integrity check that fails closed if a refactor ever drops them.
+read+write gate across every surface. The file `KIROCREW_SECURITY_POLICY` or
+`KIROCREW_ADMISSION_POLICY` names, read as its loader reads it, is fenced with the
+home leaf it replaces (`security._POLICY_FILE_ENVS`): the read and write gates and an
+enforced harness's credential mask cover its resolved path, and the native sandbox
+seals it read-only as the loader spells it and resolved, as a file in the person's own
+folder: the folders above it are guarded against rename, and an operator write
+exception that holds it stays writable around the seal.
+`assert_governance_paths_protected()` is a boot integrity check that fails closed
+if a refactor ever drops a home leaf or a variable from those tables.
 
 **`~/.kiro/agents/*.json` and `~/.kiro/settings/mcp.json` are on the WRITE-ONLY
 tier of the file-tool floor, and the shell route is open** — the split is

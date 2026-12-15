@@ -170,18 +170,25 @@ def mask_argv(
     session works in, which the launcher refuses when it is, or holds, the user
     folder or the data home. The plan also names the folders this gateway's own
     program runs from (its package, its interpreter's environment): a folder the
-    harness writes must neither hold one nor sit in one.
+    harness writes must neither hold one nor sit in one. Its ``ceiling`` lists the
+    policy files the governance variables name, as their loader spells them and resolved.
 
     Blocking: resolves every path and writes the plan. Raises ``OSError`` when the
     plan cannot be written; nothing starts without it.
     """
+    # Call-time import: kept off this module's names.
+    from kiro_crew.security.paths_lists import _POLICY_FILE_ENVS
+
     home = os.path.realpath(os.path.expanduser("~"))
+    named = [os.environ.get(env, "").strip() for _leaf, env in _POLICY_FILE_ENVS]
+    written = [os.path.abspath(path) for path in named if path]
     plan = {
         "version": launcher.PLAN_VERSION,
         "hide": _resolved(hidden),
         "expose": _resolved(expose),
         "write": _resolved(write),
         "grant": _resolved(grant),
+        "ceiling": list(dict.fromkeys([*written, *_resolved(written)])),
         "state": [dict(recipe) for recipe in state],
         "other_state": [dict(recipe) for recipe in other_state],
         "project": os.path.realpath(project) if project else "",

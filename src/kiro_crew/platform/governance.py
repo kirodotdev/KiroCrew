@@ -1258,7 +1258,7 @@ def assert_governance_paths_protected() -> None:
     """Boot guard: the governance trust-root files must be on the sensitive floor.
 
     The keystone of "secure by default, not by mandate" is that the agent cannot
-    WRITE the policy/profile files — enforced solely by their presence in
+    WRITE the policy/profile files — enforced by their presence in
     ``security._SENSITIVE_HOME_DIRS`` (the shared read+write gate).
     ``assert_security_floor`` covers the deny-pattern floor but NOT the
     sensitive-path list, so this is an explicit, independent boot check: if a
@@ -1290,11 +1290,20 @@ def assert_governance_paths_protected() -> None:
     )
     sensitive = set(security._SENSITIVE_HOME_DIRS)  # noqa: SLF001 — boot integrity check
     missing = [p for p in required if p not in sensitive]
+    # Each variable that names a policy file in place of its home leaf: unless the floor
+    # fences that file with the leaf, setting the variable moves the ceiling off it.
+    from kiro_crew.platform.admission import _POLICY_ENV as admission_env
+    from kiro_crew.platform.governance_parts.tiers import _POLICY_ENV as policy_env
+    from kiro_crew.security import paths as security_paths
+
+    fenced = set(security_paths._POLICY_FILE_ENVS)  # noqa: SLF001 — boot integrity check
+    named = ((required[0], policy_env), (required[2], admission_env))
+    missing += [env for leaf, env in named if (leaf, env) not in fenced]
     if missing:
         raise PlatformCompositionError(
             "governance integrity violated: trust-root paths missing from the "
             f"sensitive-path floor {missing!r}; the agent could rewrite its own "
-            "ceiling. Restore them in security._SENSITIVE_HOME_DIRS."
+            "ceiling. Restore them in security._SENSITIVE_HOME_DIRS or _POLICY_FILE_ENVS."
         )
 
 

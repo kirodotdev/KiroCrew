@@ -1,0 +1,2 @@
++21
+A policy file named by KIROCREW_SECURITY_POLICY or KIROCREW_ADMISSION_POLICY is fenced wherever its home leaf is: one declaration table in paths_lists pairs each variable with its leaf, the resolved file joins the anchor roots (so it keys the target cache), and the read and write target builder and the sandbox mask each add it when the leaf is in the list being built.

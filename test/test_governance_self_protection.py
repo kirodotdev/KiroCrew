@@ -10,14 +10,17 @@ the sandbox's, not a matcher over command text.
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import security
 from kiro_crew.hooks import TOOL_DENY, HookManager, validate_file_path
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance import assert_governance_paths_protected
+from kiro_crew.security import paths as security_paths
 
 # The data home moved from the top-level ``~/.kirocrew`` to ``~/.kiro/crew``.
 # The security floor gates the trust-root files under EVERY known crew-home
@@ -201,3 +204,166 @@ def test_boot_assertion_fails_if_paths_dropped(monkeypatch):
     monkeypatch.setattr(security, "_SENSITIVE_HOME_DIRS", [".aws", ".ssh"])
     with pytest.raises(PlatformCompositionError):
         assert_governance_paths_protected()
+
+
+@requires_symlinks
+@pytest.mark.parametrize("env", ["KIROCREW_SECURITY_POLICY", "KIROCREW_ADMISSION_POLICY"])
+def test_the_file_a_policy_variable_names_is_fenced_like_its_home_leaf(env, monkeypatch, tmp_path):
+    """Read gate, write gate and sandbox mask, under the link it is named by and its target.
+
+    The value is read as its loader reads it, so the padding is stripped; unset, nothing moves.
+    """
+    for var in ("KIROCREW_SECURITY_POLICY", "KIROCREW_ADMISSION_POLICY"):
+        monkeypatch.delenv(var, raising=False)
+    real = tmp_path / "ops" / "policy.json"
+    real.parent.mkdir()
+    real.write_text("{}", encoding="utf-8")
+    link = tmp_path / "policy-link.json"
+    link.symlink_to(real)
+    security._home_targets_cache.clear()
+    unset_mask = set(security.sandbox_credential_targets())
+    assert not security.is_sensitive_path(str(link))
+    assert not security.is_sensitive_write_path(str(real))
+
+    monkeypatch.setenv(env, f" {link} ")
+    security._home_targets_cache.clear()
+    for spelling in (str(link), str(real)):
+        assert security.is_sensitive_path(spelling)
+        assert security.is_sensitive_write_path(spelling)
+    added = set(security.sandbox_credential_targets()) - unset_mask
+    assert added == {os.path.realpath(real)}
+
+
+def test_boot_assertion_fails_if_a_policy_variable_leaves_the_floor(monkeypatch):
+    rows = security_paths._POLICY_FILE_ENVS
+    monkeypatch.setattr(security_paths, "_POLICY_FILE_ENVS", rows[:1])
+    with pytest.raises(PlatformCompositionError, match="KIROCREW_ADMISSION_POLICY"):
+        assert_governance_paths_protected()
+
+
+@requires_symlinks
+@pytest.mark.skipif(os.name == "nt", reason="the POSIX sandbox launchers")
+@pytest.mark.parametrize("backend", ["namespace", "seatbelt"])
+def test_the_native_sandbox_seals_the_file_a_policy_variable_names(backend, monkeypatch, tmp_path):
+    """Read-only as the loader spells it and resolved, with the link guarded against a repoint."""
+    from kiro_crew import sandbox
+    from kiro_crew.sandbox_plan import SandboxRequest, plan_confinement
+
+    real = tmp_path / "ops" / "policy.json"
+    real.parent.mkdir()
+    real.write_text("{}", encoding="utf-8")
+    link = tmp_path / "policy-link.json"
+    link.symlink_to(real)
+    monkeypatch.delenv("KIROCREW_ADMISSION_POLICY", raising=False)
+    monkeypatch.setenv("KIROCREW_SECURITY_POLICY", str(link))
+    request = SandboxRequest(tier="standard", backend=backend)
+    host = sandbox._live_plan_host(request)
+    plan = plan_confinement(request, host)
+    assert {str(link), os.path.realpath(real)} <= set(plan.readonly)
+    assert str(link) in host.project_ancestor_guards
+    assert plan.refusals == ()
+
+
+@requires_symlinks
+@pytest.mark.skipif(os.name == "nt", reason="the POSIX sandbox launchers")
+@pytest.mark.parametrize("backend", ["namespace", "seatbelt"])
+def test_the_native_seal_follows_a_padded_value_the_way_its_loader_reads_it(
+    backend, monkeypatch, tmp_path
+):
+    """Stripped, and a ``..`` after a link taken after the link, as the kernel walks it."""
+    from kiro_crew import sandbox
+    from kiro_crew.sandbox_plan import SandboxRequest, plan_confinement
+
+    real = tmp_path / "ops" / "policy.json"
+    (tmp_path / "ops" / "sub").mkdir(parents=True)
+    real.write_text("{}", encoding="utf-8")
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "link").symlink_to(tmp_path / "ops" / "sub")
+    monkeypatch.delenv("KIROCREW_ADMISSION_POLICY", raising=False)
+    monkeypatch.setenv("KIROCREW_SECURITY_POLICY", f" {tmp_path}/ws/link/../policy.json ")
+    request = SandboxRequest(tier="standard", backend=backend)
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+    assert os.path.realpath(real) in plan.readonly
+    assert plan.refusals == ()
+
+
+@requires_symlinks
+@pytest.mark.skipif(os.name == "nt", reason="the POSIX sandbox launchers")
+@pytest.mark.parametrize("ending", ["", "/", "/."], ids=["plain", "slash", "slash-dot"])
+@pytest.mark.parametrize("backend", ["namespace", "seatbelt"])
+def test_a_link_a_written_dotdot_climbs_out_of_is_guarded(backend, ending, monkeypatch, tmp_path):
+    """Retargeting the link or renaming the folder its ``..`` leaves would swap the file.
+
+    The loader reads the value as a ``Path``, which drops a trailing ``/`` or ``/.``.
+    """
+    from kiro_crew import sandbox
+    from kiro_crew.sandbox_plan import SandboxRequest, plan_confinement
+
+    root = tmp_path.resolve()
+    (root / "ops" / "sub").mkdir(parents=True)
+    (root / "ops" / "policy.json").write_text("{}", encoding="utf-8")
+    (root / "ws").mkdir()
+    (root / "ws" / "link").symlink_to(root / "ops" / "sub")
+    monkeypatch.delenv("KIROCREW_ADMISSION_POLICY", raising=False)
+    monkeypatch.setenv("KIROCREW_SECURITY_POLICY", f" {root}/ws/link/../policy.json{ending} ")
+    request = SandboxRequest(tier="standard", backend=backend)
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+    guarded = {str(root / "ws" / "link"), str(root / "ops" / "sub")}
+    assert guarded <= set(plan.runtime_ancestor_guards)
+    assert plan.refusals == ()
+
+
+@requires_symlinks
+@pytest.mark.skipif(os.name == "nt", reason="the POSIX sandbox launchers")
+@pytest.mark.parametrize("backend", ["namespace", "seatbelt"])
+def test_a_value_the_seal_cannot_hold_is_left_out_of_the_plan(backend, monkeypatch, tmp_path):
+    """A folder or a link loop is not sealed: that would lock a folder or stop every spawn."""
+    from kiro_crew import sandbox
+    from kiro_crew.sandbox_plan import SandboxRequest, plan_confinement
+
+    folder = tmp_path / "policy-folder"
+    folder.mkdir()
+    loop = tmp_path / "loop.json"
+    loop.symlink_to(loop)
+    monkeypatch.setenv("KIROCREW_SECURITY_POLICY", str(loop))
+    monkeypatch.setenv("KIROCREW_ADMISSION_POLICY", str(folder))
+    request = SandboxRequest(tier="standard", backend=backend)
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+    assert not {str(loop), str(folder), os.path.realpath(folder)} & set(plan.readonly)
+    assert plan.refusals == ()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the POSIX sandbox launchers")
+@pytest.mark.parametrize("masked", [False, True], ids=["native", "enforced-harness-mask"])
+@pytest.mark.parametrize("backend", ["namespace", "seatbelt"])
+def test_a_policy_file_inside_an_operator_write_exception_keeps_the_exception(
+    backend, masked, monkeypatch, tmp_path
+):
+    """The named file is sealed on its own; the exception that holds it stays writable."""
+    from kiro_crew import sandbox, sandbox_tiers
+    from kiro_crew.config import config_path
+    from kiro_crew.security.paths import sandbox_credential_targets
+
+    monkeypatch.setattr(sandbox_tiers, "_READONLY_LAYER_CACHE", {}, raising=False)
+    monkeypatch.setattr(sandbox_tiers, "_READONLY_LAYER_WARNED", set(), raising=False)
+    drive = tmp_path / "drive"
+    mine = drive / "Users" / "me"
+    policy = mine / "ops" / "policy.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("{}", encoding="utf-8")
+    monkeypatch.delenv("KIROCREW_ADMISSION_POLICY", raising=False)
+    monkeypatch.setenv("KIROCREW_SECURITY_POLICY", str(policy))
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    agent_cfg = {"sandbox_readonly_paths": [str(drive)], "sandbox_readonly_exceptions": [str(mine)]}
+    path.write_text(json.dumps({"agent": agent_cfg}), encoding="utf-8")
+    # An enforced harness is handed the credential mask, which hides the named file too.
+    hidden = sandbox_credential_targets() if masked else ()
+    assert (os.path.realpath(policy) in hidden) is masked
+    plan = sandbox._spawn_plan(backend, "standard", extra_hidden_dirs=hidden)
+    assert plan.operator_writable == (os.path.realpath(mine),)
+    assert plan.refusals == ()
+    if masked:
+        assert os.path.realpath(policy) in {mask.path for mask in plan.masks}
+    else:
+        assert str(policy) in plan.readonly
