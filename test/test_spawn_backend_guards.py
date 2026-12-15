@@ -1554,7 +1554,7 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("taskrunner_parts/run_reporting.py", "_call_llm_for_lesson", "get_or_create"): OUTSIDE,
     ("taskrunner_parts/run_reporting.py", "_call_llm_for_lesson", "open_task_session"): OUTSIDE,
     ("workflows/service.py", "WorkflowService.author", "get_or_create"): OUTSIDE,
-}
+} | __import__("runtime_fabric_backend_sites").FABRIC_SITES
 
 
 def _call_sites() -> set[tuple[str, str, str]]:
