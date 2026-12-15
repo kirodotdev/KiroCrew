@@ -383,7 +383,13 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
     sources_refused = 0
     auto_sources_dropped = 0
     refused_source_ids: set[str] = set()
+    dropped_auto_source_ids: set[str] = set()
     refused_item_ids: set[str] = set()
+    item_source_ids = {
+        item["source_id"]
+        for item in bundle.get("items", [])
+        if isinstance(item.get("source_id"), str)
+    }
     now = datetime.now().isoformat()
     # A bundle names its sources by the ids the EXPORTING store minted, and
     # ``sources.uri`` carries the UNIQUE constraint, so the same logical source
@@ -547,13 +553,17 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             restored = src.get("sync_status")
             if not isinstance(restored, str) or not restored:
                 restored = props.get("sync_status")
-            # A folder an older Kiro Crew registered by itself, which nobody on the
-            # exporting install adopted, does not come back: the library removes
-            # such folders (``remove_auto_registered_folders``), and a bundle from
-            # before that would re-create one. Dropped like a refused row, so the
-            # items, locations and state rows that name it are dropped with it.
-            if is_unadopted_auto_folder(src.get("source_type"), props, restored):
+            # A folder nobody adopted on the exporting install is dropped. Shared
+            # items can still arrive under a kept source that holds a location.
+            if is_unadopted_auto_folder(
+                src.get("source_type"),
+                props,
+                restored,
+                src.get("last_synced"),
+                claimed_id in item_source_ids,
+            ):
                 auto_sources_dropped += 1
+                dropped_auto_source_ids.add(claimed_id)
                 refused_source_ids.add(claimed_id)
                 continue
             # A source whose scan WALKS A TREE is never restored as scannable,
@@ -660,7 +670,26 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             # because a refused item was called "None".
             return item_id is not None and str(item_id) in refused_item_ids
 
+        # Reassign only auto-folder content. Items filed under an account-bound
+        # source remain refused even when a portable source holds a location.
+        surviving_holders: dict[str, str] = {}
+        for loc in bundle.get("source_locations", []):
+            sid = loc.get("source_id")
+            item_id = loc.get("item_id")
+            if (
+                isinstance(sid, str)
+                and sid in source_id_map
+                and not _names_bound_source(sid)
+                and isinstance(item_id, str)
+            ):
+                surviving_holders.setdefault(item_id, sid)
+
         for item in bundle.get("items", []):
+            if (
+                str(item.get("source_id")) in dropped_auto_source_ids
+                and item.get("id") in surviving_holders
+            ):
+                item = {**item, "source_id": surviving_holders[item["id"]]}
             if _names_bound_source(item.get("source_id")):
                 items_refused += 1
                 # Only an item that carries an id can be named by a

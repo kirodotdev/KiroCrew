@@ -45,6 +45,7 @@ class TestRemoveAutoRegisteredFolders:
         never_touched = _add(store, str(folder), AUTO)
         parked = _add(store, "/tmp/parked", RETIRED)
         _set_status(store, parked, "pending_confirmation")  # what the scan funnel leaves
+        store.merge_source_properties(parked, last_synced="2026-01-01T00:00:00")
         vault = _add(store, "/tmp/vault", AUTO, stype="obsidian_vault")
         hand_added = _add(store, "/tmp/mine", {}, status="pending_confirmation")
         confirmed = _add(store, "/tmp/confirmed", RETIRED)  # Confirm made it active
@@ -62,6 +63,37 @@ class TestRemoveAutoRegisteredFolders:
         assert store.search_items_fts("legacy") == []
         assert store.get_item(kept) is not None
         assert (folder / "note.md").read_text(encoding="utf-8") == "kept on disk"
+
+    def test_pending_marker_preserves_imported_content_but_removes_local_or_empty(self, store):
+        imported = _add(store, "/tmp/imported", RETIRED, status="pending_confirmation")
+        local = _add(store, "/tmp/local", RETIRED, status="pending_confirmation")
+        empty = _add(store, "/tmp/empty", RETIRED, status="pending_confirmation")
+        store.merge_source_properties(local, last_synced="2026-01-01T00:00:00")
+        imported_item = _item(store, imported, "imported note")
+        local_item = _item(store, local, "local note")
+
+        removed = store.remove_auto_registered_folders()
+
+        assert {r["id"] for r in removed} == {local, empty}
+        assert _ids(store) == {imported}
+        assert store.get_item(imported_item) is not None
+        assert store.get_item(local_item) is None
+
+    def test_imported_content_is_rechecked_under_the_lock(self, store):
+        sid = _add(store, "/tmp/rechecked", RETIRED, status="pending_confirmation")
+        store.merge_source_properties(sid, last_synced="2026-01-01T00:00:00")
+        item_id = _item(store, sid, "rechecked note")
+        real_delete = store.delete_source_cascade
+
+        def import_first(source_id, **kw):
+            store.db.execute("UPDATE sources SET last_synced = NULL WHERE id = ?", (source_id,))
+            store.db.commit()
+            return real_delete(source_id, **kw)
+
+        with patch.object(store, "delete_source_cascade", import_first):
+            assert store.remove_auto_registered_folders() == []
+        assert sid in _ids(store)
+        assert store.get_item(item_id) is not None
 
     def test_runs_once(self, store):
         _add(store, "/tmp/first", AUTO)
@@ -123,6 +155,75 @@ class TestImportDropsUnadoptedAutoFolders:
             "sync_status": status,
             "properties": json.dumps(props),
         }
+
+    def test_pending_marker_uses_bundle_sync_provenance_and_items(self, store):
+        imported, local, empty = (str(uuid4()) for _ in range(3))
+        sources = [
+            self._source(imported, "/tmp/imported", RETIRED, "pending_confirmation"),
+            self._source(local, "/tmp/local", RETIRED, "pending_confirmation"),
+            self._source(empty, "/tmp/empty", RETIRED, "pending_confirmation"),
+        ]
+        sources[1]["last_synced"] = "2026-01-01T00:00:00"
+        items = [
+            {
+                "id": str(uuid4()),
+                "title": title,
+                "content": "body",
+                "item_type": "document",
+                "source_id": sid,
+            }
+            for sid, title in ((imported, "imported note"), (local, "local note"))
+        ]
+
+        result = store.import_bundle({"sources": sources, "items": items})
+
+        assert result["auto_sources_dropped"] == 2
+        assert result["items_imported"] == 1
+        assert _ids(store) == {imported}
+        assert store.get_item(items[0]["id"]) is not None
+        assert store.get_item(items[1]["id"]) is None
+        assert store.remove_auto_registered_folders() == []
+        assert store.get_item(items[0]["id"]) is not None
+
+    def test_shared_item_survives_under_a_kept_source_and_is_searchable(self, store):
+        auto, kept, bound, item_id = (str(uuid4()) for _ in range(4))
+        local_kept = _add(store, "/tmp/kept", {})
+        refused = self._source(bound, "bedrock-kb://refused", {}, "active")
+        refused["source_type"] = "bedrock_kb"
+        bundle = {
+            "sources": [
+                self._source(auto, "/tmp/auto", AUTO, "active"),
+                self._source(kept, "/tmp/kept", {}, "active"),
+                refused,
+            ],
+            "items": [
+                {
+                    "id": item_id,
+                    "title": "sharedneedle",
+                    "content": "shared document body",
+                    "item_type": "document",
+                    "source_id": auto,
+                }
+            ],
+            "source_locations": [
+                {"id": str(uuid4()), "item_id": item_id, "source_id": sid}
+                for sid in (auto, bound, kept)
+            ],
+        }
+
+        result = store.import_bundle(bundle)
+
+        assert result["auto_sources_dropped"] == 1
+        assert result["sources_refused"] == 1
+        assert result["items_imported"] == 1
+        assert store.get_item(item_id)["source_id"] == local_kept
+        assert {r["id"] for r in store.search_items_fts("sharedneedle")} == {item_id}
+        assert [
+            r[0]
+            for r in store.db.execute(
+                "SELECT source_id FROM source_locations WHERE item_id = ?", (item_id,)
+            )
+        ] == [local_kept]
 
     def test_drops_an_unadopted_one_with_its_items_and_keeps_an_adopted_one(self, store):
         auto, adopted = str(uuid4()), str(uuid4())

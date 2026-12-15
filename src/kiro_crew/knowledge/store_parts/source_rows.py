@@ -71,17 +71,15 @@ def is_auto_registered(props: dict) -> bool:
     )
 
 
-def is_unadopted_auto_folder(source_type, props, sync_status) -> bool:
+def is_unadopted_auto_folder(source_type, props, sync_status, last_synced, has_items) -> bool:
     """True for a folder an older Kiro Crew registered by itself that no person adopted.
 
-    Kiro Crew has no folder auto-registration, but a library written by a build
-    that had it can still hold such rows: unscanned, yet searched. Such a row carries
-    ``AUTO_ADDED_PROP``. It counts as adopted only when it carries the retired
-    marker AND left ``pending_confirmation``: the scan funnel writes the marker as
-    it parks the row in ``pending_confirmation``, while Confirm and Resume write it
-    as they make the row active. A paused row with the marker is kept, because a
-    person may have confirmed it and paused it since. The ``agent`` aggregate also
-    carries the auto-added marker and is excluded by type: it walks nothing.
+    The retired marker with an active or paused status records adoption. At
+    ``pending_confirmation`` it can instead record the scan funnel's refusal,
+    or an adopted folder imported from another library. Only a scan here writes
+    ``last_synced``; an import leaves it NULL. Keep ambiguous imported content,
+    and remove a parked local row or an empty row. The ``agent`` aggregate is
+    excluded by type: it walks nothing.
     """
     if source_type not in _WALKING_SOURCE_TYPES or not isinstance(props, dict):
         return False
@@ -89,19 +87,30 @@ def is_unadopted_auto_folder(source_type, props, sync_status) -> bool:
         return False
     if props.get(AUTO_REGISTRATION_RETIRED_PROP) is not True:
         return True
-    return sync_status == "pending_confirmation"
+    return sync_status == "pending_confirmation" and (last_synced is not None or not has_items)
 
 
 # The ``maintenance_runs`` name of the one-time removal below.
 AUTO_FOLDER_REMOVAL_RUN = "remove_auto_registered_folders"
 
 
-def _row_is_unadopted_auto_folder(row) -> bool:
+def _row_is_unadopted_auto_folder(db, row) -> bool:
     try:
         props = json.loads(row["properties"] or "{}")
     except (ValueError, TypeError, RecursionError):
         return False
-    return is_unadopted_auto_folder(row["source_type"], props, row["sync_status"])
+    provenance = db.execute(
+        "SELECT last_synced, EXISTS(SELECT 1 FROM items WHERE source_id = sources.id) "
+        "AS has_items FROM sources WHERE id = ?",
+        (row["id"],),
+    ).fetchone()
+    return provenance is not None and is_unadopted_auto_folder(
+        row["source_type"],
+        props,
+        row["sync_status"],
+        provenance["last_synced"],
+        provenance["has_items"],
+    )
 
 
 def remove_auto_registered_folders(self: KnowledgeStore) -> list[dict]:
@@ -143,9 +152,11 @@ def remove_auto_registered_folders(self: KnowledgeStore) -> list[dict]:
     removed: list[dict] = []
     try:
         for row in rows:
-            if not _row_is_unadopted_auto_folder(row):
+            if not _row_is_unadopted_auto_folder(self.db, row):
                 continue
-            if self.delete_source_cascade(row["id"], only_if=_row_is_unadopted_auto_folder):
+            if self.delete_source_cascade(
+                row["id"], only_if=lambda current: _row_is_unadopted_auto_folder(self.db, current)
+            ):
                 removed.append({"id": row["id"], "uri": row["uri"], "items": row["items"]})
         self.db.execute(
             "INSERT OR IGNORE INTO maintenance_runs (name, done_at) VALUES (?, ?)",
