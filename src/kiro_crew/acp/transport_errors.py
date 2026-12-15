@@ -404,7 +404,7 @@ class AcpSandboxInitFailed(AcpError):  # noqa: N818
         said = f" -- {detail}" if detail.strip() else ""
         super().__init__(
             f"the {layer} sandbox failed to initialize, so the agent process could "
-            f"not start{said}. Retrying cannot fix this: {remediation}",
+            f"not start{said}. {remediation}",
             transient=False,
         )
 
