@@ -2051,7 +2051,10 @@ without its query string (`with_token=False`), followed by
   (`auth.shape.detect_shape`) read the same `is_remote_session`.
 - A stdout that is absent (`pythonw`) or has no `isatty` counts as not a
   terminal.
-- Browser auto-open still gets the link directly. When the browser takes
+- Browser auto-open still gets the link directly: the link is what signs the
+  opened browser in with no step from the user. On Linux that puts it in the
+  launcher's process arguments, an accepted residual bounded by the link window
+  ([dashboard-token-auth.md](dashboard-token-auth.md#link-re-exchange-is-deliberately-allowed-the-link-is-not-single-use)). When the browser takes
   longer than 5 s to open, `_auto_open_dashboard` prints a URL to open by hand,
   and that print follows the same one decision (`print_link`): the link on a
   terminal, the bare URL on any other stdout. A generated unit or plist passes
