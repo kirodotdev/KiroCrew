@@ -1214,7 +1214,7 @@ def crewmate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_workers_read_after_a_start_lists_the_root_twice(
-    crewmate: None, listings: list[str], clock: _Clock
+    crewmate: None, listings: list[str], clock: _Clock, runtime_fabric_on: None
 ) -> None:
     from kiro_crew.crew_log import projection as crew_log
 
@@ -1226,7 +1226,7 @@ def test_a_workers_read_after_a_start_lists_the_root_twice(
 
 
 def test_a_unit_created_during_a_workers_read_shows_on_the_next_read(
-    crewmate: None, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+    crewmate: None, clock: _Clock, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
 ) -> None:
     from kiro_crew.crew_log import projection as crew_log
     from kiro_crew.crew_log import projection_readers

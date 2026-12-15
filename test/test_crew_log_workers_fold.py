@@ -829,3 +829,30 @@ def test_an_edit_of_the_returned_creators_map_does_not_reach_the_held_one():
     got["w1"] = ("someone else", 0)
     got["planted"] = (MATE, 2)
     assert proj.created() == {"w1": (MATE, 1)}
+
+
+def _workers_read_calls(monkeypatch) -> "list[tuple[str, tuple[str, ...]]]":
+    """Run a ``workers`` read over two children; return each child's succession call."""
+    from kiro_crew.crew_log import projection_readers as pr
+
+    calls: "list[tuple[str, tuple[str, ...]]]" = []
+    real = pr.units_in_succession
+    monkeypatch.setattr(pr, "workers_children", lambda slot: ["c1", "c2"])
+    monkeypatch.setattr(pr, "worker_units", lambda child, units: ())
+    monkeypatch.setattr(
+        pr,
+        "units_in_succession",
+        lambda child, **kw: calls.append((child, tuple(sorted(kw)))) or real(child, **kw),
+    )
+    pr._read_workers_locked(MATE, (MATE, "k"))
+    return [c for c in calls if c[0] != MATE]
+
+
+def test_with_the_fabric_off_each_worker_lists_its_own_units(monkeypatch):
+    """Main's lines: one succession read per child, each looking its own units up."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert _workers_read_calls(monkeypatch) == [("c1", ()), ("c2", ())]
+
+
+def test_a_workers_read_hands_every_worker_one_listing(monkeypatch, runtime_fabric_on):
+    assert _workers_read_calls(monkeypatch) == [("c1", ("listing",)), ("c2", ("listing",))]
