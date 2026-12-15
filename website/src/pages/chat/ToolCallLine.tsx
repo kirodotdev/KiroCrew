@@ -887,7 +887,10 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // written for the label.
   const transcriptProjectDir = useContext(ChatProjectDirCtx)
   const openPath = filePath ? joinProjectRelative(filePath, transcriptProjectDir) : null
-  const probeEnabled = !!openPath && isSafePath(openPath) && !!onFileOpen
+  // Not before the call is done: a running write tool names a file that does
+  // not exist yet, and a `missing` verdict measured then is shared with every
+  // chip that names the same path.
+  const probeEnabled = !!openPath && isSafePath(openPath) && !!onFileOpen && isDone
   // The existence probe shares the transcript-wide cache and batch the markdown
   // chips and diff headers use, so a file a chip already resolved costs no
   // request and N pills for one path ask once.
