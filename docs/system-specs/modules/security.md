@@ -8778,6 +8778,12 @@ not scan, and `GET /api/outbox/{filename}` serves the bytes as-is when
 `is_owner_dashboard_request` holds. The MIME allowlist and the filename check
 apply on every surface.
 
+Both upload legs deliver the bytes `_gate_upload_file` read and scanned, never
+the path: the channel leg hands them over as `OutboundFile.data`, and every
+Slack destination rung (a named or session-linked channel, the caller's code
+channel, the owner DM) passes them to `upload_file`. A client that opened the
+path again would upload whatever was written there after the check.
+
 | File type | Content scan | MIME check | Disposition |
 |-----------|-------------|------------|-------------|
 | Text (UTF-8 decodable) | `redact()` for credentials/exfiltration | N/A | `attachment` |
