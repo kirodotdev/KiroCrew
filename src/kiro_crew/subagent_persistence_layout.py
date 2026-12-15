@@ -102,7 +102,8 @@ class _CleanupIdentitySweepReader:
         self._records_root = subagents_root.parent / "trust" / _CLEANUP_IDENTITIES_TRUST_DIR
         self._shared_locked = False
         self._reads: dict[str, tuple[object, list[dict[str, object]] | None]] = {}
-        self.ended: dict[str, list[tuple[str, bool | None]]] = {}  # each ended run's sessions
+        # Each ended run's sessions.
+        self.ended: dict[str, list[tuple[str, object, bool | None]]] = {}
 
     def agent_dir(self, agent_id: str) -> Path:
         """:func:`_agent_dir` against this sweep's registry root."""

@@ -1510,7 +1510,10 @@ The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
 
 A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array with
 no control character in its items (`kirocrew config set agent.apps_trusted '["a","b"]'`);
-anything else is refused with nothing written. Details: [cli](cli.md) (`config set`).
+anything else is refused with nothing written. Any other value that JSON reads (an object,
+or a quoted string) is refused the same way when one of its strings holds a control
+character, which only a JSON escape such as the `\t` of a typed `C:\temp` puts there.
+Details: [cli](cli.md) (`config set`).
 
 A `--local` dotted-leaf write keeps an overlay section's other keys; a whole-object
 write replaces the section and prints a stderr hint naming the keys it dropped (same
@@ -4324,7 +4327,7 @@ class KiroCrewConfig:
     stt: SttConfig
     computer_use: ComputerUseConfig
     aws: AwsConfig
-    hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on) and hooks.batch_write_guard_commands (list, default empty) so each is a recognized config entry with a default
+    hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on), hooks.batch_write_guard_commands (list, default empty) and hooks.fail_closed_unattended (bool, default off; read on each workflow step and on each sub-agent report turn of a parent no dashboard tab shows by unattended_fail_closed.py, no restart mark, no applier) so each is a recognized config entry with a default
     dashboard: DashboardConfig     # dashboard.url, e.g. "http://my-host.example.com:8080"
     auto_update: bool = True       # retired: read by nothing; an old false does not carry over
     overnight_update: bool = True  # build beside, restart onto it after local midnight

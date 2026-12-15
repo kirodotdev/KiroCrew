@@ -1111,6 +1111,10 @@ class CompactionCoordinator:
                             # frames only after that turn's prompt was built.
                             claude_session.needs_context_reinjection = True
                             await self._persist_reinjection_mark(key)
+                            # The write yields: a Stop that lands during it ends
+                            # this compaction as the guard above does.
+                            if self._stop_generation(key) > stop_gen:
+                                return await self._settle_cancelled(key, pct)
                     else:
                         self._deps.logger.exception("Compact failed for %s", key)
                     self.state.cooldown_until[key] = (
@@ -1559,6 +1563,10 @@ class CompactionCoordinator:
                     # and its fresh claim drops the persisted copy.
                     session.needs_context_reinjection = True
                     await self._persist_reinjection_mark(key)
+                    # The write yields: a Stop that lands during it ends this compaction
+                    # as the guard above does, before either arm below acts on it.
+                    if self._stop_generation(key) > stop_gen:
+                        return await self._settle_cancelled(key, pct)
                 if (
                     _harness_managed_backend(session.provider) is not None
                     and self._owner._sessions.get(key) is session

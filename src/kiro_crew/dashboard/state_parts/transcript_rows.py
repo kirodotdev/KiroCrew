@@ -522,6 +522,39 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     return saw_trailing_error
 
 
+def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
+    """True when *messages*, a slot's window, hold a real turn to continue FROM.
+
+    The conversation's floor qualifies: a user or assistant row with content
+    (a system notice such as a compaction notice is scaffolding), or a heartbeat
+    prompt's ``inject`` row, which delivered to an unused chat is the only
+    request there. Rows are walked with the same skip rules as
+    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+
+    With *older_rows* (rows older than the window are on disk), a ``tool`` row
+    qualifies too: a long turn pushes its own opener and reply out of the window
+    and leaves its tool rows here. An error row or notices alone are no turn of
+    their own and never qualify.
+    """
+    saw_tool = False
+    for m in messages:
+        role = m.get("role")
+        meta = m.get("meta")
+        if is_system_notice(role, meta):
+            continue
+        if role in ("user", "assistant") and m.get("content"):
+            return True
+        if (
+            role == "inject"
+            and m.get("content")
+            and isinstance(meta, dict)
+            and meta.get("injectKind") == "heartbeat"
+        ):
+            return True
+        saw_tool = saw_tool or role == "tool"
+    return older_rows and saw_tool
+
+
 #: How long an interrupted turn stays on offer to the bulk Resume: a week, the
 #: same window an ``[OPTIONS:]`` ending keeps its session in Waiting. A
 #: transcript is restored with its tail on every boot, so a turn cut short once

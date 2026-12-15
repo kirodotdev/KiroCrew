@@ -394,6 +394,29 @@ sandbox, which Kiro Crew does not check on Windows. Each one's audit record name
 the floor, and so does the gateway log's delegation warning when the floor is
 already set at the first delegation.
 
+**An unconfined agent can also obtain an owner dashboard credential.** On
+Windows the gateway's local sign-in route admits any process of your account
+that holds the gateway's local secret, because this platform has no check that
+tells your own programs from an agent's
+([dashboard token auth](../system-specs/modules/dashboard-token-auth.md)). An
+unconfined agent, a KAS chat's shell included, can read that secret. The same
+process can read the data folder's other secrets directly, so the sign-in route
+is not the only way to an owner credential. These opt-ins narrow it; none is on
+by default:
+
+- Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
+  Security**. It is a command check on what the agent's shell runs, not a fence
+  around the files.
+- Use Codex, OpenCode or Copilot CLI, behind the
+  [harness mask](#codex-opencode-and-copilot-cli-the-harness-mask), which keeps
+  the data folder's secrets unreadable. One gap remains open while a script cron
+  runs.
+- Declare the opt-out above. It refuses KAS chat and the spawns listed above;
+  it does not confine them.
+- Run Kiro Crew in a Linux VM, or in WSL 2 with
+  [Windows interop turned off](#windows-interop-in-the-wsl-install) for the
+  distro.
+
 **`kirocrew setup` surfaces this decision.** Because Windows has no OS-level
 sandbox backend, the wizard detects that and states the exposure once, then offers
 to refuse those spawns. It defaults to **no** — leaving the platform default in
@@ -541,7 +564,7 @@ on native Windows.
 | Feature | Status on Windows |
 |---------|-------------------|
 | OpenAI Codex, OpenCode and GitHub Copilot CLI harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-and-copilot-cli-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
-| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
+| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
 | LLM cron jobs (the `message` kind) | works |
@@ -560,7 +583,7 @@ on native Windows.
 | Voice reply | works out of the box on the default `system` provider: it drives `System.Speech` through Windows PowerShell 5.1, needs no install, and deliberately does NOT route through `wrap_argv`, so the missing sandbox backend does not block it. `polly` DOES route through `wrap_argv` and therefore runs unconfined under this platform's default; declare `sandbox_allow_unsandboxed_exec=false` and synthesis returns no audio, with the log naming that setting |
 | Launching a cloud crew | `kirocrew cloud launch` works. The dashboard's **Add Crew → Set up a new Crew** launcher does not: it needs a Linux or macOS gateway, and the form says so instead of checking AWS. See [Launch a cloud crew from Windows](#launch-a-cloud-crew-from-windows) |
 | `kirocrew cloud` tunnel (remote dashboard) | works — `kirocrew cloud connect` (alias `tunnel`) forwards the dashboard over an AWS Systems Manager session, not OpenSSH, so there is no SSH client requirement. It needs the AWS [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) on the machine you run `kirocrew cloud connect` from. The built-in installer covers macOS/Linux only, so on Windows install the plugin from AWS's page yourself |
-| Instances SSH tunnel (`ssh -N -L` transport) | not yet — needs the OpenSSH client on `PATH` and a signal-handling audit |
+| Instances SSH tunnel (`ssh -N -L` transport) | needs the OpenSSH client on `PATH`; a signal-handling audit is still open. The dashboard badges the option "Needs OpenSSH client" on a Windows gateway |
 | MCP server tool listing (dashboard MCP page, `kirocrew doctor`) | **built-in servers work, no opt-in** — `kirocrew-core` / `-cron` / `-computer` are probed for real: their command line is derived entirely inside the package (never user-config text), so the first-party carve-out spawns the handshake probe unconfined (env-scrubbed, SEL-audited as `unconfined`) even with no sandbox backend. When that probe cannot run (a transient sandbox failure, a governance sandbox floor, or a customized command for the server), the listing falls back to reading the package's own tool declaration and logs a WARNING noting that `ok` then means "declared" rather than "handshake succeeded". A **third-party** server has no declaration to read and never gets the carve-out, so its listing needs the `agent.sandbox_allow_unsandboxed_exec` opt-in — its binary is named by config and spawning it is what the sandbox exists to confine. The third-party server itself is unaffected: kiro-cli launches it from the agent config without this probe, so its tools still work in chat |
 | MCP gateway (opt-in, OFF by default) | works — a named-pipe transport replaces the AF_UNIX socket, and the peer check uses `GetNamedPipeClientProcessId` + a SID comparison in place of `SO_PEERCRED`. Still opt-in: set `mcp_gateway.enabled` to turn it on |
 | Papyrus (LaTeX editor, App Store app) | works, and compiling and git run unconfined under this platform's default — unlike official Kiro, these processes have no proven internal sandbox, so `wrap_argv` applies the ordinary Windows no-backend policy, which permits them. With `sandbox_allow_unsandboxed_exec=false` declared, compile and clone/commit/push/pull answer a clear 422 (`compiler_sandbox_unavailable` / `git_sandbox_unavailable`) naming the remedy rather than a bare "internal error". The managed Tectonic compiler is Windows-pinned (`x86_64-pc-windows-msvc`); Windows-on-ARM has no upstream asset and keeps the manual install path |

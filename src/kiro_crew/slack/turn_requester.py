@@ -34,6 +34,20 @@ saved queue entry) comes back after a restart, so every change is written to
 :data:`MARKS_RELPATH` (off the event loop) and read back before the first lookup. A
 record that exists but cannot be read marks every session until it can; a mark made
 meanwhile is merged into it then.
+
+The mark also keeps WHO drove the session: the person key
+(``slack.people.person_key``) of each shared user whose text entered a turn there,
+in memory only. The record on disk keeps only ``version`` and ``sessions``. Every
+mark loaded from it adds :data:`UNKNOWN_SENDER`, even if this process already knows
+senders for that session: the mark may be an older process's. A marked session
+whose every sender is a live ``member`` (``slack.people.resolve``) may look up
+memory, list lessons and, in a turn a member's own message opened, save a lesson as
+a stamped tip (:func:`session_all_members`, :func:`running_turn_member`; the gate is
+``dashboard/shared_turn.py``). Every unclear case is a guest: a mark loaded from
+disk, a sender that is no key, an unreadable record, a removed person. After a
+restart, memory stays closed in a marked session until the owner's own turn clears
+it; senders known only to this process never make a mark loaded from disk
+members-only.
 """
 
 from __future__ import annotations
@@ -43,10 +57,14 @@ import json
 import logging
 import threading
 import weakref
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.atomic_write import atomic_write
+
+if TYPE_CHECKING:
+    from kiro_crew.slack.people import Person
 
 logger = logging.getLogger(__name__)
 
@@ -54,11 +72,21 @@ logger = logging.getLogger(__name__)
 #: is freed with its entry.
 _requesters: "weakref.WeakKeyDictionary[asyncio.Task[Any], str]" = weakref.WeakKeyDictionary()
 
+#: The turn tasks of :data:`_requesters` whose requester typed the opening message.
+#: A button's or a card's answer carries the agent's text, so it is not in here.
+_typed_turns: "weakref.WeakSet[asyncio.Task[Any]]" = weakref.WeakSet()
 
-def note_turn_requester(task: "asyncio.Task[Any]", user_id: str) -> None:
-    """Record that *user_id*'s Slack message opened the turn running as *task*."""
+
+def note_turn_requester(task: "asyncio.Task[Any]", user_id: str, *, typed: bool = False) -> None:
+    """Record that *user_id*'s Slack message opened the turn running as *task*.
+
+    *typed* is True only when the person typed that message; only such a turn
+    may save a lesson in their name (:func:`running_turn_member`).
+    """
     if user_id:
         _requesters[task] = user_id
+        if typed:
+            _typed_turns.add(task)
 
 
 def forget_turn_requester(slot: Any) -> None:
@@ -116,6 +144,11 @@ _shared_sessions: set[str] | None = None
 #: Sessions marked while the record could not be read, merged into it (and written)
 #: at the next good load, so a read failure that passes on its own loses no mark.
 _pending_marks: set[str] = set()
+#: ``session mark key -> person keys``: who drove each marked session, in memory
+#: only. Every mark loaded from disk adds an unknown sender to any already held.
+_session_senders: dict[str, set[str]] = {}
+#: A sender with no Slack member id, or a mark from disk. No key, so nobody's role.
+UNKNOWN_SENDER = "unknown"
 #: Whether the set changed since it was last handed to a write.
 _marks_write_due = False
 #: Whether the unreadable record's warning was logged since the last good load.
@@ -148,8 +181,9 @@ def _loaded_marks() -> set[str] | None:
     A missing file is an empty record. One that exists but cannot be read or parsed
     is not: every session counts as marked until a load succeeds (asked again on
     each use), and the file is never written over in the meantime; a mark made
-    meanwhile joins the set at the next good load. Call with :data:`_marks_lock`
-    held.
+    meanwhile joins the set at the next good load. Every mark loaded from disk adds
+    :data:`UNKNOWN_SENDER` to its in-memory senders, including any already held;
+    stored sender lists are never trusted. Call with :data:`_marks_lock` held.
     """
     global _shared_sessions, _marks_warned, _marks_write_due
     if _shared_sessions is not None:
@@ -172,6 +206,9 @@ def _loaded_marks() -> set[str] | None:
             )
         return None
     _shared_sessions = {k for k in keys if k}
+    # A stored mark may be an older process's, even when this one knows senders.
+    for key in _shared_sessions:
+        _session_senders.setdefault(key, set()).add(UNKNOWN_SENDER)
     if not _pending_marks <= _shared_sessions:
         _shared_sessions |= _pending_marks
         _marks_write_due = True
@@ -181,7 +218,7 @@ def _loaded_marks() -> set[str] | None:
 
 
 def _write_marks(path: Path) -> None:
-    """Write the marked set, as it is now, to *path*.
+    """Write the marked set to *path* as version 1 and sessions only, never senders.
 
     Skipped while the record is unreadable: it is never written over until a load
     succeeds. A failed write is due again, and its warning is logged once until a
@@ -193,9 +230,10 @@ def _write_marks(path: Path) -> None:
             if _shared_sessions is None:
                 return
             keys = sorted(_shared_sessions)
+        record: dict[str, Any] = {"version": 1, "sessions": keys}
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, json.dumps({"version": 1, "sessions": keys}, indent=1))
+            atomic_write(path, json.dumps(record, indent=1))
         except Exception:
             # The next lookup or change retries, so a restart after the disk recovers
             # does not read the older record as the whole set.
@@ -228,11 +266,13 @@ def _write_if_due() -> None:
     _last_marks_write = loop.run_in_executor(None, _write_marks, path)
 
 
-def _change_marks(session_key: str, *, add: bool) -> None:
+def _change_marks(session_key: str, *, add: bool, sender: str = "") -> None:
     """Mark or clear *session_key*, and write the record when the set changed.
 
-    While the record is unreadable a mark waits in :data:`_pending_marks`; a clear
-    drops only such a waiting mark, and every session stays marked meanwhile.
+    A mark keeps *sender* (a person key, or :data:`UNKNOWN_SENDER`) in memory only;
+    a clear drops the session's senders. A new sender alone needs no write. While
+    the record is unreadable a mark waits in :data:`_pending_marks`; a clear drops
+    only such a waiting mark, and every session stays marked meanwhile.
     """
     global _marks_write_due
     key = session_mark_key(session_key)
@@ -240,6 +280,10 @@ def _change_marks(session_key: str, *, add: bool) -> None:
         return
     with _marks_lock:
         marks = _loaded_marks()
+        if add:
+            _session_senders.setdefault(key, set()).add(sender)
+        else:
+            _session_senders.pop(key, None)
         if marks is None:
             (_pending_marks.add if add else _pending_marks.discard)(key)
             return
@@ -249,9 +293,17 @@ def _change_marks(session_key: str, *, add: bool) -> None:
     _write_if_due()
 
 
-def mark_shared_session(session_key: str) -> None:
-    """Record that a shared user's text entered a turn on *session_key*."""
-    _change_marks(session_key, add=True)
+def mark_shared_session(session_key: str, sender_id: str = "") -> None:
+    """Record that shared user *sender_id*'s text entered a turn on *session_key*.
+
+    The session keeps the sender's person key in memory only. An id that is no
+    Slack member id (or none) is kept as :data:`UNKNOWN_SENDER`, which reads as a guest.
+    """
+    from kiro_crew.slack.people import CHANNEL_SLACK, person_key
+
+    _change_marks(
+        session_key, add=True, sender=person_key(CHANNEL_SLACK, sender_id) or UNKNOWN_SENDER
+    )
 
 
 def clear_shared_session(session_key: str) -> None:
@@ -289,6 +341,188 @@ def marked_sessions() -> frozenset[str]:
         marks = frozenset(_loaded_marks() or ())
     _write_if_due()
     return marks
+
+
+def session_senders(session_key: str) -> frozenset[str] | None:
+    """The person keys whose text marked *session_key*, or ``None``.
+
+    ``None`` for a session with no mark, and for every session while the record
+    cannot be read. Every mark loaded from disk holds :data:`UNKNOWN_SENDER`,
+    alongside any senders this process kept in memory.
+    """
+    key = session_mark_key(session_key)
+    if not key:
+        return None
+    with _marks_lock:
+        marks = _loaded_marks()
+        known = marks is not None and key in marks
+        senders = frozenset(_session_senders.get(key, ())) if known else frozenset()
+    _write_if_due()
+    return senders or None
+
+
+def _member(key: str) -> "Person | None":
+    """The live ``member`` behind person *key*, or ``None`` for anyone else.
+
+    The owner is nobody's member, also with their own id on the list and a role
+    stored for it: a marked session is closed to the owner's turn too, as before.
+    """
+    # circular import: slack.handler imports the modules that call this.
+    from kiro_crew.slack import handler, people
+
+    if handler.is_owner((people.split_key(key) or ("", ""))[1]):
+        return None
+    person = people.resolve(handler.slack_cfg(), key)
+    return person if person is not None and person.role == people.ROLE_MEMBER else None
+
+
+def session_all_members(session_key: str) -> bool:
+    """Whether every person who drove marked *session_key* is a live ``member`` now.
+
+    The lowest role in the session wins. False for a mark with no known senders, a
+    guest, a person off the live list, an unreadable people record, and any failure.
+    """
+    try:
+        senders = session_senders(session_key)
+        return senders is not None and all(_member(key) is not None for key in senders)
+    except Exception:
+        logger.warning("could not read who drove %s; it counts as a guest's", session_key)
+        logger.debug("session role read failed", exc_info=True)
+        return False
+
+
+def _running_turn_openers(session_key: str) -> set[str]:
+    """The Slack ids on record as the opener of a turn running on *session_key* now.
+
+    A linked dashboard slot names the shared user whose own typed message opened
+    its turn (:func:`turn_requester`); a button's or card's answer names nobody.
+    The Slack path names the sender each router task was started for
+    (``events_queue.router_task_opener``), under the bare thread key; a button's
+    answer starts a router task with no sender.
+    Every tab on the session is read, since one conversation can be open in several
+    and only one of them runs the turn; an idle tab names nobody. A running turn
+    with no opener on record counts as :data:`UNKNOWN_SENDER`, so it never hides
+    behind another turn's opener.
+    """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.messaging.link import legacy_key
+    from kiro_crew.slack import handler, interactions
+    from kiro_crew.slack.events_queue import router_task_opener
+
+    mark_key = session_mark_key(session_key)
+    slots = getattr(handler.get_dashboard_state(), "_slots", None)
+    running: list[tuple[Any, str]] = []
+    for slot in list(slots.values()) if isinstance(slots, Mapping) else ():
+        if (
+            getattr(slot, "key", None) == session_key
+            or session_mark_key(effective_session_key(slot)) == mark_key
+        ):
+            task = getattr(slot, "task", None)
+            typed = task is not None and task in _typed_turns
+            running.append((task, turn_requester(slot) if typed else ""))
+    tasks = getattr(getattr(interactions, "_orch", None), "_session_tasks", None) or {}
+    for key in {session_key, legacy_key(session_key) or session_key}:
+        task = tasks.get(key)
+        running.append((task, router_task_opener(task) if task is not None else ""))
+    return {
+        opener or UNKNOWN_SENDER for task, opener in running if task is not None and not task.done()
+    }
+
+
+def running_turn_member(session_key: str) -> "tuple[str, Person] | None":
+    """The member whose own Slack message opened *session_key*'s running turn.
+
+    ``(person key, person)``, or ``None`` for every other turn: one with no opener
+    on record (a wake, a linked slot's queue drain, a button's answer), one a guest
+    or the owner opened, one with more than one opener on record, and any failure.
+    """
+    from kiro_crew.slack.people import CHANNEL_SLACK, person_key
+
+    try:
+        openers = _running_turn_openers(session_key)
+        key = person_key(CHANNEL_SLACK, openers.pop()) if len(openers) == 1 else ""
+        person = _member(key) if key else None
+    except Exception:
+        logger.debug("running turn opener read failed for %s", session_key, exc_info=True)
+        return None
+    return (key, person) if person is not None else None
+
+
+def member_stamp(person: "Person", key: str) -> dict[str, str]:
+    """The ``written_by`` value a lesson saved by member *person* (sender *key*) carries.
+
+    The shape ``shared_crew.memory_changes.writer_stamp`` stores. The id is the
+    sender's own key, never the entry a ``same_as`` link names.
+    """
+    return {"id": key, "kind": "human", "name": person.name}
+
+
+def stamp_person_key(written_by: object) -> str:
+    """The person key a stored ``written_by`` names, or ``""`` when it names none.
+
+    Not empty for a lesson a listed person saved, whatever their role is now.
+    """
+    from kiro_crew.shared_crew.memory_changes import stamp_of
+    from kiro_crew.slack.people import split_key
+
+    stamp = stamp_of(written_by)
+    return stamp["id"] if stamp and split_key(stamp["id"]) is not None else ""
+
+
+def row_sender_id(row: object) -> str:
+    """The Slack member id that sent transcript *row*, or ``""``.
+
+    A linked row (a Slack message a dashboard session ran) keeps it as
+    ``meta["slack_sender"]["user_id"]``, and in the sender line the linked route
+    stamps (``slack.sender_label``), the only place a row written before
+    ``slack_sender`` was kept has it. A row of the Slack path keeps it as
+    ``source_user``. Places that name different people name nobody.
+    """
+    from kiro_crew.config.sections_slack import is_slack_user_id
+    from kiro_crew.slack.sender_label import label_of
+
+    if not isinstance(row, Mapping):
+        return ""
+    meta = row.get("meta")
+    sender = meta.get("slack_sender") if isinstance(meta, Mapping) else None
+    linked = sender.get("user_id") if isinstance(sender, Mapping) else None
+    # The line holds ``Slack id`` once, before the id the route authorized.
+    labelled = label_of(row).partition("Slack id ")[2].split(",")[0].split(" ")[0]
+    ids = {
+        value
+        for value in (linked, labelled, row.get("source_user"))
+        if isinstance(value, str) and is_slack_user_id(value)
+    }
+    return ids.pop() if len(ids) == 1 else ""
+
+
+def span_has_listed_sender(rows: object) -> bool:
+    """Whether a live listed person wrote in transcript span *rows*.
+
+    False while sharing is off or the list is empty. Else true for a row whose sender
+    (:func:`row_sender_id`) is on the live list and is not the owner, and for a row
+    the linked route stamped (``slack.sender_label``) whose sender id cannot be read.
+    A row with no Slack sender (a nudge, a sub-agent report, a dashboard send) is
+    nobody's here. Any failure answers true.
+    """
+    from kiro_crew.slack import handler, shared_access
+    from kiro_crew.slack.sender_label import label_of
+
+    try:
+        listed = set(shared_access.listed_ids(handler.slack_cfg()))
+        if not listed or not isinstance(rows, list):
+            return False
+        for row in rows:
+            sender = row_sender_id(row)
+            # The owner is never a shared person, also with their own id on the list.
+            if (sender in listed and not handler.is_owner(sender)) or (
+                not sender and label_of(row)
+            ):
+                return True
+        return False
+    except Exception:
+        logger.debug("could not read who wrote in a span; it counts as shared", exc_info=True)
+        return True
 
 
 def _session_held_elsewhere(state: Any, session_key: str, slot: Any = None) -> bool:
@@ -332,7 +566,7 @@ def note_slack_turn(session_key: str, user_id: str, *, typed: bool = True) -> No
     from kiro_crew.slack import handler
 
     if handler.is_shared_listed(user_id):
-        mark_shared_session(session_key)
+        mark_shared_session(session_key, user_id)
     elif (
         typed
         and user_id
@@ -358,7 +592,7 @@ def note_slack_text_for_slot(slot: Any, user_id: str, *, opens_turn: bool) -> No
 
     key = effective_session_key(slot)
     if handler.is_shared_listed(user_id):
-        mark_shared_session(key)
+        mark_shared_session(key, user_id)
     elif (
         opens_turn
         and not getattr(slot, "_queue", None)

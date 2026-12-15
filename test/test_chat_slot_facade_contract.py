@@ -87,6 +87,7 @@ _TO_DICT_KEYS = (
     "needs_input",
     "needs_full_chat",
     "interrupted",
+    "has_conversation",
     "interrupted_stale",
     "interrupted_by_sign_in",
     "stop_state",

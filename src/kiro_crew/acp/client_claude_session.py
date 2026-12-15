@@ -157,6 +157,16 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
     "folder, then start a new session.",
 )
 
+#: The system prompt a claude session whose spec declares ``"tools": []`` runs on in
+#: place of Claude Code's coding preset (``_claude_session_meta``), for every agent
+#: but ``kirocrew-lite``, which gets ``kas_prompt._KAS_FALLBACK_PROMPT``.
+_CLAUDE_TOOL_LESS_PROMPT = (
+    "You have no tools: you cannot read files, run commands or browse. Answer from "
+    "the conversation alone, in the format the request asks for, and never write "
+    "tool-call markup. When a request names a file or a link, work from what the "
+    "conversation says about it, or say it was not included."
+)
+
 #: The ``permissions.ask`` rules every seed, and every claude session envelope but a
 #: zero-tool or Side Chat one (``_claude_session_meta``), carries for Claude Code's own
 #: scheduler tools. The seed keeps its copy because an adapter too old to take the
@@ -920,15 +930,16 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     under it always ships beside it; excluding the tier is never the
     widening direction.
 
-    A session whose spec declares ``"tools": []`` (``_spec_zero_tools``, the
-    background ``kirocrew-lite`` helpers) mounts no tool at all: ``tools`` is
+    A session whose spec declares ``"tools": []`` (``_spec_zero_tools``, such as
+    the background ``kirocrew-lite`` helpers) mounts no tool at all: ``tools`` is
     empty, so no built-in exists for an allow rule in any settings file to
     pre-approve, ``strictMcpConfig`` keeps the harness's own user, project and
     plugin servers out, and bypass is off. The wire array it ships beside must be
-    empty too, which :func:`refuse_claude_zero_tool_mounts` checks first. On
-    ``kirocrew-lite`` itself the envelope also carries ``systemPrompt``, the short
-    text-only brief KAS sends that agent (``kas_prompt._KAS_FALLBACK_PROMPT``), in
-    place of Claude Code's coding preset.
+    empty too, which :func:`refuse_claude_zero_tool_mounts` checks first. The
+    envelope also carries ``systemPrompt`` in place of Claude Code's coding
+    preset: on ``kirocrew-lite`` the short text-only brief KAS sends that agent
+    (``kas_prompt._KAS_FALLBACK_PROMPT``), on any other agent
+    :data:`_CLAUDE_TOOL_LESS_PROMPT`.
 
     A Bot's worker session (``members.is_crewmate_worker_session``) gets
     ``strictMcpConfig`` too, so a worker runs only the servers its spec grants.
@@ -1070,11 +1081,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         options["settings"] = carried_settings
         options["allowDangerouslySkipPermissions"] = False
     if getattr(self, "_spec_zero_tools", False):
-        # The spec declares ``"tools": []`` (the background ``kirocrew-lite``
-        # helpers). Without ``tools`` the adapter mounts Claude Code's whole
-        # built-in preset, and an allow rule in the user's or the project's
-        # settings runs a call there unasked, so no permission request reaches
-        # Crew. Without ``strictMcpConfig`` it mounts the user's, the project's
+        # The spec declares ``"tools": []`` (such as the background
+        # ``kirocrew-lite`` helpers). Without ``tools`` the adapter mounts Claude
+        # Code's whole built-in preset, and an allow rule in the user's or the
+        # project's settings runs a call there unasked, so no permission request
+        # reaches Crew. Without ``strictMcpConfig`` it mounts the user's, the project's
         # and plugins' servers beside the wire array.
         options["tools"] = []
         options["strictMcpConfig"] = True
@@ -1208,17 +1219,17 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     if raw_filter is not None:
         claude_code["emitRawSDKMessages"] = raw_filter
     meta: dict[str, Any] = {"claudeCode": claude_code}
-    if (
-        getattr(self, "_spec_zero_tools", False)
-        and getattr(self, "_agent", None) in _KAS_FALLBACK_PROMPT_AGENTS
-    ):
-        # Crew's own tool-less background agent has no prompt of its own, and the
-        # adapter's default is Claude Code's coding preset, which tells the model to
-        # read files and run commands. With no tool to call, a request that names a
-        # file is answered with tool-call markup written as text, until the caller
+    if getattr(self, "_spec_zero_tools", False):
+        # The adapter's default is Claude Code's coding preset, which tells the model
+        # to read files and run commands. With no tool to call, a request that names
+        # a file is answered with tool-call markup written as text, until the caller
         # gives up. A string here replaces the preset (claude-agent-acp
-        # ``_meta.systemPrompt``), as KAS gets the same brief.
-        meta["systemPrompt"] = _KAS_FALLBACK_PROMPT
+        # ``_meta.systemPrompt``). Crew's own background agent gets the brief KAS
+        # sends it.
+        if getattr(self, "_agent", None) in _KAS_FALLBACK_PROMPT_AGENTS:
+            meta["systemPrompt"] = _KAS_FALLBACK_PROMPT
+        else:
+            meta["systemPrompt"] = _CLAUDE_TOOL_LESS_PROMPT
     return meta
 
 

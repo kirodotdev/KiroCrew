@@ -255,6 +255,8 @@ jobs:
               - 'website/electron/home-dir.js'
               # Loaded by the feed lane: shell-quotes the manual install command.
               - 'website/electron/sandbox-profile.js'
+              # Loaded by the managed update path: resolves the Windows system root.
+              - 'website/electron/find-bin.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
@@ -3550,6 +3552,7 @@ jobs:
             test/test_cron_store_sandbox_seal.py \
             test/test_app_sources_seal_real_sandbox.py \
             test/test_pinned_order_real_sandbox.py \
+            test/test_update_approval_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
             test/test_app_backend_spawns_real_sandbox_secret_files.py \

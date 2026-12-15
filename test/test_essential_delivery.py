@@ -467,6 +467,26 @@ async def test_native_inputs_and_manual_payload_contain_each_body_once(env, back
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend, carried",
+    [(ACP_BACKEND_KIRO, True), (ACP_BACKEND_CLAUDE, True), (ACP_BACKEND_KAS, False)],
+)
+async def test_global_steering_reaches_kas_only_through_its_own_load(env, backend, carried):
+    """KAS loads ``~/.kiro/steering`` itself, so the essentials send no second copy."""
+    guide = Path.home() / ".kiro" / "steering" / "global.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    guide.write_text("Global guide: GLOBAL_STEERING_BODY", encoding="utf-8")
+    target = provider(env.project, backend)
+    await send(target, build(env, target, fresh=True))
+    sent = target.client.messages[-1]
+    assert HEADER in sent
+    assert (f"[Essential source: {guide}]" in sent) is carried
+    assert ("GLOBAL_STEERING_BODY" in sent) is carried
+    # Only the global tree is the harness's own: the project's guides still ride along.
+    assert "Always guide: explain assumptions." in sent
+
+
+@pytest.mark.asyncio
 async def test_native_snapshot_is_not_evidence_after_client_replacement(env):
     target = provider(env.project, ACP_BACKEND_KIRO)
     target._native_context_documents = dict(

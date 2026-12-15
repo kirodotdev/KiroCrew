@@ -713,7 +713,8 @@ itself:
   exception and gets the short `_KAS_FALLBACK_PROMPT` brief for its one-shot text
   tasks. On claude it gets the same brief as the session's system prompt, in
   place of Claude Code's coding preset, which describes tools the agent does
-  not have.
+  not have. Any other agent whose spec declares `"tools": []` runs on claude
+  with a short text-only system prompt in place of that preset.
 
 On Windows these Crew readers of a `file://` declaration take `file:///C:/...`,
 the form `Path.as_uri()` writes, as the absolute `C:/...`: the KAS and

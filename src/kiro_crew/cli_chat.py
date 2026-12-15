@@ -631,6 +631,20 @@ def _can_prompt(interactive: bool) -> bool:
     return interactive and sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def _discard_typed_ahead(fd: int) -> None:
+    """Drop what is already waiting on the terminal *fd*, so a line queued before
+    the question is drawn (the rest of a paste, type-ahead) does not answer it."""
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+
+        ctypes.windll.kernel32.FlushConsoleInputBuffer(msvcrt.get_osfhandle(fd))
+    else:
+        import termios
+
+        termios.tcflush(fd, termios.TCIFLUSH)
+
+
 def _read_line_blocking(prompt: str) -> str:
     """Read one line from the controlling terminal. Blocks the calling thread.
 
@@ -641,10 +655,12 @@ def _read_line_blocking(prompt: str) -> str:
     interpreter must acquire to finalize it, aborting the process when it
     cannot. A private buffer is nobody else's to finalize.
     """
+    fd = sys.stdin.fileno()
+    _discard_typed_ahead(fd)
     sys.stdout.write(prompt)
     sys.stdout.flush()
     with open(
-        os.dup(sys.stdin.fileno()),
+        os.dup(fd),
         "r",
         encoding=sys.stdin.encoding or "utf-8",
         errors="replace",

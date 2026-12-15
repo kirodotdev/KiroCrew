@@ -1723,11 +1723,15 @@ never spawns `kiro-cli` in tests. Two production adapters:
   step session's `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
   own spec `preToolUse` hooks first on each permission request of a session that
   reports Crew firing them, so their exit 2 refuses the call before the automatic
-  approval. A turn that ends `cancelled`
-  or `error: cancel unacked` (a gateway stop or session reset cancelled it; a run
-  cancel or step timeout cancels the task instead) raises `WorkflowStepInterrupted`
-  through `StepStopWatch`, in both executors, so its cut-off text never becomes the
-  step's result. The step still resolves to `None`, so the script runs on, but the
+  approval. With `hooks.fail_closed_unattended` on (off by default), both also pass
+  `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
+  so a governance evaluation that raises refuses the step's call, as on a cron turn
+  ([governance](governance.md), "Unattended turns at the PreToolUse gate"). A turn
+  that ends `cancelled` or `error: cancel unacked` (a gateway stop or session reset
+  cancelled it; a run cancel or step timeout cancels the task instead) raises
+  `WorkflowStepInterrupted` through `StepStopWatch`, in both executors, so its
+  cut-off text never becomes the step's result. The step still resolves to `None`,
+  so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
   `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
   `refusal`, any other `error:` reason, the tool-stall watchdog's `error: tool stall`
