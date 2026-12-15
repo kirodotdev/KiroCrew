@@ -13638,6 +13638,28 @@
         "wire_openai_chat": "Protokoll OpenAI Chat Completions",
         "wire_openai_responses": "Protokoll OpenAI Responses"
       },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} legt jetzt neuere Versionen fest: {{packages}}. Aktualisiere, um sie zu installieren.",
+        "details": "Details",
+        "duration_hint": "Dauert einige Minuten.",
+        "error_no_release": "Der Paketindex hat die Versionen nicht, die {{productName}} braucht. Leere den Paketindex, um PyPI zu verwenden, oder probiere einen anderen Spiegel.",
+        "error_other": "Die Einrichtung wurde nicht abgeschlossen. Öffne die Details und versuche es dann erneut oder mit einem anderen Spiegel.",
+        "error_timeout": "Die Einrichtung hat länger als 15 Minuten gedauert. Prüfe das Netzwerk, oder probiere einen Spiegel näher an diesem Computer.",
+        "error_unreachable": "Der Paketindex war nicht erreichbar. Prüfe das Netzwerk oder den Proxy dieses Computers, oder probiere einen anderen Spiegel.",
+        "index_desc": "Ein https-Spiegel für pip, für einen Computer, der PyPI nicht erreicht. Leer lassen, um PyPI zu verwenden.",
+        "index_invalid": "Gib eine Adresse ein, die mit https:// beginnt.",
+        "index_invalid_credential": "Entferne Benutzername und Passwort aus der Adresse.",
+        "index_label": "Paketindex (optional)",
+        "install": "Python-Umgebung einrichten",
+        "installing": "Die Python-Umgebung wird eingerichtet.",
+        "not_ready": "Installiert {{packages}} in den eigenen Ordner von {{productName}}. Dein System-Python bleibt unverändert.",
+        "read_failed": "Die Python-Umgebung konnte nicht gelesen werden",
+        "ready": "Python-Umgebung bereit: {{packages}}.",
+        "retry": "Erneut versuchen",
+        "start_failed": "Die Einrichtung konnte nicht gestartet werden",
+        "title": "Python-Umgebung",
+        "upgrade": "Python-Umgebung aktualisieren"
+      },
       "kiroAccountCredits": {
         "title": "Credits"
       }

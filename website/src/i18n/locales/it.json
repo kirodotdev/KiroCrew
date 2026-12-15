@@ -13974,6 +13974,28 @@
         "wire_openai_chat": "Protocollo OpenAI Chat Completions",
         "wire_openai_responses": "Protocollo OpenAI Responses"
       },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} ora fissa versioni più recenti: {{packages}}. Aggiorna per installarle.",
+        "details": "Dettagli",
+        "duration_hint": "Richiede qualche minuto.",
+        "error_no_release": "L’indice dei pacchetti non ha le versioni che servono a {{productName}}. Svuota l’indice dei pacchetti per usare PyPI, o prova un altro mirror.",
+        "error_other": "La configurazione non è terminata. Apri i dettagli, poi riprova o usa un altro mirror.",
+        "error_timeout": "La configurazione ha superato i 15 minuti. Controlla la rete, o prova un mirror più vicino a questo computer.",
+        "error_unreachable": "Impossibile raggiungere l’indice dei pacchetti. Controlla la rete o il proxy di questo computer, o prova un altro mirror.",
+        "index_desc": "Un mirror https per pip, per un computer che non raggiunge PyPI. Lascia vuoto per usare PyPI.",
+        "index_invalid": "Inserisci un indirizzo che inizi con https://.",
+        "index_invalid_credential": "Togli nome utente e password dall’indirizzo.",
+        "index_label": "Indice dei pacchetti (facoltativo)",
+        "install": "Configura ambiente Python",
+        "installing": "Configurazione dell’ambiente Python in corso.",
+        "not_ready": "Installa {{packages}} nella cartella di {{productName}}. Il Python di sistema non cambia.",
+        "read_failed": "Impossibile leggere l’ambiente Python",
+        "ready": "Ambiente Python pronto: {{packages}}.",
+        "retry": "Riprova",
+        "start_failed": "Impossibile avviare la configurazione",
+        "title": "Ambiente Python",
+        "upgrade": "Aggiorna ambiente Python"
+      },
       "kiroAccountCredits": {
         "title": "Crediti"
       }

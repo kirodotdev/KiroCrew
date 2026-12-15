@@ -13638,6 +13638,28 @@
         "wire_openai_chat": "OpenAI Chat Completions तरीका",
         "wire_openai_responses": "OpenAI Responses तरीका"
       },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} अब नए वर्ज़न तय करता है: {{packages}}। इन्हें इंस्टॉल करने के लिए अपग्रेड करो।",
+        "details": "विवरण",
+        "duration_hint": "कुछ मिनट लगते हैं।",
+        "error_no_release": "पैकेज इंडेक्स में वे वर्ज़न नहीं हैं जो {{productName}} को चाहिए। PyPI इस्तेमाल करने के लिए पैकेज इंडेक्स खाली करो, या कोई दूसरा मिरर आज़माओ।",
+        "error_other": "सेटअप पूरा नहीं हुआ। विवरण खोलो, फिर दोबारा कोशिश करो या कोई दूसरा मिरर इस्तेमाल करो।",
+        "error_timeout": "सेटअप में 15 मिनट से ज़्यादा लग गए। नेटवर्क जाँचो, या इस कंप्यूटर के पास का कोई मिरर आज़माओ।",
+        "error_unreachable": "पैकेज इंडेक्स तक नहीं पहुँच सके। इस कंप्यूटर का नेटवर्क या प्रॉक्सी जाँचो, या कोई दूसरा मिरर आज़माओ।",
+        "index_desc": "pip के लिए एक https मिरर, उस कंप्यूटर के लिए जो PyPI तक नहीं पहुँच पाता। PyPI इस्तेमाल करने के लिए खाली छोड़ो।",
+        "index_invalid": "https:// से शुरू होने वाला पता डालो।",
+        "index_invalid_credential": "पते से यूज़रनेम और पासवर्ड हटा दो।",
+        "index_label": "पैकेज इंडेक्स (वैकल्पिक)",
+        "install": "Python एनवायरनमेंट सेट करो",
+        "installing": "Python एनवायरनमेंट सेट किया जा रहा है।",
+        "not_ready": "{{packages}} को {{productName}} के अपने फ़ोल्डर में इंस्टॉल करता है। सिस्टम Python नहीं बदलता।",
+        "read_failed": "Python एनवायरनमेंट पढ़ा नहीं जा सका",
+        "ready": "Python एनवायरनमेंट तैयार है: {{packages}}।",
+        "retry": "फिर से कोशिश करो",
+        "start_failed": "सेटअप शुरू नहीं हो सका",
+        "title": "Python एनवायरनमेंट",
+        "upgrade": "Python एनवायरनमेंट अपग्रेड करो"
+      },
       "kiroAccountCredits": {
         "title": "क्रेडिट"
       }

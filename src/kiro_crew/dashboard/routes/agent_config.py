@@ -35,6 +35,10 @@ from kiro_crew.dashboard.handlers.mcp_discover import (
 from kiro_crew.dashboard.handlers.mcp_project_file import api_mcp_project_file
 from kiro_crew.dashboard.handlers.project_mcp_approve import api_mcp_project_server_approve
 from kiro_crew.dashboard.handlers.strands_provider_check import api_strands_provider_test
+from kiro_crew.dashboard.handlers.strands_python_env import (
+    api_strands_python_env_install,
+    api_strands_python_env_status,
+)
 
 
 def register(app: web.Application) -> None:
@@ -58,6 +62,8 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/acp-backends/recheck", api_acp_backend_recheck)
     # Test connection for one saved agent.strands_providers entry; owner-only.
     app.router.add_post("/api/strands-providers/test", api_strands_provider_test)
+    app.router.add_get("/api/strands-python-env", api_strands_python_env_status)
+    app.router.add_post("/api/strands-python-env/install", api_strands_python_env_install)
     app.router.add_get("/api/config/kirocrew", handlers.api_kirocrew_config)
     app.router.add_put("/api/config/kirocrew", handlers.api_kirocrew_config)
     app.router.add_patch("/api/config/kirocrew", handlers.api_kirocrew_config_patch)

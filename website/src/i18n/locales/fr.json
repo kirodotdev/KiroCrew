@@ -13974,6 +13974,28 @@
         "wire_openai_chat": "Protocole OpenAI Chat Completions",
         "wire_openai_responses": "Protocole OpenAI Responses"
       },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} fixe désormais des versions plus récentes : {{packages}}. Mets à niveau pour les installer.",
+        "details": "Détails",
+        "duration_hint": "Prend quelques minutes.",
+        "error_no_release": "L’index de paquets n’a pas les versions dont {{productName}} a besoin. Vide l’index de paquets pour utiliser PyPI, ou essaie un autre miroir.",
+        "error_other": "La configuration n’a pas abouti. Ouvre les détails, puis réessaie ou utilise un autre miroir.",
+        "error_timeout": "La configuration a pris plus de 15 minutes. Vérifie le réseau, ou essaie un miroir plus proche de cet ordinateur.",
+        "error_unreachable": "Impossible de joindre l’index de paquets. Vérifie le réseau ou le proxy de cet ordinateur, ou essaie un autre miroir.",
+        "index_desc": "Un miroir https pour pip, pour un ordinateur qui n’atteint pas PyPI. Laisse vide pour utiliser PyPI.",
+        "index_invalid": "Saisis une adresse qui commence par https://.",
+        "index_invalid_credential": "Retire le nom d’utilisateur et le mot de passe de l’adresse.",
+        "index_label": "Index de paquets (facultatif)",
+        "install": "Configurer l’environnement Python",
+        "installing": "Configuration de l’environnement Python.",
+        "not_ready": "Installe {{packages}} dans le dossier propre à {{productName}}. Le Python du système ne change pas.",
+        "read_failed": "Impossible de lire l’environnement Python",
+        "ready": "Environnement Python prêt : {{packages}}.",
+        "retry": "Réessayer",
+        "start_failed": "Impossible de lancer la configuration",
+        "title": "Environnement Python",
+        "upgrade": "Mettre à niveau l’environnement Python"
+      },
       "kiroAccountCredits": {
         "title": "Crédits"
       }

@@ -13974,6 +13974,28 @@
         "wire_openai_chat": "Protocolo OpenAI Chat Completions",
         "wire_openai_responses": "Protocolo OpenAI Responses"
       },
+      "strandsPythonEnv": {
+        "behind": "O {{productName}} agora fixa versões mais novas: {{packages}}. Atualize para instalá-las.",
+        "details": "Detalhes",
+        "duration_hint": "Leva alguns minutos.",
+        "error_no_release": "O índice de pacotes não tem as versões de que o {{productName}} precisa. Limpe o índice de pacotes para usar o PyPI ou tente outro espelho.",
+        "error_other": "A configuração não terminou. Abra os detalhes e tente de novo ou use outro espelho.",
+        "error_timeout": "A configuração levou mais de 15 minutos. Verifique a rede ou tente um espelho mais perto deste computador.",
+        "error_unreachable": "Não foi possível alcançar o índice de pacotes. Verifique a rede ou o proxy deste computador ou tente outro espelho.",
+        "index_desc": "Um espelho https para o pip, para um computador que não alcança o PyPI. Deixe vazio para usar o PyPI.",
+        "index_invalid": "Digite um endereço que comece com https://.",
+        "index_invalid_credential": "Tire o nome de usuário e a senha do endereço.",
+        "index_label": "Índice de pacotes (opcional)",
+        "install": "Configurar ambiente Python",
+        "installing": "Configurando o ambiente Python.",
+        "not_ready": "Instala {{packages}} na pasta do próprio {{productName}}. O Python do sistema não muda.",
+        "read_failed": "Não foi possível ler o ambiente Python",
+        "ready": "Ambiente Python pronto: {{packages}}.",
+        "retry": "Tentar novamente",
+        "start_failed": "Não foi possível iniciar a configuração",
+        "title": "Ambiente Python",
+        "upgrade": "Atualizar ambiente Python"
+      },
       "kiroAccountCredits": {
         "title": "Créditos"
       }

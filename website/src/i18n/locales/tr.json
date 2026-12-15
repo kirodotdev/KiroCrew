@@ -14414,6 +14414,28 @@
         "wire_label": "API biçimi",
         "wire_openai_chat": "OpenAI Chat Completions protokolü",
         "wire_openai_responses": "OpenAI Responses protokolü"
+      },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} artık daha yeni sürümleri sabitliyor: {{packages}}. Kurmak için yükseltin.",
+        "details": "Ayrıntılar",
+        "duration_hint": "Birkaç dakika sürer.",
+        "error_no_release": "Paket dizininde {{productName}} için gereken sürümler yok. PyPI kullanmak için paket dizinini temizleyin veya başka bir yansı deneyin.",
+        "error_other": "Kurulum bitmedi. Ayrıntıları açın, sonra yeniden deneyin veya başka bir yansı kullanın.",
+        "error_timeout": "Kurulum 15 dakikadan uzun sürdü. Ağı kontrol edin veya bu bilgisayara daha yakın bir yansı deneyin.",
+        "error_unreachable": "Paket dizinine ulaşılamadı. Bu bilgisayarın ağını veya proxy'sini kontrol edin ya da başka bir yansı deneyin.",
+        "index_desc": "PyPI'ye ulaşamayan bir bilgisayar için pip'in kullanacağı bir https yansısı. PyPI kullanmak için boş bırakın.",
+        "index_invalid": "https:// ile başlayan bir adres girin.",
+        "index_invalid_credential": "Kullanıcı adını ve parolayı adresten çıkarın.",
+        "index_label": "Paket dizini (isteğe bağlı)",
+        "install": "Python ortamını kur",
+        "installing": "Python ortamı kuruluyor.",
+        "not_ready": "{{packages}} paketlerini {{productName}} uygulamasının kendi klasörüne kurar. Sistem Python'ınız değişmez.",
+        "read_failed": "Python ortamı okunamadı",
+        "ready": "Python ortamı hazır: {{packages}}.",
+        "retry": "Yeniden dene",
+        "start_failed": "Kurulum başlatılamadı",
+        "title": "Python ortamı",
+        "upgrade": "Python ortamını yükselt"
       }
     },
     "developerPage": {
