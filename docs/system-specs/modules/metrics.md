@@ -2576,13 +2576,16 @@ event, first model output (text, thought or tool call), the longest silence whil
 no tool runs and no user ask is open, and the end. A normal turn writes nothing. A
 turn logs one WARNING line, `turn-anomaly <json>`, when its first
 output took over `FIRST_OUTPUT_SLOW_SECS` (30 s) or never came on a turn that ran
-that long, its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
+that long, its first output came in time but its first visible output (a text chunk
+with more than whitespace, or a tool call; a thought does not count) took over that
+or never came on a turn that ran that long (`slow_first_visible`), its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
 stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
 A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
 reasons and records the idle duration, without changing its `end_turn` stop reason. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
-event and tool-call counts, notice counts, the stop reason and the exception class
+event and tool-call counts (`first_output_s` counts a thought, `first_visible_s`
+does not), notice counts, the stop reason and the exception class
 name; never prompt text, tool data or an exception message. The line goes through
 the normal logger, so in the gateway it lands in `gateway.log` (`grep turn-anomaly`
 finds it), and that log's own rollover and owner-only mode bound and guard it; the
