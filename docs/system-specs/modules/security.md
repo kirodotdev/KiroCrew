@@ -6939,7 +6939,8 @@ Three controls carry the weight instead:
    an app wholesale" is the control for Kiro Crew's own window.
 
 **Accepted residual — the screenshot directory stays agent-readable.** Persisted
-JPEGs live in `<tmp>/kirocrew-computer-shots`, created `mode=0o700` with each file
+JPEGs live in `<tmp>/kirocrew-computer-shots` (on Linux only a folder this account
+owns, else the runtime folder; see computer-use.md), created `mode=0o700` with each file
 passed through `platform_compat.restrict_to_owner` and ring-trimmed to 200 — but
 the agent can still reach them with `fs_read`. This is the same posture browse
 already ships; computer use widens WHAT can be in the frame (any window, not one
