@@ -341,7 +341,7 @@ async def test_a_bot_named_global_uploads_for_itself_not_for_global(library):
     form.add_field("file", b"# g\nbody\n", filename="g.md", content_type="text/markdown")
     with (
         patch.object(kh, "require_owner_for_dashboard_caller", owner_gate),
-        patch.object(knowledge_access, "audience_bot_names", lambda: {"member-g": "global"}),
+        patch.object(kh, "audience_bot_names", lambda: {"member-g": "global"}),
     ):
         async with TestClient(TestServer(app)) as client:
             resp = await client.post("/api/knowledge/ingest?audience_bot=global", data=form)
@@ -353,7 +353,42 @@ async def test_a_bot_named_global_uploads_for_itself_not_for_global(library):
     assert row[0] == "member-g"
     # The page's picker reads ?audience=global as that bot, and only ":global" as Global.
     request = SimpleNamespace(query={"audience": "global"}, get={}.get)
-    with patch.object(knowledge_access, "audience_bot_names", lambda: {"member-g": "global"}):
+    with patch.object(kh, "audience_bot_names", lambda: {"member-g": "global"}):
         assert await knowledge_access.page_view_member(request) == ((True, "member-g"), None)
         request = SimpleNamespace(query={"audience": knowledge_access.GLOBAL_VIEW}, get={}.get)
         assert await knowledge_access.page_view_member(request) == ((True, None), None)
+
+
+@pytest.mark.parametrize(("setting", "removed"), [("read", False), ("read_write", True)])
+def test_a_grants_session_removes_a_source_only_under_read_write(library, setting, removed):
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from kiro_crew.dashboard import crew_api_app_turn, local_authorization
+    from kiro_crew.dashboard.handlers import knowledge as kh
+
+    store, ids = library
+    request = SimpleNamespace(
+        get={"internal_auth": True}.get,
+        app={"state": SimpleNamespace(knowledge_store=store)},
+    )
+    grants = MagicMock()
+    grants.memory_setting.return_value = setting
+
+    async def body(_request, max_bytes=None):
+        return {"source_id": ids["a"]}, None
+
+    async def reader(_request):
+        return audience.for_member("member-a")
+
+    with (
+        patch.object(kh, "read_bounded_json", body),
+        patch.object(kh, "knowledge_reader", reader),
+        patch.object(crew_api_app_turn, "grant_of_request", lambda _r: "grant-1"),
+        patch.object(local_authorization, "gateway_local_authorization", return_value=grants),
+        patch("kiro_crew.sel.sel"),
+    ):
+        answer = asyncio.run(kh.agent_remove_source(request))
+    gone = store.db.execute("SELECT 1 FROM sources WHERE id = ?", (ids["a"],)).fetchone() is None
+    assert gone is removed
+    assert answer.status == (200 if removed else 403)

@@ -298,6 +298,12 @@ async def agent_remove_source(request: web.Request) -> web.Response:
     """
     if (refused := _internal_only(request)) is not None:
         return refused
+    # Removing deletes documents, so a local grant's session needs read_write, as to add one.
+    grant_denied = await knowledge_document_refusal(
+        request, "knowledge.agent_source.remove", "remove a source from"
+    )
+    if grant_denied is not None:
+        return grant_denied
     # One id: the default cap is the bound.
     body, body_err = await read_bounded_json(request)
     if body_err is not None:

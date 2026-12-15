@@ -142,7 +142,10 @@ def schemas() -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "source_id": {"type": "string"},
+                    "source_id": {
+                        "type": "string",
+                        "description": "Id from knowledge_list_sources.",
+                    },
                 },
                 "required": ["source_id"],
             },
