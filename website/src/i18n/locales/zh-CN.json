@@ -12059,7 +12059,7 @@
       "closing_sessions": "正在关闭会话…",
       "root_kept_cron": "{{name}} 会保留：有 cron 任务把聊天归档到这里。",
       "root_kept_default": "{{name}} 会保留：新聊天会归档到这里。",
-      "root_kept_channel": "{{name}} 会保留：有频道把聊天归档到这里。",
+      "root_kept_channel": "{{name}} 会保留：有频道把聊天归档到这里。如仍要移除，可使用它菜单中的“删除文件夹”；频道之后可能会重新创建它。",
       "root_kept_other": "{{name}} 会保留：它或其中的某个文件夹仍在使用。",
       "some_folders_stayed": "请检查列表后重试。{{folders}} 在此窗口打开后有了变化。",
       "nothing_to_close_or_delete": "此文件夹中没有可关闭或删除的内容。",
