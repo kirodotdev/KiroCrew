@@ -17864,7 +17864,14 @@ with the redacted error last (the feed truncates a row at its end; tested by
 `test_a_failure_note_says_what_happens_next_before_the_error`). It leaves the old
 version running and is retried on later checks, up to `MAX_FAILED_ATTEMPTS` (3) tries
 at one published version: each try stops and restarts the app, so a refusal that recurs
-every time (an admission denial, a withdrawn trust grant) settles instead of repeating. A retryable refusal (a startup hook
+every time (an admission denial, a withdrawn trust grant) settles instead of repeating. The
+count and whether the note was posted come from a read of the file retried through a
+Windows sharing violation; when that read still fails, both come from this run's own
+records (a gateway start clears them): the note is posted again at most once per run while
+the file stays unreadable, and a version that keeps failing settles after three tries in
+this run. A count taken from those records never lowers the one the file holds for that
+version, and is not added to it either, so a try made while the file could not be read can
+leave that version tried more than three times in all. A retryable refusal (a startup hook
 still running) records nothing. All notes go on `system.apps`. `update_notify` skips an
 app whose effective mode is `on`, so one release is never announced by both producers;
 a `never` app is still announced, and so is an `on` app the updater cannot touch
