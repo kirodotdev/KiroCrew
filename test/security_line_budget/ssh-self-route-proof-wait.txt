@@ -1,4 +1,4 @@
-+33
++36
 The ssh-to-self floor refused the first ssh to a proxy-only host (no DNS record,
 a ProxyCommand in ~/.ssh/config) and allowed the same command on the retry: the
 ssh config route proof runs ssh -G in the sandbox, which takes longer than the
@@ -6,4 +6,5 @@ half-second DNS wait. The resolver worker now marks the host in
 _HOST_VERDICT_PROVING when DNS says no such name, and a check off the event loop
 then waits for the proof from its own per-check budget
 (_HOST_ROUTE_PROOF_WAIT_SECS, through _host_verdict_wait_left's new key and
-budget arguments). What the proof decides is unchanged.
+budget arguments). What the proof decides is unchanged. argv_floor's facade
+manifest names the three new names it forwards.
