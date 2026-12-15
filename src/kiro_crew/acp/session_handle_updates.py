@@ -25,6 +25,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard, kas_approve_for_me
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
@@ -639,7 +640,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 interactive_risk=(interactive.risk if interactive else INTERACTIVE_NONE),
                 silence_class=_silence_class,
                 silence_server=_silence_server,
-                last_activity_ts=_dispatch_ts,
+                last_activity_ts=platform_compat.awake_now(),
                 activity_parked=self._park_baseline(_dispatch_ts),
             )
             # The shared hand-off rule stores the call by id and makes it the
