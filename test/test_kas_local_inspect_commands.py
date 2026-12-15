@@ -415,6 +415,43 @@ class TestMcp:
         assert _SECRET not in text
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("entry", "reads"),
+        [
+            ({"status": "disabled"}, "switched off"),
+            ({"status": "disabled", "failedAuthorization": True}, "waiting for sign-in"),
+        ],
+        ids=["switched-off", "switched-off-awaiting-sign-in"],
+    )
+    async def test_a_host_disabled_server_reads_switched_off(self, tmp_path, entry, reads) -> None:
+        """A server the host reports ``disabled`` is in no bucket of the report, so
+        ``/mcp`` reads its ``states``: switched off, not failed, not unreported. One
+        that also waits for a sign-in keeps the sign-in reading."""
+        from kiro_crew.acp.mcp_session_report import McpSessionReport
+        from kiro_crew.acp.types import JsonRpcMessage
+
+        report = McpSessionReport(folded_on_arrival=True)
+        report.begin_session([{"name": "kirocrew-core"}, {"name": "gh"}])
+        servers = [
+            {"name": "kirocrew-core", "status": "connected"},
+            {"name": "gh", **entry},
+        ]
+        report.fold_frame(
+            JsonRpcMessage.from_dict(
+                {"method": "_kiro/mcp/status", "params": {"sessionId": "s", "servers": servers}}
+            )
+        )
+        state, slot, _client, calls = _live(tmp_path)
+        slot.set_mcp_report(report.payload(), "sid-3")
+
+        await _run_chat(state, slot, "/mcp")
+
+        _assert_local(state, calls)
+        text = _reply(slot)
+        assert "`kirocrew-core`: ready" in text, text
+        assert f"`gh`: {reads}\n" in text + "\n", text
+
+    @pytest.mark.asyncio
     async def test_a_declared_server_with_no_report_is_listed(self, tmp_path) -> None:
         """A server the agent entry declares is listed even before it reports, so
         ``/mcp`` names every server ``/tools`` names."""

@@ -29,6 +29,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Generic, NamedTuple, TypeVar
 
+from kiro_crew import identity_stores
 from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
 from .paths_lists import (
@@ -51,6 +52,7 @@ from .paths_resolver import (
     _realpath_or_none,
     _realpaths_or_none,
     _resolved_forms_bounded,
+    _resolved_spellings_inline,
     _run_resolution_bounded,
     _stall_prefix,
     _trim_windows_name_ends,
@@ -63,6 +65,11 @@ logger = logging.getLogger("kiro_crew.security.paths")
 #: The one spelling the running gate call's caller resolved itself, or ``None``.
 #: Set only by :func:`caller_canonicalised`, for the length of its block.
 _caller_canonical: ContextVar[str | None] = ContextVar("_caller_canonical", default=None)
+
+#: Whether a pre-resolved gate call resolves an expanded spelling of its path inline.
+#: :func:`~kiro_crew.security.paths.is_sensitive_resolved_path` clears it for the callers
+#: that must follow no link (their match stays lexical).
+_resolve_expanded_inline: ContextVar[bool] = ContextVar("_resolve_expanded_inline", default=True)
 
 
 @contextmanager
@@ -120,11 +127,21 @@ def _candidate_forms(
         pre_resolved = not gate_expands_spelling(path_str) and path_str == _caller_canonical.get()
     candidates: set[str] = set()
     for raw in spellings:
-        candidates |= _spelling_forms(raw, base_dir, pre_resolved=pre_resolved)
+        # The caller's realpath stands in only for the spelling it resolved. An expansion of
+        # it ($VAR, ~) names another path, which can be a link into a protected one, so that
+        # spelling is resolved here, on the calling thread: a pre-resolved caller is off the
+        # event loop and submits nothing to the pool. A caller that must follow no link
+        # opts out and keeps the lexical match.
+        expanded_here = pre_resolved and raw != path_str and _resolve_expanded_inline.get()
+        candidates |= _spelling_forms(
+            raw, base_dir, pre_resolved=pre_resolved, resolve_inline=expanded_here
+        )
     return candidates
 
 
-def _spelling_forms(raw: str, base_dir: str | None, *, pre_resolved: bool) -> set[str]:
+def _spelling_forms(
+    raw: str, base_dir: str | None, *, pre_resolved: bool, resolve_inline: bool = False
+) -> set[str]:
     """The candidate forms of one expanded spelling (see :func:`_candidate_forms`)."""
     # Fold before resolving (a ``\\?\`` spelling would skip resolution as UNC-shaped);
     # the raw spelling stays a lexical candidate, so folding only adds candidates.
@@ -146,7 +163,11 @@ def _spelling_forms(raw: str, base_dir: str | None, *, pre_resolved: bool) -> se
     # A resolution that does not COMPLETE raises PathResolutionStalled through
     # here, and every gate turns that into a refusal: no lexical-only matching
     # of a path whose canonical form is unknown.
-    candidates: set[str] = set() if pre_resolved else _resolved_forms_bounded(expanded)
+    candidates: set[str]
+    if resolve_inline:
+        candidates = _resolved_spellings_inline(expanded)
+    else:
+        candidates = set() if pre_resolved else _resolved_forms_bounded(expanded)
     candidates.add(os.path.normpath(expanded))
     candidates.add(expanded)
     if raw != expanded:
@@ -172,7 +193,8 @@ class _BuiltTargets(set[str]):
     ``_KIRO_CLI_WRITE_TIER_LEAVES`` -- the agents dir, the MCP registry leaf, the
     permission rule files, the crewmate folder and its state files -- and KAS's
     key store (``_KAS_KEYS_DIR``), re-anchored under ``KIRO_HOME``, and each
-    harness credential leaf re-anchored under its own home override. Every other member of the set -- the
+    harness credential leaf or POSIX identity-store directory re-anchored under
+    its own home override. Every other member of the set -- the
     copies re-anchored under the logical home, the home's realpath and
     ``KIROCREW_OS_HOME`` -- comes from ``_anchor`` or ``_anchor_both_separators``,
     neither of which touches the filesystem, so those copies cannot report a
@@ -981,20 +1003,26 @@ class _ResolvedRoots(NamedTuple):
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
 #: spelling it takes under each of them.
 #:
-#: PROJECTED from the harness declarations, not enumerated: the pairing has to
-#: name the same leaf the list above fences and the same variable the resolver
-#: below reads, and it was a third hand-maintained copy of both. A leaf absent
-#: from the *home_dirs* list being built is skipped, so a write-tier build never
-#: leaks a read-tier target.
+#: PROJECTED from the harness declarations and the POSIX identity-store rows, not
+#: enumerated: the pairing has to name the same leaf the list above fences and the
+#: same variable the resolver below reads, and it was a third hand-maintained copy
+#: of both. A leaf absent from the *home_dirs* list being built is skipped, so a
+#: write-tier build never leaks a read-tier target.
 #:
 #: Read once at import, like the leaf list itself: the declarations are static
 #: data, and re-projecting per gate call would put a table walk on the hot path.
 _OVERRIDE_ANCHORED_LEAVES: tuple[tuple[str, tuple[str, ...], str], ...] = (
-    host_auth.override_anchored_leaves() + native_allow_stores.override_anchored_leaves()
+    host_auth.override_anchored_leaves()
+    + native_allow_stores.override_anchored_leaves()
+    + identity_stores.override_anchored_leaves()
 )
 #: Every variable an anchored leaf names; each root is resolved and keys the cache.
 _ADAPTER_ROOT_ENVS: tuple[str, ...] = tuple(
-    dict.fromkeys(host_auth.home_override_env_vars() + native_allow_stores.override_env_vars())
+    dict.fromkeys(
+        host_auth.home_override_env_vars()
+        + native_allow_stores.override_env_vars()
+        + tuple(env for _l, envs, _u in identity_stores.override_anchored_leaves() for env in envs)
+    )
 )
 
 

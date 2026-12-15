@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from functools import cache
 from typing import TYPE_CHECKING, Any
@@ -200,12 +201,49 @@ def resolve_system_tts() -> tuple[str, str] | None:
         # instead would produce a provider that reports available and then
         # fails on every call.
         found = trusted_system_bin("powershell")
-        return (SYSTEM_ENGINE_SAPI, found) if found else None
+        return (SYSTEM_ENGINE_SAPI, found) if found and _powershell_full_language(found) else None
     for name in ("espeak-ng", "espeak"):
         found = trusted_system_bin(name)
         if found:
             return (SYSTEM_ENGINE_ESPEAK, found)
     return None
+
+
+@cache
+def _powershell_full_language(powershell: str) -> bool:
+    """Return False when *powershell* answers a language mode other than FullLanguage.
+
+    Both SAPI scripts load System.Speech with ``Add-Type`` and ``New-Object``,
+    which Constrained Language Mode (what an AppLocker or WDAC policy imposes)
+    refuses, so on such a host the engine is present and every call fails. The
+    mode comes from the host's policy, so one probe per process answers it; its
+    argv is fixed and its environment scrubbed, as for the voice listing. A probe
+    that cannot run says nothing about the mode and leaves the engine reported.
+    """
+    try:
+        proc = platform_compat.run_killing_tree_on_timeout(
+            [
+                powershell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-NoLogo",
+                "-Command",
+                "$ExecutionContext.SessionState.LanguageMode",
+            ],
+            env=scrub_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+            creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("Windows PowerShell language mode probe failed to run")
+        return True
+    mode = proc.stdout.decode(errors="replace").strip() if proc.returncode == 0 else ""
+    if mode and mode != "FullLanguage":
+        logger.warning("Windows PowerShell is not in FullLanguage mode; no built-in voice")
+        return False
+    return True
 
 
 async def resolve_system_tts_async() -> tuple[str, str] | None:
@@ -347,6 +385,24 @@ _MARKDOWN_LINK_RE = re.compile(rf"\[([^\[\]]+)\]\({md_link_destination('[^()]')}
 #: A bare link in a reply, as the spoken text replaces it.
 _BARE_LINK_RE = re.compile(r"https?://\S+")
 
+#: A ``` run and the next ``` after it, as the spoken text reads a code block.
+_BACKTICK_BLOCK_RE = re.compile(r"```[\s\S]*?```")
+
+#: A fenced code block, as the spoken text replaces it. A fence of four or more
+#: backticks opened at a line start after at most three spaces, with no backtick
+#: after its info string, closes only on a whole run at least as long as its
+#: opener, so a ```` block holding a ``` one is one block, as the chat draws it.
+#: A run is compared only where it starts, which keeps the scan linear. The
+#: opener's line must end in a newline: the sentence stream strips each sentence
+#: again, and a sentence holds none. Any other ``` run closes on the next ```,
+#: and so does a long fence that never closes (no ``close``), which
+#: :func:`strip_markdown` reads again with :data:`_BACKTICK_BLOCK_RE`.
+_CODE_FENCE_RE = re.compile(
+    r"^ {0,3}(?P<ticks>`{4,})[^\n`]*\n[\s\S]*?(?:(?P<close>(?<!`)(?P=ticks)`*)|\Z)"
+    r"|" + _BACKTICK_BLOCK_RE.pattern,
+    re.MULTILINE,
+)
+
 
 def _speak_links(text: str) -> str:
     """*text* with every bare link replaced by the spoken word for one.
@@ -375,7 +431,13 @@ def strip_markdown(text: str) -> str:
             return " (diff block) "
         return " (code block) "
 
-    t = re.sub(r"```[\s\S]*?```", _code_block, t)
+    def _fence(m):
+        if m.group("ticks") and m.group("close") is None:
+            # A long fence that never closes is read as any other ``` run is.
+            return _BACKTICK_BLOCK_RE.sub(_code_block, m.group(0))
+        return _code_block(m)
+
+    t = _CODE_FENCE_RE.sub(_fence, t)
     # Remove HTML/XML tags and their content for block-level elements
     t = re.sub(r"<mcwidget[^>]*>[\s\S]*?</mcwidget>", " (widget) ", t)
     # Strip RECOGNIZED control-tag comments (keep-visible, deliver

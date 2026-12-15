@@ -87,6 +87,10 @@ export function connectedView(drawn: Point | undefined, placed: Point | null | u
   return { ...view, cx: at.x + shift, cy: at.y }
 }
 
+/** What a lit search leaves undimmed for a clicked memory (ActivityRunner.setKept): it and
+ *  those it links to, so its lit lines end on bright dots. A standing Select all keeps its own colour. */
+export const searchKept = (click: ClickFocus | null) => (click && !click.pick && click.id ? click.kept : null)
+
 /** A press on empty canvas that travelled less than this (CSS px) is a click, not the end of a pan or a box drag. */
 export const STILL_PRESS_PX = 4
 

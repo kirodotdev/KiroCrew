@@ -489,6 +489,43 @@ What to know before you rely on it:
   it to the default; leave out `/T` for a single file.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
+- A program that reads the Windows certificate store, such as a credential
+  helper written in Rust with rustls and native roots, cannot open your
+  user's store at Low integrity. It finds no roots and fails TLS with
+  `invalid peer certificate: UnknownIssuer`, though the same program works
+  when you run it yourself. Give it a CA bundle instead: export the trusted
+  roots to a PEM file in a folder the harness can read but not write, and
+  point `SSL_CERT_FILE` at the file through `agent.env`. A normal folder under
+  `%LOCALAPPDATA%` works. Do not use the harness's own state folder (such as
+  `%USERPROFILE%\.codex`): the mask makes it writable, and a writable bundle
+  would let the harness add its own CA. This runs as yourself, in PowerShell:
+
+  ```powershell
+  $dir = Join-Path $env:LOCALAPPDATA 'kirocrew-ca'
+  $pem = Join-Path $dir 'ca-bundle.pem'
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $now = Get-Date
+  $certs = foreach ($store in 'Cert:\CurrentUser\Root', 'Cert:\LocalMachine\Root',
+                    'Cert:\CurrentUser\CA', 'Cert:\LocalMachine\CA') {
+      Get-ChildItem $store | Where-Object { $_.NotAfter -gt $now }
+  }
+  $lines = foreach ($c in ($certs | Sort-Object Thumbprint -Unique)) {
+      '-----BEGIN CERTIFICATE-----'
+      [Convert]::ToBase64String($c.RawData, 'InsertLineBreaks')
+      '-----END CERTIFICATE-----'
+  }
+  Set-Content -Path $pem -Value $lines -Encoding ascii
+
+  # Windows PowerShell drops the quotes of a JSON argument, so pass it as base64.
+  $json = @{ SSL_CERT_FILE = $pem } | ConvertTo-Json -Compress
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+  kirocrew config set agent.env "--value-base64=$b64"
+  ```
+
+  The last line sets `agent.env` to `{"SSL_CERT_FILE": "<that file>"}`. It
+  replaces the whole map, so add any `agent.env` entries you already have to
+  `$json` first. A session started afterwards gets the variable. Run the
+  export again when a root certificate changes.
 
 Every other enforced harness (goose, pi, MiMo Code and the rest) is still refused
 on native Windows.
@@ -506,7 +543,7 @@ on native Windows.
 | LLM cron jobs (the `message` kind) | works |
 | Script cron jobs | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) — they run through `wrap_argv`, which permits them on Windows because no backend is installable. With that opt-out declared the job fails with a message naming the setting |
 | Command cron jobs (`sh -c "…"`) | not supported on Windows — the stored command is vetted under POSIX-sh semantics, and Windows ships no shell whose language matches: cmd.exe is not POSIX at all, and Git-for-Windows's `sh.exe` is bash. Routing a string vetted for one language through a shell that widens it is the hazard, so the resolver refuses rather than picking a shell. (Brace expansion is refused separately, at storage time and on every fire; the refusal here rests on the shell language being wider than the one the vet was written against.) Creating one (`cron_add`, `kirocrew cron add --command`, an app's manifest or cron SDK) is refused up front with that explanation and stores nothing; a command cron that arrives by import is kept paused, `kirocrew restore` lists it apart from the jobs you can resume, and it fails closed with the same explanation if it is resumed and fires. Use a **script cron** or an LLM `message` cron on this platform |
-| Script hooks (Customize → Hooks) | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) (like script crons — the hook command routes through `wrap_argv`, which permits them on Windows because no backend is installable; with that opt-out declared the hook returns that message as its `error`). They run in **cmd.exe** language: a hook `command` runs as `%ComSpec% /c "<command>"`, so read the context env vars as `%KIROCREW_HOOK_EVENT%` / `%KIROCREW_HOOK_CONTEXT%` (not `$VAR`), and group arguments with double quotes only (cmd.exe gives `'…'` no meaning). The line reaches cmd.exe verbatim, so a quoted interpreter path with a space works. A hook authored on macOS/Linux is not portable and must be rewritten |
+| Script hooks (Customize → Hooks) | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) (like script crons — the hook command routes through `wrap_argv`, which permits them on Windows because no backend is installable; with that opt-out declared the hook returns that message as its `error`). They run in **cmd.exe** language: a hook `command` runs as `%ComSpec% /c "<command>"`, so write an env var as `%KIROCREW_HOOK_EVENT%` (not `$VAR`), and group arguments with double quotes only (cmd.exe gives `'…'` no meaning). The line reaches cmd.exe verbatim, so a quoted interpreter path with a space works. Read the event's text (a prompt, a reply, a tool call) from the hook-event JSON on stdin, in a Python or PowerShell script the command starts, and keep `%KIROCREW_HOOK_CONTEXT%` out of the command and out of any `.bat` or `.cmd` file: cmd.exe puts a variable's value into the line before it parses the line, so a `&` or a `"` in that text would be read as part of the command. A hook authored on macOS/Linux is not portable and must be rewritten |
 | Pull-request source drawer provider fetch/check/resolve | runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it), like script crons and hooks. The drawer keeps its own async, sandbox-routed spawn (`source_providers.runner._run_json`); Windows has no OS sandbox backend, so it reaches the same no-backend policy, and `sandbox_allow_unsandboxed_exec` resolves true on win32. With that opt-out declared, `sandboxed_spawn_argv` refuses with a message naming the setting. The provider-CLI **trust** check applies here too (see Issue Radar below), and the allowlisted executable, env allowlist, output cap, timeout and audit still bound every call |
 | Issue Radar | installs from its own repository, not from the package. Its `gh` calls run through the gateway (`ctx.github_cli`, the same runner with the same Windows ACL check in place of the POSIX `st_uid` + write-bit walk), and its `glab` and `az` go through the backend SDK's provider-binary check, so a binary any principal outside `{you, SYSTEM, Administrators, TrustedInstaller}` can replace is refused. GitHub only on this platform unless `glab` is installed. **If a `gh` you trust is refused**, `KIROCREW_GH_BIN` re-enters the same check rather than bypassing it, so the recourse is to install `gh` somewhere only you and the system can write (a per-user `%LOCALAPPDATA%` install is accepted) |
 | Spec Builder | works, except **Duplicate** — crash-safe copy publication pins a staging directory and uses the platform's atomic no-replace rename (`renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS). Windows provides neither that native contract nor CPython's directory-descriptor operations, so the backend reports the capability as unavailable and the dashboard omits Duplicate instead of falling back to a check-then-rename race or a junction-prone path write. Approval, per-task runs, labels, archive/restore, chat, and whole-plan execution work normally |
@@ -524,7 +561,7 @@ on native Windows.
 | MCP gateway (opt-in, OFF by default) | works — a named-pipe transport replaces the AF_UNIX socket, and the peer check uses `GetNamedPipeClientProcessId` + a SID comparison in place of `SO_PEERCRED`. Still opt-in: set `mcp_gateway.enabled` to turn it on |
 | Papyrus (LaTeX editor, App Store app) | works, and compiling and git run unconfined under this platform's default — unlike official Kiro, these processes have no proven internal sandbox, so `wrap_argv` applies the ordinary Windows no-backend policy, which permits them. With `sandbox_allow_unsandboxed_exec=false` declared, compile and clone/commit/push/pull answer a clear 422 (`compiler_sandbox_unavailable` / `git_sandbox_unavailable`) naming the remedy rather than a bare "internal error". The managed Tectonic compiler is Windows-pinned (`x86_64-pc-windows-msvc`); Windows-on-ARM has no upstream asset and keeps the manual install path |
 | Computer use — **reading** (`computer_list_apps`, `computer_get_state`) | works, still behind the operator's one keystone opt-in (Settings → Computer Use). Reads the UI Automation tree of a window and can attach a `PrintWindow` screenshot. Two Windows-specific limits: a **non-elevated gateway cannot see an elevated window** (UIPI, and the secure desktop is unreachable to any application — a security property, not a gap), and a window drawn on a swapchain surface **cannot be captured**, so WindowsTerminal returns a tree with no screenshot rather than a blank image. Walking is also markedly slower than macOS — a large Chromium window costs hundreds of milliseconds at the node budget — so raise `max_tree_nodes` deliberately |
-| Computer use — **input** (click, drag, type, key, set value, scroll, action) | works, behind the same keystone opt-in. **Element-addressed actions touch neither your cursor nor your focus** — they go through UI Automation control patterns, so the provider performs them inside the target application; prefer them, and they are what `click_method: "auto"` resolves to. The exceptions are forced by the platform: Windows has no per-process input delivery (no `CGEventPostToPid` analogue), so `type_text` / `press_key` TAKE your keyboard focus (the result says so), and a coordinate click needs `click_method: "global"` named explicitly because it moves your real cursor — `auto` refuses to resolve onto it. Every pointer gesture is confined to the authorized window first, comparing top-level handles rather than pids (one broker process fronts many packaged apps), and a drag confines every point of its path since the release is where a drop lands |
+| Computer use: **input** (click, drag, type, key, set value, scroll, action) | works, behind the same keystone opt-in. **Element-addressed actions touch neither your cursor nor your focus**: they go through UI Automation control patterns, so the provider performs them inside the target application; prefer them, and they are what `click_method: "auto"` resolves to. The exceptions are forced by the platform: Windows has no per-process input delivery (no `CGEventPostToPid` analogue), so `type_text` / `press_key` TAKE your keyboard focus (the result says so). An `auto` left click at a point presses the control UI Automation finds there, or is refused, and never moves your cursor; only `click_method: "global"`, named explicitly, moves your real cursor, and `auto` never resolves onto it. Every pointer gesture is confined to the authorized window first, comparing top-level handles rather than pids (one broker process fronts many packaged apps), and a drag confines every point of its path since the release is where a drop lands |
 | Remote dispatch (feature preview, OFF by default) | works, except the **CPU-load** check — the headroom reading takes CPU load from the Unix load average (`os.getloadavg`), which Windows does not have, so `GET /api/chat/headroom` answers `load_per_cpu: null` here. A missing reading never refuses, so a work-item create on a Windows crew is refused `crew_busy` naming `cpu` only when the running agents already fill the execution cap, and a hub never skips a Windows crew for CPU load. The memory and disk checks are unaffected |
 
 The not-yet items are tracked as Windows feature-parity follow-ups.
@@ -574,6 +611,27 @@ they are.
 The WSL gateway listens on port 5476, the same default as the Windows desktop
 app. Quit the desktop app first, or start the WSL gateway on another port with
 `KIROCREW_PORT=5477 kirocrew gateway`.
+
+### Windows interop in the WSL install
+
+WSL 2 lets Linux programs start Windows programs. The sandbox of the Linux
+install does not turn that off, so a Windows program started from an agent
+shell runs as your Windows user, outside the sandbox
+([Known gaps](../architecture/security-deep-dive.md#known-gaps)). To stop that,
+turn interop off for the distro. Inside Ubuntu, add this to `/etc/wsl.conf`
+(editing it needs `sudo`):
+
+```ini
+[interop]
+enabled = false
+```
+
+Then run `wsl --shutdown` in PowerShell, open Ubuntu again and start
+`kirocrew gateway` again. Interop is then off for every shell in the distro,
+yours included: `explorer.exe`, `code` and other Windows commands no longer start
+from Ubuntu. Set `enabled = true` and run `wsl --shutdown` again to turn it back
+on. Neither the gap nor this setting has been tested with Kiro Crew on a WSL 2
+host yet.
 
 ## Secret-at-rest posture on Windows
 
@@ -1190,7 +1248,8 @@ is `desktop-update.log` in the data home.
   names which `node.exe` that is for each KAS route.
 - **Desktop gateway recovery refuses to force-stop the port** - the Electron
   launcher uses `netstat -ano` to identify the listener, PowerShell
-  (`Get-CimInstance`) with a WMIC fallback to read its command line, and
+  (a cmdlet-free `[wmisearcher]` query of `Win32_Process`) with a WMIC
+  fallback to read its command line, and
   `taskkill /F /PID` only after confirming a Kiro Crew executable or
   `python -m kiro_crew` process. Localized listener-state text is ignored.
   SSH forwards and unrelated processes are never terminated, and a failed or

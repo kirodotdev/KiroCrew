@@ -2,8 +2,9 @@
 
 Real: ``worktree_ops._worktree_remove`` and ``worktree_ops._pod_up``, a scratch git
 repository under ``tmp_path`` with real worktrees, and a real ``git worktree remove``.
-Stand-ins: the pod backend (``runtime.rt``, an in-memory set of active pod names) and
-the ``kirocrew pod up`` CLI, which marks the pod active the way its unit does.
+Stand-ins: the pod backend (the pod CLI stand-in's ``rt``, an in-memory set of active
+pod names) and the ``kirocrew pod up`` CLI, which marks the pod active the way its unit
+does.
 
 The two-process tests split the work the way production does: an agent's pod start
 runs in the gateway (this process, serving the real removal-lease routes on
@@ -12,6 +13,7 @@ runs in the gateway (this process, serving the real removal-lease routes on
 """
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -20,12 +22,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import dev_fleet_pod_cli_helpers
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 import kiro_crew
+from kiro_crew.apps import core_route_grants
 from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
     gateway_routes,
@@ -34,6 +39,8 @@ from kiro_crew.apps.builtins.dev_fleet import (
     runtime,
     worktree_ops,
 )
+from kiro_crew.dashboard.handlers import gateway_cutover as core_routes
+from kiro_crew.gateway_cutover import leases as gateway_leases
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 NAME = "feature-wt"
@@ -99,7 +106,6 @@ def world(monkeypatch, tmp_path):
         PodOwnershipUnproven=_PodError,
         require_backend=lambda: None,
         active_names=lambda c: set(active),
-        orphan_homes=lambda c, *a, **k: [],
         pod_home=lambda c, n: cfg.pod_root / n,
     )
 
@@ -119,24 +125,28 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(repository, "_FALLBACK_REPOS", [])
     monkeypatch.setattr(fleet_state, "_OWNER_REPO", None)
     monkeypatch.setattr(repository, "_UPSTREAM_REMOTE", "origin")
-    monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
-    monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
     monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", asyncio.Lock())
-    # This process plays the gateway: no lease client, and empty lease and start tables.
+    # This process plays the gateway: no lease client (the conftest empties Kiro Crew's
+    # lease and start tables), and this app holds its approved exact entry for the
+    # lease route, which the context's start reservation reads on every call.
     monkeypatch.setattr(live, "_REMOVAL_LEASE_CLIENT", None)
-    monkeypatch.setattr(live, "_REMOVAL_LEASES", {})
-    monkeypatch.setattr(live, "_POD_STARTS", {}, raising=False)
+    monkeypatch.setattr(
+        core_route_grants,
+        "app_holds_exact_entry",
+        lambda name, path: name == gateway_routes.APP_NAME and path == core_routes.LEASE_PATH,
+    )
     monkeypatch.setattr(worktree_ops, "_WT_LOCKS", {})
     monkeypatch.setattr(worktree_ops, "_GIT_MUTATION_LOCK", asyncio.Lock())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     monkeypatch.setattr(runtime, "_load_cfg", lambda: cfg)
-    monkeypatch.setattr(runtime, "rt", rt)
+    monkeypatch.setattr(dev_fleet_pod_cli_helpers, "rt", rt)
     monkeypatch.setattr(repository, "MAIN_REPO", str(repo))
     monkeypatch.setattr(repository, "_repo", lambda: str(repo))
     monkeypatch.setattr(repository, "_find_worktree", find)
+    # Nothing live or staged. The removal's pointer reads are stubbed at the seam: this
+    # process plays the gateway, which installs no pointer provider.
     monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value=None))
-    monkeypatch.setattr(live, "_staged_target", lambda: None)
+    monkeypatch.setattr(live, "_staged_target_resolved", AsyncMock(return_value=None))
     monkeypatch.setattr(live, "_own_checkout_path", lambda: None)
     monkeypatch.setattr(live, "removal_lease", removal_lease)
     monkeypatch.setattr(live, "removal_lease_lost", lambda path: False)
@@ -148,12 +158,11 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(repository, "_git", AsyncMock(return_value="abc1234"))
     monkeypatch.setattr(fleet_state, "_fleet_forget", lambda name: None)
     monkeypatch.setattr(
-        runtime, "_sel", lambda: type("_S", (), {"log_tool_invocation": lambda self, **kw: None})()
+        runtime, "_audit", lambda: type("_S", (), {"record": lambda self, *a, **kw: None})()
     )
     monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock(return_value=None))
     monkeypatch.setattr(runtime, "_find_cli", lambda: ["kirocrew"])
     monkeypatch.setattr(worktree_ops, "_read_pin_strict", lambda c, n: (False, None))
-    monkeypatch.setattr(worktree_ops, "_mint_pod_token_locked", lambda c, n, p: {"ok": True})
 
     world = SimpleNamespace(
         monkeypatch=monkeypatch,
@@ -167,7 +176,9 @@ def world(monkeypatch, tmp_path):
         if cmd[:3] == ["kirocrew", "pod", "up"]:
             await world.pod_cli(cmd[3])
             active.add(cmd[3])
-            return 0, '{"base_url": "http://127.0.0.1:1"}', ""
+            checkout = cmd[cmd.index("--checkout") + 1]
+            handle = {"base_url": "http://127.0.0.1:1", "checkout": checkout}
+            return 0, json.dumps(handle), ""
         if pre_spawn is not None:
             refused = await pre_spawn()
             if refused:
@@ -339,9 +350,6 @@ async def _gateway(monkeypatch):
     middleware that marks a request carrying Dev Fleet's app token as that app, and the
     read of its approved exact ``permissions.api`` entry, which needs an installed record.
     """
-    from kiro_crew.apps import core_route_grants
-    from kiro_crew.dashboard.handlers import gateway_cutover as core_routes
-
     monkeypatch.setattr(
         core_route_grants,
         "app_holds_exact_entry",
@@ -525,4 +533,4 @@ async def test_control_a_lease_is_granted_once_the_gateway_pod_start_has_finishe
 
     assert started["ok"] is True, started
     assert answer == "granted", (answer, err)
-    assert not getattr(live, "_POD_STARTS", {}), "a finished pod start left its reservation"
+    assert not gateway_leases._POD_STARTS, "a finished pod start left its reservation"

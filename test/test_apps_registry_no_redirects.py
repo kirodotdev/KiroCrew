@@ -927,7 +927,7 @@ async def test_a_branch_fetch_reads_the_owner_subset_only_when_told_it_is_owner_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("applied", "repaired"), [(True, True), (False, False), (None, False)])
-async def test_the_local_checkout_repairs_only_the_agent_socket_when_the_wrap_kept_it(
+async def test_the_local_checkout_keeps_the_agent_only_when_the_wrap_kept_it(
     monkeypatch, tmp_path, applied, repaired
 ):
     """The LFS smudge reaches ssh through the agent, so the checkout takes the same
@@ -962,10 +962,13 @@ async def test_the_local_checkout_repairs_only_the_agent_socket_when_the_wrap_ke
         "main",
         tmp_path,
         "strict",
-        {"SSH_AUTH_SOCK": "/gone/agent.sock"},
+        {"SSH_AUTH_SOCK": "/gone/agent.sock", "SSH_AGENT_PID": "42"},
         True,
     )
     assert code == 0
-    expected = "/run/live/agent.sock" if repaired else "/gone/agent.sock"
-    assert seen["env"]["SSH_AUTH_SOCK"] == expected
+    if repaired:
+        assert seen["env"]["SSH_AUTH_SOCK"] == "/run/live/agent.sock"
+    else:
+        assert "SSH_AUTH_SOCK" not in seen["env"]
+        assert "SSH_AGENT_PID" not in seen["env"]
     assert not any(k.startswith("GIT_CONFIG_") for k in seen["env"])

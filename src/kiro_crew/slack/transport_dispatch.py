@@ -90,6 +90,7 @@ from kiro_crew.slack.handler import (
     is_shared_listed,
     is_slack_session_trusted,
     is_thread_temporary,
+    is_yolo_mode,
     maybe_apply_privacy_modifiers,
     maybe_handle_keyword_command,
     maybe_route_linked_thread,
@@ -962,6 +963,19 @@ async def handle_message_transport(
         from kiro_crew.slack.turn_requester import note_slack_turn
 
         note_slack_turn(session_key, user_id)
+        # The same opening, for the ``permissions`` tool: it answers a card request
+        # only while this task runs a turn the owner's own message opened.
+        from kiro_crew.slack.permission_cards import note_slack_opener
+
+        note_slack_opener(
+            session_key,
+            user_id,
+            typed=True,
+            channel=channel,
+            reply_ts=reply_ts,
+            post_thread_ts=post_thread_ts,
+            sessions=sessions,
+        )
 
         # ── Thread parent, for a Slack-born session opened inside a thread ──
         # A reply in a thread this conversation did not start -- the owner
@@ -1187,6 +1201,8 @@ async def handle_message_transport(
             TeeRenderer(renderer, _live) if _live is not None else renderer,
             approval_mode=approval_mode,
             decider=decider,
+            # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack).
+            soft_confirm_yolo=is_yolo_mode,
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the

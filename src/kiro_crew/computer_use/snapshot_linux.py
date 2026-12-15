@@ -1,4 +1,7 @@
-"""Assembles a :class:`Snapshot` from one AT-SPI walk and one X11 window.
+"""Assembles a :class:`Snapshot` from one AT-SPI walk and the window it walked.
+
+The window is an X11 window, or on a Wayland session with no X server
+(``linux_wayland``) the walked frame itself, measured by its own extents.
 
 The walk (``atspi_tree.AtspiClient.walk``) has already decided what is secure;
 this module only shapes the result for the renderer and the index:
@@ -14,7 +17,7 @@ this module only shapes the result for the renderer and the index:
 * **A secure node shows nothing of itself** but its kind: no name, no value, no
   actions, no geometry. It keeps ``focused`` and ``enabled``, which say where
   typing would go without saying what is there.
-* **Frames are window-local**, relative to the X window's client area, which is
+* **Frames are window-local**, relative to the window's client area, which is
   what ``window_bounds`` publishes and what a screenshot crops. A GTK 4 walk is read
   in GTK's own window coordinates, which measure from the window widget's origin
   rather than the X window's corner: the frame's own extents give that offset,
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Protocol
 
 from kiro_crew.computer_use.atspi_actions import vocabulary
 from kiro_crew.computer_use.atspi_tree import (
@@ -103,7 +107,6 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
 )
 from kiro_crew.computer_use.x11_capture import CaptureResult
-from kiro_crew.computer_use.x11_windows import X11Window
 
 #: AT-SPI role number to the compact role the renderer prints. A role not here
 #: prints as its AT-SPI name with the spaces taken out.
@@ -228,6 +231,16 @@ FRAME_SIZE_SLACK_PX = 2
 Frame = tuple[float, float, float, float]
 
 
+class Window(Protocol):
+    """What a snapshot reads of its window: the title, and the rectangle frames measure from."""
+
+    @property
+    def title(self) -> str: ...
+
+    @property
+    def bounds(self) -> tuple[int, int, int, int]: ...
+
+
 def _frame(node: Node, origin: tuple[int, int]) -> Frame | None:
     if node.extents is None:
         return None
@@ -238,7 +251,7 @@ def _frame(node: Node, origin: tuple[int, int]) -> Frame | None:
 
 
 def _placement(
-    win: X11Window, walk: Walk, frame_extents: tuple[int, int, int, int] | None
+    win: Window, walk: Walk, frame_extents: tuple[int, int, int, int] | None
 ) -> Callable[[Node], Frame | None]:
     """How a node's extents become a window-local frame, for this walk in this window.
 
@@ -313,7 +326,7 @@ def _record(
 
 def build_snapshot(
     app: AppRef,
-    win: X11Window,
+    win: Window,
     walk: Walk,
     req: SnapshotRequest,
     *,
@@ -387,6 +400,7 @@ __all__ = [
     "FRAME_SIZE_SLACK_PX",
     "ROLE_COMPACT",
     "TOGGLE_ROLES",
+    "Window",
     "attach_capture",
     "build_snapshot",
     "compact_role",

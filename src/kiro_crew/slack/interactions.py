@@ -22,7 +22,7 @@ import re
 import sys as _sys
 import time
 import unicodedata
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine
 
 import aiohttp
 
@@ -68,7 +68,12 @@ from kiro_crew.slack.allowlist import (
     persist_tracking_channel,
 )
 from kiro_crew.slack.channel_policy import channel_refusal
-from kiro_crew.slack.events_queue import _configured_approval_mode
+from kiro_crew.slack.events_queue import (
+    _configured_approval_mode,
+    _drain_slack_queue,
+    _spawn_tracked,
+    _track_router_task,
+)
 from kiro_crew.slack.format import (
     LINK_DASHBOARD_ACTION,
     OPTIONS_ACTION_PREFIX,
@@ -244,6 +249,22 @@ async def dispatch(payload: dict) -> None:
     # fall through to the tool-approval handler (which would look up a nonexistent
     # approval). No server work, so no channels-governance gate is needed.
     if action_id == SESSION_LINK_ACTION:
+        return
+
+    # ── Slack shared access: Save / Cancel on a role or permission card ──
+    # New action ids, on neither list a shared user may press, so the access check
+    # above already refused a listed person. The handler admits the owner's press on
+    # a waiting card only (slack.permission_cards).
+    from kiro_crew.slack import permission_cards
+
+    if action_id in permission_cards.ACTION_IDS:
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack permission card press dropped: denied by channels governance")
+            return
+        await permission_cards.handle_press(_orch, payload)
         return
 
     # ── Slack Code channel: the Workers tab's buttons ──
@@ -1229,6 +1250,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_context import VIEW_REGISTRY  # noqa: F401
     from kiro_crew.slack.interactions_context import ViewHandler  # noqa: F401
     from kiro_crew.slack.interactions_context import _probe_tracked_channel_scope  # noqa: F401
+    from kiro_crew.slack.interactions_context import _register_when_free  # noqa: F401
+    from kiro_crew.slack.interactions_context import _start_interaction_turn  # noqa: F401
     from kiro_crew.slack.interactions_context import ack_button  # noqa: F401
     from kiro_crew.slack.interactions_modals import _PRIVATE_METADATA_CAP  # noqa: F401
     from kiro_crew.slack.interactions_modals import _SHORTCUT_MAX_FILES  # noqa: F401

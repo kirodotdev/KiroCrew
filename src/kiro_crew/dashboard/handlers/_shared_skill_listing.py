@@ -12,21 +12,31 @@ from __future__ import annotations
 import fnmatch
 import logging
 import os
+import stat
 import unicodedata
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from kiro_crew.agent_discovery import expand_skill_uri, parsed_agent_specs
 from kiro_crew.config.paths import kiro_agents_dir
-from kiro_crew.dashboard.handlers._shared_skill_catalog import package_skill_catalog
+from kiro_crew.dashboard.handlers._shared_skill_catalog import (
+    _resolved_path_is_sensitive,
+    package_skill_catalog,
+)
 from kiro_crew.dashboard.handlers._shared_skill_roots import (
     _edition_skill_roots,
+    listing_resolve,
+    one_listing_view,
     resolved_skill_file,
     split_package_key,
 )
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
 from kiro_crew.link_screen_memo import ancestor_link_memo
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 from kiro_crew.skill_trust import is_project_trusted as _is_project_trusted
 from kiro_crew.skills import _with_canonical_globs
 
@@ -52,7 +62,7 @@ def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]
 
     out: list[tuple[str, Path]] = []
     user_dir = Path.home() / ".kiro" / "skills"
-    if user_dir.is_dir() and not is_sensitive_path(str(user_dir)):
+    if user_dir.is_dir() and not _skill_root_is_sensitive(user_dir):
         out.append(("kiro-user", user_dir))
     out.extend(replica_skill_roots())
     if project_dir:
@@ -60,6 +70,28 @@ def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]
         if ws_dir.is_dir() and not is_sensitive_path(str(ws_dir)):
             out.append(("kiro-workspace", ws_dir))
     return out
+
+
+def _skill_root_is_sensitive(root: Path) -> bool:
+    """The gate's verdict on the user skills root, asked from the listing's worker.
+
+    The bounded gate judges the root as spelled and as resolved. Once its strict
+    ``realpath`` completes, the canonical gate judges those same two inline, so a
+    stall cooldown does not read as a match; the spelling is never asked about alone.
+    A root the gate reads through ``~`` or a variable, one that does not fully
+    resolve, or one whose ``realpath`` the gate would expand keeps
+    :func:`is_sensitive_path`.
+    """
+    spelled = str(root)
+    if gate_expands_spelling(spelled):
+        return is_sensitive_path(spelled)
+    try:
+        resolved = os.path.realpath(spelled, strict=True)
+    except OSError:
+        return is_sensitive_path(spelled)
+    if gate_expands_spelling(resolved):
+        return is_sensitive_path(spelled)
+    return is_sensitive_canonical_path(spelled) or is_sensitive_canonical_path(resolved)
 
 
 def _parse_skill_description(skill_md: Path) -> tuple[str, bool]:
@@ -72,7 +104,7 @@ def _parse_skill_description(skill_md: Path) -> tuple[str, bool]:
         resolved_md = skill_md.resolve(strict=True)
     except OSError:
         return "", False
-    if is_sensitive_path(str(resolved_md)):
+    if _resolved_path_is_sensitive(resolved_md):
         return "", False
     # ``utf-8-sig`` drops a leading byte-order mark, so a file saved as
     # "UTF-8 with BOM" still opens with the column-0 ``---`` fence, as it
@@ -363,7 +395,7 @@ def _agents_loading_skill_indexed(skill_md: Path, index: _AgentMatchIndex) -> li
         if not resolved:
             resolved = True
             try:
-                candidate = str(Path(target).resolve(strict=True))
+                candidate = str(listing_resolve(Path(target), strict=True))
             except OSError:
                 candidate = target
             real = candidate if candidate != target else None
@@ -561,7 +593,19 @@ def collect_skills_blocking(
 
     The capability-manager fetch is intentionally NOT done here (it is async);
     the caller awaits it and hands us the structured rows.
+
+    One build resolves each folder once (:func:`one_listing_view`); nothing it
+    resolved outlives the call, so every call reads the disk as it is.
     """
+    with one_listing_view():
+        return _collect_skills_in_view(skills_loader, package_skills, project_dir)
+
+
+def _collect_skills_in_view(
+    skills_loader: Any,
+    package_skills: list[dict[str, Any]],
+    project_dir: Path | None,
+) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = skills_loader.list_skills()
     for s in result:
         s.setdefault("source", "kirocrew")
@@ -677,9 +721,9 @@ def _skill_file_identity(row: dict[str, Any]) -> tuple[int, int] | None:
     if not raw:
         return None
     try:
-        if os.path.isdir(raw):
-            raw = os.path.join(raw, "SKILL.md")
         st = os.stat(raw)
+        if stat.S_ISDIR(st.st_mode):
+            st = os.stat(os.path.join(raw, "SKILL.md"))
     except (OSError, ValueError):
         return None
     if not st.st_ino:
@@ -808,7 +852,7 @@ def _warn_skills_outside_roots(package_skills: list[dict[str, Any]]) -> None:
     resolved_roots = []
     for r in roots:
         try:
-            resolved_roots.append(r.resolve())
+            resolved_roots.append(listing_resolve(r))
         except OSError:
             continue
     for row in package_skills:
@@ -816,7 +860,7 @@ def _warn_skills_outside_roots(package_skills: list[dict[str, Any]]) -> None:
         if not raw:
             continue
         try:
-            p = Path(raw).resolve()
+            p = listing_resolve(Path(raw))
         except OSError:
             continue
         if not any(p == root or root in p.parents for root in resolved_roots):

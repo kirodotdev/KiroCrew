@@ -294,6 +294,19 @@ def test_the_scratch_worktree_recipe_forbids_a_prune_in_a_shared_clone() -> None
     )
 
 
+def test_a_path_for_an_mcp_tool_is_staged_outside_scratch() -> None:
+    """A shared MCP server runs in a sandbox of its own, with no window onto any
+    session's scratch, so a scratch path passed to its tool reads as missing."""
+    _require(
+        _section(_read(), "## Rules"),
+        r"A tool of an MCP server the user added is the other exception: the gateway usually "
+        r"runs such a server once for all chats, and on Linux and macOS it cannot see any "
+        r"session's scratch",
+        r"into a new folder under `~/\.kiro/crew/workspace/`, pass that path, "
+        r"and delete the copy when you are done with it; Kiro Crew's own tools are not affected",
+    )
+
+
 def test_a_compaction_summary_cancel_is_carved_out_of_the_stop_rule() -> None:
     """A compaction's "cancelled" is not a Stop; every other cancelled turn still is.
 
@@ -335,11 +348,10 @@ def test_the_main_prompt_sends_kiro_crew_questions_to_the_guide_first() -> None:
     _require(caps, *_GUIDE_FIRST)
 
 
-@pytest.mark.parametrize("key", ["conductor.crew_log_section", "conductor.crew_log_section_manual"])
-def test_the_bot_prompt_sends_kiro_crew_questions_to_the_guide_first(key: str) -> None:
+def test_the_bot_prompt_sends_kiro_crew_questions_to_the_guide_first() -> None:
     from kiro_crew import crewmate_prompts
 
-    _require(crewmate_prompts.text(key), *_GUIDE_FIRST)
+    _require(crewmate_prompts.text("conductor.crew_log_section"), *_GUIDE_FIRST)
 
 
 def test_the_guide_servers_instructions_route_a_guide_ref_to_guide_start() -> None:
@@ -421,7 +433,7 @@ def test_browser_keeps_the_gate_takeover_and_ref_rules() -> None:
         r"next op simply waits until they hand back",
         r"`screenshot` writes a PNG and returns its absolute path",
         r"policy denial.*is final",
-        r"Subagents.*share the parent's session browser",
+        r"Each chat browses in a window of its own.*subagent.*own window.*`reporting`, read-only",
     )
     for token in ("navigate", "snapshot", "click", "drag", "scroll", "type", "tabs", "web-browse"):
         assert token in browser
@@ -436,7 +448,11 @@ def test_computer_use_keeps_opt_in_and_cursor_password_refusals() -> None:
     _require(
         COMPUTER,
         r"every platform.*real cursor.*keyboard focus.*says so.*pass that on",
-        r"Windows.*no per-process input.*keyboard focus.*real cursor",
+        r"Windows.*no per-process input.*keyboard focus"
+        r".*coordinate click presses the control under the point or is refused",
+        r"Linux driver.*keystroke.*keyboard focus"
+        r".*coordinate click reaches the window without moving the pointer"
+        r".*Wayland desktop only element-addressed actions run",
         r'"disabled" or "not supported" refusal is final',
         r"computer_get_state.*before any action",
         r"password field is refused by its index",
@@ -445,6 +461,13 @@ def test_computer_use_keeps_opt_in_and_cursor_password_refusals() -> None:
         r"own dashboard is refused, for reading as well as typing",
     )
     assert "## Computer Use" not in _resolved(mounted=True)
+
+
+def test_computer_use_summary_names_what_the_linux_default_drives() -> None:
+    # The line a harness lists the server by. Linux `auto` runs the built-in
+    # driver, which drives X11 and reaches a Wayland desktop by element only.
+    summary = COMPUTER.partition("\n")[0]
+    _require(summary, r"macOS, Windows and Linux \(X11, and a Wayland desktop by element only\)")
 
 
 def test_computer_use_pointer_names_the_setting_and_the_skill() -> None:

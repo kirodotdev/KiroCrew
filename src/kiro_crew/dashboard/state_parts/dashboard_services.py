@@ -352,6 +352,18 @@ def background_turn_stats(self: DashboardState) -> dict[str, int]:
     }
 
 
+def _push_background_wait(state: DashboardState) -> None:
+    """Push the slot list for a change of a row's ``background_queued``.
+
+    Runs inside the permit accounting of :func:`run_background_turn`, so a failed
+    push only logs: the slots broadcast raises on any slot's unserializable value.
+    """
+    try:
+        state.push_slots_update()
+    except Exception:  # noqa: BLE001 - a broadcast fault must not cost the turn its permit
+        state._log.error("slot list push at a background-turn wait failed", exc_info=True)
+
+
 async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any) -> Any:
     """Await *coro* under the unattended-turn cap.
 
@@ -359,17 +371,28 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     issue it was mid-way through, while a queued one only starts late. An
     attended slot is passed straight through, so this wrapper is inert for
     every human session and adds no semaphore traffic to the interactive
-    path.
+    path. While a turn waits, its slot's row reads ``background_queued``. The slot
+    list is pushed when the wait begins and when the turn takes its permit; a turn
+    that gives up or is cancelled leaves that push to its teardown, which ends
+    ``running`` in the same frame.
     """
     if not slot.unattended:
         return await coro
     # Imported here: turn_dispatch loads the ACP client, which test_package_import_ratchet
     # keeps out of a fresh import of the dashboard state.
-    from kiro_crew.dashboard.turn_dispatch import BackgroundTurnAbandoned, mark_turn_unstarted
+    from kiro_crew.dashboard.turn_dispatch import (
+        BackgroundTurnAbandoned,
+        hold_turn_limit,
+        mark_turn_unstarted,
+    )
 
     sema = self._background_turn_sema()
     queued = sema.locked()
+    start_limit = None
     if queued:
+        # The turn has not started while it waits, so the wait spends none of its
+        # time limit: the limit counts in full from the permit.
+        start_limit = hold_turn_limit()
         self._bg_turns_waiting += 1
         # info, not debug: this is the difference between "the fleet is
         # throttled" and "a worker is hung", and it is the only signal a
@@ -382,6 +405,9 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
             self._bg_turns_waiting,
         )
     try:
+        if queued:
+            slot._background_waits += 1
+            _push_background_wait(self)
         await asyncio.wait_for(sema.acquire(), timeout=self._BACKGROUND_QUEUE_WAIT_SECS)
     except asyncio.TimeoutError:
         coro.close()
@@ -404,8 +430,18 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     finally:
         if queued:
             self._bg_turns_waiting -= 1
+            slot._background_waits -= 1
     self._bg_turns_running += 1
     try:
+        if start_limit is not None:
+            # Here, in the try whose finally releases the permit, so a push fault cannot keep it.
+            _push_background_wait(self)
+            try:
+                start_limit()
+            except BaseException:
+                coro.close()
+                mark_turn_unstarted(slot)
+                raise
         return await coro
     finally:
         self._bg_turns_running -= 1
@@ -441,10 +477,11 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     linked_key = getattr(slot, "linked_session_key", "") or ""
     linked = is_channel_session_key(linked_key) or bool(getattr(slot, "_slack_channel", ""))
     # The opener's provenance (``_turn_channel_origin``) holds for the whole turn,
-    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing.
+    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing
+    # and the origin of a workflow run whose end the turn reads.
     from_channel = channel_origin or any(
         getattr(slot, name, False) is True
-        for name in ("_turn_channel_origin", "_turn_channel_narrowed")
+        for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
     )
     return not (from_channel or linked)
 
@@ -464,14 +501,17 @@ async def request_approval(
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
     aws_first_use: str = "",
+    soft_confirm: str = "",
+    soft_confirm_why: str = "",
+    deny_override: dict[str, str] | None = None,
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only* and
-    *aws_first_use*.
+    see ``ApprovalCoordinator.request``, which also reads *person_only*,
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why* and *deny_override*.
     """
     return await _approvals_for(self).request(
         self,
@@ -489,6 +529,9 @@ async def request_approval(
         on_host_decision=on_host_decision,
         person_only=person_only,
         aws_first_use=aws_first_use,
+        soft_confirm=soft_confirm,
+        soft_confirm_why=soft_confirm_why,
+        deny_override=deny_override,
     )
 
 

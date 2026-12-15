@@ -76,6 +76,7 @@ from kiro_crew.pycache_gc import PYCACHE_GC_INTERVAL_SECS, prune_pycache
 from kiro_crew.sandbox import cleanup_stale_sandbox_profiles
 from kiro_crew.sel import sel
 from kiro_crew.session_cleanup import CleanupDeps, SessionCleanup
+from kiro_crew.session_idle_clock import SweepTally
 from kiro_crew.session_parts.policy import (
     _CHANNEL_PREFIX,
     _PERSISTENT_KEYS,
@@ -280,12 +281,12 @@ def set_idle_hold(self: SessionManager, fn: "Callable[[], Iterable[str]] | None"
 
     The idle sweep adds what it names to ``session.idle_exempt_keys`` for that
     sweep only, and asks again just before each idle reset; nothing is written to
-    the config. It holds the idle axis alone, as the list does: a held session
-    whose slot has closed is still reaped as orphaned, and the RSS recycle never
-    asks. The dashboard installs it for chats whose Kiro Workflows run is working
-    or waiting on a person in the chat's own process. Synchronous and must not
-    raise: a raising source stops that sweep, which then expires nothing. ``None``
-    uninstalls it.
+    the config. ``remove_if_unclaimed`` (the pre-warm limit and eviction) keeps a
+    key it names too. Nothing else asks: a held session whose slot has closed is
+    still reaped as orphaned, and the RSS recycle never asks. The dashboard
+    installs it for chats whose Kiro Workflows run is working or waiting on a
+    person in the chat's own process. Synchronous and must not raise: a raising
+    source stops that sweep, which then expires nothing. ``None`` uninstalls it.
     """
     self._idle_hold = fn
 
@@ -390,5 +391,13 @@ def set_active_dashboard_slots(self: SessionManager, slot_keys: set[str]) -> Non
 
 
 async def _expire_idle(self: SessionManager, timeout_secs: int) -> None:
-    """Expire idle and orphaned sessions using the cleanup policy."""
-    await self._cleanup_boundary()._expire_idle(timeout_secs)
+    """Expire idle and orphaned sessions, then write the sweep's one summary line.
+
+    The line is written here, in a ``finally``, so a sweep that raises or is
+    cancelled part way still reports what it ended and where it stopped.
+    """
+    tally = SweepTally()
+    try:
+        await self._cleanup_boundary()._expire_idle(timeout_secs, tally)
+    finally:
+        tally.log(logger)

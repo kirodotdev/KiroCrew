@@ -295,8 +295,8 @@ class TestFileDownloadGuards:
         await self._client().download_file("https://files.slack.com/x.png", str(dest))
         assert dest.read_bytes() == b"PNGDATA"
         assert session.get_kwargs["headers"]["Authorization"] == "Bearer xoxb-secret"
-        # An unbounded (or 5-minute-default) download holds an ingest slot and a
-        # temp file for as long as the peer keeps the socket open.
+        # A silent peer would hold an ingest slot and a temp file, so the session
+        # carries the module's own bounds, not aiohttp's defaults.
         assert session.init_kwargs["timeout"].total == slack_client._FILE_DOWNLOAD_TIMEOUT_SECS
 
     @pytest.mark.asyncio

@@ -79,6 +79,8 @@ _OWNER_DATA_ROUTES: dict[str, frozenset[_Shape]] = {
             ),
         }
     ),
+    # ``spawn_stop``; no tool a shared turn keeps deletes under ``/api/spawn``.
+    "DELETE": frozenset({("spawn", None)}),
 }
 #: ``GET /api/spawn/<name>`` routes that are not a run's id: tools outside the list
 #: (``resource_status``, the session memory block) read them.
@@ -126,7 +128,7 @@ async def shared_turn_arrival_middleware(request: web.Request, handler: Any) -> 
 
 def _judged_route(method: str, path: str) -> bool:
     """Whether a refusal judges *method* *path*: an owner-data route or the cron tools."""
-    if method == "POST" and _api_segments(path) == _CRON_TOOLS_ROUTE:
+    if method == "POST" and _api_segments(path) in (_CRON_TOOLS_ROUTE, ("slack", "permissions")):
         return True
     return is_owner_data_route(method, path)
 

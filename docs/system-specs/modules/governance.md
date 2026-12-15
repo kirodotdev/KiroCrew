@@ -2801,7 +2801,46 @@ read-your-writes should add it deliberately, with its own tests.
   lists only the name refuses it; an unnamed list permits every
   hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
-  sandbox; `hook_event_governance.hook_refusal`). Whether a KAS sub-agent with
+  sandbox; `hook_event_governance.hook_refusal`). A hook its names admit is then
+  asked as `commands:<command>` for the row's inner `commands` list
+  (`_command_refusal`): the list names whole command strings, matched by the
+  `exact` matcher (`governance_parts.matching._match_exact`), where the item is
+  the string the hook's shell runs. No side is ever respelled: separators, case,
+  quotes and arguments are compared as written. On POSIX the one rewrite is a
+  leading `~/` on either side, read as `$HOME/` (`matching._expand_home`) as
+  `/bin/sh` reads it, with the `HOME` variable itself (`matching._home`, never
+  `expanduser` or the account entry), and only when `HOME` is a plain absolute
+  path (`_PLAIN_HOME`: starts with `/`, no trailing `/`, only ASCII letters,
+  digits, `/`, `.`, `_` and `-`). With any other `HOME` the entry stays as
+  written: `~/` is expanded only for a plain absolute `HOME`, otherwise write
+  the full path. On Windows nothing is rewritten:
+  `cmd /c` expands no `~`, so write the entry exactly as the hook's command is
+  written; for an agent spec hook that is the form `_spec_hook_command` writes
+  into the spec (a `.sh` script as `<System32>\cmd.exe /d /c call "<bash>"
+  "<path>"` when Git for Windows' bash is in its install folder), not the bare
+  script path. `~user`, `$HOME`, `%VAR%` and a quoted
+  `~` match only as written, any added word, separator, space or newline is
+  another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
+  other. `run_script_hook` hands it the command it read once and spawns. The
+  refusal names the hook and `capabilities.script_hooks.scopes.commands`, never
+  the command. Each command decision writes one audit row
+  (`_audit_command_decision`): `commands:<hook name>`, the hook's event, the
+  outcome and the rule and layer that decided, never the command, which can
+  carry a secret. An unnamed list permits every command, and a hook with no
+  command (a skills-only hook, or a command made only of the spaces, tabs and
+  newlines `/bin/sh` skips) is not asked, as it runs nothing; any other
+  character, a Unicode space or a carriage return included, is a word the shell
+  would run, so that command is asked, and so is a hook with a command
+  whatever else it carries. In
+  `deny` mode the list refuses only the exact strings it names, so it is an
+  allow list in practice; it names a command from any hook source on any event,
+  so an `events` list beside it keeps it to the events meant. Stated limits: the list
+  checks the command, not the bytes of the program it starts, so it names only
+  programs the operator trusts; and it matches the string as written, so a hook
+  that names the same program by another spelling (a relative path, `$HOME`,
+  a resolved symlink) is another command. A core that predates the list parses a profile naming it
+  and never asks it, so a profile that turns the row on to list commands is
+  shipped only with a core that reads it. Whether a KAS sub-agent with
   `preToolUse` hooks is registered asks the same decision for each of its hooks
   under its own name through `hook_refusal_without_audit`, which writes no
   decision row per hook and reads an answer that cannot be had as a refusal in
@@ -3804,6 +3843,10 @@ write path to a tailnet-opening key (`sections_tailnet.TAILNET_OPENING_PATHS`:
 | `PATCH /api/config/kirocrew` (`handlers/core_config_patch.py`) | **403** on any `TAILNET_OPENING_PATHS` key set to `true`, with a `governance_decision` SEL row (`config_patch_dashboard_tailnet`) |
 | `kirocrew config set [--local] …` (`cli_config.py`) | Exits **1** without writing. The generic setter reaches the same key, and `--local` writes the overlay that takes PRECEDENCE over the base file |
 
+The prevent-sleep poll asks the same probe, unaudited, before its `tailscale serve status`
+read (`server_runtime/prevent_sleep._tailnet_publish_keeps_awake`): while pinned it runs
+no CLI and keeps nothing awake for the tailnet, so a stored `enabled: true` does nothing.
+
 `tailnet_serve.unpublish()` is deliberately **not** gated, and the asymmetry is
 load-bearing rather than an oversight. `is_governance_pinned_off` returns true both
 for a real policy deny and for a ceiling it could not evaluate, so gating withdrawal
@@ -4186,7 +4229,7 @@ would commit a pre-bump value that the next read can never match.
 The Security panel picks the row up automatically (`api_governance_policy` iterates
 `SCOPE_CATALOG`; its label is the humanised leaf, "Social share").
 
-**Which sites — the `sites` list.** An inner `sites` ruleset (`identifier` matcher) names the share sites the dialog may offer, by id: `x`, `linkedin` (`social_share.SHARE_SITES`; RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix row "Share to sites"). `GET /api/dashboard/config` reports the permitted ids as the read-only `social_share_sites` (one audited `sites:<id>` row each, skipped when the entry itself is withdrawn). The dialog draws only those buttons, and asks the endpoint again after the card export and before it points the pre-opened tab at the site, so a list tightened while composing closes the tab instead. A failed read offers no site. A policy without the ruleset permits every site.
+**Which sites — the `sites` list.** An inner `sites` ruleset (`identifier` matcher) names the share destinations the dashboard may offer, by id: `x`, `linkedin`, `instagram` (the Instagram link the Wrapped share menu opens) and `native` (the device share panel, which can reach any app) (`social_share.SHARE_SITES`; RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix row "Share to sites"). `GET /api/dashboard/config` reports the permitted ids as the read-only `social_share_sites` (one audited `sites:<id>` row each, skipped when the entry itself is withdrawn). Each destination is offered only while its own id is in that list: the chat "Share as image" dialog draws only the X and LinkedIn buttons it permits, and the Wrapped share sheet draws X, LinkedIn and Instagram the same way and opens the device panel only when `native` and every other id are permitted, because that panel can reach any app (`permitted_sites()` drops `native` otherwise; copy and save stay local and need only the entry itself). Both ask the endpoint again after the card export and before they point the pre-opened tab at the site, so a list tightened while composing closes the tab instead. A failed read offers no site. A policy without the ruleset permits every site; one that lists only `x` and `linkedin` withholds the Instagram link and the device panel, and one that denies `x` withholds the device panel too.
 
 ### Which ACP harness a deployment may select — `agent_backend`
 
@@ -4530,7 +4573,7 @@ Telegram press handlers, the typed Trust reply's grant in `deliver_verdict`, a c
 decision): a press there approves the one tool. A crewmate's unset or stored Profile
 mode is clamped to the highest permitted mode (`clamp_session_mode`), and so is the
 owner's stored start mode for a plain New chat (`dashboard.default_approval_mode`,
-seeded by `dashboard/chat_default_mode.py`): a denied Reads leaves the chat on Normal,
+seeded by `dashboard/chat_default_mode.py`): a denied Reads or Trust leaves the chat on Normal,
 the create still succeeds, and its reply carries `default_mode_refused: "policy"`. A
 verdict still being installed is waited out first (`ensure_resolved`), so a passing
 deny is never what the chat starts on. Read sites mask
@@ -4850,7 +4893,8 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   (`slack/gateway_runtime/update_schedule.py`, `slack/gateway_runtime/update_apply.py`).
   It also owns the nested-repo driver probe, `nested_repo_exec_driver_reason`, whose
   `run=` the backend SDK's `nested_repo_driver_reason` sets so every probe git runs
-  sandboxed ([app-kit-platform](app-kit-platform.md)).
+  sandboxed, and which the backend SDK's `nested_repo_driver_reason_unsandboxed` calls with
+  no `run=`, for a git the caller runs in its own process ([app-kit-platform](app-kit-platform.md)).
 - `platform/update_fetch.py` — `fetch_and_pin_upstream`, the isolated fetch the update
   check and the unattended apply share. It fetches into a throwaway git dir so no hook in
   the checkout's config fires, and every read it makes goes through

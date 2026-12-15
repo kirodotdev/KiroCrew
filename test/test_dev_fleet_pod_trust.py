@@ -9,15 +9,24 @@ new, so it runs red on a base without the gate.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from dev_fleet_host_fixtures import audit_rows_fixture  # noqa: F401 - fixture
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.builtins.dev_fleet import repository, runtime, worktree_ops
+
+
+@pytest.fixture(autouse=True)
+def _sel_rows(audit_rows):
+    """Each record write leaves a fail-closed Security Event Log row (the sealed record
+    seam's), captured here rather than written to a log another test's home holds."""
+    return audit_rows
 
 
 @pytest.fixture
@@ -44,9 +53,10 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "_find_cli", lambda: ["kirocrew"])
     monkeypatch.setattr(runtime, "_load_cfg", lambda: None)
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", False)
-    cli = AsyncMock(return_value=(0, '{"port": 9999}', ""))
+    real = os.path.realpath(wt)
+    cli = AsyncMock(return_value=(0, json.dumps({"port": 9999, "checkout": real}), ""))
     monkeypatch.setattr(runtime, "_run_cmd", cli)
-    return {"home": home, "main": main, "wt": wt, "cli": cli}
+    return {"home": home, "main": main, "wt": wt, "real": real, "cli": cli}
 
 
 def _grant(home: Path) -> None:
@@ -56,7 +66,9 @@ def _grant(home: Path) -> None:
 
 
 def _record(home: Path) -> Path:
-    return home / "host-exec-grants" / "dev-fleet.pod-trust.json"
+    """The app's sealed record (``ctx.sealed_record``); ``test_app_sealed_record.py`` pins
+    the copy of the file it replaced."""
+    return home / "host-exec-grants" / "dev-fleet.record.json"
 
 
 @pytest.mark.asyncio
@@ -73,7 +85,8 @@ async def test_a_checkout_the_owner_set_still_starts(fleet, monkeypatch):
     # dev_fleet.repo_path or KIROCREW_DEVFLEET_REPO named it.
     monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", False)
 
-    assert await worktree_ops._pod_up("wt") == {"ok": True, "port": 9999}
+    started = await worktree_ops._pod_up("wt")
+    assert started == {"ok": True, "port": 9999, "checkout": fleet["real"]}
     fleet["cli"].assert_awaited_once()
 
 
@@ -86,37 +99,103 @@ async def test_the_checkout_the_gateway_runs_from_is_registered(fleet, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_an_upgraded_install_keeps_its_discovered_checkout(fleet, monkeypatch):
-    """Dev Fleet on before the upgrade, no record yet: the first gateway call records
-    today's checkout, so its pods keep starting with no new step."""
+async def test_a_first_run_with_the_grant_already_there_trusts_nothing_discovered(fleet):
+    """An enable mints the owner's grant before Dev Fleet's hooks run, so the first run
+    finds the grant and no record; it still writes the empty one."""
     from kiro_crew.apps.builtins.dev_fleet import pod_trust
 
     _grant(fleet["home"])
-    pod_trust.mark_fresh_baseline()  # an upgraded start: the grant is there, no write
-    assert not _record(fleet["home"]).exists()
-    await pod_trust.adopt_existing()
+    pod_trust.mark_fresh_baseline()
+    assert pod_trust._read_store() == {}
+    await pod_trust.ensure_baseline()
 
-    assert (await worktree_ops._pod_up("wt"))["ok"] is True
-    # Adopted once: a different discovered checkout afterwards is not registered.
-    other = fleet["main"].parent / "other"
-    other.mkdir()
-    monkeypatch.setattr(repository, "_repo", lambda: str(other))
-    await pod_trust.adopt_existing()
-    assert (await worktree_ops._pod_up("wt"))["ok"] is False
+    result = await worktree_ops._pod_up("wt")
+    assert result["ok"] is False and "not one you registered" in result["error"]
+    fleet["cli"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_a_first_enable_adopts_no_discovered_checkout(fleet):
-    """A gateway start with Dev Fleet off leaves an empty record, so turning it on later
-    (dashboard, or the CLI while the gateway is stopped) trusts nothing discovered."""
+async def test_a_record_written_before_the_grant_stays_empty_after_it(fleet):
+    """A wiring before the owner's grant lands leaves the empty record, and the grant
+    changes nothing about it: turning Dev Fleet on trusts nothing discovered."""
     from kiro_crew.apps.builtins.dev_fleet import pod_trust
 
     pod_trust.mark_fresh_baseline()
     _grant(fleet["home"])
-    await pod_trust.adopt_existing()
+    await pod_trust.ensure_baseline()
 
+    assert pod_trust._read_store() == {}
     result = await worktree_ops._pod_up("wt")
     assert result["ok"] is False and "not one you registered" in result["error"]
+
+
+#: Orders of the owner's grant, the routes hook (``routes``), the startup hook
+#: (``startup``) and a pod verb (``verb``) on a host with no record yet.
+_ORDERS = {
+    "grant, routes, startup": ("grant", "routes", "startup"),
+    "routes, grant, startup": ("routes", "grant", "startup"),
+    "grant, startup, routes": ("grant", "startup", "routes"),
+    "grant, verb": ("grant", "verb"),
+    "verb, grant, routes": ("verb", "grant", "routes"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", list(_ORDERS.values()), ids=list(_ORDERS))
+async def test_every_order_of_the_grant_and_the_first_steps_ends_empty(fleet, order):
+    from kiro_crew.apps.builtins.dev_fleet import agent_pod_api, pod_trust
+
+    for step in order:
+        if step == "grant":
+            _grant(fleet["home"])
+        elif step == "routes":
+            pod_trust.mark_fresh_baseline()
+        elif step == "startup":
+            await pod_trust.ensure_baseline()
+        else:
+            assert await agent_pod_api._run_op(AsyncMock(return_value={"ok": True})) == {"ok": True}
+
+    assert pod_trust._read_store() == {}
+    result = await worktree_ops._pod_up("wt")
+    assert result["ok"] is False and "not one you registered" in result["error"]
+    fleet["cli"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", ["empty", "checkout"])
+async def test_a_record_already_there_is_never_replaced(fleet, kept):
+    """A record that exists, empty or naming a checkout, is kept as it is, with or
+    without the grant."""
+    from kiro_crew.apps.builtins.dev_fleet import pod_trust
+
+    pod_trust._write_store({} if kept == "empty" else {"checkout": os.path.realpath(fleet["main"])})
+    before = _record(fleet["home"]).read_bytes()
+
+    pod_trust.mark_fresh_baseline()
+    await pod_trust.ensure_baseline()
+    _grant(fleet["home"])
+    pod_trust.mark_fresh_baseline()
+    await pod_trust.ensure_baseline()
+
+    assert _record(fleet["home"]).read_bytes() == before
+    assert (await worktree_ops._pod_up("wt"))["ok"] is (kept == "checkout")
+
+
+@pytest.mark.asyncio
+async def test_the_first_run_reads_no_grant(fleet, monkeypatch):
+    """The grant cannot tell an enable from a later start, so the record step never asks."""
+    from kiro_crew.apps.builtins.dev_fleet import _host, pod_trust
+
+    def _read() -> bool:
+        pytest.fail("the grant was read")
+
+    monkeypatch.setattr(_host, "host_exec_granted", _read)
+    monkeypatch.setattr(pod_trust, "host_exec_granted", _read, raising=False)
+
+    pod_trust.mark_fresh_baseline()
+    await pod_trust.ensure_baseline()
+
+    assert pod_trust._read_store() == {}
 
 
 @pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="POSIX permission bits")
@@ -132,47 +211,68 @@ def test_the_record_directory_is_created_owner_only(fleet):
 @pytest.mark.asyncio
 async def test_the_start_pins_the_checkout_it_checked(fleet, monkeypatch):
     """With no pin the CLI resolves the name through git, where another worktree's
-    branch can answer to it, so the start pins the checked path first."""
-    from kiro_crew.apps.builtins.dev_fleet import live
+    branch can answer to it, so the start hands the CLI the checked path, resolved,
+    to pin and boot under the pod's lock. Nothing pins it in process."""
+    from kiro_crew.apps.builtins.dev_fleet import live, pointer_broker
+    from kiro_crew.pod import runtime as pinned_rt
 
-    pinned: list[tuple[str, str]] = []
     monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", False)
     monkeypatch.setattr(runtime, "_load_cfg", lambda: object())
-    monkeypatch.setattr(live, "running_in_backend", lambda: True)
-    monkeypatch.setattr(
-        runtime.rt, "pin_checkout", lambda cfg, name, path: pinned.append((name, str(path)))
-    )
+    provider = pointer_broker.unconfigured_provider("not read here")
+    monkeypatch.setattr(live, "_POINTER_PROVIDER", provider)
+    monkeypatch.setattr(pinned_rt, "pin_checkout", lambda *_a: pytest.fail("pinned here"))
 
     assert (await worktree_ops._pod_up("wt"))["ok"] is True
-    assert pinned == [("wt", str(fleet["wt"]))]
+    argv = fleet["cli"].await_args.args[0]
+    assert argv[argv.index("--checkout") + 1] == fleet["real"]
     fleet["cli"].assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_a_failed_baseline_write_keeps_a_first_enable_closed(fleet, monkeypatch):
-    """The empty record could not be written while Dev Fleet was off; an enable later
-    in the same process must still adopt no discovered checkout."""
+async def test_a_first_write_that_does_not_land_keeps_the_start_closed(fleet, monkeypatch):
+    """With no record the start registers nothing from it, and the next step writes the
+    empty record once writes work again."""
     from kiro_crew.apps.builtins.dev_fleet import pod_trust
 
     def _full(data):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(pod_trust, "_BASELINE_PENDING", False)
     with monkeypatch.context() as m:
         m.setattr(pod_trust, "_write_store", _full)
         pod_trust.mark_fresh_baseline()
-    _grant(fleet["home"])
-    await pod_trust.adopt_existing()
+        _grant(fleet["home"])
+        await pod_trust.ensure_baseline()
+        assert pod_trust._read_store() is None
+        result = await worktree_ops._pod_up("wt")
+        assert result["ok"] is False and "not one you registered" in result["error"]
 
+    await pod_trust.ensure_baseline()
+    assert pod_trust._read_store() == {}
     result = await worktree_ops._pod_up("wt")
     assert result["ok"] is False and "not one you registered" in result["error"]
+    fleet["cli"].assert_not_awaited()
+
+
+def test_the_routes_hook_baseline_step_raises_no_error_of_any_type(fleet, monkeypatch):
+    """The routes hook calls the step itself, so the step returns on a refusal that is
+    neither ``OSError`` nor ``ValueError`` (the record writer's ``TypeError``), and no
+    record is left."""
+    from kiro_crew.apps.builtins.dev_fleet import pod_trust
+
+    def _refused(data):
+        raise TypeError("an app record is a dict (a JSON object)")
+
+    monkeypatch.setattr(pod_trust, "_write_store", _refused)
+    pod_trust.mark_fresh_baseline()
+
+    assert pod_trust._read_store() is None
 
 
 @pytest.mark.asyncio
 async def test_a_windows_restart_is_refused_before_the_pod_is_taken_down(fleet, monkeypatch):
     """Windows restarts by down then up; a refused up must not leave the home reclaimed."""
     down = AsyncMock(return_value={"ok": True, "error": None})
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(worktree_ops, "IS_WINDOWS", True)
     monkeypatch.setattr(worktree_ops, "_pod_down", down)
 
     result = await worktree_ops._pod_restart("wt")

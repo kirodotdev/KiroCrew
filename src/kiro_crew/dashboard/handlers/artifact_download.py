@@ -39,6 +39,7 @@ import threading
 import time
 import urllib.parse
 from collections import OrderedDict
+from typing import NamedTuple
 
 from aiohttp import web
 
@@ -78,15 +79,25 @@ _UNSAFE_ASCII = re.compile(r"[^A-Za-z0-9._\- ]")
 #: Room for an artifact name at its own cap plus the version and extension.
 _MAX_NAME_CHARS = 255
 
+
+class _Stashed(NamedTuple):
+    expiry: float
+    content_type: str
+    filename: str
+    data: bytes
+
+
 _lock = threading.Lock()
-#: doc id -> (expiry, content type, filename, utf-8 bytes); oldest first.
-_stash: OrderedDict[str, tuple[float, str, str, bytes]] = OrderedDict()
+#: doc id -> the stashed file; oldest first.
+_stash: OrderedDict[str, _Stashed] = OrderedDict()
 
 
 def _prune(now: float) -> None:
-    for doc_id in [k for k, (exp, *_rest) in _stash.items() if exp < now]:
+    for doc_id in [k for k, e in _stash.items() if e.expiry < now]:
         _stash.pop(doc_id, None)
-    while len(_stash) > _MAX_ENTRIES or sum(len(e[3]) for e in _stash.values()) > _MAX_TOTAL_BYTES:
+    while (
+        len(_stash) > _MAX_ENTRIES or sum(len(e.data) for e in _stash.values()) > _MAX_TOTAL_BYTES
+    ):
         _stash.popitem(last=False)
 
 
@@ -147,7 +158,9 @@ async def api_stash_artifact_download(request: web.Request) -> web.Response:
     doc_id = secrets.token_urlsafe(16)
     now = time.time()
     with _lock:
-        _stash[doc_id] = (now + _TTL_SECS, content_type, filename, raw)
+        _stash[doc_id] = _Stashed(
+            expiry=now + _TTL_SECS, content_type=content_type, filename=filename, data=raw
+        )
         _prune(now)
     return web.json_response({"url": f"/api/artifact-downloads/{doc_id}"})
 

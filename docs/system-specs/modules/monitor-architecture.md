@@ -205,25 +205,39 @@ read included -- a loop watching something else reads no ledger, so it does not
 count. The Crew page board does not show the flag yet.
 
 A `work-ledger` watch has its own quiet floor while no worker has reported.
-Every gated loop is delivered anyway after `_MAX_QUIET_STREAK` (10) quiet
+Every other gated loop is delivered anyway after `_MAX_QUIET_STREAK` (10) quiet
 ticks. For this kind that turn is the goal-conductor skill's active check of
 each open item ("A wake with no news is a check"), so the idle floor equals the
-shipped one. The probe publishes `WorkLedgerProbe.revision`,
+shipped one, and a code check below answers most of it before the turn is
+spent. The probe publishes `WorkLedgerProbe.revision`,
 a digest of each item's worker-owned report fields (`last_report_at`,
 `status`, `summary`; `no-reports` for a board read with none yet). The conductor's own writes -- a verdict, a new item -- do not
 move it, though they still move the kernel epoch. The gate keeps it on the
 monitor as `ledger_revision`, and every delivered turn copies it to
 `ledger_delivered_revision`. While the two match, the floor is
 `_IDLE_LEDGER_QUIET_FLOOR` (10) ticks, about hourly at the 300 s patrol
-interval, and it still delivers there, which also bounds a stall the probe's
-rate limit folded forward without waking. A new worker report keeps the
-shipped floor. Report and stall
+interval. A new worker report keeps the shipped floor.
+At either floor a code check runs before the turn is spent
+(`patrol_floor._floor_check_is_quiet`: `work_ledger.floor_facts` reads the
+facts off the event loop, `ledger_floor_check.decide` judges them). It wakes on
+a worker report since the last delivered turn, an open item that is stale,
+orphaned, pending-overdue, has an undelivered report or is past its
+`budget: <N>m`, a worker that owes the next move and is neither running nor
+looping, a `done` item whose worker holds no loop that can fire, and on any
+doubt: a read error, no open item, no recorded budget. A wake delivers the
+floor turn. Quiet spends no turn and restarts the streak, so the check runs
+again one floor later. A stall the probe's rate limit folded forward is still
+caught there, because the check computes `stale` fresh from the ledger. A hard
+backstop (`patrol_floor._patrol_backstop`, `_PATROL_BACKSTOP_SECS`, 2 h) bounds
+a wrong quiet: on any quiet tick, once 2 h pass since the loop's persisted
+`last_fire_ts` (else its `created_ts`), the tick delivers without consulting the
+check. A missing or future stamp skips the check, so the floor delivers as it
+did without one. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
 One tick charges at most `irq._MAX_LIST` (8) wakes, as many as the kernel names
 in one wake body; the rest stay uncharged, and the next ticks name them in order.
 A deferred report whose event leaves the item's last `_EVENT_TAIL` events before
-then is bounded, like a stall the rate limit folded forward, by the delivered
-quiet-floor turn.
+then has still moved the revision, so the next floor check wakes on it.
 The idle floor never applies while the loop's recent turns failed to start or
 errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
@@ -249,7 +263,9 @@ the worker's previous report raises no wake even across the conductor's own
 writes (a `decision`, a `verdict`, an `ask`; `ledger_wake.repeats_wait`): the
 same status, the same `reason` as the cause last delivered for the item
 (`ledger_wake.cause_token`, kept in the seen set), and for a `question` the same
-summary. A new reason or a re-worded question is news. A `done` repeat is
+summary. A new reason or a re-worded question is news. The worker's previous report is
+looked for after the item's newest `bind` only, so a new worker's first wait
+wakes the conductor even when the released worker before it said the same. A `done` repeat is
 suppressed only back to back; every `reply` is a new ask and wakes.
 
 The work-ledger probe is the one kernel-path probe that wakes once per token for
@@ -367,7 +383,10 @@ when it asked for one and the slot is running. `send_to_target` keeps its audien
 fence, cancellation shield and post-RPC re-gate around those calls. The autonudge
 fire calls it too, with its own turn start as `start_turn`
 (`_start_dashboard_wake_turn`, which keeps the fire's admission gate, completion
-hook, background-turn budget and run kwargs): an idle slot runs that starter,
+hook, background-turn budget and run kwargs): an idle slot whose queue already
+holds entries drains first, so the wake never runs ahead of an older entry, and a
+drain that starts a turn leaves the wake to the running-slot answer; an idle slot
+with nothing to drain runs that starter,
 which, once it admits the turn, writes the nudge row through
 `session_deliver.write_origin_row` (the `automation` origin, plus its `monitor`
 record), the same mapping a steered wake uses; a running slot declines it, and the
@@ -669,12 +688,15 @@ other two. A plain prompt loop with `gate=False` that names one pull request
 sleeps in read-interval chunks (`subject_reads.sleep_until_cycle`) and reads
 the pull request's state between them. A head that newly conflicts with its
 base ends the sleep early, once per head, and the cycle runs through the normal
-ladder. `BEHIND` does not wake it: where protection requires an up-to-date head,
+ladder. A cycle a busy session refuses leaves that wake owed, so the next sleep
+ends again at its first read of the same conflict; a delivered cycle answers it,
+and so, for the next sleep, does a tick cancelled before its fire.
+`BEHIND` does not wake it: where protection requires an up-to-date head,
 every sync is behind again at the next base commit. That is the read's only effect: it never suppresses a cycle and never
 acts on a terminal reading, which remains the opt-out's promise. It keeps no
 `MonitorState`, because a monitor on an ungated row would make it the third
-shape; its one fingerprint lives in memory, so a restart wakes a standing
-conflict once more.
+shape; its fingerprint and any wake it still owes live in memory, so a restart
+wakes a standing conflict once more.
 
 What follows for this spec is that the substrate is not a new subsystem to build
 beside the loop. It is a change to what that one field holds and to which
@@ -1412,7 +1434,8 @@ would go to the hours-long deadline and lose a conductor's replay, so a loop
 whose replay has not ticked yet is listed in `AutoNudgeService._boot_replays` and
 `_arm_from_deadline` re-arms it at delay zero instead, whichever path re-arms it
 (a turn's end, a settings update, a reconciler rescue); the first tick that
-starts drops it. An overdue loop re-armed after a
+starts drops it, and so do a pause, a removal and the service stopping, so a revive
+starts a fresh countdown. An overdue loop re-armed after a
 turn is overdue again and fires on the overdue beat. A host short of memory
 otherwise starts every woken session and its MCP servers in the same few seconds
 and crash-loops.

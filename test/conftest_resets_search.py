@@ -58,6 +58,28 @@ def _fresh_moving_picture_reads():
 
 
 @per_test_guard
+def _reset_bedrock_kb_client_setups():
+    """Start each test with no Bedrock KB client setup in flight.
+
+    ``bedrock_kb._client_setups`` makes a search for a profile wait for, or
+    fail open on, a setup of that profile still running, so a fake helper one
+    test left blocked would turn the next test's search for it away.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.knowledge.connectors.bedrock_kb")
+        if module is not None:
+            with module._client_setups_lock:
+                module._client_setups.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_chat_search_cache_stores():
     """Start each test with no chat history search cache store open.
 

@@ -17,7 +17,7 @@ Two main pages, one set of data:
 
 | Page | Route | What it is for |
 |---|---|---|
-| **Discover** | `/apps` | The storefront: featured collections, a category rail, and every app the catalog offers. Install from here. The All apps list sorts by **Recommended** (the apps people open and keep most, with two picks to explore among the first ten that change each day) unless you pick **Name**, **Category** or **Recently updated** (newest update first, apps with no update date last); under Recommended a search lists its matches by name. |
+| **Discover** | `/apps` | The storefront: featured collections, a category rail, and every app the catalog offers. Install from here. The All apps list sorts by **Recommended** (the apps people open and keep most, drawn each day so apps with close scores take turns at the top, with two picks to explore among the first ten that also change each day) unless you pick **Name**, **Category** or **Recently updated** (newest update first, apps with no update date last); under Recommended a search lists its matches by name. |
 | **Library** | `/apps/library` | Your installed apps as an icon grid: enabled apps first, disabled ones in their own section below. Click a tile to open the app; its ⋯ menu holds the actions that apply to it in its current state. |
 | Detail | `/apps/detail/:name` | One app's description, screenshots, highlights, publisher and version. On the desktop app, another program can open it with `kirocrew://apps/detail/<name>`; the link shows the page and nothing more. |
 | Updates | `/apps/-/updates` | Every pending update in one worklist, with **Update All**; below it, enabled apps with permissions waiting for approval. |
@@ -120,8 +120,8 @@ Rather than finding `gh` on your `PATH`, an app can have the gateway run a fixed
 of `gh` commands for it with your `gh` login (`permissions.githubCli`). The trust
 prompt lists those commands, a command added in an update waits on the app's page
 until you approve it, and the app never sees the token. An app that opens pull requests
-also lists the branches it owns (`branches factory/*`); it can then open, mark ready and
-re-request review only on pull requests from those branches in the same repository.
+also lists the branches it owns (`branches factory/*`); it can then open, mark ready, edit
+and re-request review only on pull requests from those branches in the same repository.
 
 ## Permissions and trust
 
@@ -234,7 +234,8 @@ included. `--ref` picks a branch or tag, and `--subdirectory` names the folder h
 `app.json` when it is neither the repository root nor its only top-level app folder.
 Each install keeps its clone in a new folder under `~/.kiro/crew/app-git-checkouts/`, and
 prints where. To update the app, run `git -C <that folder> pull`, then
-`kirocrew app update <app>` (after a `--ref <tag>` install, the command prints how to move to
+`kirocrew app update <app>`, or on native Windows press **Update** (or **Sync**) on the app's
+page in the dashboard (after a `--ref <tag>` install, the command prints how to move to
 another tag). Old clones are never deleted for you: remove one once its app is uninstalled. A URL with a password
 or token in it, or a plaintext `http://` or `git://` URL, is refused: use an SSH key or a
 git credential helper instead.

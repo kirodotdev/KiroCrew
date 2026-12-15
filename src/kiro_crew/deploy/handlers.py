@@ -944,7 +944,7 @@ async def _handle_teardown(request: web.Request) -> web.Response:
     # Serialize through the redaction path so handle/resource ids can't bypass.
     from kiro_crew.dashboard.handlers.artifacts import _serialize
 
-    serialized = _serialize(art, include_content=True)
+    serialized = await asyncio.to_thread(_serialize, art, include_content=True)
     redacted_meta = serialized.get("webapp_metadata") or {}
     redacted_teardown = redacted_meta.get("teardown") or {}
     redacted_resources = (redacted_meta.get("architecture") or {}).get("resources", [])

@@ -31,9 +31,17 @@ press:
   a place in a page), so the climb refuses there rather than pressing the row or the
   pane around it. ``Edit`` is not in the set, for the name cell above.
 * **Bounds.** At most ``MAX_TREE_DEPTH_LIMIT`` levels, under the walk's own
-  ``MAX_WALK_SECS`` deadline, read on the monotonic clock. Each call in the climb is as
-  unbounded as every other UIA call this driver makes (see
-  ``windows_ffi.pattern_action``): the deadline bounds the climb, not one wedged call.
+  ``MAX_WALK_SECS`` deadline, read on the monotonic clock. Each call in the climb is
+  bounded by the UI Automation client's timeouts where the system's client supports
+  them, as every UIA call this driver makes is, and the deadline bounds the climb as a
+  whole.
+* **A window that does not answer.** :func:`hit` runs inside the checks a walk runs
+  first (``snapshot_windows._answering``): a window an earlier call is stuck in, or one
+  that does not answer ``WM_NULL``, is refused before the hit test. The hit test, a
+  parent read and ``CompareElements`` that time out (``UIA_E_TIMEOUT``) raise
+  ``windows_ffi.UiaTimedOut``, which becomes the same not-responding refusal; nothing
+  has been sent at either moment. :func:`confirm` runs inside the driver's lookup,
+  which holds those checks already.
 
 :func:`hit` turns the control found into a ``point_click.PointHit``, with the name and
 frame converted exactly as ``snapshot_windows.build_snapshot`` converts them, so they
@@ -54,7 +62,7 @@ from typing import Any
 
 from kiro_crew.computer_use import point_click, windows_ffi
 from kiro_crew.computer_use.point_click_windows import POINT_CLICK_ROLES
-from kiro_crew.computer_use.snapshot_windows import _local_frame, _role_for, _text
+from kiro_crew.computer_use.snapshot_windows import _answering, _local_frame, _role_for, _text
 from kiro_crew.computer_use.types import (
     DEFAULT_TEXT_LIMIT,
     MAX_TREE_DEPTH_LIMIT,
@@ -111,9 +119,10 @@ def hit(
     """The control on top at the screen *point*, in the snapshot's terms, or the refusal.
 
     *origin* is the window rect the snapshot's frames are relative to, and *text_limit*
-    the length its titles were clipped at.
+    the length its titles were clipped at. Raises the not-responding refusal when the
+    window does not answer (see the module docstring).
     """
-    with windows_ffi.dpi_awareness_scope():
+    with windows_ffi.dpi_awareness_scope(), _answering(app):
         found = _climb(app, point)
         if isinstance(found, str):
             return found
@@ -150,14 +159,16 @@ def confirm(
         if isinstance(found, str):
             return found
         top, role = found
-        with windows_ffi.owned(top):
+        with windows_ffi.owned(top), windows_ffi.held_automation() as auto:
             name = windows_ffi.cached_prop(top, windows_ffi.UIA_NamePropertyId)
-            auto = windows_ffi.automation()
             same = ctypes.c_int()
-            hr = int(
-                windows_ffi.vcall(auto, "IUIAutomation", "CompareElements")(
-                    auto, top, element, ctypes.byref(same)
-                )
+            hr = windows_ffi._answered(
+                int(
+                    windows_ffi.vcall(auto, "IUIAutomation", "CompareElements")(
+                        auto, top, element, ctypes.byref(same)
+                    )
+                ),
+                "comparing the control under the point",
             )
     if hr != windows_ffi.S_OK:
         why = f"comparing it with the control about to be pressed answered {_code(hr)}"
@@ -178,7 +189,8 @@ def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str"
     """The nearest control of a point-click role at *point* and its role, or the refusal.
 
     The element is AddRef'd for the caller, who releases it. Runs inside the caller's
-    DPI scope.
+    DPI scope. A call that times out raises ``windows_ffi.UiaTimedOut``, with every
+    element it read released.
     """
     x, y = point
     label = app.bundle_id or app.name
@@ -186,9 +198,8 @@ def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str"
     def failed(why: str) -> str:
         return ERR_POINT_HIT_FAILED.format(app=label, x=int(x), y=int(y), why=why)
 
-    auto = windows_ffi.automation()
     cache = windows_ffi.create_cache_request(HIT_PROPERTIES, scope=windows_ffi.TreeScope_Element)
-    with windows_ffi.owned(cache):
+    with windows_ffi.owned(cache), windows_ffi.held_automation() as auto:
         walker = ctypes.c_void_p()
         hr = int(
             windows_ffi.vcall(auto, "IUIAutomation", "get_ControlViewWalker")(
@@ -206,6 +217,7 @@ def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str"
                 )
             )
             try:
+                windows_ffi._answered(hr, "the hit test")
                 if hr != windows_ffi.S_OK:
                     return failed(f"the hit test answered {_code(hr)}")
                 if not current:
@@ -241,6 +253,7 @@ def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str"
                     )
                     windows_ffi.release(current)
                     current = parent
+                    windows_ffi._answered(hr, "reading the control around the point")
                     if hr != windows_ffi.S_OK:
                         return failed(f"reading the control around it answered {_code(hr)}")
                     if not current:

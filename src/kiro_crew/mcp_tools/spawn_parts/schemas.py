@@ -43,7 +43,6 @@ from kiro_crew.mcp_tools.catalog import loaded_binding
 from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS
 from kiro_crew.validation import (
     MAX_LONG_STRING,
-    MAX_MEDIUM_STRING,
     SPAWN_STATUS_LIMIT_MAX,
     SPAWN_STATUS_OFFSET_MAX,
 )
@@ -720,6 +719,27 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "spawn_stop",
+            "description": (
+                "Stop a subagent run YOU started that is running or still queued, "
+                "the same stop as the dashboard card's Stop; a queued run never "
+                "starts. The run's completion event carries its outcome. A run "
+                "another session started is refused, a finished run answers "
+                "not_running, and a harness-native sub-agent (native:*) answers "
+                "not_stoppable."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "The run's id (from spawn_run/spawn_list)",
+                    },
+                },
+                "required": ["agent_id"],
+            },
+        },
+        {
             "name": "spawn_list",
             "description": (
                 "List all running, queued (accepted, not yet started) and completed "
@@ -806,14 +826,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 },
                                 "prompt": {
                                     "type": "string",
-                                    # The handler keeps only this many characters of a
-                                    # prompt (``spawn_sub_agents`` in ``wave.py``), so the
-                                    # model is told the bound before it writes, as
-                                    # ``_BRIEF_LIMIT`` tells it for spawn_run's brief.
-                                    "maxLength": MAX_MEDIUM_STRING,
-                                    "description": "Task/prompt for the sub-agent. HARD "
-                                    f"LIMIT: {MAX_MEDIUM_STRING} characters; put a longer "
-                                    "brief in a file.",
+                                    # A brief, held to the bound spawn_run's are: the
+                                    # handler refuses a longer prompt (``spawn_sub_agents``
+                                    # in ``wave.py``).
+                                    "maxLength": MAX_LONG_STRING,
+                                    "description": "Task/prompt for the sub-agent." + _BRIEF_LIMIT,
                                 },
                             },
                             "required": ["prompt"],

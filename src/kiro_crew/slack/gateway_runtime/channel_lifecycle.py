@@ -18,6 +18,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    import contextlib
+
     from kiro_crew.slack.gateway import (
         CRED_OWNER_ID,
         CRED_SLACK_APP_TOKEN,
@@ -261,6 +263,15 @@ async def _connect_slack(self: GatewayOrchestrator) -> bool:
     later reconnect it. Default build (no ``channels`` policy) permits, so the
     connect path is byte-identical to today.
     """
+    if getattr(self, "_slack_relay_door", None) is not None:
+        # Relay mode: no socket; the same governance gate decides whether the
+        # relay's Slack door takes events.
+        from kiro_crew.slack.relay_inbound import connect_relay_door
+
+        permitted = await asyncio.get_running_loop().run_in_executor(
+            maintenance_executor(), _channel_transport_permitted, "slack"
+        )
+        return connect_relay_door(self, permitted)
     if not self._socket_client:
         return False
     loop = asyncio.get_running_loop()
@@ -273,7 +284,9 @@ async def _connect_slack(self: GatewayOrchestrator) -> bool:
         return False
     try:
         await self._socket_client.connect()
-        print("👻 Kiro Crew gateway connected to Slack")
+        # Best-effort, like the line below: a closed terminal must not undo a connect.
+        with contextlib.suppress(Exception):
+            print("👻 Kiro Crew gateway connected to Slack")
         return True
     except Exception as exc:
         # Keep a short reason for status surfaces (settings badge). Slack
@@ -294,10 +307,11 @@ async def _connect_slack(self: GatewayOrchestrator) -> bool:
             "dashboard-only mode (Slack DM disabled this session)",
             exc_info=True,
         )
-        print(
-            "⚠️  Slack connect failed — running dashboard-only "
-            "(check network/proxy; details in gateway.log)"
-        )
+        with contextlib.suppress(Exception):
+            print(
+                "⚠️  Slack connect failed — running dashboard-only "
+                "(check network/proxy; details in gateway.log)"
+            )
         return False
 
 

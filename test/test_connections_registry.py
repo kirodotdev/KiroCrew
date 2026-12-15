@@ -274,6 +274,53 @@ def test_atlassian_card_asks_for_every_scope_its_server_advertises():
     assert "offline_access" in scopes
 
 
+#: ``scopes_supported`` of GitHub's resource document
+#: (https://api.githubcopilot.com/.well-known/oauth-protected-resource/mcp/).
+#: ``public_repo`` is not in it.
+GITHUB_ADVERTISED_SCOPES = [
+    "repo", "read:org", "read:user", "user:email", "read:packages",
+    "write:packages", "read:project", "project", "gist", "notifications",
+]  # fmt: skip
+
+
+def test_github_connection_asks_for_repo_scope_so_list_issues_is_allowed(monkeypatch):
+    """GitHub's MCP server answers HTTP 403 to ``list_issues``, on a public
+    repository too, when the sign-in holds ``public_repo`` and not ``repo``; the
+    card still reads Connected and ``get_me`` still works. So the card asks only
+    for scopes the server advertises, ``repo`` among them, whether Kiro Crew or
+    the warm runtime runs the sign-in, and its note admits what ``repo`` grants."""
+    import urllib.parse
+
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.oauth_clients import ResolvedOAuthClient
+    from kiro_crew.connections.warm_runtime import spec_plan
+    from kiro_crew.mcp_utils import kiro_entry_scopes
+
+    (github,) = [p for p in get_all_providers() if p["slug"] == "github"]
+    asked = github["recommended_scopes"]
+    assert "repo" in asked and "public_repo" not in asked
+    assert set(asked) <= set(GITHUB_ADVERTISED_SCOPES)
+    assert "private repositories" in github["gotcha_copy"]
+
+    redirect = "http://127.0.0.1:48101/callback"
+    url = crew_oauth.authorize_url("github", "cid", redirect, "st", "ch")
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    assert query["scope"].split() == asked
+
+    operator = ResolvedOAuthClient(
+        slug="github",
+        client_id="cid",
+        client_id_source="config",
+        client_secret=None,
+        client_secret_source=None,
+        redirect_uri=redirect,
+    )
+    monkeypatch.setattr(spec_plan, "_operator_oauth_client", lambda provider: operator)
+    entry = spec_plan._registry_server_entry(github)
+    assert entry is not None
+    assert kiro_entry_scopes(entry) == asked
+
+
 def test_gitlab_card_copy_admits_its_only_scope_can_write():
     """GitLab ships no read-only scope: `mcp` also opens issues and merge
     requests and runs pipelines. A card that implied read-only would lie, so the

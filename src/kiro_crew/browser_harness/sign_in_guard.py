@@ -32,8 +32,10 @@ only a URL, so it could never send the form's body), the agent's own ``navigate`
 sign-in host, a hop from a sign-in host's own page, any request while the person holds
 the tab, and any bounce of a host the signer was asked about in that browser context
 within :data:`RETRY_WINDOW_S` for the same tab and op, or for :data:`SIGNS_PER_WINDOW`
-tabs and ops (a site that bounces again goes to the browser's own sign-in, never to a
-loop of signs; the agent's next ``navigate`` of the site is asked again). A main-frame
+tabs and ops, or of a tab whose page the guard re-opened after a renewal
+:data:`RENEWAL_REOPENS_MAX` times with no op that can move it since (a site that bounces again goes
+to the browser's own sign-in, never to a loop of signs; the agent's next ``navigate`` of
+the site is asked again). A main-frame
 ``fetch`` or XHR to a sign-in host goes
 on too, and may sign the origin it names (below).
 
@@ -161,6 +163,12 @@ RETRY_WINDOW_S = 30.0
 #: :data:`RETRY_WINDOW_S`: an agent that opens a site again, or one sign-in host
 #: serving several sites in turn, is asked again, but never without bound.
 SIGNS_PER_WINDOW = 3
+#: How many times the guard re-opens one tab's page after renewals, with no op that can
+#: move it started there since, after which that tab's bounces are not put to the
+#: signer (the most one ``navigate`` makes, ``sign_in.REOPENS_MAX``): a site that keeps
+#: bouncing the re-opened page, however late, then goes to the browser's own sign-in,
+#: and the tab's next op that can move it is asked again.
+RENEWAL_REOPENS_MAX = 3
 #: The statuses a browser follows as a redirect: with a ``Location`` header, CDP's
 #: ``Fetch.requestPaused`` marks a redirect response by one of these.
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
@@ -320,11 +328,10 @@ class SignInGuard:
     _requested: dict[str, set[str]] = field(default_factory=dict)
     #: Tabs an agent ``navigate`` runs on: that op opens the page again, not the guard.
     _navigating: set[str] = field(default_factory=set)
-    #: The host a ``tabs new`` asked for, and its caller; the next adopted tab gets them.
-    _expect_new: str = ""
-    _expect_caller: str = ""
-    _expect_gate: Callable[[str], bool] | None = None
-    _expect_url: str = ""
+    #: The ``tabs new`` each caller has running: caller -> (host asked for, URL gate,
+    #: URL). Chats open tabs at the same time, so the tab the gateway opens for a caller
+    #: (``CdpRelay.open_tag``) takes that caller's, never another's.
+    _expects: dict[str, tuple[str, Callable[[str], bool] | None, str]] = field(default_factory=dict)
     #: Tab -> the runtime session key of the last op's caller on it (governance's key).
     _callers: dict[str, str] = field(default_factory=dict)
     #: Tab -> the URL gate of the last op's caller on it (``OpContext.url_allowed``).
@@ -334,7 +341,11 @@ class SignInGuard:
     _gated: dict[str, set[str]] = field(default_factory=dict)
     #: Tab -> how many ops have started on it: a renewal re-opens only if none did since.
     _ops: dict[str, int] = field(default_factory=dict)
-    _new_tabs: list[str] = field(default_factory=list)
+    #: Tab -> the :attr:`_ops` count its last renewal re-open was in, and how many re-opens
+    #: that count has had (a read-only op never starts a new one).
+    _reopens: dict[str, tuple[int, int]] = field(default_factory=dict)
+    #: Caller -> the tabs its running ``tabs new`` opened (:meth:`take_new`).
+    _new_tabs: dict[str, list[str]] = field(default_factory=dict)
     #: When the signer was last asked for each (context, host), signed or not.
     _asked: dict[tuple[str, str], float] = field(default_factory=dict)
     #: (context, host) -> when the signer was last asked for it by each (tab, op),
@@ -396,13 +407,25 @@ class SignInGuard:
             self.note_caller(target_id, self._callers[opener], self._gates.get(opener))
             self._gated.setdefault(target_id, set()).update(self._gated.get(opener, ()))
         # A ``tabs new`` tab has no opener; a popup never takes that op's host or chat.
-        if self._expect_new and not opener:
-            self._requested[target_id] = {self._expect_new}
-            self._new_tabs.append(target_id)
-            self.note_caller(target_id, self._expect_caller, self._expect_gate)
-            self._pass_gate(target_id, self._expect_url)
-            self._expect_new = ""
+        caller = self._expecting(target_id) if not opener else None
+        if caller is not None:
+            host, gate, url = self._expects.pop(caller)
+            self._requested[target_id] = {host}
+            self._new_tabs.setdefault(caller, []).append(target_id)
+            self.note_caller(target_id, caller, gate)
+            self._pass_gate(target_id, url)
         await self._set_fetch(session_id, self.hosts if self.active or self._want else ())
+
+    def _expecting(self, target_id: str) -> str | None:
+        """The caller whose ``tabs new`` *target_id* is, or ``None``.
+
+        The caller the gateway opened the tab for (``CdpRelay.open_tag``); a tab with no
+        such tag takes a ``tabs new`` only when exactly one is running."""
+        tag_of = getattr(self.relay, "open_tag", None)
+        tag = tag_of(target_id) if callable(tag_of) else ""
+        if isinstance(tag, str) and tag:
+            return tag if tag in self._expects else None
+        return next(iter(self._expects)) if len(self._expects) == 1 else None
 
     async def _set_fetch(self, session_id: str | None, hosts: tuple[str, ...]) -> None:
         """Make *session_id* hold *hosts* (``()``: none), unless it already does.
@@ -776,9 +799,9 @@ class SignInGuard:
         caller_key: str = "",
         gate: Callable[[str], bool] | None = None,
     ) -> None:
-        """An agent ``tabs new`` to *requested_url* starts; its tab is adopted next."""
-        self._expect_new, self._expect_caller = host_of(requested_url), caller_key
-        self._expect_gate, self._expect_url = gate, requested_url
+        """An agent ``tabs new`` to *requested_url* by *caller_key* starts; the tab the
+        gateway opens for that caller takes it."""
+        self._expects[caller_key] = (host_of(requested_url), gate, requested_url)
 
     def note_caller(
         self,
@@ -801,11 +824,11 @@ class SignInGuard:
                 self._gated.pop(target_id, None)  # another caller's passes are not this one's
             self._callers[target_id] = caller_key
 
-    def take_new(self) -> list[str]:
-        """The tabs a ``tabs new`` opened since the last call."""
-        self._expect_new = ""
-        tabs, self._new_tabs = self._new_tabs, []
-        return tabs
+    def take_new(self, caller_key: str = "") -> list[str]:
+        """The tabs *caller_key*'s ``tabs new`` opened since the last call; its
+        expectation ends. Another caller's are left to it."""
+        self._expects.pop(caller_key, None)
+        return self._new_tabs.pop(caller_key, [])
 
     def end(self, target_id: str) -> None:
         """The op on *target_id* ended (or was cut by a takeover): its signs end with it,
@@ -964,6 +987,10 @@ class SignInGuard:
             try:
                 if not url:
                     raise LookupError("no page the caller may open")
+                # Counted before the send: the page's next bounce may come before it returns.
+                last, count = self._reopens.get(target_id, (-1, 0))
+                count = count + 1 if last == signed.ops_at else 1
+                self._reopens[target_id] = (signed.ops_at, count)
                 went = await self.relay.send("Page.navigate", {"url": url}, session_id)
                 if isinstance(went, Mapping) and went.get("errorText"):
                     raise RuntimeError("the page did not load")  # as ``ops.navigate_to``
@@ -976,15 +1003,18 @@ class SignInGuard:
 
     def _recently_asked(self, key: tuple[str, str], target_id: str) -> bool:
         """The signer was asked for *key* by *target_id*'s current op within the
-        window, or by :data:`SIGNS_PER_WINDOW` tabs' ops. A site that bounces again
-        in the same op (a second sign-in of its own after the first landed) goes on;
-        the agent's next ``navigate`` of it, or another tab, is asked again."""
+        window, or by :data:`SIGNS_PER_WINDOW` tabs' ops, or the tab already had
+        :data:`RENEWAL_REOPENS_MAX` renewal re-opens in that op. A site that bounces again in the
+        same op (a second sign-in of its own after the first landed) goes on; the
+        agent's next ``navigate`` of it, or another tab, is asked again."""
         now = time.monotonic()
         seen = {
             op: at for op, at in self._asked_ops.get(key, {}).items() if now - at < RETRY_WINDOW_S
         }
         self._asked_ops[key] = seen
-        return self._op_of(target_id) in seen or len(seen) >= SIGNS_PER_WINDOW
+        last, count = self._reopens.get(target_id, (-1, 0))
+        reopened = last == self._ops.get(target_id, 0) and count >= RENEWAL_REOPENS_MAX
+        return reopened or self._op_of(target_id) in seen or len(seen) >= SIGNS_PER_WINDOW
 
     def _landing_for(self, target_id: str, origin: str, landing: str) -> str | None:
         """The provider's *landing* when *target_id*'s caller may open it, ``""`` when

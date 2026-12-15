@@ -8,14 +8,14 @@ dashboard's parser walks a line the same way. A line ends at any of
 :data:`LINE_BREAKS`, the web parser's set; the matcher hands this walk and the
 line pattern text with each of them written as ``\\n`` (:func:`as_newlines`).
 
-The bracket tables and the sibling check are passed in, so this module imports
-nothing from the grammar it serves.
+The bracket tables, the sibling check and the fence walker are passed in, so this module
+imports nothing from the grammar it serves. The fence walk splits the raw text at \\n and \\r only.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 #: Longest first, so ``[OPTIONS:`` is not read as ``[OPTION:`` plus ``S``.
@@ -228,6 +228,58 @@ def markers_before(
     if depth > 0:
         return None
     return run if run_end == end else []
+
+
+def closed_fence_spans(text: str, walk: Callable[[], Any]) -> list[tuple[int, int]]:
+    """The ``[start, end)`` of every closed code fence's inner lines in *text*, in order.
+
+    *walk* makes the fence walker (``constants._FenceWalk``). Only a fence it pairs for certain
+    counts: an unterminated one is left out, and the walk stops at an ambiguous candidate (a
+    list, quote or 4-space container), a line that may open an HTML block (in such a container
+    too), a backtick opener whose info string holds a backtick (CommonMark 4.5), an opener or
+    closer indented by a tab, a closer trailed by other whitespace than spaces and tabs, and a
+    non-blank line less indented than its opener. Only ``\\n`` and ``\\r`` end a line.
+    """
+    spans: list[tuple[int, int]] = []
+    if "```" not in text and "~~~" not in text:
+        return spans
+    fence, pos, inner, indent = walk(), 0, 0, 0
+    for line in text.replace("\r", "\n").split("\n"):
+        was_open = fence.open_run is not None
+        fence.feed(line)
+        if fence.ambiguous or not was_open and re.match(r"[ \t>+*\-\d.)]{0,40}<[A-Za-z/!?]", line):
+            break
+        lead = line[: len(line) - len(line.lstrip(" \t"))]
+        if "\t" in lead and was_open != (fence.open_run is not None):
+            break
+        if not was_open and fence.open_run is not None:
+            run = fence.open_run
+            if run[0] == "`" and "`" in line[len(lead) + len(run) :]:
+                break
+            inner, indent = pos + len(line) + 1, len(lead)
+        elif was_open and lead != line and "\t" not in lead and len(lead) < indent:
+            break
+        elif was_open and fence.open_run is None and line.strip(" \t").strip(run[0]):
+            break
+        elif was_open and fence.open_run is None:
+            spans.append((inner, pos))
+        pos += len(line) + 1
+    return spans
+
+
+def unfenced(
+    candidates: Iterable[re.Match[str]], text: str, walk: Callable[[], Any]
+) -> Iterator[re.Match[str]]:
+    """*candidates*, in order, less each one inside a closed code fence of *text*: a sample
+    shown as code (:func:`closed_fence_spans`, walked at the first candidate)."""
+    spans: list[tuple[int, int]] | None = None
+    at = 0
+    for match in candidates:
+        spans = closed_fence_spans(text, walk) if spans is None else spans
+        while at < len(spans) and spans[at][1] <= match.start():
+            at += 1
+        if at == len(spans) or match.start() < spans[at][0]:
+            yield match
 
 
 class MarkerRun:

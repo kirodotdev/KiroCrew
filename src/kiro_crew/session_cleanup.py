@@ -34,6 +34,7 @@ from kiro_crew.process_identity import (
 from kiro_crew.runtime_ownership import authorize_runtime_kill
 from kiro_crew.runtime_reconcile import build_reconciler
 from kiro_crew.session_background_hold import background_hold_secs, hold_expired_reason
+from kiro_crew.session_idle_clock import SweepTally as _SweepTally
 from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
 from kiro_crew.session_parts.provider_probes import _watchdog_handle_of
@@ -957,7 +958,7 @@ class SessionCleanup:
                 self._deps.logger.exception("RSS recycle failed for session %s", key)
 
         await _leftovers.report_busy_sessions(self, busy, measure, rss_by_pid, loop)
-        _spare.note_tick_sizes(candidates + busy, rss_by_pid)  # the conductor's growth wake
+        _spare.note_tick_sizes(candidates + busy, rss_by_pid, self._owner._sessions)
         # The warm-pool spare(s): same ceiling and discard action, on a runtime no session owns.
         if spare_providers and measure is not None:
             await _spare.recycle_over_ceiling_spares(self, spare_providers, measure, loop)
@@ -1687,7 +1688,7 @@ class SessionCleanup:
         """
         return frozenset(self._owner._cfg.session.idle_exempt_keys) | self._deps.idle_held_keys()
 
-    async def _expire_idle(self, timeout_secs: int) -> None:
+    async def _expire_idle(self, timeout_secs: int, tally: _SweepTally) -> None:
         now = self._deps.monotonic()
         # The session object travels with its key: every judgement below is
         # about THAT incarnation, and the reset must not land on a different one
@@ -1726,16 +1727,8 @@ class SessionCleanup:
             live_now = self.state.active_dashboard_slots or set()
             self.state.slot_owned_keys &= set(self._owner._sessions) | live_now
 
-        if expired:
-            self._deps.logger.warning(
-                "Idle sweep: %d checked, %d expired",
-                total_checked,
-                len(expired),
-            )
-        elif total_checked:
-            self._deps.logger.debug("Idle sweep: %d checked, 0 expired", total_checked)
-
-        for key, is_orphan, scanned in expired:
+        # the caller writes the summary, so it counts resets, not candidates
+        for key, is_orphan, scanned in tally.walk(expired, total_checked):
             # BOTH axes, before the split. A turn already committed to this
             # session must not be reset under it, and the axis that found the
             # session says nothing about that: the idle clock can elect a
@@ -1982,6 +1975,7 @@ class SessionCleanup:
                     key,
                 )
             else:
+                tally.ended.append(key)
                 self._deps.emit_counter(
                     self._deps.get_session_idle_expired_event(),
                     {"turn_active": turn_active, "orphaned": bool(is_orphan)},

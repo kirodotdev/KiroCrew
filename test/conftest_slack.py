@@ -243,6 +243,31 @@ def _reset_thread_openers():
 
 
 @per_test_guard
+def _reset_permission_cards():
+    """Forget who opened which turn and every waiting permission card.
+
+    ``kiro_crew.slack.permission_cards`` keeps three process-global records, and its
+    ``reset()`` clears all of them: ``_openers`` (the owner's Slack message that
+    opened a session's running turn), ``_waiting`` (the cards waiting for a press)
+    and ``_posted_by_turn`` (how many cards a turn has posted). The Slack doors fill
+    the first on every routed message, and tests reuse session keys, so each starts
+    with none. Looked up in ``sys.modules`` so a run that never imported it pays
+    nothing.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.permission_cards")
+        if module is not None:
+            module.reset()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_channel_handler_locks(_floor_monkeypatch):
     """A channel's claim lock binds to the loop that first contends it; each test has its own."""
     from kiro_crew.slack import channel_handler

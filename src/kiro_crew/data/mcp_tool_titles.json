@@ -4,6 +4,7 @@
     "spawn_continue": "Continue sub-agent",
     "spawn_steer": "Steer sub-agent",
     "spawn_release": "Release sub-agent",
+    "spawn_stop": "Stop sub-agent",
     "spawn_list": "List sub-agents",
     "spawn_status": "Read sub-agent status",
     "spawn_sub_agents": "Run sub-agents",
@@ -39,6 +40,7 @@
     "reset_conversation": "Reset conversation",
     "chat_tag": "Tag session",
     "chat_rename": "Rename session",
+    "section_marker": "Mark section end",
     "suggest_followup": "Suggest follow-ups",
     "request_server": "Request MCP server",
     "propose_hook": "Propose hook",
@@ -104,7 +106,8 @@
     "resource_subscribe": "Subscribe to resource",
     "resource_subscriptions": "List resource subscriptions",
     "resource_unsubscribe": "Unsubscribe from resource",
-    "aws_access": "Ask for AWS access"
+    "aws_access": "Ask for AWS access",
+    "permissions": "Ask for a Slack role or permission card"
   },
   "kirocrew-dashboard": {
     "chat_folder_tree": "Read folder tree",

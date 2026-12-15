@@ -919,36 +919,123 @@ exactly that venv's `Scripts\kirocrew.exe`, and a server subcommand follows
 [`windows-port.js`](../../website/electron/windows-port.js)). Like every
 Windows rule here, this attributes by command line: it does not tell apart a
 process of the same account that copies that exact command line. Before
-reusing a same-family local gateway on a fixed-path POSIX install, the shell
+reusing a same-family local gateway on a packaged POSIX install, the shell
 checks whether its sole listener is running from this app's current bundled
 backend path. If that bundled gateway reports an older version than the app,
-the shell warns that updated features may be unavailable and offers Continue or
-Quit. On an install that keeps each version in its own folder, the same warning
-covers the previous version's gateway: its path is this app's path with one
-version-named folder swapped for the version the gateway reports. That folder
-is found by the swap, not by the app's own version, because a packager may
-name folders by a build number (`0.12.0.4`) while the app reports its release
-version (`0.12.0-rc.5`); the warning then compares and names the folder's
-version. A fourth build-number part decides when the first three tie
-(`0.12.0.4` is newer than `0.12.0.3`). The warning explains how to stop the old
-gateway before reopening the app; it adds service guidance only when the
-listener is service-classified. When the stale gateway is a macOS orphan (see
-above), the warning instead offers Stop and restart, Continue or Quit. Stop and
-restart first proves again that the same pid is still the orphan on the port
-(a port that emptied is started into, and a different holder goes back
-through this decision), then runs `kirocrew stop --port <port>`, the command
-the other warning names. It has no `--expect-pid`, which needs a pidfd macOS
-does not have; the CLI still signals only a Kiro Crew listener on that port
-and refuses a gateway the desktop app runs. While that gateway reports a worktree
-removal or a cutover's writes in progress, the CLI stops nothing and exits 75
-([cli](../system-specs/modules/cli.md) → Stop Command), which the shell treats as a
-stop that left the orphan on the port. The shell then waits for the port
-to clear and for the old process to exit, and starts the bundled backend. A
-stop that leaves the orphan on the port surfaces the start-failure dialog,
-naming its pid. Unknown owners, remote tunnels, separate CLI installs, same or
-newer versions, Windows, and moved AppImages keep the existing reuse
-behavior. The shell does not restart or force-stop a stale gateway without
-the user's choice.
+it is an older gateway. On an install that keeps each version in its own
+folder, the previous version's gateway is one too: its path is this app's path
+with one version-named folder swapped for the version the gateway reports.
+That folder is found by the swap, not by the app's own version, because a
+packager may name folders by a build number (`0.12.0.4`) while the app reports
+its release version (`0.12.0-rc.5`); the check then compares and names the
+folder's version. A fourth build-number part decides when the first three tie
+(`0.12.0.4` is newer than `0.12.0.3`). An older gateway that runs from any
+other path (another install tree, a runtime copy, `kirocrew gateway` from a
+terminal) counts when it is a plain local Kiro Crew listener proven to hold
+this data folder's `gateway.lock` (the lock names its pid and it has the file
+open).
+
+The shell replaces an older gateway only when it is a plain local Kiro Crew
+listener that holds this data folder's `gateway.lock` and that no service runs,
+so nothing would start it again. A gateway that runs in its parent's process
+group (the shape of a shell-script loop's or a runit-style supervisor's child,
+the group half of the gateway's own restart-in-place check) is not replaced
+either, and nor is one whose group `ps` cannot read; an orphan whose parent is
+PID 1 is not taken for one. A loop typed at an interactive prompt gives each
+run a job group of its own, so it is not seen. An older gateway from this app's
+bundle or the previous version's folder that the shell does not replace (a
+service or a supervisor runs it, or it does not hold this home's lock) gets the
+warning it always had: the gateway is still running an older version, Continue
+or Quit, with the `kirocrew stop` command and, for a service, the note about
+the service that restarts it; an orphan is also offered Stop and restart. Any
+other older gateway the shell may not replace is reused as it is, with no
+dialog. For one it may replace, the shell first asks the gateway
+itself, `POST
+/api/restart/when-idle`, with the secret the gateway published for the dialed
+loopback listener (sent in `X-Internal-Secret`, never the home-wide
+`.local_secret`). When the gateway answers idle, the shell asks again with
+`commit`, so the gateway pauses and fences new turns; that hold lasts until the
+gateway stops, a `release` arrives, or the gateway's own two-minute timer ends
+it. The shell uses a 40-second inactivity timeout for each `commit` request,
+longer than the 30 seconds the gateway lets its drain run, because the gateway
+finishes a
+commit whose caller hung up and would take the hold after the shell stopped
+waiting. An answer, plain or `commit`, idle or busy, that carries `held_off`
+(the gateway reports a worktree removal or a cutover's writes in progress)
+stops nothing: the shell sends `release` under the rule described below and
+keeps using the old gateway, after the warning above when it is one from this
+app's bundle, and the next launch decides again. The gateway's idle answer does not count a cron run that is claimed
+(one waiting out its start jitter included) or a cron fire still under way, and
+a stop cuts such a run with nothing to rerun it. So a committed idle answer
+must also prove that no cron run would be cut. A gateway that sends
+`cron_claims` on its `commit` answer proves it with 0: from before it counts,
+and for as long as the hold stands, it claims no new cron run (the timer claims
+none and a manual run is refused). A one-shot or interval job that falls due
+meanwhile stays due and runs once the hold ends or on the next gateway; a
+cron-expression minute that passes meanwhile is caught up when the hold ends,
+and is missed when the gateway stops first, as at any restart; a count above 0 is
+running work and gets the dialog with that count as background jobs. A gateway
+that sends no such count (every release before it) cannot prove it: its job
+list (`GET /api/crons`) leaves out the goal check-ins and the stale-wake job its
+store still runs. It gets the dialog in its could-not-tell form, with the hold
+released if the person keeps the old gateway. Only a committed idle
+answer with that proof replaces the gateway with no dialog, and
+only while that hold can still be in force: the shell starts such a stop no
+later than 80 seconds after it sent the `commit`, which leaves a stop it
+started 40 seconds to reach the gateway (`kirocrew stop` gets 30). Past the
+80 seconds it starts none; it sends `release`, under the rule described below,
+and decides again from the start, at most once in a launch. If the launch has already
+rechecked the holder, or that second try is too slow as well, it shows the
+dialog in its could-not-tell form. A stop the person chose in the dialog
+has no such limit. While it replaces the gateway, the loading screen says it is
+updating the gateway to the app's version. When the
+gateway answers that work is running, the shell shows one dialog with the
+counts the gateway gave (chats and background jobs) and two buttons: stop the
+work and update (the default), or keep using the old version (also Escape),
+which adopts it. A gateway that has no idle check, does not answer, or rejects
+`commit` (a build that knows only the one-step check) gets the same dialog,
+saying it could not tell; the shell never stops it without that choice. A
+gateway that answers idle but does not count its cron runs (every release
+before this check) gets the same dialog, saying no chats are running and its
+scheduled jobs could not be checked. A kept
+gateway is not offered again while the app runs (the choice is held in memory
+only). The next launch decides again from the start: it asks only if the
+gateway is still running work or cannot say. A turn that the stop cut short
+reads as interrupted in its chat's transcript, and the chat offers Resume for
+it when the chat can be continued.
+
+The stop proves again that the same pid still holds this home's lock (a port
+that emptied is started into, and a different holder goes back through this
+decision); that check is a snapshot taken right before the stop. For every
+gateway the shell replaces, orphan or not, the stop is `kirocrew stop --port
+<port> --keeps-grants`. The shell does not use `POST /api/shutdown` for it:
+that request has none of the CLI's refusals (of a gateway another running
+desktop app supervises, and of one with a worktree removal or a cutover in
+progress). The stop has no `--expect-pid`: macOS has no pidfd to pin it to,
+and the CLI treats `--expect-pid` as the owning app's stop and would skip the
+first of those refusals. The CLI still signals only a Kiro Crew listener on
+that port. While that gateway
+reports a worktree removal or a cutover's writes in progress, the CLI stops
+nothing and exits 75 ([cli](../system-specs/modules/cli.md) → Stop Command),
+which the shell treats as a stop that left the gateway on the port. The shell
+then waits
+for the port to clear and, for a bounded time, for the old process to exit,
+and starts the bundled backend. A stop that leaves the gateway on the port
+surfaces the start-failure dialog, naming its pid. When the gateway promised
+to hold new turns, or its answer to `commit` never arrived or could not be
+read, and the old gateway then stays (a failed stop, or the person keeps it),
+the shell sends `release`, best effort, so the old gateway takes new turns
+again; it sends it only while the pid it asked still holds the port. The
+gateway's answer says whether it was holding anything; the shell logs a
+release that found nothing held, or that got no answer. Without
+this replacement, quitting and reopening the app would find the same gateway
+every time, because the app stops only a gateway it spawned.
+Unknown owners, remote tunnels, a service-managed gateway (on Linux, also one
+whose cgroup ends in a `.service` unit or cannot be read, which leaves out a
+gateway started from a shell that itself runs as a user service), a gateway
+that holds no lock for this home, same or newer versions, and Windows are
+outside this replacement. A gateway from a moved AppImage is replaced only
+when it holds this home's lock.
 
 On Windows a gateway left running from another install folder (an older
 install, or another copy of the app) reads as `foreign`, because only this
@@ -1065,15 +1152,21 @@ system `wsl.exe` path.
 
 The project picker's **Open system folder picker…** button rides the same gate.
 `window.folderPickAPI` in [`preload.js`](../../website/electron/preload.js) has
-two calls, and neither passes anything to the main process. `available()`
+two calls. `available()` passes nothing; it
 invokes `dashboard:can-pick-folder`, which runs the three checks above and
 answers a boolean without opening anything; the picker shows the button only on
 `true`, so a browser tab, the PWA and a connection window pointed at a remote
-gateway keep the in-app picker alone. `pick()` invokes `dashboard:pick-folder`,
-which runs the same checks and then opens Electron's own
+gateway keep the in-app picker alone. `pick(startFolder)` invokes
+`dashboard:pick-folder`, which runs the same checks and then opens Electron's own
 `dialog.showOpenDialog` parented to the sender's window with fixed
-`openDirectory` options. The page cannot choose a default path, properties or
-filters. The dialog is drawn by the main process, so nothing is spawned and the
+`openDirectory` options. The page can only suggest where the dialog starts: the
+project picker sends the folder it lists (else the chat's project folder), and
+the theme **Browse…** button sends the folder typed in its field.
+[`folder-pick.js`](../../website/electron/folder-pick.js) uses that suggestion
+only when it is an absolute path to an existing local directory, refuses a path
+that starts with two separators (a network share or a Windows device path)
+before looking it up, and otherwise starts in the home folder. The page cannot
+choose properties or filters. The dialog is drawn by the main process, so nothing is spawned and the
 sandbox is unchanged. It answers the one absolute folder chosen, or `null` for a
 cancel or a malformed result, and a second request while a dialog is open
 answers `null`; a dialog that fails to open rejects, so the picker can say so
@@ -1757,8 +1850,8 @@ force-stop), `family-takeover.js` (quitting the other release family's app, or
 stopping its gateway that outlived it), `token-sources.js` (the local-secret
 mint and the SSH token fetch), `remote-crew-prompt.js` (the failure dialog's
 remote-crew form), `home-lock.js` (whether a pid holds this data folder's
-`gateway.lock`, the CLI's pid-pinned stop, its port stop of an orphaned
-gateway and its `gateway-pid` lock probe), `holder-decision.js` (what a launch does
+`gateway.lock`, the CLI's pid-pinned stop, its port stop of a gateway nothing
+restarts and its `gateway-pid` lock probe), `holder-decision.js` (what a launch does
 about a gateway already on its port), `successor-handoff.js` (restarting the
 app through a successor that must serve first, whether the failure dialog may
 offer Start Local Gateway, and the HTTP identity, responder and readiness
@@ -1861,7 +1954,7 @@ this snapshot.
   [How the app finds and launches the backend](#how-the-app-finds-and-launches-the-backend)),
   quitting the app would free nothing, so the prompt offers **Stop and
   continue** instead, which runs the same proven `kirocrew stop --port <port>`
-  as the stale warning. Other platforms cannot quit that app for
+  as the older-gateway replacement. Other platforms cannot quit that app for
   the user, so `runtime/gateway/family-takeover.js` asks the user to quit it and
   offers **I quit it — Retry** / **Cancel** for up to three rounds, then cancels
   the launch. It refuses up front when the incumbent's PIDs cannot be captured,
@@ -2214,21 +2307,19 @@ the bare relaunch, because relaunching a missing file brings nothing back.
 `updatePrompts: "edition"` is for an edition whose own top-bar widget
 (`registerTopBarWidgets`, see
 [extension-seams](../../website/docs/extension-seams.md)) offers and arms the
-update. Without it the dashboard opens its own prompts over that widget: the
-"Update available" popup (`UpdateFoundModal`, Download or Skip this version) on
-the lane's `found`, and the "Update ready" dialog (`UpdateModal`, Later or
-Restart and install now) on every `downloaded`, which the managed lane also emits
-for the arm the widget's own click made. The two surfaces then say different
-things about the same version. With the field set, the reporter
+update. The dashboard opens no update prompt of its own over that widget, with
+or without the field: no update popup or dialog exists
+([2026-12-08 decision](../decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md)),
+and `hooks/useUpdateSubscription.ts` only caches each lifecycle push and sets the
+nav badge. With the field set, the reporter
 (`runtime/update/state-reporter.js`) carries `updatePrompts: "edition"` on every
-lifecycle push and on `getInfo()`, and the dashboard opens neither prompt for
-them (`editionOwnsUpdatePrompts` in `hooks/useUpdateSubscription.ts`). Nothing
+lifecycle push and on `getInfo()`; in `website/src` the field is only typed
+(`UpdateState.updatePrompts` in `types/electron-bridge.d.ts`) and nothing reads it. Nothing
 else changes: the lane checks, arms and applies on quit exactly as below, the
 quit-time "Installing update" screen and an install failure still show, Settings
 → About keeps its update card, and a policy-governed install still stands down
-the same way. `"edition"` is the only value read; any other value, and a marker
-without the field, keeps both prompts, so an install with no such marker behaves
-as before.
+the same way. An install with no such marker behaves the same, since the field
+changes no dashboard surface.
 
 A marker without `updateCommand` turns the updater off, and About shows the
 "updates are managed by …" message naming `managedBy`. A marker with
@@ -2253,7 +2344,13 @@ updater off, no metadata and nothing to run. Packagers that want the managed
 commands honored must install the resources directory root-owned.
 
 On the managed path the app treats a `checkCommand` that exits 0 and prints a
-version newer than the running app as an available update. The command prints
+version newer than the running app as an available update. The overnight
+update's later looks (`check({ installedOnly: true })`) run the same command with
+`KIROCREW_UPDATE_CHECK_SCOPE=installed`, a fixed value the app's own environment
+never supplies: a command that honours it reports only a version already
+installed beside the running app and makes no remote lookup; one that ignores it
+runs its full check. The feed lane has nothing installed to read, so such a look
+does nothing there. The command prints
 the bare version alone, and exits non-zero once the install is current. A
 printed version equal to or older than the running one also reads as up to date,
 so the build already installed is not offered, but the re-check after an apply
@@ -2289,8 +2386,19 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   install's updates, the marker's `updateCommand` is never run for it**, whatever
   was armed before governance began. The quit is not held, the arm stays for the
   day governance lifts, and governance that arrives while the gateway is
-  stopping skips the apply too. If a gateway from this bundle is still running,
-  nothing is applied and the arm stays. An arm made from the dashboard
+  stopping skips the apply too. **A quit the OS sends while it ends the session
+  runs no `updateCommand` either**: a macOS restart, shutdown or logout, or a
+  Linux reboot or shutdown, which is when powerMonitor's `shutdown` fires. The OS
+  would wait on the app for as long as the command runs, and a command it cuts
+  short can leave a half-installed app. That quit is not held, the arm stays for
+  the start-time apply below, and a session end that begins while the gateway is
+  stopping skips the apply the same way. As on Windows (below), an update that
+  was found but not armed is not armed then: a later check offers it again (pinned by
+  `website/electron/test/managed-apply-session-end.test.js`). An apply already
+  running when the session ends is not stopped. Electron reports no cancelled
+  shutdown, so after one, a later quit in the same run also leaves the update to
+  the next start. If a gateway from this bundle is still running, nothing is
+  applied and the arm stays. An arm made from the dashboard
   (`POST /api/update`) is adopted into the desktop's record by a 30 second poll
   that runs whether or not main discovered a version; a governed install adopts
   nothing, because main would never apply it. Every live governance verdict is
@@ -2308,7 +2416,7 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `app.exit` is the only exit. The feed lane holds quits for its gateway stop
   the same way. Pinned by `website/electron/test/update-second-quit-keeps-apply.test.js`.
 - **An apply the quit left behind is finished at the next app start.** If the
-  quit-time apply was interrupted or failed, or a Windows session end left the
+  quit-time apply was interrupted or failed, or an OS session end left the
   update unapplied, the arm stays. The next start runs
   it in Electron main (`startup-apply.js`) before the gateway spawns and before
   the main window opens, clears the arm, and relaunches once into the new bundle.

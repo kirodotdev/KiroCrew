@@ -7,7 +7,8 @@ that very connection is proven to be this install's recorded gateway. ``_spawn``
 starts one (``_spawn_run``, which waits for the result unless told not to);
 ``_artifact`` lists, saves, shows, updates and deletes artifacts and lists an
 artifact's versions. ``_create_cron_folder`` creates the missing Schedule-page
-folder a ``kirocrew cron add/update --folder`` names, through the dashboard.
+folder a ``kirocrew cron add/update --folder`` names, through the dashboard, and
+``_RunStopper`` ends the run in progress of each job ``kirocrew cron remove`` removes.
 
 An owner of the mirror facade ``kiro_crew.cli_commands``: callers and tests reach every
 name here as ``kiro_crew.cli_commands.<name>``, and a patch through the facade reaches
@@ -24,11 +25,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.subagent_wait_reasons import queued_wait_text
 from kiro_crew.terminal_safe import safe_terminal_line
+
+if TYPE_CHECKING:
+    from typing import Literal
+
+    #: How Cancel run answered for one job (:func:`_stop_cron_run`).
+    _RunStop = Literal["stopped", "idle", "no_gateway", "refused", "unanswered"]
 
 
 def _internal_secret(port: int) -> str:
@@ -132,6 +140,135 @@ def _create_cron_folder(name: str) -> dict[str, object]:
     except ValueError:
         return {"error": "gateway returned an unreadable answer"}
     return made if isinstance(made, dict) else {"error": "gateway returned an unreadable answer"}
+
+
+class _RunStopper:
+    """Ends each job's run in progress through the gateway before ``cron remove`` removes it.
+
+    The CLI removes a job through a ``CronService`` of its own, which holds none of the
+    gateway's runs, and a run left going keeps its turn or child until its timeout and
+    then delivers for a job that is gone. So before each removal :meth:`before_removal`
+    asks the gateway's Cancel run (:func:`_stop_cron_run`). One per command.
+
+    It asks only from a person's terminal: stdout a terminal and not inside a process
+    Kiro Crew spawned for an agent or a job (``cloud.aws._in_agent_session``). Inside
+    one it cannot tell whether the run is the one this process belongs to, and the
+    cancel would end this process before the removal, so the remove goes as before;
+    agents and jobs use the cron tools, which end runs inside the gateway. A job's
+    command or script child writes to a pipe (``cron_script`` spawns both with
+    ``stdout=PIPE``), so one that carries no marker does not ask either.
+
+    Once no gateway is named, the rest are not asked; once the ask for a job got no
+    answer to read (a timeout, a reset or cut-off answer, or an unproven peer, which is
+    sent nothing), the rest are warned of as not asked, so a gateway that does not
+    answer costs one wait. An error answer, about one job or not, does not stop the asks.
+    """
+
+    def __init__(self) -> None:
+        # In-function, as the other CLI commands import them.
+        from kiro_crew.cli_restart_idle import _stdout_is_terminal
+        from kiro_crew.cloud.aws import _in_agent_session
+
+        self._asks = _stdout_is_terminal() and not _in_agent_session()
+        self._unanswered = ""  # the job whose ask failed, once one did
+
+    def before_removal(self, job_id: str) -> None:
+        """Ask the gateway to end *job_id*'s run, and say what came of it."""
+        if not self._asks:
+            return
+        if self._unanswered:
+            self._warn(job_id, f"not asked, as the ask for {self._unanswered} failed")
+            return
+        outcome, reason = _stop_cron_run(job_id)
+        if outcome == "stopped":
+            print(f"Cancelled the run in progress: {job_id}")
+        elif outcome == "no_gateway":
+            self._asks = False
+        elif outcome in ("refused", "unanswered"):
+            self._warn(job_id, reason)
+            if outcome == "unanswered":
+                self._unanswered = job_id
+
+    @staticmethod
+    def _warn(job_id: str, reason: str) -> None:
+        # "may": a timeout or a reset can come after the gateway ended the run.
+        print(
+            f"Warning: a run of {job_id} may still be in progress: {safe_terminal_line(reason)}",
+            file=sys.stderr,
+        )
+
+
+def _stop_cron_run(job_id: str) -> tuple[_RunStop, str]:
+    """End *job_id*'s run in progress through the running gateway's Cancel run.
+
+    POSTs to ``/api/crons/{id}/cancel``, the route the Schedule page's Cancel run uses,
+    so the run ends through ``CronService.cancel``. Call it BEFORE the removal: the
+    route answers 404 for a job its store does not list.
+
+    Returns ``(outcome, reason)``. *outcome* is ``"stopped"`` when the route answered
+    that it cancelled the run, ``"idle"`` when it answered that the job has no run in
+    progress or is not listed there, ``"no_gateway"`` when there is none to ask (no port
+    this install names: ``resolve_client_port_ex`` found no ``KIROCREW_PORT``,
+    ``KIROCREW_BOUND_PORT``, configured dashboard port or sole gateway run marker, so
+    nothing is dialled, and with several gateways up it warns and names none; or a
+    connection refused there), ``"refused"`` when the gateway answered with an error,
+    and ``"unanswered"`` when there was no answer to read (a timeout, a reset or
+    cut-off answer, or an unproven peer, which is sent nothing). *reason* is the text
+    to show for the last two, else ``""``. The port is resolved instance-aware, as
+    ``cron trigger`` resolves it, so a ``--port auto`` sibling never receives the secret.
+
+    A socket file a crashed gateway left behind counts as no gateway: it refuses the
+    connect, and this send is not retried over TCP, so a gateway restarted on TCP
+    alone behind that file is not asked, and the job's run goes on.
+    """
+    # In-function: a module-scope import would surface on the cli_commands facade.
+    import http.client
+
+    from kiro_crew.loopback_http import deadline_expired, stale_socket_refused
+    from kiro_crew.port_resolution import resolve_client_port_ex
+
+    port, evidence_backed = resolve_client_port_ex(None)
+    if not evidence_backed:
+        return "no_gateway", ""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/crons/{urllib.parse.quote(job_id, safe='')}/cancel",
+        data=b"",
+        headers={"X-Internal-Secret": _internal_secret(port)},
+        method="POST",
+    )
+    try:
+        # The cancel awaits the kill and a locked store write, so it is given
+        # longer than a folder create.
+        with _gateway_send(req, port, 30, "cli_cron_remove_stop_run") as resp:
+            resp.read()
+    except _peer_refusal() as exc:
+        return "unanswered", f"gateway ownership not verified: {exc}"
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read())
+        except Exception:
+            body = None
+        if not isinstance(body, dict):
+            return "refused", f"{exc.code} {exc.reason}"
+        if exc.code == 409 and body.get("code") == "cron_pause_not_saved":
+            # The run ended; only a one-shot's pause missed the store, and the
+            # removal that follows takes the job out anyway.
+            return "stopped", ""
+        if exc.code == 404 or (exc.code == 409 and not body.get("code")):
+            # The job is not listed there, or not running: nothing to end.
+            return "idle", ""
+        return "refused", _refusal_text(body, f"{exc.code} {exc.reason}")
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        if deadline_expired(exc):
+            return "unanswered", f"the gateway on port {port} did not answer in time"
+        if stale_socket_refused(exc):
+            # Refused at connect, before a byte was sent: no gateway, a socket
+            # file a crashed gateway left behind included.
+            return "no_gateway", ""
+        # A reset or a cut-off answer can come after the gateway took the request.
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        return "unanswered", f"the request to the gateway on port {port} failed: {reason}"
+    return "stopped", ""
 
 
 def _refusal_text(body: dict, fallback: object) -> str:
@@ -263,6 +400,8 @@ def _spawn(args: argparse.Namespace) -> None:
             else:
                 status, note = "⏳", ""
             print(f"  {status} {_spawn_row_text(a)}{note}")
+            if guard_note := a.get("guard_note"):
+                print(f"    {safe_terminal_line(guard_note)}")
         return
 
     if action == "run":
@@ -419,6 +558,8 @@ def _spawn_run(args: argparse.Namespace, base: str) -> None:
             # no ``outcome`` and no error; any other terminal state prints the
             # partial result and exits non-zero, so ``spawn run '…' && next``
             # stops.
+            if guard_note := status.get("guard_note"):
+                print(safe_terminal_line(guard_note), file=sys.stderr)
             outcome = status.get("outcome")
             error = status.get("error")
             if outcome == "completed" or (outcome is None and not error):

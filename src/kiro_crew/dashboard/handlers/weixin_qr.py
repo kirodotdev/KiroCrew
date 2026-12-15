@@ -694,6 +694,14 @@ async def weixin_config_save(request: web.Request) -> web.Response:
             )
         except ConfigReadError:
             return web.json_response({"error": "config.json is corrupt"}, status=500)
+        except OSError:
+            # Full disk, read-only storage: the atomic write left the file as
+            # it was, so this is a refusal the caller can report and retry.
+            logger.warning("weixin config save: config.json write failed", exc_info=True)
+            return web.json_response(
+                {"error": "failed to write config file", "code": "config_write_failed"},
+                status=500,
+            )
         except _InvalidAllowedUserId as exc:
             return web.json_response(
                 {

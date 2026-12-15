@@ -306,8 +306,7 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
     restore_config: Callable[[], Awaitable[None]] | None = None
     # Hoisted above the try: the catch-all handler below calls _restore_dim(), so
     # it must be defined even when the failure lands before the retarget.
-    stores = tuple(dict.fromkeys((store, *validated_cached_vector_stores())))
-    previous_dims = {target: target._embedding_dim for target in stores}  # type: ignore[attr-defined]
+    previous_dims: dict[object, int] = {}
     retargeted: set[object] = set()
 
     def _restore_dim() -> None:
@@ -323,6 +322,12 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
             target.set_embedding_dim(previous_dims[target])  # type: ignore[attr-defined]
 
     try:
+        # Revalidating the cached stores can raise, so this runs inside the try.
+        # A store that fails revalidation then ends the run as failed, before
+        # the unopened stores are opened.
+        stores = tuple(dict.fromkeys((store, *validated_cached_vector_stores())))
+        for target in stores:
+            previous_dims.setdefault(target, target._embedding_dim)  # type: ignore[attr-defined]
         # Before the candidate is installed, while the outgoing model still
         # serves: the stores opened here record their prior width for a rollback.
         _open_unopened_stores(loop)
@@ -568,6 +573,15 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     if startup_refusal is not None:
         return startup_refusal
 
+    # The Ollama provider wins over memory.embed_model_path and over
+    # KIROCREW_EMBED_MODEL_PATH, so a model applied here would never serve, and
+    # its reconcile would compare it against the server's space and fail. It is
+    # checked before the env override, because unsetting the variable alone
+    # would leave this apply refused.
+    ollama_refusal = await _ollama_provider_refusal()
+    if ollama_refusal is not None:
+        return ollama_refusal
+
     # KIROCREW_EMBED_MODEL_PATH wins over memory.embed_model_path for the PATH,
     # but resolve_custom_model() always reads memory.embedding_dim from CONFIG.
     # So applying a model here while the env override is set would persist THIS
@@ -585,12 +599,6 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
             },
             status=409,
         )
-    # The Ollama provider wins over memory.embed_model_path, so a model applied
-    # here would never serve, and its reconcile would compare it against the
-    # server's space and fail. Refuse it like the env override above.
-    ollama_refusal = await _ollama_provider_refusal()
-    if ollama_refusal is not None:
-        return ollama_refusal
 
     prog = reembed_progress()
 
@@ -1135,6 +1143,9 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": f"{pip_err}. Click Enable to retry."}, status=500
                 )
+            # Local import: the hash lock is read only when faiss-cpu is installed.
+            from kiro_crew.extras import accelerator_pip_args
+
             try:
                 sandboxed_argv, cleanup = await wrap_argv_async(
                     isolated_python_argv(
@@ -1142,8 +1153,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         "pip",
                         "install",
                         "-q",
-                        "faiss-cpu",
-                        "--only-binary=:all:",
+                        *accelerator_pip_args("faiss-cpu"),
                     ),
                     mode="standard",
                     _prepare=wrap_argv,

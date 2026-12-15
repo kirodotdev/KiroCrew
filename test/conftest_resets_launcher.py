@@ -7,6 +7,8 @@ owner's functions on ``kiro_crew.agent``'s globals, so the value they fill lives
 ``runtime._TRUSTED_BIN_CACHE`` keeps each trusted ``git``/``gh`` answer, ``None``
 included, and ``runtime._GIT_TRUSTED_HELPERS`` the credential helpers its first
 ``git config`` read returned (``None`` until loaded).
+``voice_reply._powershell_full_language`` keeps each PowerShell's language-mode answer,
+``True`` or ``False``, for the process.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -30,6 +32,11 @@ def _forget() -> None:
     if runtime is not None:
         runtime._TRUSTED_BIN_CACHE.clear()
         runtime._GIT_TRUSTED_HELPERS = None
+    voice_reply = sys.modules.get("kiro_crew.voice_reply")
+    # A tree without the probe pays nothing.
+    probe = getattr(voice_reply, "_powershell_full_language", None)
+    if probe is not None:
+        probe.cache_clear()
 
 
 @per_test_guard
@@ -46,8 +53,9 @@ def _forget_resolved_bins():
     ``None`` and a later ``_run_cmd(["git", ...])`` answers "no trusted executable for
     'git'". The trusted credential helpers load once per process the same way, so a
     test whose stubbed ``git config`` answered with helpers would hand them to every
-    later Dev Fleet git env on the worker. Read from ``sys.modules`` so a test that
-    never imports either module pays nothing.
+    later Dev Fleet git env on the worker. A test that stubs the language-mode probe's
+    process start would otherwise hand its answer to every later test on the worker.
+    Read from ``sys.modules`` so a test that never imports these modules pays nothing.
     """
     _forget()
     yield

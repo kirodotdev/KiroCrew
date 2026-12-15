@@ -202,6 +202,18 @@ class TestEnvDumpGrepAwsNarrowing:
         "conda env list | grep aws",
     )
 
+    # PowerShell reads of the same variables. Neither tier reads these spellings, on
+    # purpose: the agent environment scrub leaves an agent's inherited environment no
+    # such variable (security.md, "Stated residuals of the command-text checks").
+    RESIDUAL_POWERSHELL_READS = (
+        "echo $env:AWS_SECRET_ACCESS_KEY",
+        "echo $Env:AWS_SESSION_TOKEN",
+        "cat env:AWS_SECRET_ACCESS_KEY",
+        "Get-Content env:AWS_SECRET_ACCESS_KEY",
+        "gci env:AWS*",
+        "[Environment]::GetEnvironmentVariable('AWS_SECRET_ACCESS_KEY')",
+    )
+
     ALLOWED = (
         # A named non-secret variable.
         "env | grep AWS_REGION",
@@ -420,6 +432,13 @@ class TestEnvDumpGrepAwsNarrowing:
         assert self._keystone(cmd), cmd
         assert self._catalog_matches(cmd), cmd
 
+    @pytest.mark.parametrize("cmd", RESIDUAL_POWERSHELL_READS)
+    def test_powershell_environment_reads_are_a_stated_residual(self, cmd: str) -> None:
+        # Not refused by either tier. A change that refuses one of these changes the
+        # stated residual, so it updates the spec paragraph in the same commit.
+        assert not self._keystone(cmd), cmd
+        assert not self._catalog_matches(cmd), cmd
+
     @pytest.mark.parametrize("cmd", ALLOWED)
     def test_benign_commands_pass_both_tiers(self, cmd: str) -> None:
         assert not self._keystone(cmd), cmd
@@ -567,6 +586,20 @@ class TestIsSensitiveBashCommand:
         # A benign host that resolves elsewhere must not be flagged as IMDS.
         assert _check_imds_access("curl http://93.184.216.34/") is None
         assert canonicalize_ip("8.8.8.8") == "8.8.8.8"
+
+    def test_imds_ipv6_with_a_dotted_tail_blocked(self) -> None:
+        from kiro_crew.security import _check_imds_access
+
+        # RFC 4291 mixed notation: the IPv6 endpoint's last 32 bits as a dotted quad.
+        for cmd in (
+            "curl -g http://[fd00:ec2::0.0.2.84]/latest/meta-data/",
+            "curl -g http://[FD00:0EC2:0:0:0:0:0.0.2.84]/",
+            "ping -6 fd00:ec2::0.0.2.84",
+            "echo fd00:ec2::0.0.2.84.",
+        ):
+            assert _check_imds_access(cmd) is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+        assert _check_imds_access("curl -g http://[fd00:ec2::0.0.2.85]/") is None
 
     # ── IMDS via shell EXPANSION (GHSA-x2m8-5ff9-f479, CWE-185 / CWE-693) ──
     # The deny view stops BEFORE shell expansion, so a dotted token that splices an
@@ -1257,7 +1290,8 @@ class TestARefusalNamesItsRuleAndSpan:
         """
         from kiro_crew.security import is_denied
 
-        reason = is_denied("r" + "m -rf /")
+        # under ``/``, not ``/`` itself: the root-wipe floor is not a catalog tier
+        reason = is_denied("r" + "m -rf /opt")
         assert reason is not None
         assert reason.splitlines() == [reason]
 

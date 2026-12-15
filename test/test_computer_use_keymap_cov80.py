@@ -10,7 +10,8 @@ exactly why the module refuses instead of guessing. Pinned here:
   before the split or the key part comes back empty;
 * the implied-shift resolutions (``$`` -> Shift+4, ``A`` -> Shift+a) and their
   agreement with the explicit ``shift+`` spelling;
-* ``char_keystroke``'s two refusals (empty string, unreachable character);
+* ``key_character``, which tells a character key (whose code is a US position)
+  from a named key;
 * ``shifted_glyph``, which hands a live-layout driver the glyph ``parse_spec``
   folds onto its US base key.
 """
@@ -21,6 +22,7 @@ import string
 
 import pytest
 
+from kiro_crew.computer_use import keymap
 from kiro_crew.computer_use.keymap import (
     FLAG_ALTERNATE,
     FLAG_COMMAND,
@@ -34,7 +36,6 @@ from kiro_crew.computer_use.keymap import (
     SHIFTED_CHARS,
     canonical_key,
     canonical_modifier,
-    char_keystroke,
     parse_key,
     parse_spec,
     shifted_glyph,
@@ -326,8 +327,9 @@ class TestParseSpecIsTheCrossPlatformSeam:
     def test_win_still_names_the_PHYSICAL_logo_key(self) -> None:
         """The one spelling that is about the key rather than the intent.
 
-        Folding it onto ctrl too would make ``win+d`` (Show Desktop) unreachable, so
-        the two must stay distinct.
+        Folding it onto ctrl too would make every logo-key chord unreachable, so the
+        two must stay distinct. Which logo-key chords Windows refuses is a policy
+        question (``policy.check_session_chord``), not a parsing one.
         """
         assert canonical_modifier("win") == "win"
         assert parse_spec("win+d") != parse_spec("ctrl+d")
@@ -346,22 +348,36 @@ class TestParseSpecIsTheCrossPlatformSeam:
         assert MODIFIER_NAMES == frozenset(MODIFIERS)
 
 
-class TestCharKeystroke:
-    def test_empty_string_has_no_keystroke(self) -> None:
-        assert char_keystroke("") is None
+class TestKeyCharacter:
+    def test_the_character_keys_are_the_letters_digits_and_punctuation(self) -> None:
+        chars = set(keymap.KEY_CHARACTERS.values())
+        assert chars == set(string.ascii_lowercase + string.digits + "-=[]\\;',./`")
+        assert keymap.KEY_CHARACTERS["slash"] == "/" and keymap.KEY_CHARACTERS["a"] == "a"
+        assert all(name == canonical_key(name) for name in keymap.KEY_CHARACTERS)
 
-    def test_unreachable_character_returns_none_rather_than_a_substitute(self) -> None:
-        assert char_keystroke("é") is None
-        assert char_keystroke("字") is None
+    @pytest.mark.parametrize(
+        ("spec", "char"),
+        [
+            ("a", "a"),
+            ("cmd+a", "a"),
+            ("cmd+shift+a", "a"),
+            ("A", "A"),
+            ("cmd+@", "@"),
+            ("shift+2", "2"),
+            ("slash", "/"),
+            ("ctrl+minus", "-"),
+        ],
+    )
+    def test_a_character_key_names_its_character(self, spec: str, char: str) -> None:
+        assert keymap.key_character(spec) == char
 
-    def test_plain_character(self) -> None:
-        assert char_keystroke("k") == (KEYCODES["k"], 0)
+    @pytest.mark.parametrize("spec", ["return", "cmd+space", "f5", "left", "keypad1", "delete"])
+    def test_a_named_key_names_none(self, spec: str) -> None:
+        assert keymap.key_character(spec) is None
 
-    def test_shifted_character_carries_the_shift_flag(self) -> None:
-        assert char_keystroke("%") == (KEYCODES["5"], FLAG_SHIFT)
-
-    def test_uppercase_character_carries_the_shift_flag(self) -> None:
-        assert char_keystroke("Z") == (KEYCODES["z"], FLAG_SHIFT)
+    def test_an_unknown_key_is_refused(self) -> None:
+        with pytest.raises(KeyParseError):
+            keymap.key_character("cmd+nosuchkey")
 
 
 class TestShiftedGlyph:

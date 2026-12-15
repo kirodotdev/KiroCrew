@@ -7,6 +7,7 @@ slug collision with an existing record.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Iterator, Mapping
 from datetime import datetime
@@ -487,6 +488,6 @@ async def api_artifact_materialize(request: web.Request) -> web.Response:
     # the older text. This response only: the value describes this call, so the
     # artifact record would carry it empty on every GET and LIST, and would keep
     # naming a collision after the artifact that caused it is deleted.
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     payload["slug_collided_with"] = collided_with
     return _json_response(payload)

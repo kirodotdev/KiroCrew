@@ -108,6 +108,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.llm_helpers_parts.background_turns import (  # noqa: F401
         BackgroundAdmissionRefused,
+        _background_backend_override,
         _background_crew_log_owner,
         _background_spawn_backend,
         _cleanup_memory_consolidation_session,
@@ -211,6 +212,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
+        _discard_failed_prompt,
         _join_continued,
         _without_retried_stalls,
         stream_and_collect,
@@ -236,6 +238,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import (  # noqa: F401
+        model_registry,
         name_grant,
         permission_floor,
     )
@@ -264,6 +267,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         resolve_billing_stats,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        EVENT_SUBAGENT_ACTIVITY,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         STOP_RECOVERY_MAX_RETRIES,
@@ -299,6 +303,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import (  # noqa: F401
         _EDIT_TOOL_KIND,
         _normalize_tool_name,
+        effective_denied_regexes_from_config,
         fire_tool_hooks,
         get_global_hook_store,
         hook_gate_kwargs,
@@ -327,6 +332,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.platform.context import redact_via_context  # noqa: F401
     from kiro_crew.platform.tool_paths import (  # noqa: F401
+        DOCUMENT_BODY_KEYS,
         FETCH_PATH_FREE_FIELDS,
     )
     from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS as _WRITE_PLANE_KINDS  # noqa: F401
@@ -340,6 +346,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security import (  # noqa: F401
         MAX_SCANNABLE_COMMAND_CHARS,
         MAX_SCANNABLE_SOURCE_BODY_CHARS,
+        enabled_rule_ids,
         is_denied,
         is_denied_synthesized_target,
         is_sensitive_bash_command,

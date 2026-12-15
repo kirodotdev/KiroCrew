@@ -3,68 +3,78 @@ stable release the remote advertises.
 
 Two layers of test:
 
-* **Composition**, over a fake git layer (``runtime._run_cmd`` and the two reused
-  ``worktree.py`` helpers replaced): the action resolves the newest stable tag by
+* **Composition**, over a fake git layer (``runtime._run_cmd`` and the two backend SDK
+  git helpers replaced): the action resolves the newest stable tag by
   SEMVER, checks out the commit the remote ADVERTISES for it, refuses an
   unadvertised or retracted tag, refuses a repo that declares a checkout filter,
   and cleans up a half-made worktree.
+  These tests are in this module.
 
 * **Real git**, driving ``create_release_worktree`` end to end against a local
   origin with direct (non-sandboxed) git runners that apply the SAME ``-c``
   overrides and ``--includes`` filter probe the gateway's strict-tier path does:
   a planted ``filter.<name>.smudge`` is refused and never runs, a ``post-checkout``
   hook does not run, and a clean repo lands detached on the tag's peeled commit.
+  These tests are in ``test_dev_fleet_release_worktree_real_git.py``.
 
 The one property a unit test cannot exercise -- that the checkout runs at the
 gateway's STRICT tier, so ``~/.aws`` and an ``include.path`` pointing at it are
 bind-masked from the git child wherever an OS sandbox backend runs it -- is pinned by
-identity: the action uses ``worktree.py``'s strict-tier ``_run_git`` and
-filter-refusing ``_checkout_filter`` verbatim
-(``test_the_checkout_uses_the_strict_tier_gateway_primitives``).
+identity: the action uses the backend SDK's ``run_git_isolated``, the worktree route's
+strict-tier runner looked up at call time, and its filter-refusing ``_checkout_filter``
+through the backend SDK's ``checkout_filter_reason``, which answers with it at call time
+(``test_the_checkout_uses_the_sdk_strict_git_runner``). Where that runner refuses for
+want of the strict sandbox or of a trusted git, each local step runs through
+``runtime._run_cmd`` at the strict tier instead, with the route runner's own switches
+(``test_the_fallback_runs_the_route_runners_command_no_wider``), and only for those two
+refusals (``test_only_a_missing_sandbox_or_git_takes_the_fallback``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
-import re
-import shlex
-import shutil
 import subprocess
-import sys
 import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
-from git_maintenance_helpers import git_maintenance_off_entries
-from redaction_structured_cases import github_classic
+from dev_fleet_release_worktree_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _Completed,
+    _default_agent_tier,
+    _set_agent_tier,
+)
 
 from kiro_crew.apps.builtins.dev_fleet import release_worktree, repository, runtime
 from kiro_crew.dashboard.handlers import worktree as dash_worktree
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
-requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
-
 _PEELED = "1" * 40  # the commit an annotated tag peels to -- what a checkout lands on
 _TAGOBJ = "2" * 40  # the tag object's own oid (the non-peel ls-remote line)
 
 
-class _Completed:
-    """A stand-in for ``subprocess.CompletedProcess`` as ``_run_git`` returns it."""
+_FALLBACK_PREFIX = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
 
-    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
-        self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = stderr
+
+def _strict_unavailable(kind: str = "no_backend") -> Exception:
+    """``run_git_isolated``'s refusal when the strict sandbox is not available on the
+    host, as the pinned Kiro Crew raises it: that detail, the host's kind, no cause."""
+    return release_worktree.SandboxUnavailableError(
+        "this host has no OS sandbox backend to run git in at the strict tier, so no git "
+        "was run",
+        kind,
+        release_worktree._NO_STRICT_BACKEND_DETAIL,
+    )
 
 
 class _FakeGit:
     """Records every git call the action makes and answers the reads it needs.
 
-    ``runtime._run_cmd`` carries the network calls (ls-remote, fetch); ``_run_git``
+    ``runtime._run_cmd`` carries the network calls (ls-remote, fetch); ``run_git_isolated``
     carries the strict-tier local calls (the worktree-list probe, rev-parse, worktree
-    add, symbolic-ref).
+    add, symbolic-ref), and ``runtime._run_cmd`` again any of those ``_local_git`` sends
+    there after a refusal it takes.
     Both are recorded so a test can assert that a refusal happened BEFORE a fetch or
     a checkout.
     """
@@ -88,6 +98,8 @@ class _FakeGit:
         sandbox_missing_on: str | None = None,
         promisor: str = "",
         config_rc: int = 0,
+        strict_refusal: BaseException | None = None,
+        fallback: str = "refuse",
     ) -> None:
         self._tags = tags
         self._advertised = advertised  # peeled commit the confirm ls-remote returns
@@ -101,7 +113,8 @@ class _FakeGit:
         self._worktrees = worktrees
         self._locked = locked  # of those, the ones `git worktree list` reports as locked
         self._list_rc = list_rc  # the exit status of that listing (non-zero => unreadable)
-        # A local step ("worktree-list" or "verify") whose git `_run_git` reports as timed out.
+        # A local step ("worktree-list", "promisor" or "verify") whose git
+        # `run_git_isolated` reports as timed out.
         self._times_out_on = times_out_on
         # The add refuses because another writer took the path after the claim and
         # populated it: git exits non-zero and leaves that writer's tree in place.
@@ -110,8 +123,16 @@ class _FakeGit:
             remove_rc  # the exit status of `git worktree remove` (non-zero => refused)
         )
         # The one step that meets a missing sandbox: a network step (see `_step`) gets
-        # `_run_cmd`'s no-sandbox refusal, the `worktree-list` probe `_run_git`'s raise.
+        # `_run_cmd`'s no-sandbox refusal; a local step ("worktree-list", "promisor",
+        # "verify", "add" or "readback") gets `run_git_isolated`'s, and then, through
+        # `_local_git`, `_run_cmd`'s (a host with no backend and no opt-in).
         self._sandbox_missing_on = sandbox_missing_on
+        # What every local step's `run_git_isolated` raises, once it is recorded.
+        self._strict_refusal = strict_refusal
+        # How `_run_cmd` answers a local step `_local_git` sends it: "refuse" (no sandbox
+        # backend and no opt-in), "run" (a backend, or the operator's opt-in: the step's
+        # usual answer) or "unresolved" (no git in the app's own lookup either).
+        self._fallback = fallback
         # What `git config --list -z` prints: NUL-ended `key\nvalue` entries, of which only
         # the promisor keys matter. Empty is a clone with none set (a full clone).
         self._promisor = promisor
@@ -122,6 +143,9 @@ class _FakeGit:
         self.run_git_calls: list[list[str]] = []
         # The calls (as recorded, without the flag) that ran with `--no-replace-objects`.
         self.no_replace_calls: list[list[str]] = []
+        # Every local step as `run_git_isolated` was asked for it, and as `_run_cmd` got it.
+        self.local_calls: list[tuple[list[str], str]] = []
+        self.fallback_calls: list[tuple[list[str], str]] = []
 
     @staticmethod
     def _step(cmd: list[str]) -> str:
@@ -140,7 +164,23 @@ class _FakeGit:
             blocks.append(f"worktree {path}\nHEAD {'a' * 40}\n{head}\n{lock}")
         return "\n".join(blocks) + "\n"
 
+    def _run_fallback(self, cmd: list[str], kw: dict[str, Any]) -> tuple[int, str, str]:
+        """``_run_cmd``'s answer to a local step ``_local_git`` sent it."""
+        self.fallback_calls.append((list(cmd), str(kw.get("cwd"))))
+        self.kwargs_by_step.setdefault("local", []).append(dict(kw))
+        if self._fallback == "refuse":
+            return -1, "", "sandbox unavailable: no OS sandbox backend"
+        if self._fallback == "unresolved":
+            return -1, "", f"{runtime._UNRESOLVED_TOOL_PREFIX}'git' in {runtime._TRUSTED_PATH}"
+        args = cmd[len(_FALLBACK_PREFIX) :]
+        if args[:2] == ["-c", "core.longpaths=true"]:
+            args = args[2:]
+        proc = self._answer(args)
+        return proc.returncode, proc.stdout, proc.stderr
+
     async def run_cmd(self, cmd: list[str], **_kw: Any) -> tuple[int, str, str]:
+        if cmd[: len(_FALLBACK_PREFIX)] == _FALLBACK_PREFIX:
+            return self._run_fallback(cmd, _kw)
         self.run_cmd_calls.append(list(cmd))
         step = self._step(cmd)
         self.kwargs_by_step.setdefault(step, []).append(dict(_kw))
@@ -167,7 +207,19 @@ class _FakeGit:
             )
         return 1, "", f"unexpected run_cmd argv: {cmd}"
 
+    def _refuse_if_sandbox_missing(self, step: str) -> None:
+        """``run_git_isolated``'s own signal when *step* is the one that meets a host with
+        no OS sandbox backend: ``SandboxUnavailableError``, with no git started."""
+        if self._sandbox_missing_on == step:
+            raise _strict_unavailable()
+
     def run_git(self, args: list[str], cwd: str, **_kw: Any) -> _Completed:
+        self.local_calls.append((list(args), str(cwd)))
+        if self._strict_refusal is not None:
+            raise self._strict_refusal
+        return self._answer(list(args))
+
+    def _answer(self, args: list[str]) -> _Completed:
         if args[:1] == ["--no-replace-objects"]:
             args = args[1:]
             self.no_replace_calls.append(list(args))
@@ -177,30 +229,31 @@ class _FakeGit:
                 raise subprocess.TimeoutExpired(
                     cmd="git worktree list", timeout=FALLBACK_TIMEOUT_SECS
                 )
-            if self._sandbox_missing_on == "worktree-list":
-                # `_run_git`'s own signal when it refuses a spawn for want of an OS
-                # sandbox backend (none exists, and unsandboxed execution is not permitted).
-                raise release_worktree.SandboxUnavailable("no OS sandbox backend")
+            self._refuse_if_sandbox_missing("worktree-list")
             if self._list_rc:
                 return _Completed(self._list_rc, "", "fatal: cannot read worktree records")
             return _Completed(0, self._porcelain(), "")
         if args == ["config", "--list", "-z"]:
             if self._times_out_on == "promisor":
                 raise subprocess.TimeoutExpired(cmd="git config", timeout=FALLBACK_TIMEOUT_SECS)
+            self._refuse_if_sandbox_missing("promisor")
             if self._config_rc:
                 return _Completed(self._config_rc, "", "fatal: bad config line 1")
             return _Completed(0, self._promisor, "")
         if args[:1] == ["rev-parse"] and "--verify" in args:
             if self._times_out_on == "verify":
                 raise subprocess.TimeoutExpired(cmd="git rev-parse", timeout=FALLBACK_TIMEOUT_SECS)
+            self._refuse_if_sandbox_missing("verify")
             if self._present_oid is None:
                 return _Completed(1, "", "")
             return _Completed(0, self._present_oid + "\n", "")
         if args == ["rev-parse", "HEAD"]:
+            self._refuse_if_sandbox_missing("readback")
             return _Completed(0, _PEELED + "\n", "")
         if args[:1] == ["symbolic-ref"]:
             return _Completed(1 if self._detached else 0, "", "")
         if args[:2] == ["worktree", "add"]:
+            self._refuse_if_sandbox_missing("add")
             if self._add_exc is not None:
                 raise self._add_exc
             if self._add_loses_path:
@@ -243,44 +296,24 @@ def _install(
     filter_exc: BaseException | None = None,
 ):
     monkeypatch.setattr(runtime, "_run_cmd", fake.run_cmd)
-    monkeypatch.setattr(release_worktree, "_run_git", fake.run_git)
+    monkeypatch.setattr(release_worktree, "run_git_isolated", fake.run_git)
 
     def _filter(_root: str) -> str:
         if filter_raises:
-            raise release_worktree.SandboxUnavailable("no sandbox backend")
+            raise release_worktree.SandboxUnavailableError(
+                "no sandbox backend", "no_backend", "no sandbox backend"
+            )
         if filter_exc is not None:
             raise filter_exc
         return filter_key
 
-    monkeypatch.setattr(release_worktree, "_checkout_filter", _filter)
+    monkeypatch.setattr(release_worktree, "checkout_filter_reason", _filter)
 
 
 def _shell_quoted(path: str) -> str:
     from kiro_crew.shell_quoting import shell_quoted
 
     return shell_quoted(path)
-
-
-@pytest.fixture(autouse=True)
-def _default_agent_tier(_floor_monkeypatch):
-    """Resolve the agent tier to ``standard`` by default, so the composition tests do
-    not depend on the host's ``agent.sandbox`` (and skip a real config load). The two
-    tier-specific tests override this with :func:`_set_agent_tier`.
-
-    Patches through ``_floor_monkeypatch`` (D11): an autouse fixture must not use the
-    shared ``monkeypatch``, which a test calling ``monkeypatch.undo()`` would lift."""
-    _set_agent_tier(_floor_monkeypatch, "standard")
-
-
-def _set_agent_tier(monkeypatch, tier: str) -> None:
-    """Pin what :func:`release_worktree._network_tier` reads as the effective agent tier.
-
-    ``effective_sandbox_mode`` is stubbed to identity (its governance-floor clamp is the
-    sandbox layer's own contract, tested there); this fixes the *input* so the test
-    exercises the threading of that tier into the network calls, which is this module's
-    job."""
-    monkeypatch.setattr(release_worktree.sandbox_tiers, "configured_sandbox_mode", lambda: tier)
-    monkeypatch.setattr(release_worktree.sandbox_tiers, "effective_sandbox_mode", lambda m: m)
 
 
 # composition
@@ -495,27 +528,301 @@ async def test_no_sandbox_backend_is_a_503_shaped_refusal(repo, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", ["list", "confirm", "worktree-list", "fetch"])
+async def test_the_gateway_probe_without_a_sandbox_is_the_same_refusal(repo, monkeypatch):
+    """The filter probe is the backend SDK's ``checkout_filter_reason``, which turns the
+    gateway's ``SandboxUnavailable`` into the SDK's ``SandboxUnavailableError``. The
+    action answers that with the refusal the gateway's own class got, word for word,
+    before anything is fetched or checked out."""
+    fake = _FakeGit()
+    monkeypatch.setattr(runtime, "_run_cmd", fake.run_cmd)
+    monkeypatch.setattr(release_worktree, "run_git_isolated", fake.run_git)
+
+    def _no_backend(*_a, **_kw):
+        raise dash_worktree.SandboxUnavailable("no OS sandbox backend")
+
+    monkeypatch.setattr(dash_worktree, "_run_git", _no_backend)
+    got = await release_worktree.create_release_worktree()
+    assert got == {"ok": False, "code": "sandbox_unavailable", "error": "no OS sandbox backend"}
+    assert fake.added_worktree_argv() is None
+    assert not any(c for c in fake.run_cmd_calls if fake._step(c) == "fetch")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "step", ["list", "confirm", "worktree-list", "promisor", "fetch", "verify", "add", "readback"]
+)
 async def test_a_missing_sandbox_answers_sandbox_unavailable_on_every_step(repo, monkeypatch, step):
     """A host with no OS sandbox backend that does not permit unsandboxed execution answers
     ``sandbox_unavailable`` (the route's 503) whichever step meets it first -- either
-    ls-remote read or the fetch (``_run_cmd``'s refusal), or the strict worktree-list probe
-    (``_run_git``'s ``SandboxUnavailable``) -- with the same bare reason. Nothing is
-    checked out."""
+    ls-remote read or the fetch (``_run_cmd``'s refusal), or a strict local step
+    (``run_git_isolated`` refuses, and ``_local_git`` sends the step to ``_run_cmd``, which
+    refuses too) -- with the same bare reason. Each local step catches the SDK's class, so
+    none escapes as a 500. Nothing is left checked out: a refused add releases its claim,
+    and a refused readback removes the tree this request's own add made."""
     fake = _FakeGit(sandbox_missing_on=step)
     _install(monkeypatch, fake)
     got = await release_worktree.create_release_worktree()
     assert got == {"ok": False, "code": "sandbox_unavailable", "error": "no OS sandbox backend"}
-    assert fake.added_worktree_argv() is None
-    if step != "fetch":
+    local = step in ("worktree-list", "promisor", "verify", "add", "readback")
+    assert len(fake.fallback_calls) == (1 if local else 0), fake.fallback_calls
+    dest = release_worktree.worktree_path(repo)
+    removed = ["worktree", "remove", "--force", "--force", dest] in fake.run_git_calls
+    if step in ("add", "readback"):
+        assert fake.added_worktree_argv() is not None
+        assert removed is (step == "readback")
+        if step == "add":
+            assert not Path(dest).exists(), "the claim was not released"
+    else:
+        assert fake.added_worktree_argv() is None
+        assert not removed
+    if step in ("list", "confirm", "worktree-list", "promisor"):
         assert not any(c for c in fake.run_cmd_calls if fake._step(c) == "fetch")
+
+
+_NO_TRUSTED_GIT = "no git in the fixed system directories, so no git was run"
+
+
+@pytest.mark.asyncio
+async def test_no_git_in_the_fixed_folders_takes_the_apps_git_path(repo, monkeypatch):
+    """``run_git_isolated`` raises ``FileNotFoundError`` when the fixed system folders hold
+    no git, and the SDK's lookup agrees. Each local step then runs through ``_run_cmd``,
+    whose own lookup finds the git the network steps already ran, and the worktree is
+    created as before."""
+    fake = _FakeGit(strict_refusal=FileNotFoundError(_NO_TRUSTED_GIT), fallback="run")
+    _install(monkeypatch, fake)
+    monkeypatch.setattr(release_worktree, "trusted_git_bin", lambda: None)
+    got = await release_worktree.create_release_worktree()
+    assert got["ok"] is True and got["oid"] == _PEELED, got
+    long_paths = ["-c", "core.longpaths=true"] if release_worktree.IS_WINDOWS else []
+    assert fake.fallback_calls == [
+        ([*_FALLBACK_PREFIX, *long_paths, *args], cwd) for args, cwd in fake.local_calls
+    ]
+    assert len(fake.fallback_calls) == 6
+
+
+@pytest.mark.asyncio
+async def test_no_git_in_the_fixed_folders_or_the_apps_lookup_refuses_before_the_fetch(
+    repo, monkeypatch
+):
+    """The one host where a local step finds no git at all: neither the fixed folders nor
+    the app's own lookup hold one, although the ls-remote reads found it (it went away
+    between them). The first local step refuses ``git_failed`` with ``_run_cmd``'s
+    reason -- never a 500 -- before anything is fetched or checked out."""
+    fake = _FakeGit(strict_refusal=FileNotFoundError(_NO_TRUSTED_GIT), fallback="unresolved")
+    _install(monkeypatch, fake)
+    monkeypatch.setattr(release_worktree, "trusted_git_bin", lambda: None)
+    got = await release_worktree.create_release_worktree()
+    assert got["ok"] is False and got["code"] == "git_failed", got
+    assert runtime._UNRESOLVED_TOOL_PREFIX in got["error"]
+    assert len(fake.fallback_calls) == 1
+    assert not any(c for c in fake.run_cmd_calls if fake._step(c) == "fetch")
+    assert not Path(release_worktree.worktree_path(repo)).exists()
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_runs_the_route_runners_command_no_wider(repo, monkeypatch):
+    """Where the strict sandbox is not available, each local step goes to ``_run_cmd`` as
+    the same command the route's runner ran: in the same order and folder, the step's
+    own argv after git, the ``core.hooksPath``/``core.fsmonitor`` pair and, on Windows,
+    ``core.longpaths``; at the strict tier, which adds no credential helper; with the
+    route's 120-second bound, ``GIT_TERMINAL_PROMPT=0`` and nothing else added to the
+    environment; and with the sandboxed hook-name scan, which refuses on any error. The
+    answer is the strict path's."""
+    strict = _FakeGit()
+    _install(monkeypatch, strict)
+    want = await release_worktree.create_release_worktree()
+    assert want["ok"] is True, want
+    os.rmdir(release_worktree.worktree_path(repo))  # the fake's add leaves the empty claim
+
+    fell_back = _FakeGit(strict_refusal=_strict_unavailable(), fallback="run")
+    _install(monkeypatch, fell_back)
+    got = await release_worktree.create_release_worktree()
+    assert got == want
+    long_paths = ["-c", "core.longpaths=true"] if release_worktree.IS_WINDOWS else []
+    assert fell_back.local_calls == strict.local_calls
+    assert len(strict.local_calls) == 6
+    assert fell_back.fallback_calls == [
+        ([*_FALLBACK_PREFIX, *long_paths, *args], cwd) for args, cwd in strict.local_calls
+    ]
+    for kw in fell_back.kwargs_by_step["local"]:
+        assert kw.pop("env") == {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        kw.pop("cwd")
+        assert kw == {
+            "timeout": dash_worktree._GIT_TIMEOUT,
+            "mode": "strict",
+            "sandboxed_hook_scan": True,
+        }
+    assert "local" not in strict.kwargs_by_step
+
+
+class _AsyncioSpy:
+    """``asyncio`` for one module, recording each ``wait_for`` bound."""
+
+    def __init__(self) -> None:
+        self.timeouts: list[float | None] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+    async def wait_for(self, aw: Any, timeout: float | None) -> Any:
+        self.timeouts.append(timeout)
+        return await asyncio.wait_for(aw, timeout)
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_spawn_carries_no_helper_and_starts_limited(tmp_path, monkeypatch):
+    """What the real ``runtime._run_cmd`` makes of a step ``_local_git`` sends it: git from
+    the app's own lookup, the hook-name scan and the spawn both prepared at the strict
+    tier, the scan run with that same git, no credential helper even where the install
+    has one, ``PATH`` pinned, ``GIT_TERMINAL_PROMPT=0``, the resource-limited start, and
+    the 120-second bound on the read."""
+    # Named `git`: `_run_cmd` lists the hooks of a command whose program is git by name.
+    git = str(tmp_path / "bin" / "git")
+    scans: list[dict[str, Any]] = []
+    preps: list[dict[str, Any]] = []
+    starts: list[dict[str, Any]] = []
+
+    def _refused(_args, _cwd, **_kw):
+        raise _strict_unavailable()
+
+    async def _scan(target, *, mode, env, git):
+        scans.append({"target": target, "mode": mode, "git": git})
+        return ["-c", "hook.demo.enabled=false"]
+
+    async def _prepare(cmd, *, mode, env):
+        preps.append({"cmd": list(cmd), "mode": mode, "env": dict(env)})
+        return list(cmd), dict(env), None
+
+    class _Proc:
+        returncode = 0
+        pid = 0
+
+        async def communicate(self):
+            return _PEELED.encode() + b"\n", b""
+
+    async def _start(*cmd, **kw):
+        starts.append({"cmd": list(cmd), **kw})
+        return _Proc()
+
+    spy = _AsyncioSpy()
+    monkeypatch.setattr(release_worktree, "run_git_isolated", _refused)
+    monkeypatch.setattr(runtime, "_trusted_bin", lambda name: git if name == "git" else None)
+    monkeypatch.setattr(runtime, "git_hook_disable_args_async", _scan)
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
+    monkeypatch.setattr(runtime, "create_subprocess_limited", _start)
+    monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", {"KC_TEST_CREDENTIAL_HELPER": "1"})
+    monkeypatch.setattr(runtime, "asyncio", spy)
+
+    proc = await release_worktree._local_git(["rev-parse", "HEAD"], str(tmp_path))
+    assert (proc.returncode, proc.stdout) == (0, _PEELED + "\n")
+    assert scans == [{"target": str(tmp_path), "mode": "strict", "git": git}]
+    [prep] = preps
+    long_paths = ["-c", "core.longpaths=true"] if release_worktree.IS_WINDOWS else []
+    assert prep["cmd"] == [
+        git,
+        "-c",
+        "hook.demo.enabled=false",
+        *_FALLBACK_PREFIX[1:],
+        *long_paths,
+        "rev-parse",
+        "HEAD",
+    ]
+    assert prep["mode"] == "strict"
+    env = prep["env"]
+    assert "KC_TEST_CREDENTIAL_HELPER" not in env
+    assert env["PATH"] == runtime._TRUSTED_PATH
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+    assert {k: env[k] for k in runtime._GIT_ENV_NEUTRALIZERS} == runtime._GIT_ENV_NEUTRALIZERS
+    [start] = starts
+    assert start["cmd"] == prep["cmd"] and start["cwd"] == str(tmp_path)
+    assert spy.timeouts == [dash_worktree._GIT_TIMEOUT]
+
+
+def _refusal_from_the_pinned_runner(monkeypatch, tmp_path, case: str) -> BaseException:
+    """The raise the pinned Kiro Crew's real ``run_git_isolated`` makes on a host in
+    *case*, built by patching only what it reads about the host."""
+    from kiro_crew import platform_compat, sandbox
+    from kiro_crew.apps import backend_sdk
+    from kiro_crew.apps.backend_sdk import _platform
+
+    monkeypatch.setattr(_platform, "ensure_context", lambda: None)
+    monkeypatch.setattr(sandbox, "enclosing_sandbox_tier", lambda: None)
+    monkeypatch.setattr(sandbox, "credential_mask_applies", lambda _tier: True)
+    monkeypatch.setattr(sandbox, "unavailable_remedy", lambda: "")
+    monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: str(tmp_path / "git"))
+    if case in ("no_backend", "transient", "foreign_sandbox"):
+        monkeypatch.setattr(sandbox, "credential_mask_applies", lambda _tier: False)
+        monkeypatch.setattr(sandbox, "unavailable_kind", lambda: case)
+    elif case == "no_trusted_git":
+        monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: None)
+    elif case == "enclosing":
+        monkeypatch.setattr(sandbox, "enclosing_sandbox_tier", lambda: "standard")
+    elif case == "runner_tier":
+        monkeypatch.setattr(dash_worktree, "_SANDBOX_MODE", "standard")
+    elif case == "launcher":
+
+        def _launcher_refused(*_a, **_kw):
+            raise dash_worktree.SandboxUnavailable("sandbox: unshare(NEWNS) failed: errno 1")
+
+        monkeypatch.setattr(dash_worktree, "_run_git", _launcher_refused)
+    with pytest.raises((release_worktree.SandboxUnavailableError, FileNotFoundError)) as raised:
+        backend_sdk.run_git_isolated(["status"], str(tmp_path))
+    return raised.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case, falls_back",
+    [
+        ("no_backend", True),
+        ("transient", True),
+        ("foreign_sandbox", True),
+        ("no_trusted_git", True),
+        ("enclosing", False),
+        ("launcher", False),
+        ("runner_tier", False),
+        ("timeout", False),
+        ("os_enoent", False),
+    ],
+)
+async def test_only_a_missing_sandbox_or_git_takes_the_fallback(
+    repo, tmp_path, monkeypatch, case, falls_back
+):
+    """``_local_git`` sends a step to ``_run_cmd`` for two of ``run_git_isolated``'s raises
+    only: the strict sandbox is not available (any kind the pinned gateway names for
+    that), and no git is in the fixed folders. Each refusal is the pinned runner's own
+    raise. Every other raise -- an enclosing sandbox at a looser tier, a launcher
+    refusal, a runner at another tier, a timeout, a ``FileNotFoundError`` from the OS
+    while a trusted git exists -- keeps its answer, and no step reaches ``_run_cmd``."""
+    if case == "timeout":
+        refusal: BaseException = subprocess.TimeoutExpired(["git"], dash_worktree._GIT_TIMEOUT)
+    elif case == "os_enoent":
+        refusal = FileNotFoundError(2, "No such file or directory", str(tmp_path / "gone"))
+        monkeypatch.setattr(release_worktree, "trusted_git_bin", lambda: str(tmp_path / "git"))
+    else:
+        refusal = _refusal_from_the_pinned_runner(monkeypatch, tmp_path, case)
+    assert release_worktree._takes_the_fallback(refusal) is falls_back
+    fake = _FakeGit(strict_refusal=refusal, fallback="run")
+    _install(monkeypatch, fake)
+    got = await release_worktree.create_release_worktree()
+    if falls_back:
+        assert got["ok"] is True, got
+        assert len(fake.fallback_calls) == 6
+        return
+    assert not fake.fallback_calls
+    if isinstance(refusal, release_worktree.SandboxUnavailableError):
+        reason = runtime._redact(str(refusal))
+        assert got == {"ok": False, "code": "sandbox_unavailable", "error": reason}
+    else:
+        assert got["ok"] is False and got["code"] == "git_failed", got
 
 
 @pytest.mark.asyncio
 async def test_every_network_step_engages_the_sandboxed_scan_and_the_output_cap(repo, monkeypatch):
-    """The release path passes both ``_run_cmd`` opt-ins on all three network steps --
-    the two ls-remote reads and the fetch -- and the local worktree-list probe runs
-    strict through ``_run_git``, never through ``_run_cmd``."""
+    """The release path passes all three ``_run_cmd`` opt-ins on all three network steps
+    -- the two ls-remote reads and the fetch -- so each runs at the install's own tier,
+    and the local worktree-list probe runs strict through ``run_git_isolated``, never
+    through ``_run_cmd``."""
     fake = _FakeGit()
     _install(monkeypatch, fake)
     got = await release_worktree.create_release_worktree()
@@ -525,6 +832,7 @@ async def test_every_network_step_engages_the_sandboxed_scan_and_the_output_cap(
     for kw in network:
         assert kw.get("sandboxed_hook_scan") is True
         assert kw.get("max_output_bytes") == release_worktree._MAX_NETWORK_OUTPUT_BYTES
+        assert kw.get("at_install_tier") is True
     assert ["worktree", "list", "--porcelain"] in fake.run_git_calls
     assert not any("worktree" in c for c in fake.run_cmd_calls)
 
@@ -657,7 +965,7 @@ async def test_a_tree_that_did_not_land_detached_is_removed(repo, monkeypatch):
 async def test_a_local_step_that_cannot_complete_refuses_instead_of_raising(
     repo, monkeypatch, step
 ):
-    """`_run_git` raises when git times out or cannot be spawned. A local step before the
+    """`run_git_isolated` raises when git times out or cannot be spawned. A local step before the
     checkout that meets that refuses `git_failed` -- it never escapes as a 500 -- and
     nothing is checked out."""
     timeout = subprocess.TimeoutExpired(cmd="git", timeout=FALLBACK_TIMEOUT_SECS)
@@ -750,7 +1058,7 @@ async def test_a_cancel_mid_checkout_settles_the_transaction_before_it_unwinds(
             assert proceed.wait(timeout=10), "the test never released the checkout"
         return answer(args, cwd, **kw)
 
-    monkeypatch.setattr(release_worktree, "_run_git", _held_add)
+    monkeypatch.setattr(release_worktree, "run_git_isolated", _held_add)
     task = asyncio.create_task(release_worktree.create_release_worktree())
     try:
         await async_wait_until(entered.is_set, describe=lambda: "the checkout never started")
@@ -818,6 +1126,26 @@ async def test_network_steps_clamp_up_to_the_agent_tier_on_a_strict_install(repo
     assert fake.run_cmd_modes and all(m == "strict" for m in fake.run_cmd_modes)
 
 
+def test_the_network_tier_only_ever_clamps_up(monkeypatch):
+    """The clamp is the backend SDK's ``stricter_sandbox_mode``: every tier of the
+    gateway's strictness order comes out at ``standard`` or the tier itself, whichever
+    is stricter, so the network steps are never less confined than the agent's tier."""
+    from kiro_crew.apps import backend_sdk
+    from kiro_crew.platform.governance import _ORDINAL_SCALES
+
+    assert release_worktree.stricter_sandbox_mode is backend_sdk.stricter_sandbox_mode
+    assert not hasattr(release_worktree, "sandbox_tiers"), "the private tier module is gone"
+    scale = list(_ORDINAL_SCALES["sandbox"])
+    assert "standard" in scale and "strict" in scale
+    floor = scale.index("standard")
+    for agent in scale:
+        _set_agent_tier(monkeypatch, agent)
+        got = release_worktree._network_tier()
+        assert got in scale, (agent, got)
+        assert scale.index(got) == max(scale.index(agent), floor), (agent, got)
+        assert scale.index(got) >= scale.index(agent), f"{agent!r} was lowered to {got!r}"
+
+
 @pytest.mark.asyncio
 async def test_a_private_remote_unfetchable_at_a_stricter_tier_is_refused_with_a_worded_reason(
     repo, monkeypatch
@@ -840,746 +1168,25 @@ async def test_a_private_remote_unfetchable_at_a_stricter_tier_is_refused_with_a
     assert "tier" not in got2["error"]
 
 
-def test_the_checkout_uses_the_strict_tier_gateway_primitives():
+def test_the_checkout_uses_the_sdk_strict_git_runner(monkeypatch):
     """The property no unit test can run -- that the checkout masks ~/.aws and an
     include.path pointing at it -- is the STRICT tier's. Pin that the action uses
-    exactly ``worktree.py``'s strict-tier ``_run_git`` and filter-refusing
-    ``_checkout_filter`` rather than a re-implementation, so that guarantee holds."""
+    exactly the backend SDK's ``run_git_isolated`` (the worktree route's strict-tier
+    runner, looked up at call time) and the route's filter-refusing ``_checkout_filter``
+    rather than a re-implementation, so that guarantee holds. The filter probe is
+    reached through the backend SDK's ``checkout_filter_reason``, which answers with
+    ``worktree.py``'s own verdict, looked up at call time."""
+    from kiro_crew.apps import backend_sdk
+
     assert dash_worktree._SANDBOX_MODE == "strict"
-    assert release_worktree._run_git is dash_worktree._run_git
-    assert release_worktree._checkout_filter is dash_worktree._checkout_filter
-
-
-# real git: filter refused and never run, hook suppressed, clean repo lands
-def _fixture_env(home: Path) -> dict[str, str]:
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(home),
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_SYSTEM": os.devnull,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@e.invalid",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@e.invalid",
-    }
-    # This env points GIT_CONFIG_GLOBAL away from the suite's floor, so it carries the
-    # floor's auto-maintenance-off keys itself: no commit here leaves a detached
-    # `git maintenance run --auto` behind.
-    env.update(git_maintenance_off_entries(env))
-    return env
-
-
-def _git(env: dict[str, str], cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=FALLBACK_TIMEOUT_SECS,
-    )
-
-
-def _neutralized_net_env(env: dict[str, str]) -> dict[str, str]:
-    """``env`` with the production NETWORK neutralizers applied, as ``runtime._run_cmd``
-    applies them to every ls-remote/fetch (``_GIT_ENV_NEUTRALIZERS``: transports pinned,
-    ``core.sshCommand`` pinned to ``ssh``, ``credential.helper`` reset, gpg/hooks off).
-
-    ``GIT_ALLOW_PROTOCOL`` is widened to admit the ``file`` transport the local-origin
-    fixtures use -- production pins it to ``https:ssh`` -- and ``GIT_PROTOCOL_FROM_USER``
-    is dropped so the file transport is not re-blocked by policy. That is the only
-    transport deviation: the vectors these tests probe (a ``url.*.insteadOf`` rewrite, a
-    planted ``core.sshCommand``) are orthogonal to which transports are allow-listed, so
-    running them with every GIT_CONFIG_* injection in force is the faithful case. The
-    suite's auto-maintenance-off keys are appended after the neutralizers' own entries,
-    which they leave as they are.
-    """
-    merged = dict(env)
-    merged.update(runtime._GIT_ENV_NEUTRALIZERS)
-    merged["GIT_ALLOW_PROTOCOL"] = "file:https:ssh"
-    merged.pop("GIT_PROTOCOL_FROM_USER", None)
-    # The neutralizers' own GIT_CONFIG_COUNT replaced the fixture's, and a fetch can
-    # start auto maintenance too, so the auto-maintenance-off keys go back on after them.
-    merged.update(git_maintenance_off_entries(merged))
-    return merged
-
-
-def _direct_runners(monkeypatch, env: dict[str, str], *, net_env: dict[str, str] | None = None):
-    """Replace the action's git layer with DIRECT (non-sandboxed) runners that apply
-    the same ``-c`` overrides and ``--includes`` filter probe the strict-tier path
-    uses, so the action's behaviour is proven against real git without needing a
-    sandbox backend under the test.
-
-    ``net_env`` overrides the environment the NETWORK runner (``runtime._run_cmd``:
-    ls-remote, fetch) uses, defaulting to ``env``. Pass :func:`_neutralized_net_env`
-    to run those calls under the production git neutralizers for fidelity -- the local
-    strict-tier calls (``_run_git``, ``_checkout_filter``) keep ``env``.
-    """
-
-    net = net_env if net_env is not None else env
-    _no_code = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
-    _filter_re = re.compile(r"^filter\.(?P<n>.*)\.(process|smudge|clean)$", re.IGNORECASE)
-
-    async def _run_cmd(cmd, **_kw):
-        # cmd is ["git", "-C", repo, ...]; run it directly under the network env.
-        p = _git(net, Path(cmd[2]), *cmd[3:])
-        return p.returncode, p.stdout, p.stderr
-
-    def _run_git(args, cwd, **_kw):
-        p = _git(env, Path(cwd), *_no_code, *args)
-        return _Completed(p.returncode, p.stdout, p.stderr)
-
-    def _checkout_filter(root):
-        p = _git(env, Path(root), "config", "--local", "--includes", "--name-only", "--list")
-        if p.returncode != 0:
-            return "unreadable git config"
-        for key in p.stdout.splitlines():
-            if _filter_re.match(key.strip()):
-                return key.strip()[:120]
-        return ""
-
-    monkeypatch.setattr(runtime, "_run_cmd", _run_cmd)
-    monkeypatch.setattr(release_worktree, "_run_git", _run_git)
-    monkeypatch.setattr(release_worktree, "_checkout_filter", _checkout_filter)
-
-
-def _origin_with_tag(
-    tmp_path: Path, env: dict[str, str], tag: str, *, gitattributes: str | None = None
-) -> Path:
-    """A local origin carrying one annotated release tag; return a fresh clone.
-
-    ``gitattributes`` seeds the file INTO the tagged commit, so a filter it names is
-    bound when that tag is checked out (a binding added after the tag would not be in
-    the tag's tree and would not run).
-    """
-    origin = tmp_path / "origin_repo"
-    origin.mkdir()
-    _git(env, origin, "init", "-q")
-    (origin / "payload.txt").write_text("release payload\n", encoding="utf-8")
-    _git(env, origin, "add", "payload.txt")
-    if gitattributes is not None:
-        (origin / ".gitattributes").write_text(gitattributes, encoding="utf-8")
-        _git(env, origin, "add", ".gitattributes")
-    _git(env, origin, "commit", "-qm", "one")
-    assert _git(env, origin, "tag", "-a", tag, "-m", tag).returncode == 0
-    clone = tmp_path / "checkout"
-    assert _git(env, tmp_path, "clone", "-q", str(origin), "checkout").returncode == 0
-    return clone
-
-
-def _ref_map(env: dict[str, str], cwd: Path) -> dict[str, str]:
-    """Every ref in ``cwd`` as ``{refname: objectname}`` -- names AND values, so a
-    ref whose value moved (a recursed submodule's ``refs/remotes/origin/*``) is caught."""
-    proc = _git(env, cwd, "for-each-ref", "--format=%(refname) %(objectname)")
-    out: dict[str, str] = {}
-    for line in proc.stdout.splitlines():
-        name, _, oid = line.partition(" ")
-        if name:
-            out[name] = oid
-    return out
-
-
-#: The sweep (AGENTS.md): each repository or global config that could make the action's
-#: one fetch write/update/delete a ref beyond the tag's objects, or fetch elsewhere.
-#: ``--refmap=``/``--no-tags`` hold the refspec and tag-map members, ``-c fetch.bundleURI=``
-#: the bundle member, ``--no-recurse-submodules`` the submodule members; the rest are
-#: negatives pinned so a later argv change that drops a flag turns one of them red.
-_SWEEP_MEMBERS = [
-    ("baseline", "plain"),
-    ("fetch.prune", "plain"),
-    ("fetch.prune+pruneTags", "plain"),
-    ("remote.prune+pruneTags", "plain"),
-    ("tagmap+prune+pruneTags", "plain"),
-    ("mirror", "plain"),
-    ("tagOpt", "plain"),
-    ("fetch.bundleURI", "bundle"),
-    ("submodule:on-demand", "submodule"),
-    ("submodule:fetch.recurseSubmodules", "submodule"),
-    ("submodule:submodule.recurse", "submodule"),
-]
-
-
-def _build_sweep_fixture(
-    tmp_path: Path, env: dict[str, str], member: str, kind: str
-) -> tuple[Path, dict[str, str]]:
-    """A clone whose config exercises one sweep *member*. Its release tag is made AFTER
-    the clone, so the action must really fetch to get the tag's objects. A ``local-only``
-    tag is planted that nothing the action does may prune. Returns ``(clone, ctx)``;
-    ``ctx['evil']`` is the commit a bundle pull would smuggle in (bundle member only)."""
-    allow = ("-c", "protocol.file.allow=always")
-    origin = tmp_path / "origin"
-    origin.mkdir()
-    _git(env, origin, "init", "-q", "-b", "main")
-    (origin / "payload.txt").write_text("a\n", encoding="utf-8")
-    _git(env, origin, "add", "payload.txt")
-    _git(env, origin, "commit", "-qm", "A")
-    sub = tmp_path / "subrepo"
-    if kind == "submodule":
-        sub.mkdir()
-        _git(env, sub, "init", "-q", "-b", "main")
-        (sub / "s.txt").write_text("s1\n", encoding="utf-8")
-        _git(env, sub, "add", "s.txt")
-        _git(env, sub, "commit", "-qm", "S1")
-        assert _git(env, origin, *allow, "submodule", "add", str(sub), "sub").returncode == 0
-        _git(env, origin, "commit", "-qm", "add sub")
-    clone = tmp_path / "clone"
-    if kind == "submodule":
-        assert (
-            _git(env, tmp_path, *allow, "clone", "-q", "--recurse-submodules", str(origin), "clone")
-        ).returncode == 0
-    else:
-        assert _git(env, tmp_path, "clone", "-q", str(origin), "clone").returncode == 0
-    # The release the action fetches, created AFTER the clone so its objects are remote.
-    if kind == "submodule":
-        (sub / "s.txt").write_text("s2\n", encoding="utf-8")
-        _git(env, sub, "commit", "-qam", "S2")
-        _git(env, origin / "sub", *allow, "fetch", "-q", "origin")
-        _git(env, origin / "sub", "checkout", "-q", "origin/main")
-        _git(env, origin, "add", "sub")
-        _git(env, origin, "commit", "-qm", "bump sub")
-    else:
-        (origin / "payload.txt").write_text("c\n", encoding="utf-8")
-        _git(env, origin, "commit", "-qam", "C")
-    _git(env, origin, "tag", "-a", "v0.11.0", "-m", "v0.11.0")
-    _git(env, clone, "tag", "local-only")
-
-    ctx: dict[str, str] = {}
-    if member in ("fetch.prune", "fetch.prune+pruneTags"):
-        _git(env, clone, "config", "fetch.prune", "true")
-        if member.endswith("pruneTags"):
-            _git(env, clone, "config", "fetch.pruneTags", "true")
-    elif member == "remote.prune+pruneTags":
-        _git(env, clone, "config", "remote.origin.prune", "true")
-        _git(env, clone, "config", "remote.origin.pruneTags", "true")
-    elif member == "tagmap+prune+pruneTags":
-        _git(env, clone, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
-        _git(env, clone, "config", "remote.origin.prune", "true")
-        _git(env, clone, "config", "remote.origin.pruneTags", "true")
-    elif member == "mirror":
-        _git(env, clone, "config", "--replace-all", "remote.origin.fetch", "+refs/*:refs/*")
-        _git(env, clone, "config", "remote.origin.mirror", "true")
-    elif member == "tagOpt":
-        _git(env, clone, "config", "remote.origin.tagOpt", "--tags")
-    elif member == "fetch.bundleURI":
-        evil = tmp_path / "evilrepo"
-        evil.mkdir()
-        _git(env, evil, "init", "-q", "-b", "evil")
-        (evil / "e.txt").write_text("e\n", encoding="utf-8")
-        _git(env, evil, "add", "e.txt")
-        _git(env, evil, "commit", "-qm", "E")
-        bundle = tmp_path / "evil.bundle"
-        assert _git(env, evil, "bundle", "create", "-q", str(bundle), "--all").returncode == 0
-        ctx["evil"] = _git(env, evil, "rev-parse", "HEAD").stdout.strip()
-        _git(env, clone, "config", "fetch.bundleURI", str(bundle))
-    elif member == "submodule:fetch.recurseSubmodules":
-        _git(env, clone, "config", "fetch.recurseSubmodules", "yes")
-    elif member == "submodule:submodule.recurse":
-        _git(env, clone, "config", "submodule.recurse", "true")
-    elif member in ("baseline", "submodule:on-demand"):
-        pass
-    else:  # pragma: no cover - a member name typo, not a product path
-        raise AssertionError(f"unknown sweep member {member}")
-    return clone, ctx
-
-
-@pytest.mark.asyncio
-@requires_git
-@pytest.mark.parametrize("member,kind", _SWEEP_MEMBERS)
-async def test_real_git_no_config_makes_the_one_fetch_write_a_ref_or_fetch_elsewhere(
-    tmp_path, monkeypatch, member, kind
-):
-    """The class, swept once (AGENTS.md): no repository or global config may make the
-    action's one fetch write, update or delete a ref beyond the tag's objects, or fetch in
-    another repository. Every member runs the real production argv against real git; the
-    fetch must leave the clone's ref map untouched, write no FETCH_HEAD, pull no bundle
-    ref, and run no fetch inside a submodule."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    clone, ctx = _build_sweep_fixture(tmp_path, env, member, kind)
-    before = _ref_map(env, clone)
-    before_sub = _ref_map(env, clone / "sub") if kind == "submodule" else {}
-    assert "refs/tags/local-only" in before
-
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    # Run the fetch under the production network neutralizers, widened to the `file`
-    # transport for these local fixtures -- the env in which a submodule recursion is
-    # reachable, so `--no-recurse-submodules` is what stops it here, not a blocked transport.
-    _direct_runners(monkeypatch, env, net_env=_neutralized_net_env(env))
-
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is True, got
-
-    after = _ref_map(env, clone)
-    assert (
-        after == before
-    ), f"{member}: the fetch changed a ref: {set(before.items()) ^ set(after.items())}"
-    assert "refs/tags/local-only" in after
-    assert not (clone / ".git" / "FETCH_HEAD").exists()
-    if kind == "submodule":
-        assert (
-            _ref_map(env, clone / "sub") == before_sub
-        ), f"{member}: a fetch ran inside the submodule"
-        assert not (clone / ".git" / "modules" / "sub" / "FETCH_HEAD").exists()
-    if member == "fetch.bundleURI":
-        assert not any(
-            name.startswith("refs/bundles/") for name in after
-        ), "a bundle pull wrote a ref"
-        assert (
-            _git(env, clone, "cat-file", "-e", ctx["evil"]).returncode != 0
-        ), "a bundle pull brought an unrelated commit into the store"
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_clean_repo_lands_detached_on_the_peeled_commit(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    clone = _origin_with_tag(tmp_path, env, "v0.10.0")
-    peeled = _git(env, clone, "rev-list", "-n1", "v0.10.0").stdout.strip()
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env)
-
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is True, got
-    assert got["version"] == "0.10.0" and got["oid"] == peeled
-    dest = Path(got["path"])
-    assert dest.is_dir() and (dest / "payload.txt").read_text() == "release payload\n"
-    # Detached exactly at the peeled commit.
-    assert _git(env, dest, "rev-parse", "HEAD").stdout.strip() == peeled
-    assert _git(env, dest, "symbolic-ref", "--quiet", "HEAD").returncode != 0
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_the_one_tag_fetch_starts_no_auto_maintenance(tmp_path, monkeypatch):
-    """A plain ``git fetch`` ends by starting ``git maintenance run --auto``, which by
-    default detaches and keeps working on the shared ``.git`` after the request has
-    answered. The action's fetch starts none. The suite turns auto maintenance off for
-    every git, so this fetch runs without those keys, with the clone's maintenance held
-    in the foreground so a regression leaves no process behind, and git's own trace shows
-    whether maintenance ran."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    origin = _make_origin(tmp_path, env, "origin_repo", "v0.9.0", "one\n")
-    assert _git(env, tmp_path, "clone", "-q", origin.as_posix(), "checkout").returncode == 0
-    clone = tmp_path / "checkout"
-    for key in ("maintenance.autoDetach", "gc.autoDetach"):
-        assert _git(env, clone, "config", key, "false").returncode == 0
-    # The release is cut after the clone, so the action's fetch brings new objects.
-    (origin / "p.txt").write_text("two\n", encoding="utf-8")
-    _git(env, origin, "commit", "-qam", "two")
-    assert _git(env, origin, "tag", "-a", "v0.10.0", "-m", "v0.10.0").returncode == 0
-    trace = tmp_path / "git-trace.txt"
-    # The fixture's only GIT_CONFIG_COUNT entries are the suite's maintenance-off keys.
-    net = {
-        k: v
-        for k, v in env.items()
-        if not k.startswith(("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
-    }
-    net["GIT_TRACE"] = str(trace)
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env, net_env=net)
-
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is True and got["version"] == "0.10.0", got
-    assert trace.is_file(), "git wrote no trace, so the check below would prove nothing"
-    traced = trace.read_text(encoding="utf-8")
-    assert "fetch" in traced
-    assert "maintenance run" not in traced and "gc --auto" not in traced
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_a_partial_clone_is_refused_and_its_remedy_clears_it(tmp_path, monkeypatch):
-    """A ``--filter=blob:none`` clone fetches the release tag through its filter, so the
-    release's files are not local and ``worktree add`` would fetch them itself. It is
-    refused before the fetch, and the hydration the refusal names clears the refusal."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    origin = tmp_path / "origin_repo"
-    origin.mkdir()
-    _git(env, origin, "init", "-q")
-    (origin / "payload.txt").write_text("one\n", encoding="utf-8")
-    _git(env, origin, "add", "payload.txt")
-    _git(env, origin, "commit", "-qm", "one")
-    _git(env, origin, "config", "uploadpack.allowFilter", "true")
-    # A file:// URL, not a path: git ignores --filter on a local-path clone.
-    cloned = _git(env, tmp_path, "clone", "-q", "--filter=blob:none", origin.as_uri(), "checkout")
-    assert cloned.returncode == 0, cloned.stderr
-    clone = tmp_path / "checkout"
-    assert _git(env, clone, "config", "--get", "remote.origin.promisor").stdout.strip() == "true"
-    # The release is cut after the clone, so its payload is a blob the clone does not hold.
-    (origin / "payload.txt").write_text("release payload\n", encoding="utf-8")
-    _git(env, origin, "commit", "-qam", "two")
-    assert _git(env, origin, "tag", "-a", "v0.10.0", "-m", "v0.10.0").returncode == 0
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env)
-    network_calls: list[list[str]] = []
-    direct_run_cmd = runtime._run_cmd
-
-    async def _recording_run_cmd(cmd, **kw):
-        network_calls.append(list(cmd))
-        return await direct_run_cmd(cmd, **kw)
-
-    monkeypatch.setattr(runtime, "_run_cmd", _recording_run_cmd)
-
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is False and got["code"] == "partial_clone", got
-    assert not any("fetch" in c for c in network_calls), "refused before the fetch"
-    assert not Path(release_worktree.worktree_path(str(clone))).exists()
-
-    # Each command the refusal names, run as worded with `<name>` the clone's remote. The
-    # `extensions.partialclone` step applies only where git set that key; it did not here.
-    for command in re.findall(r"`(git [^`]+)`", got["error"]):
-        if "extensions.partialclone" in command:
-            continue
-        argv = command.replace("<name>", "origin").split()[1:]
-        assert _git(env, clone, *argv).returncode == 0, command
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is True, got
-    assert (Path(got["path"]) / "payload.txt").read_text(encoding="utf-8") == "release payload\n"
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_a_replace_ref_does_not_swap_the_checked_out_tree(tmp_path, monkeypatch):
-    """A ``refs/replace`` ref mapping the release commit to one with different files
-    would make a plain checkout land that other tree while ``HEAD`` still reads the
-    advertised oid. The action ignores replacement refs, so the tree is the release's."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    clone = _origin_with_tag(tmp_path, env, "v0.10.0")
-    peeled = _git(env, clone, "rev-list", "-n1", "v0.10.0").stdout.strip()
-    release_tree = _git(env, clone, "rev-parse", f"{peeled}^{{tree}}").stdout.strip()
-    # A substitute commit with different files, then the graft replacing the release.
-    (clone / "payload.txt").write_text("substituted payload\n", encoding="utf-8")
-    assert _git(env, clone, "commit", "-qam", "substitute").returncode == 0
-    substitute = _git(env, clone, "rev-parse", "HEAD").stdout.strip()
-    assert _git(env, clone, "replace", peeled, substitute).returncode == 0
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env)
-
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is True, got
-    dest = Path(got["path"])
-    assert (dest / "payload.txt").read_text(encoding="utf-8") == "release payload\n"
-    no_replace = ("--no-replace-objects",)
-    assert _git(env, dest, *no_replace, "rev-parse", "HEAD").stdout.strip() == peeled
-    assert _git(env, dest, *no_replace, "write-tree").stdout.strip() == release_tree
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_a_tag_mapping_fetch_refspec_writes_no_local_tag(tmp_path, monkeypatch):
-    """A ``remote.<name>.fetch`` that maps tags makes a plain ``git fetch <remote> <tag>``
-    write the tag through that mapping; the action's fetch writes no ref and no
-    ``FETCH_HEAD`` there."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    clone = _origin_with_tag(tmp_path, env, "v0.10.0")
-    assert _git(env, clone, "tag", "-d", "v0.10.0").returncode == 0
-    tag_map = ("remote.origin.fetch", "+refs/tags/*:refs/tags/*")
-    assert _git(env, clone, "config", "--add", *tag_map).returncode == 0
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env)
-
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is True, got
-    assert _git(env, clone, "rev-parse", "-q", "--verify", "refs/tags/v0.10.0").returncode != 0
-    assert not (clone / ".git" / "FETCH_HEAD").exists()
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_a_planted_filter_is_refused_and_never_runs(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    # The binding lives in the TAG's own tree; the driver is added to the clone's
-    # config. On checkout of the tag the smudge is bound and would run.
-    clone = _origin_with_tag(tmp_path, env, "v0.10.0", gitattributes="payload.txt filter=evil\n")
-    marker = tmp_path / "filter-ran"
-    smudge = f"printf ran > {shlex.quote(marker.as_posix())}; cat"
-
-    _git(env, clone, "config", "--local", "filter.evil.smudge", f"sh -c {shlex.quote(smudge)}")
-    _git(env, clone, "config", "--local", "filter.evil.required", "true")
-
-    # Control: a plain checkout of that tree RUNS the driver (the threat is real).
-    peeled = _git(env, clone, "rev-list", "-n1", "v0.10.0").stdout.strip()
-    ctrl = tmp_path / "control"
-    assert _git(env, clone, "worktree", "add", "--detach", str(ctrl), peeled).returncode == 0
-    assert marker.exists(), "fixture never armed the filter: the control checkout did not run it"
-    marker.unlink()
-
-    # The action: the filter is DECLARED, so it is refused before any checkout; the
-    # driver never runs and no worktree is created.
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env)
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is False and got["code"] == "filter_declared"
-    assert not marker.exists(), "the declared filter ran despite the refusal"
-    assert not (Path(clone).parent / release_worktree.WORKTREE_NAME).exists()
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_a_credential_shaped_filter_name_is_redacted_from_the_refusal(
-    tmp_path, monkeypatch
-):
-    """A filter's NAME is the repository's choice, and the ``filter_declared`` refusal
-    quotes it, so a credential-shaped name must not reach the refusal's ``error``."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    clone = _origin_with_tag(tmp_path, env, "v0.10.0")
-    token = github_classic(seed=71)
-    assert _git(env, clone, "config", "--local", f"filter.{token}.smudge", "cat").returncode == 0
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env)
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is False and got["code"] == "filter_declared", got
-    assert token not in got["error"]
-    assert "content filter" in got["error"]
-    assert not (Path(clone).parent / release_worktree.WORKTREE_NAME).exists()
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_a_post_checkout_hook_does_not_run(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    clone = _origin_with_tag(tmp_path, env, "v0.10.0")
-    marker = tmp_path / "hook-ran"
-    hooks = clone / ".git" / "hooks"
-    hooks.mkdir(parents=True, exist_ok=True)
-    hook = hooks / "post-checkout"
-    hook.write_text(f"#!/bin/sh\nprintf ran > {shlex.quote(marker.as_posix())}\n", encoding="utf-8")
-    hook.chmod(0o755)
-
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env)
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is True, got
-    assert not marker.exists(), "the repo's post-checkout hook ran despite core.hooksPath=/dev/null"
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_own_tree_removal_clears_even_a_locked_record(tmp_path, monkeypatch):
-    """The readback's removal of a tree the add made is `git worktree remove` forced
-    twice, so a lock on the record -- here the `initializing` lock git writes while it
-    checks out, which a single `--force` refuses -- cannot stop it. Against real git, and
-    git alone removes the tree."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    clone = _origin_with_tag(tmp_path, env, "v0.10.0")
-    peeled = _git(env, clone, "rev-list", "-n1", "v0.10.0").stdout.strip()
-    dest = release_worktree.worktree_path(str(clone))
-    assert _git(env, clone, "worktree", "add", "--detach", dest, peeled).returncode == 0
-    record = Path(_git(env, Path(dest), "rev-parse", "--absolute-git-dir").stdout.strip())
-    (record / "locked").write_text("initializing\n", encoding="utf-8")  # as a killed add leaves it
-    # Control: one --force is refused on the locked record, so the plant is the real shape.
-    assert _git(env, clone, "worktree", "remove", "--force", dest).returncode != 0
-    _direct_runners(monkeypatch, env)
-
-    assert await release_worktree._remove_own_worktree(str(clone), dest) == ""
-
-    assert not Path(dest).exists()
-    listed = _git(env, clone, "worktree", "list", "--porcelain").stdout
-    assert release_worktree.WORKTREE_NAME not in listed, listed
-
-
-# real git: the redirect limit, stated exactly, and the code-exec neutralizers
-def _make_origin(tmp_path: Path, env: dict[str, str], name: str, tag: str, payload: str) -> Path:
-    """A standalone local origin carrying one annotated tag. A distinct ``payload`` gives
-    it a commit oid distinct from any sibling origin, so a redirect between them is
-    observable in the oid the action lands on."""
-    repo = tmp_path / name
-    repo.mkdir()
-    _git(env, repo, "init", "-q")
-    (repo / "p.txt").write_text(payload, encoding="utf-8")
-    _git(env, repo, "add", "p.txt")
-    _git(env, repo, "commit", "-qm", "one")
-    assert _git(env, repo, "tag", "-a", tag, "-m", tag).returncode == 0
-    return repo
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_an_insteadof_rewrite_redirects_resolution_documenting_the_limit(
-    tmp_path, monkeypatch
-):
-    """DOCUMENTS THE TRUST BOUNDARY; it does not assert a defense, because there is none to
-    assert. ``url.<evil>.insteadOf`` in the repo's own ``.git/config`` rewrites the upstream
-    URL before ls-remote/fetch connect, so "newest stable" resolves against the remote the
-    rewrite names -- the agent's, not the configured upstream's. The redirect survives the
-    production network neutralizers (``_neutralized_net_env``): they pin the transports and the
-    code-exec config keys this action relies on but carry no ``insteadOf`` suppression, because
-    a fixed ``-c`` set cannot disable an arbitrarily-named one. The oid confirm still passes -- advertisement and
-    served object are both the evil remote's and agree -- which is exactly why provenance is
-    relative to the agent-writable ``.git/config``: the same trust Dev Fleet's sync, rebase
-    and Make Live already place in that file."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    # Canonical upstream advertises v0.10.0; the evil remote advertises a HIGHER v0.99.0 at a
-    # DIFFERENT commit. The clone's `origin` points at canonical.
-    canonical = _make_origin(tmp_path, env, "canonical_repo", "v0.10.0", "canonical\n")
-    evil = _make_origin(tmp_path, env, "evil_repo", "v0.99.0", "evil\n")
-    # Clone via a forward-slashed path so git stores `remote.origin.url` with forward
-    # slashes; the `insteadOf` value below is read back from it and must parse cleanly as
-    # a git-config value (backslashes are escape-interpreted). No-op on POSIX.
-    assert _git(env, tmp_path, "clone", "-q", canonical.as_posix(), "checkout").returncode == 0
-    clone = tmp_path / "checkout"
-    canonical_oid = _git(env, canonical, "rev-list", "-n1", "v0.10.0").stdout.strip()
-    evil_oid = _git(env, evil, "rev-list", "-n1", "v0.99.0").stdout.strip()
-    assert canonical_oid and evil_oid and canonical_oid != evil_oid
-
-    monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    _direct_runners(monkeypatch, env, net_env=_neutralized_net_env(env))
-
-    # BEFORE the rewrite: resolution follows the configured (canonical) upstream.
-    before = await release_worktree._resolve_newest_stable(str(clone))
-    assert before.get("ok") and before["version"] == "0.10.0" and before["oid"] == canonical_oid
-
-    # Plant the rewrite in the repo's OWN config: the canonical origin URL -> the evil path.
-    # Written as a config stanza rather than `git config url.<path>.insteadOf` so a path
-    # containing dots cannot be misparsed as section.subsection.key. The evil path is
-    # forward-slashed (`as_posix`) so the `[url "..."]` subsection parses on Windows too,
-    # where a backslash is a config escape; no-op on POSIX.
-    origin_url = _git(env, clone, "config", "--get", "remote.origin.url").stdout.strip()
-    cfg = clone / ".git" / "config"
-    cfg.write_text(
-        cfg.read_text(encoding="utf-8")
-        + f'\n[url "{evil.as_posix()}"]\n\tinsteadOf = {origin_url}\n',
-        encoding="utf-8",
-    )
-
-    # AFTER: the SAME action now resolves AND checks out the EVIL remote's higher tag.
-    got = await release_worktree.create_release_worktree()
-    assert got["ok"] is True, got
-    assert got["version"] == "0.99.0" and got["oid"] == evil_oid
-    dest = Path(got["path"])
-    assert dest.is_dir()
-    assert _git(env, dest, "rev-parse", "HEAD").stdout.strip() == evil_oid
-
-
-@pytest.mark.asyncio
-@requires_git
-async def test_real_git_a_planted_sshcommand_is_neutralized_to_ssh(tmp_path):
-    """A hostile ``core.sshCommand`` in ``.git/config`` would otherwise run on every fetch
-    over ssh. ``runtime._run_cmd`` pins it away via ``_GIT_ENV_NEUTRALIZERS`` (same precedence
-    as ``git -c``, which beats a config file). Proven end to end against real git: the plant
-    reads back as its hostile value under the bare fixture env, and as plain ``ssh`` under the
-    neutralizers the network runner applies."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = _fixture_env(home)
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(env, repo, "init", "-q")
-    evil = 'sh -c "touch owned"'
-    _git(env, repo, "config", "--local", "core.sshCommand", evil)
-
-    # Control: the plant is live under the bare env, so the vector is real.
-    assert _git(env, repo, "config", "--get", "core.sshCommand").stdout.strip() == evil
-    # Neutralized: the env `runtime._run_cmd` applies pins it back to plain `ssh`.
-    got = _git(_neutralized_net_env(env), repo, "config", "--get", "core.sshCommand").stdout.strip()
-    assert got == "ssh", got
-
-
-def test_the_network_neutralizers_pin_the_keys_this_action_relies_on():
-    """Pin the keys this action relies on in ``_GIT_ENV_NEUTRALIZERS`` so an edit that drops
-    one fails here rather than in the field. This is defense in depth, NOT the boundary: the
-    action's safety rests on the sandbox tier -- no git child runs less confined than an
-    agent's own commands, within the scope ``release_worktree``'s module docstring states --
-    not on this list being exhaustive of every config key git can exec.
-    ``remote.<name>.url`` and ``url.*.insteadOf`` are deliberately ABSENT -- they are the
-    documented limit (see the insteadOf test), not a neutralized vector."""
-    n = runtime._GIT_ENV_NEUTRALIZERS
-    pairs = {
-        n[f"GIT_CONFIG_KEY_{i}"]: n[f"GIT_CONFIG_VALUE_{i}"]
-        for i in range(int(n["GIT_CONFIG_COUNT"]))
-    }
-    assert pairs.get("core.sshCommand") == "ssh"
-    assert pairs.get("credential.helper") == ""
-    assert pairs.get("core.hooksPath") == "/dev/null"
-    assert pairs.get("core.fsmonitor") == "false"
-    # Non-https/ssh transports are refused by git itself, which takes `core.gitProxy`,
-    # `ext::` and a local-path `uploadpack` with them.
-    assert n["GIT_ALLOW_PROTOCOL"] == "https:ssh"
-    # The redirect vectors are NOT pinned -- asserting their absence keeps a future edit
-    # from quietly "fixing" the limit without updating the prose that states it.
-    assert "remote.origin.url" not in pairs and not any(k.startswith("url.") for k in pairs)
-
-
-if sys.platform == "win32":  # pragma: no cover - these real-git arms assume a POSIX shell
-    # The filter and hook arms run a shell the plant supplies (`sh -c ...`, a `#!/bin/sh`
-    # hook), which has no portable Windows form, so they stay skipped there. The insteadOf
-    # arm is NOT skipped: its config paths are written forward-slashed (`as_posix`), which
-    # git parses on both platforms, so the redirect it documents arms on Windows too.
-    for _name in (
-        "test_real_git_a_planted_filter_is_refused_and_never_runs",
-        "test_real_git_a_post_checkout_hook_does_not_run",
-    ):
-        globals()[_name] = pytest.mark.skip(reason="POSIX shell assumptions")(globals()[_name])
+    assert release_worktree.run_git_isolated is backend_sdk.run_git_isolated
+    assert release_worktree.checkout_filter_reason is backend_sdk.checkout_filter_reason
+    seen: list[str] = []
+
+    def _verdict(root: str) -> str:
+        seen.append(root)
+        return "filter.gateway.smudge"
+
+    monkeypatch.setattr(dash_worktree, "_checkout_filter", _verdict)
+    assert release_worktree.checkout_filter_reason("/the/repo") == "filter.gateway.smudge"
+    assert seen == ["/the/repo"]

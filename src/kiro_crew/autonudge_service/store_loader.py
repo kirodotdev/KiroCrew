@@ -24,6 +24,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import autonudge_stop_log, validation
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.autonudge_service.gate import _MAX_QUIET_STREAK
 from kiro_crew.autonudge_service.model import (
     _MAX_IDLE_SECS,
@@ -441,8 +442,18 @@ def _load(self: AutoNudgeService) -> None:
     """
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
-    with _locked_file(self._path, "r") as fh:
-        data = json.load(fh)
+    def read_once() -> tuple[Any, ValueError | RecursionError | None]:
+        with _locked_file(self._path, "r") as fh:
+            try:
+                return json.load(fh), None
+            except (ValueError, RecursionError) as exc:
+                # ValueError is the JSONDecodeError of an empty or cut-short store and the
+                # UnicodeDecodeError of an invalid byte; RecursionError is nesting too deep.
+                return None, exc
+
+    # A Windows program that holds the store without sharing writes (a backup or sync
+    # tool) refuses the open for a moment; the read waits that out like other stores.
+    data, parse_error = retry_read_sharing_window(read_once, self._path)
     # Reset per load: a re-read must not inherit a refusal from a prior one.
     self._store.load_refused = False
     # Prior quarantine is re-read and kept HELD: repairing the offending field is
@@ -482,6 +493,19 @@ def _load(self: AutoNudgeService) -> None:
             "vetted. The store is left untouched (writes are refused while this "
             "holds); fix the host and restart.",
             exc_info=True,
+        )
+        return
+    # A store that does not parse is refused like a wrong-shape root below: raising
+    # here stops every gateway start, and reading it as empty lets the next write
+    # replace the file and delete every row it held.
+    if parse_error is not None:
+        self._store.load_refused = True
+        logger.error(
+            "AutoNudge: refusing to arm any loop — the store at %s cannot be parsed (%s), "
+            "so no row can be read. Writes are refused (a write would delete them); fix "
+            "the file and restart.",
+            self._path,
+            parse_error,
         )
         return
     # The list guard below cannot see a NON-DICT root: ``"loops" in []`` is False, so

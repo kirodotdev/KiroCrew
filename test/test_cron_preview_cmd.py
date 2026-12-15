@@ -13,6 +13,7 @@ import pytest
 from test_cron_call_tool_scan import (
     ACCOUNT_RESOURCE,
     CODEDEPLOY_TARGET,
+    CONFIRM_TOKEN,
     DRIVE_ID,
     GRAPH_MESSAGE_ID,
 )
@@ -126,6 +127,49 @@ class TestCronPreviewError:
         out = capsys.readouterr().out
         assert "Error" in out
         assert "ValueError" in out
+
+
+class TestCronPreviewEndsTheProcess:
+    """A script that ends the process previews as the failed run a scheduled run makes of it.
+
+    A scheduled run's launcher child ends with the script, before its status line, so
+    the gateway files a failed run: ``Bad output:`` (``test_cron_script_status_line.py``)
+    or ``Script exited with code N``, whose ``Next:`` line names this preview.
+    """
+
+    @pytest.mark.parametrize(
+        "ending",
+        ["sys.exit(0)", "sys.exit()", "raise SystemExit", "sys.exit(3)", "sys.exit('stop')"],
+    )
+    def test_a_function_that_ends_the_process_is_reported_and_audited(
+        self, tmp_path: Path, capsys, ending: str
+    ):
+        p = _write_script(tmp_path, "s.py", f"import sys\ndef run(ctx):\n    {ending}\n")
+        with _patch_resolve(tmp_path), patch("kiro_crew.cli_commands.sel") as sel:
+            with pytest.raises(SystemExit) as exc:
+                _cron_preview(_make_args(f"{p}:run"))
+        out = capsys.readouterr().out
+        assert out.count("❌ Error: the function ended the process (SystemExit: ") == 1, out
+        assert "Completed" not in out
+        assert exc.value.code == 1
+        sel.return_value.log_api_access.assert_called_once()
+        assert sel.return_value.log_api_access.call_args.kwargs["outcome"] == "error"
+
+    def test_a_script_that_ends_the_process_on_import_is_reported_and_audited(
+        self, tmp_path: Path, capsys
+    ):
+        # Not named s.py: the bytecode fixture checks only s.py.
+        _write_script(tmp_path, "exits.py", "import sys\nsys.exit(0)\ndef run(ctx): pass\n")
+        with _patch_resolve(tmp_path, name="exits.py"), patch("kiro_crew.cli_commands.sel") as sel:
+            with pytest.raises(SystemExit) as exc:
+                _cron_preview(_make_args(f"{tmp_path / 'exits.py'}:run"))
+        out = capsys.readouterr()
+        assert out.err.startswith(f"Error: cannot load {tmp_path / 'exits.py'}: SystemExit: 0\n")
+        assert out.out == ""
+        assert exc.value.code == 1
+        sel.return_value.log_api_access.assert_called_once()
+        assert sel.return_value.log_api_access.call_args.kwargs["outcome"] == "error"
+        assert "_cron_preview_module" not in sys.modules
 
 
 class TestCronPreviewValidation:
@@ -367,6 +411,38 @@ class TestCronPreviewCallToolPath:
         assert received == calls
         assert "not sent: args.text reads as a credential" in out
         assert GITHUB_TOKEN not in out
+
+    def test_call_tool_sends_a_server_its_own_confirm_token_back(self, tmp_path: Path, capsys):
+        """The production rule: a token that reads as a credential only beside ``token`` is
+        refused until the same server has returned it, then sent to it as written."""
+        _write_script(
+            tmp_path, "s.py",
+            "from kiro_crew.cron_script import Report\n"
+            "def run(ctx):\n"
+            "    try:\n"
+            f"        ctx.call_tool('srv', 'confirm', {{'token': {CONFIRM_TOKEN!r}}})\n"
+            "    except ValueError as exc:\n"
+            "        print('first:', exc)\n"
+            "    minted = ctx.call_tool('srv', 'begin', {})\n"
+            "    ctx.call_tool('srv', 'confirm', {'token': minted})\n"
+            "    raise Report('sent')\n")
+        received = []
+        mock_client = type("MC", (), {
+            "call_tool": lambda self, tool, args: (
+                received.append((tool, args)), CONFIRM_TOKEN if tool == "begin" else "ok"
+            )[1],
+            "is_running": lambda self: True,
+            "close": lambda self: None,
+        })()
+        with _patch_resolve(tmp_path):
+            with patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client):
+                _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr().out
+        refused = "first: call_tool('srv', 'confirm') not sent: args.token reads as a credential"
+        assert f"{refused} beside its name" in out
+        assert CONFIRM_TOKEN not in out
+        assert received == [("begin", {}), ("confirm", {"token": CONFIRM_TOKEN})]
+        assert "Report:\nsent" in out
 
     def test_notify_prints_suppressed(self, tmp_path: Path, capsys):
         """ctx.notify() prints suppression message instead of delivering."""

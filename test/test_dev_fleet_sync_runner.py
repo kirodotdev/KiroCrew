@@ -22,6 +22,8 @@ from kiro_crew import platform_compat
 from kiro_crew.apps.builtins.dev_fleet import npm_preflight, sync_runner
 
 _BACKUP = sync_runner._BACKUP_SUFFIX
+_AMBIGUOUS = npm_preflight.EXIT_TREE_AMBIGUOUS
+_RESTORE_FAILED = npm_preflight.EXIT_RESTORE_FAILED
 
 
 def _tree(path: Path, marker: str = "x") -> None:
@@ -43,7 +45,7 @@ class TestReconcileLeftovers:
         steps = [{"label": "npm ci", "stash": str(stash)}]
 
         with pytest.raises(SystemExit) as exc:
-            sync_runner.reconcile_leftovers(steps, 46)
+            sync_runner.reconcile_leftovers(steps, _AMBIGUOUS, _RESTORE_FAILED)
 
         assert exc.value.code == npm_preflight.EXIT_TREE_AMBIGUOUS
         # Neither was touched -- both are still exactly as they were.
@@ -60,14 +62,16 @@ class TestReconcileLeftovers:
         _tree(backup, "recovered")
         steps = [{"label": "npm ci", "stash": str(stash)}]
 
-        sync_runner.reconcile_leftovers(steps, 46)
+        sync_runner.reconcile_leftovers(steps, _AMBIGUOUS, _RESTORE_FAILED)
 
         assert (stash / "sentinel").read_text() == "recovered"
         assert not backup.exists()
 
     def test_no_stash_step_is_a_noop(self, tmp_path):
         """A step with no stash key is skipped without error."""
-        sync_runner.reconcile_leftovers([{"label": "Pull"}], 46)  # no raise
+        sync_runner.reconcile_leftovers(
+            [{"label": "Pull"}], _AMBIGUOUS, _RESTORE_FAILED
+        )  # no raise
 
 
 # --- NodeModulesTransaction --------------------------------------------------

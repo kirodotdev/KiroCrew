@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import io
 import signal
 import sys
 import threading
@@ -26,6 +27,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from slack_gateway_helpers import _HungUpTerminal
 
 from kiro_crew import cli as cli_mod
 from kiro_crew import eventlog_hooks
@@ -618,6 +620,37 @@ async def test_the_exit_path_stops_app_backends_a_timed_out_shutdown_never_reach
     await orch._shutdown_and_exit()
 
     assert order == ["stop spawned-app", "exit"]
+
+
+@pytest.mark.parametrize("stdout", ["writable", "hung-up"])
+@pytest.mark.asyncio
+async def test_the_graceful_exit_runs_to_its_exit_whatever_stdout_does(
+    monkeypatch, seams, stdout: str
+) -> None:
+    """A gateway detached from a terminal that has since closed fails every write
+    to stdout. Neither banner may stop the shutdown: the teardown, the orphan
+    sweep after the last banner, the clean-exit mark and the exit all still run.
+    On a writable stdout both banners print, in order."""
+    from kiro_crew.dashboard import crash_dump_store
+
+    no_exit = _graceful_exit_seams(monkeypatch)
+    monkeypatch.setattr(crash_dump_store, "mark_clean_exit", AsyncMock())
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out if stdout == "writable" else _HungUpTerminal())
+    orch = _bare_orchestrator()
+
+    try:
+        await orch._shutdown_and_exit()
+    except OSError as exc:
+        pytest.fail(f"a banner print stopped the graceful exit: {exc}")
+
+    orch._shutdown.assert_awaited_once_with()
+    seams.cleanup.assert_called_once_with()
+    crash_dump_store.mark_clean_exit.assert_awaited_once_with()
+    no_exit._exit.assert_called_once_with(0)
+    if stdout == "writable":
+        text = out.getvalue()
+        assert text.index("👻 Shutting down…") < text.index("👻 Goodbye!")
 
 
 @pytest.mark.asyncio

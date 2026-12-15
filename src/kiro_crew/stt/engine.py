@@ -1262,4 +1262,7 @@ def pcm_from_int16(raw: bytes) -> np.ndarray:
     usable = len(raw) - (len(raw) % 2)
     if usable <= 0:
         return np.zeros(0, dtype=np.float32)
-    return np.frombuffer(raw, dtype="<i2", count=usable // 2).astype(np.float32) / 32768.0
+    # Scaled in place, so the conversion holds one float32 array, not two.
+    pcm = np.frombuffer(raw, dtype="<i2", count=usable // 2).astype(np.float32)
+    pcm /= 32768.0
+    return pcm

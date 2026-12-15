@@ -747,6 +747,10 @@ export interface SubagentActivity {
    *  composition of ITS window, not the parent's. Absent for native cards. */
   childSession?: string
   status: 'pending' | 'running' | 'tool' | 'done' | 'error' | 'stopped'
+  /** Why a pending spawn approval waits on a person, as the gateway wrote it
+   *  ahead of the prompt's `spawn_run(...)`; drawn above the card's Approve and
+   *  Reject. Absent when the prompt carries none. */
+  approvalReason?: string
   streaming: string; lastTool: string
   /** The agent's reasoning, from `subagent_thinking` frames, drawn above the
    *  card's Output. Client-only and bounded, as the chat's own thinking is: no
@@ -901,11 +905,17 @@ export interface Notification {
   /** A coordinator approval's server-issued instance: the id recurs, this
    *  names the one request the row was raised for. */
   approval_instance?: string
+  /** On a spawn approval row this tab raised: the sentence the gateway put ahead of
+   *  `spawn_run(` (`spawnHoldReason`), drawn whole beside Approve and Reject. */
+  approval_reason?: string
   /** Set only on an approval row this tab raised itself (the `approval`
    *  frame and the approvals reconcile). Client-only: the notification bus
    *  drops every underscore-prefixed meta key, so no stored note carries it. */
   _local?: true
   slot?: string; session_key?: string; slack_link?: string
+  /** On a note an app sent through `POST /v1/crew/notifications`: the app name the
+   *  owner saw when giving consent. The gateway sets it; the app cannot. */
+  crew_api_app?: string
   /** Set on a `send_message` bell note that offers the person choices: it waits
    *  on them, so "Silence chats opened by Bots and scheduled jobs"
    *  keeps it audible. */
@@ -914,6 +924,9 @@ export interface Notification {
    *  `slot` then names its conductor, whose approval card is the only place it is
    *  decided, so the note offers no Approve or Reject of its own. Client-made. */
   crew_member?: string
+  /** A sub-agent's deny-rule override card: only the session's own override
+   *  choices answer it, so the note offers no Approve or Reject. Client-made. */
+  deny_override?: boolean
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -992,6 +1005,9 @@ export interface PendingApproval {
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
   aws_first_use?: string
+  /** A held irreversible cloud command's catalog row and reason (soft confirm). */
+  soft_confirm?: string
+  soft_confirm_why?: string
 }
 
 export interface SubagentInfo {
@@ -1033,6 +1049,9 @@ export interface CrewWorker {
   group: 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
   /** ISO time of the worker's last turn or message; "" when it has none yet. */
   last_activity: string
+  /** When the session was created, in epoch milliseconds from the session tree;
+   *  larger is newer and 0 means unknown (a remote worker, or a session the tree has no record of). */
+  created_at?: number
   /** The work-ledger item the worker is bound to, or "" when it is not bound. */
   ledger_item: string
   /** One line on the task: its latest report or title on the ledger, else its

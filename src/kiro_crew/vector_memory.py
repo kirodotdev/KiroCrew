@@ -610,6 +610,9 @@ class VectorMemoryStore:
         self._db: sqlite3.Connection | None = None
         # Whether _db's own close is kept from deleting the -wal (sqlite_wal.keep_wal_on_close).
         self._wal_kept_on_close = False
+        # The database path SQLite opened, and (st_dev, st_ino) of the -wal and -shm beside it;
+        # None when the file is not in WAL.
+        self._wal_files: tuple[str, tuple[tuple[int, int] | None, ...]] | None = None
         # POSIX permits replacing an open SQLite file. Private V2 stores hold a
         # shared lock outside the swappable store directory for the full
         # connection lifetime so startup restore can refuse rather than move a
@@ -802,6 +805,7 @@ class VectorMemoryStore:
     _crew_stamps_missing = _lifecycle._crew_stamps_missing
     _stamp_crew_lineage = _lifecycle._stamp_crew_lineage
     close = _lifecycle.close
+    reopen_if_wal_unlinked = _lifecycle.reopen_if_wal_unlinked
     _release_store_use_lock = _lifecycle._release_store_use_lock
 
     # ── bound from vector_memory_member.py ──
@@ -823,6 +827,7 @@ class VectorMemoryStore:
     _require_facets = _inventory._require_facets
     list_by_facets = _inventory.list_by_facets
     count_by_facet = _inventory.count_by_facet
+    attach_export_facets = _inventory.attach_export_facets
     memory_stats = _inventory.memory_stats
 
     # ── bound from vector_memory_semantic_write.py ──
@@ -1139,8 +1144,8 @@ class VectorMemoryStore:
             supersede_reason=supersede_reason,
         )
 
-    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str) -> None:
-        """Tombstone one episode as superseded, recording enough to undo it."""
+    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str | None) -> None:
+        """Tombstone one episode as superseded, recording enough to undo it; the caller commits."""
         return _retirement.retire_one_episodic(self, mem_id, text, superseded_by)
 
     def _retire_stale_episodic(

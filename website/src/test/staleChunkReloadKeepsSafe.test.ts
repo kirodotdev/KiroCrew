@@ -30,7 +30,7 @@ function handlerSource(): string {
 }
 
 /** Install the real handler against a fake window; return what it did. */
-async function harness(opts: { safe: boolean; speculativeRegistry?: boolean; speculativePublishPanel?: boolean; katex?: boolean }) {
+async function harness(opts: { safe: boolean; speculativeRegistry?: boolean; speculativePublishPanel?: boolean; guideEngine?: boolean; katex?: boolean }) {
   const { code } = await transformWithOxc(handlerSource(), 'main-preload-handler.ts', { lang: 'ts' })
   const log: string[] = []
   const bootHref = `http://localhost:5476/?token=abc${opts.safe ? '&safe=1' : ''}`
@@ -56,8 +56,8 @@ async function harness(opts: { safe: boolean; speculativeRegistry?: boolean; spe
     setItem: (k: string, v: string) => { store.set(k, v) },
   }
   new Function(
-    'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError', 'isSpeculativePublishPanelChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'runningEntryScript', 'failedChunkUrl', 'takeReload', 'preloadPageId', code,
-  )(win, sessionStorage, () => false, () => false, () => !!opts.speculativeRegistry, () => !!opts.speculativePublishPanel, () => !!opts.katex, () => reloadKeepingSafe(win as unknown as Window), () => null, failedChunkUrl, takeReload, 'page-1')
+    'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError', 'isSpeculativePublishPanelChunkError', 'isGuideEngineChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'runningEntryScript', 'failedChunkUrl', 'takeReload', 'preloadPageId', code,
+  )(win, sessionStorage, () => false, () => false, () => !!opts.speculativeRegistry, () => !!opts.speculativePublishPanel, () => !!opts.guideEngine, () => !!opts.katex, () => reloadKeepingSafe(win as unknown as Window), () => null, failedChunkUrl, takeReload, 'page-1')
   expect(listener).not.toBeNull()
   const preventDefault = vi.fn()
   listener!({ payload: new Error('Failed to fetch dynamically imported module'), preventDefault })
@@ -97,6 +97,13 @@ describe('stale-chunk recovery reload (main.tsx vite:preloadError)', () => {
     // Math stays TeX source; a reload over a math message is not worth it.
     const h = await harness({ safe: false, katex: true })
     expect(h.preventDefault).toHaveBeenCalledTimes(1)
+    expect(h.log).toEqual([])
+  })
+
+  it('leaves a guide engine chunk failure to its own notice: no reload, not cancelled', async () => {
+    // The engine loads when a guide arrives, beside a possible unsent draft.
+    const h = await harness({ safe: false, guideEngine: true })
+    expect(h.preventDefault).not.toHaveBeenCalled()
     expect(h.log).toEqual([])
   })
 })

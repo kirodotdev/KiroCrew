@@ -22,6 +22,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     edition_runtime_fixture,
     git_here_fixture,
 )
+from path_identity import lists_worktree
 
 from kiro_crew import crewmate_worktree as cw
 from kiro_crew.platform.defaults import DefaultAgentRuntime
@@ -82,7 +83,7 @@ def test_two_run_ids_get_two_worktrees(projects):
     b = cw.make_run_worktree(repo, RUN_B, [root])
     assert a.path != b.path
     listing = _registered(repo)
-    assert a.path in listing and b.path in listing
+    assert lists_worktree(listing, a.path) and lists_worktree(listing, b.path)
 
 
 def test_the_same_run_id_twice_reuses_the_worktree(projects):
@@ -94,6 +95,26 @@ def test_the_same_run_id_twice_reuses_the_worktree(projects):
     assert again.cwd == a.path
 
 
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand"])
+def test_a_tree_git_still_locks_as_an_unfinished_add_is_not_reused(projects, reason):
+    """An add killed partway leaves its registration, part of its tree and git's own lock.
+
+    Made again for that run id, such a tree is refused, never handed to the worker.
+    A lock with any other reason is someone's own, and the tree is reused as it is.
+    """
+    root, repo = projects
+    dest = _dest(repo, RUN_A)
+    _git(repo, "worktree", "add", "--no-checkout", "--detach", dest, "HEAD")
+    _git(repo, "worktree", "lock", "--reason", reason, dest)
+    if reason == "initializing":
+        with pytest.raises(cw.WorktreeRefused, match="from a worktree add that did not finish"):
+            cw.make_run_worktree(repo, RUN_A, [root])
+        assert os.listdir(dest) == [".git"]
+        assert lists_worktree(_registered(repo), dest)
+    else:
+        assert cw.make_run_worktree(repo, RUN_A, [root]).path == dest
+
+
 def test_a_clean_worktree_is_removed_and_the_source_untouched(projects):
     root, repo = projects
     branches = _git(repo, "branch", "--list")
@@ -101,7 +122,7 @@ def test_a_clean_worktree_is_removed_and_the_source_untouched(projects):
     report = cw.remove_run_worktree(made.path, made.base, RUN_A)
     assert report.removed and report.kept_because == "" and report.commit_count == 0
     assert not os.path.exists(made.path)
-    assert made.path not in _registered(repo)
+    assert not lists_worktree(_registered(repo), made.path)
     assert _git(repo, "branch", "--list") == branches
     assert _git(repo, "status", "--porcelain") == ""
 
@@ -178,7 +199,7 @@ def test_a_flagged_file_still_in_the_folder_keeps_the_worktree(projects, flag, e
             assert fh.read() == "unsaved work\n"
     else:  # absent, as a sparse checkout leaves it: nothing on disk to lose
         assert report.removed and not os.path.exists(made.path)
-        assert made.path not in _registered(repo)
+        assert not lists_worktree(_registered(repo), made.path)
 
 
 @pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
@@ -319,7 +340,7 @@ def test_a_failed_add_leaves_no_folder_registration_or_ref(projects, monkeypatch
         cw.make_run_worktree(repo, RUN_A, [root])
     monkeypatch.setattr(wt, "_run_git", real_run)
     assert not os.path.lexists(_dest(repo, RUN_A))
-    assert _dest(repo, RUN_A) not in _registered(repo)
+    assert not lists_worktree(_registered(repo), _dest(repo, RUN_A))
     assert _git(repo, "for-each-ref") == refs
 
 
@@ -390,7 +411,7 @@ def test_a_folder_on_the_way_that_cannot_be_opened_is_refused_plainly(
     with pytest.raises(cw.WorktreeRefused) as exc:
         cw.make_run_worktree(repo, RUN_A, [str(tmp_path)])
     assert "cannot open" in str(exc.value) and "link" not in str(exc.value)
-    assert _dest(repo, RUN_A) not in _registered(repo)
+    assert not lists_worktree(_registered(repo), _dest(repo, RUN_A))
 
 
 # ── source_path: a binding on the repository still applies in a run worktree ──

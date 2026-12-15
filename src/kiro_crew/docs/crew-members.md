@@ -60,7 +60,10 @@ Other chats and the sessions the Bot starts keep their own picks.
 
 ## The roster
 
-The member list on the left is ordered by most recent activity, or by name. It
+The member list on the left is ordered by most recent activity, or by name.
+Under either sort your starred Bots come first, under a small **Starred**
+label, in the same order as the left dock. Drag a starred row (on a wider
+screen) or press Alt+ArrowUp/Down to move it among the starred rows. It
 lists the Bots whose thread holds a message, the ones you starred, and Bot;
 every other Bot stays one search away, and the list ends by naming the ones
 it hides (up to three, the ones you made first, then how many more), which the
@@ -356,11 +359,9 @@ Bot's own settings only, not to your MCP config. A worker that is already
 running is reloaded with it, keeping its conversation, as soon as it is idle;
 adding one yourself in the Bot's advanced settings does the same.
 
-Asking for tools this way is a preview, off by default for each Bot. While
-it is off, the Bot asks you once, on a card marked **Preview**, whether it
-may ask you for tools its worker needs. Turning it on only lets it ask: each tool
-still needs your approval on its own card. If you decline, it does not ask again,
-and you add what its worker needs in its advanced settings.
+Every Bot can ask for tools this way; there is no switch to turn on first.
+Each tool still needs your approval on its own card, and you can always add
+what its worker needs in its advanced settings instead.
 
 ### Conversation starters
 
@@ -372,9 +373,19 @@ it, and a Bot with none shows the empty chat as before.
 
 Each starter is one line of at most 120 characters. A line that is blank, too
 long, repeated, past the fourth, or shaped like a credential is left out, and
-the rest are saved. After the save the box shows only the saved starters, and a
-note under **Save** says how many were saved and lists each line that was left
-out with its reason.
+the rest are saved. A starter keeps any code point of the emoji blocks U+1F000
+to U+1FAFF that Kiro Crew's Python does not know yet, so an emoji newer than its
+Unicode version saves as typed. Whitespace such as a tab becomes a space. Any
+other character a starter cannot keep, such as a control character, a zero-width
+joiner, a bidi override or the tag characters of a flag such as Scotland's, is
+taken out of its line, as it is from a display name. After the save the box
+shows only the saved starters, and a note under **Save** says how many were
+saved and lists each line that was left out with its reason. Each control
+character, joiner or bidi control taken out is named there too, in its line's
+entry, as an invisible character with its code point, such as U+202E, whether
+the line was saved or left empty; any other character taken out goes without a
+word. A line left out for another reason, a repeat included, is named by that
+reason alone.
 In `config.json` the same list is `agents.<name>.starters`, and a value there
 that is not a list of text is ignored with a warning in the log. A Bot cannot
 change its own starters, and a `.kirobot` file does not carry them.
@@ -399,6 +410,13 @@ has one set: adding another agent that has directions replaces them (the
 preview says **Replaces current**), and **Remove** clears them. Later edits to that agent do not reach the
 Bot. Nothing added can lift the worker past your security policy and
 profile. **Add abilities** appears for a Bot that owns its own config.
+What you add reaches only the worker, its permission rules included. The
+Bot's own chat runs on an agent built from Kiro Crew's default agent, which
+pre-approves Kiro Crew's own tools (sending messages, the browser, memory and
+the rest), `web_fetch` and `web_search`, among others. On the Kiro CLI and KAS
+those run there without asking whatever the Bot's **Permissions** mode;
+[Security model](security-model.md#interactive-approval) lists them and how to
+make them ask.
 
 ### Goals
 
@@ -466,9 +484,13 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   now. When it has nothing to move, it ends the wake without a word. Anything
   it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
   Bot can suggest turning it on with a card; only you can press it.
-  A wake cannot reset the bot's conversation, because no person sent it; to keep
-  a long chat small, set **Summarize old messages at** under **Settings** on the
-  bot's **Profile** tab.
+  A wake cannot reset the bot's conversation, because no person sent it. A long
+  chat is still kept small: when it is over 200K tokens and idle for 5 minutes
+  or more, its next turn starts on a new session with its newest messages, the
+  same context cap a goal conductor has (`session.context_cap`, on by default).
+  Its Soul, rules, goals, memory and schedules stay. To keep it smaller still,
+  set **Summarize old messages at** under **Settings** on the bot's **Profile**
+  tab.
 - **Check-ins.** The card under the Heartbeat shows three tiles, each saying
   on or off and when it runs; tap them to open the **Check-ins** page with the
   three switches, each off by default and only available once a goal is set,
@@ -547,6 +569,10 @@ its own memory;
 `!ta <name>` (`!ta off` clears it), resolves the name against the agent spec
 files in `~/.kiro/agents/`, not against your roster, so it picks a **template**.
 A Bot whose name has no spec file of its own comes back as `Unknown agent`.
+
+On Telegram, `/bots` lists your Bots, marked 🤖, and a pick runs that DM or
+forum Topic as the Bot, as Slack's `!bot` does, so each Topic of one forum
+can talk to its own Bot ([telegram-integration.md](telegram-integration.md)).
 
 ## Routing work to a Bot
 

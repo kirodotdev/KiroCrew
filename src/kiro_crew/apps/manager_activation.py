@@ -10,6 +10,7 @@ as ``kiro_crew.apps.manager.<name>``, and a patch there reaches this module too
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 
@@ -250,6 +251,11 @@ def enable_app(
         # governance and execution checks above have already passed.
         if not grant_host_exec(name):
             return _owner_enable_unrecorded(name)
+        # The owner's enable is the one place an App's Crew API grant is made.
+        # Deferred: keeps the Crew API grant code off the facade's import path.
+        from kiro_crew.apps.crew_api_grant import after_enable  # noqa: PLC0415
+
+        after_enable(name)
         return AppResult(ok=True, name=name, message=f"{name} is already enabled")
 
     still_staged = False
@@ -282,13 +288,21 @@ def enable_app(
             if e not in current_grants.get("agentTools", ())
         )
         try:
+            held_snapshot = protected_app_state.owner_held_snapshot(name)
             if turned_on:
                 # The owner's turn-on is the one write that ends a revoke.
                 revoked_snapshot = protected_app_state.revoked_tools_snapshot(name)
                 protected_app_state.update_revoked_agent_tools(name, remove=turned_on)
             try:
+                # Function-local, so this facade owner gains no module name.
+                from kiro_crew.apps.builtin_owner_held import record_consent  # noqa: PLC0415
+
+                # Before the set: a held entry it stores counts only once this names it.
+                record_consent(name, approved, grants_consent)
                 _write_approved_grants(name, approved)
             except (OSError, ValueError):
+                with contextlib.suppress(OSError, ValueError):
+                    protected_app_state.restore_owner_held(name, held_snapshot)
                 if turned_on:
                     protected_app_state.restore_revoked_tools(name, revoked_snapshot)
                 raise
@@ -330,6 +344,11 @@ def enable_app(
     # record it is reported, not passed off as success.
     if not grant_host_exec(name):
         return _owner_enable_unrecorded(name)
+    # The owner's enable is the one place an App's Crew API grant is made or resumed.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps.crew_api_grant import after_enable  # noqa: PLC0415
+
+    after_enable(name)
 
     logger.info("Enabled app %s", name)
     return AppResult(

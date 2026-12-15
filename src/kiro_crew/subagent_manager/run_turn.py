@@ -64,7 +64,6 @@ if TYPE_CHECKING:
         SubagentInfo,
         _context_groups_of,
         _redact,
-        _refused_spawn_pin,
         _resolved_model_of,
         _RunCreditAccounting,
         _selection_kind,
@@ -229,7 +228,7 @@ async def _run_inner_impl(
             else execution.template_id
         ),
     )
-    agent = info.agent or execution.template_id
+    agent = _session.start_agent(info)
     kind = _selection_kind(info)
     if info.crew or execution.member_id or (not info.agent and agent):
         policy_agent = info.crew or (execution.selection_name if kind == "member" else agent)
@@ -389,7 +388,7 @@ async def _run_inner_impl(
         use_session_sharing=use_session_sharing,
     )
 
-    _session.capture_cleanup_identity(self, info, session_key, client, is_cc=is_cc)
+    await _session.session_started(self, info, session_key, agent, client, is_cc=is_cc)
 
     # Both arms above land here with a live session, so this is the one place
     # that can say what its MCP servers reported — before the run spends its
@@ -410,18 +409,7 @@ async def _run_inner_impl(
             "may be locked by a live process or its files corrupt; "
             "re-spawn with a fresh task carrying a summary."
         )
-    # Fail CLOSED on a spawn whose own model pin the session withheld: the
-    # backend default would answer in its place, and the parent would read
-    # that answer as the named model's.
-    refused_pin = _refused_spawn_pin(info, client)
-    if refused_pin:
-        info.error_code = "model_unavailable"
-        raise RuntimeError(
-            f"model_unavailable: model {_redact(refused_pin)!r} is not served to this "
-            "account on this backend, so the run stopped before its prompt instead of "
-            "running on the backend default. Spawn again with a model from the "
-            "backend's list, or without model."
-        )
+    _session.refuse_withheld_pin(info, client)
     # Intentionally check info.agent (not resolved `agent`) so only
     # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth).
     named_agent = bool(info.agent and is_registered_agent_name(info.agent))
@@ -601,7 +589,7 @@ async def _run_inner_impl(
     # attribution of the caller (the spawning app's profile keeps
     # constraining the child's ongoing tool calls). Bound to a name because
     # test_hooks' extraction scan recognises the assignment shape.
-    def _consult_gate(event: LLMEvent) -> object:
+    def _consult_gate(event: LLMEvent, **deny_waivers: frozenset[str]) -> object:
         verdict = self._manager._ctx_builder.hooks.on_tool_call(
             event.title,
             session_key=session_key,
@@ -612,6 +600,7 @@ async def _run_inner_impl(
             # The ladder's SpecHooks floor fired the PreToolUse hooks first.
             pre_tool_hooks_fire=True,
             **hook_gate_kwargs(event),
+            **deny_waivers,  # a YOLO pass's keys (``tool_permission._deny_rule_pass``)
         )
         return verdict
 
@@ -740,7 +729,8 @@ async def _run_inner_impl(
 
         Parity with the main path's retry ladder (chat_runner B1/B2):
         - Pre-token (no text streamed yet): re-send the SAME prompt on the
-          same live session, up to TRANSIENT_RETRIES with exp backoff.
+          same live session, up to TRANSIENT_RETRIES with exp backoff, each
+          time after dropping the failed copy (``discard_unanswered_prompt``).
         - Post-token (partial already streamed): send a CONTINUE prompt so
           the preserved partial is finished, not duplicated.
         Non-transient errors and exhausted budgets propagate unchanged
@@ -768,15 +758,20 @@ async def _run_inner_impl(
         # capacity or throttle error after it moves to the next fallback).
         # TRANSIENT_RETRIES applies only while zero activity was observed
         # (replaying the bare prompt is side-effect-free by definition).
-        # A continue a throttle or capacity error refused before this session got
-        # any event of it is not that ONE attempt when no fallback takes the error:
-        # it is sent again after a wait on the scope (below), as the dashboard's
-        # continue turn refused before its first token is sent again.
+        # A continue a throttle or capacity error ends, with no fallback taking it, is
+        # not that ONE attempt either: after a wait on the scope a continue goes out again
+        # (below), TRANSIENT_RETRIES times for one refused before any event of it, as the
+        # dashboard re-sends such a continue turn, and as many for one that streamed first.
         # PARITY NOTE: this ladder and chat_runner's are two copies with
         # intentionally identical semantics — a fix to either's activity
         # predicate or budget rules must be mirrored in the other.
         post_activity_attempts = 0
-        _refused_continue_waits = 0
+        _continue_waits = [0, 0]  # continues sent again: [refused before any event, streamed]
+        # Logged where that rule ends the run, whose error names only the provider's refusal.
+        _rule_end = (
+            "Subagent %s: the post-activity continue rule ends the run (continues sent again "
+            "after a wait: %d refused before any event, %d after streaming): %s"
+        )
         # Throttle-exhaustion fallback chain (agent.fallback_model):
         # engaged only once the zero-activity budget above is spent, same
         # trigger as stream_and_collect's Case 2.75 and the dashboard's
@@ -803,7 +798,7 @@ async def _run_inner_impl(
         # Every replay of the original prompt goes out through this, so a fallback
         # swap below is stated in its [ACTIVE MODEL] line rather than the model the
         # prompt was built on. A continuation prompt carries no such line.
-        from kiro_crew.llm_helpers import ActiveModelLine
+        from kiro_crew.llm_helpers import ActiveModelLine, _discard_failed_prompt
         from kiro_crew.messaging.alternation_echo import drop_echo
         from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
@@ -1087,14 +1082,12 @@ async def _run_inner_impl(
                     ):
                         post_activity_attempts = 0
                         await _record_fallback_model()
-                    # A continue a throttle or capacity error refused before it delivered
-                    # any event, with no fallback taking the error: on the primary it waits
-                    # on the scope and is sent again, at most TRANSIENT_RETRIES times.
+                    # A continue a throttle or capacity error ended, no fallback taking it: on the
+                    # primary it waits on the scope and goes out again, counted by its events.
                     elif (
                         msg == _TRANSIENT_CONTINUE_MSG
-                        and _prompt_events[0] == 0
                         and not _fb_state.walked
-                        and _refused_continue_waits < TRANSIENT_RETRIES
+                        and _continue_waits[_prompt_events[0] > 0] < TRANSIENT_RETRIES
                         and (
                             acp_error_is_throttle(exc)
                             or getattr(exc, "model_unavailable", False) is True
@@ -1102,6 +1095,7 @@ async def _run_inner_impl(
                     ):
                         _rewait = True
                     else:
+                        logger.warning(_rule_end, info.id, *_continue_waits, exc)
                         raise
                 # A failure an adapter recognises as a DEPENDENCY condition
                 # (provider throttle, 5xx, connection loss: taskq.dependency)
@@ -1125,22 +1119,24 @@ async def _run_inner_impl(
                         raise
                     if _parked:
                         if _rewait:
-                            _refused_continue_waits += 1
+                            _continue_waits[_prompt_events[0] > 0] += 1
                             logger.info(
-                                "Subagent %s: sending again a continue a throttle or capacity "
-                                "error refused before any event (%d/%d)",
+                                "Subagent %s: sending a continue again after a throttle or capacity "
+                                "error (%d refused before any event, %d streamed; at most %d each)",
                                 info.id,
-                                _refused_continue_waits,
+                                *_continue_waits,
                                 TRANSIENT_RETRIES,
                             )
                         if _had_activity:
                             post_activity_attempts += 1
                             msg = _TRANSIENT_CONTINUE_MSG
                         else:
+                            await _discard_failed_prompt(client, f"Subagent {info.id}")
                             msg = full_message
                         continue
                 if _rewait:
                     # Nothing held the run, so the continue it already spent stands.
+                    logger.warning(_rule_end, info.id, *_continue_waits, exc)
                     raise
                 if _had_activity:
                     post_activity_attempts += 1
@@ -1192,6 +1188,7 @@ async def _run_inner_impl(
                     except Exception:
                         logger.debug("SEL audit for fallback retry failed", exc_info=True)
                     await asyncio.sleep(_fb_delay)
+                    await _discard_failed_prompt(client, f"Subagent {info.id}")
                     # Zero activity by construction on this arm — replay
                     # the original prompt, never a continuation.
                     msg = full_message
@@ -1223,6 +1220,8 @@ async def _run_inner_impl(
                 except Exception:
                     logger.debug("SEL audit for transient retry failed", exc_info=True)
                 await asyncio.sleep(delay)
+                if not _had_activity:
+                    await _discard_failed_prompt(client, f"Subagent {info.id}")
                 msg = _TRANSIENT_CONTINUE_MSG if _had_activity else full_message
 
     _complete_event: LLMEvent | None = None
@@ -1242,6 +1241,7 @@ async def _run_inner_impl(
     )
 
     _refused_text = ""  # what a refusal hop dropped, until a model answers after it
+    _served_read = False  # the first text chunk's read of the served model is done
 
     # The harness the run is on: opencode names a Crew tool only in its title.
     _harness = getattr(getattr(client, "client", None), "backend", None)
@@ -1358,15 +1358,20 @@ async def _run_inner_impl(
             await _send_text(_text.release_at_boundary())
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
-            # backend answers the first turn — by the first text chunk that
-            # has happened, so refresh here. Runs once (guarded on a still-
-            # empty value) and stays cheap: covers every downstream exit
-            # path (normal, turn_limit, child-escalation, cancel) without
-            # threading the live client through each. Never overwrites a good
-            # spawn-time read with "".
-            if not info.resolved_model:
-                _live_model = _resolved_model_of(client)
-                if _live_model:
+            # backend answers the first turn, and a KAS start that went on
+            # before its pin was answered reads the engine default at spawn
+            # until the late answer lands (``kas_start_pin``). By the first
+            # text chunk the backend has answered, so the spawn-time read is
+            # checked once here, and again on each chunk while it is still
+            # unknown: covers every downstream exit path (normal,
+            # turn_limit, child-escalation, cancel) without threading the
+            # live client through each. An engine move is left to its own
+            # notice below: the session's field still names the pin after a
+            # turn-scoped hop. Never overwrites a good spawn-time read with "".
+            if not _served_read or not info.resolved_model:
+                _served_read = True
+                _live_model = "" if engine_served_model(client) else _resolved_model_of(client)
+                if _live_model and _live_model != info.resolved_model:
                     info.resolved_model = _live_model
                     # Persist the CC-path refinement so a restart after the
                     # first turn still recovers the served model. Off-loop
@@ -1734,6 +1739,7 @@ async def _run_inner_impl(
                             if _named is not None and _spec.hooks
                             else None
                         ),
+                        extra_hooks_tool_id=_named.tool_id if _named is not None else None,
                         acp_session_id=_sid if isinstance(_sid, str) and _sid else None,
                     )
                 except Exception:

@@ -15,10 +15,11 @@ the same data reached through *the operator's own windows*.
 
 from __future__ import annotations
 
+import functools
 import unicodedata
 
 from kiro_crew import security
-from kiro_crew.computer_use import app_identity
+from kiro_crew.computer_use import app_identity, keymap
 from kiro_crew.computer_use.app_identity import (
     ANCHOR_HOST_TITLE,
     ANCHOR_IMAGE_PATH,
@@ -38,6 +39,7 @@ from kiro_crew.computer_use.types import (
     ERR_UNKNOWN_MOUSE_BUTTON,
     MOUSE_BUTTON_LEFT,
     MOUSE_BUTTONS,
+    PLATFORM_WINDOWS,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     REFUSAL_CLICK_TARGET_AMBIGUOUS,
     REFUSAL_CLICK_TARGET_MISSING,
@@ -47,6 +49,7 @@ from kiro_crew.computer_use.types import (
     AppRef,
     DeniedApp,
     ElementRec,
+    KeyParseError,
     PolicyConfig,
 )
 from kiro_crew.platform import redact_via_context
@@ -355,8 +358,17 @@ def _allow_refusal(
     return app_identity.checked(verify_anchor, app)
 
 
-def typed_text_denied(session_key: str, *, agent: str = "", app_context: str = "") -> list[str]:
-    """The deny set for typed text: default-on rows plus every pin that applies.
+def typed_text_denied(
+    session_key: str,
+    *,
+    agent: str = "",
+    app_context: str = "",
+    enabled_ids: "frozenset[str]" = frozenset(),
+) -> list[str]:
+    """The deny set for typed text: the rows the owner turned on plus every pin that applies.
+
+    *enabled_ids* are the built-in rows the owner turned on
+    (``hooks.owner_enabled_builtin_ids``); every built-in row ships off.
 
     The tool gate checks a computer-use call under the ``mcp`` scope only, so a
     bound profile's ``commands`` deny plane never sees the typed text. Its pins are
@@ -391,7 +403,9 @@ def typed_text_denied(session_key: str, *, agent: str = "", app_context: str = "
         raise
     except Exception:
         pins = pin_only
-    return security.compute_effective_denied(security.BUILTIN_DENIED_RULES, (), False, (), pins)
+    return security.compute_effective_denied(
+        security.BUILTIN_DENIED_RULES, (), False, (), pins, enabled_ids=enabled_ids
+    )
 
 
 def check_input_target(
@@ -427,8 +441,9 @@ def check_input_target(
     the single dispatch chokepoint — but it is taken so refusals can name the
     target, and so a future per-app input rule has a home.
 
-    With *session_key* the text scan also applies the pins of the profile bound
-    to that session (:func:`typed_text_denied`); without it, only the ceiling's.
+    The text scan applies the built-in rules the owner turned on and the pins in
+    force. With *session_key* it also applies the pins of the profile bound to
+    that session (:func:`typed_text_denied`); without it, only the ceiling's.
     """
     if rec is not None and rec.secure:
         return REFUSAL_SECURE_TARGET.format(
@@ -439,21 +454,27 @@ def check_input_target(
     if not text:
         return None
 
-    reason = security.is_sensitive_bash_command(text)
-    if reason:
-        return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
-    reason = security.audit_bash_exfiltration(text)
-    if reason:
-        return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
-    # Every default-on built-in rule plus the pins that apply, never the user's
-    # opt-outs — the right posture here: a user opt-out from a bash deny rule is a
-    # decision about commands the AGENT runs under the tool gate, not a licence to
-    # type the same command into somebody else's window.
+    # The built-in rules the owner turned on plus the pins that apply, as the tool
+    # gate enforces them: every built-in row ships off, and one the owner turned on
+    # for the commands the agent runs is refused here too, typed into somebody
+    # else's window. The owner's own ``user_added`` patterns are not applied.
+    from kiro_crew.hooks import owner_enabled_builtin_ids
+
+    owner_on = owner_enabled_builtin_ids()
     denied = (
-        None
+        security.default_effective_denied(enabled_ids=owner_on)
         if session_key is None
-        else typed_text_denied(session_key, agent=agent, app_context=app_context)
+        else typed_text_denied(
+            session_key, agent=agent, app_context=app_context, enabled_ids=owner_on
+        )
     )
+    enabled_ids = security.enabled_rule_ids(denied)
+    reason = security.is_sensitive_bash_command(text, enabled_ids=enabled_ids)
+    if reason:
+        return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
+    reason = security.audit_bash_exfiltration(text, enabled_ids=enabled_ids)
+    if reason:
+        return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
     reason = security.is_denied(text, denied_regexes=denied)
     if reason:
         return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
@@ -597,6 +618,110 @@ def check_mouse_button(button: str) -> str | None:
     context menu.
     """
     return None if button in MOUSE_BUTTONS else ERR_UNKNOWN_MOUSE_BUTTON.format(button=button)
+
+
+# ── Windows chords whose effect is on the user's whole desktop ──
+#
+# On Windows a key press goes to the session, not to one window: the shell acts on
+# these chords whichever window holds focus, so pressing one "in" the target app
+# hides, switches or covers the user's own apps instead. Refused on Windows before any
+# input, whatever the driver, and no setting turns this off. Each spelling is the
+# chord ``keymap.parse_spec`` returns, so an alias (``option+tab``, ``cmd+esc``) or an
+# implied shift (``win+M``) is the same chord as its row. ``win`` alone is not a key
+# the grammar names, so ``parse_spec`` already refuses it. Other ``win`` chords keep
+# the focus route.
+CHORD_EFFECT_SHOW_DESKTOP = "hide or show every window on the user's desktop"
+CHORD_EFFECT_SWITCH_APP = "switch the user's front app"
+CHORD_EFFECT_VIRTUAL_DESKTOP = "switch, add or close a virtual desktop"
+CHORD_EFFECT_TASKBAR_LAUNCH = "start a taskbar app"
+CHORD_EFFECT_SYSTEM_SURFACE = "open a system surface over the user's app"
+CHORD_EFFECT_LOCK = "lock the session"
+
+
+def _digits(spec: str) -> tuple[str, ...]:
+    """*spec* (``win+ctrl+{}``) for each taskbar slot key ``0`` to ``9``."""
+    return tuple(spec.format(digit) for digit in "0123456789")
+
+
+SESSION_CHORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (CHORD_EFFECT_SHOW_DESKTOP, ("win+d", "win+m", "win+shift+m", "win+comma", "win+home")),
+    (
+        CHORD_EFFECT_SWITCH_APP,
+        (
+            "alt+tab",
+            "alt+shift+tab",
+            "alt+esc",
+            "alt+shift+esc",
+            "ctrl+alt+tab",
+            "win+tab",
+            "win+t",
+            "win+b",
+            *_digits("win+{}"),
+            *_digits("win+ctrl+{}"),
+        ),
+    ),
+    (
+        CHORD_EFFECT_VIRTUAL_DESKTOP,
+        ("win+ctrl+left", "win+ctrl+right", "win+ctrl+d", "win+ctrl+f4"),
+    ),
+    (CHORD_EFFECT_TASKBAR_LAUNCH, (*_digits("win+shift+{}"), *_digits("win+ctrl+shift+{}"))),
+    (
+        CHORD_EFFECT_SYSTEM_SURFACE,
+        (
+            "ctrl+esc",
+            "ctrl+shift+esc",
+            *(f"win+{key}" for key in "ersxianvghkpuc"),
+            "win+shift+s",
+            "win+space",
+            "win+period",
+            "win+ctrl+enter",
+            "win+alt+d",
+            *_digits("win+alt+{}"),
+        ),
+    ),
+    (CHORD_EFFECT_LOCK, ("win+l",)),
+)
+
+#: The refusal for one of :data:`SESSION_CHORDS`, naming its effect.
+REFUSAL_SESSION_CHORD = (
+    "refusing {key} in '{app}': on Windows this chord would {effect}, not act in this "
+    "app, so nothing was sent. Do it through the app's own controls by element_index, "
+    "or ask the user to do it"
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _session_chord_effects() -> "dict[keymap.KeySpec, str]":
+    """:data:`SESSION_CHORDS` keyed by the chord each spelling parses to. Built on first
+    use, so a bad row fails every Windows key press that reads it, closed, rather than
+    every import."""
+    return {keymap.parse_spec(spec): effect for effect, specs in SESSION_CHORDS for spec in specs}
+
+
+def check_session_chord(key: str, platform_id: str, app: AppRef) -> str | None:
+    """Refuse a Windows chord whose effect is on the user's whole desktop, or ``None``.
+
+    Only on Windows (*platform_id* is the backend's): there a key press reaches the
+    shell whichever window holds focus. A spec the grammar refuses is left to that
+    refusal. Only a bad row of the table raises (a ``KeyParseError``), which refuses
+    the key press rather than letting every chord through.
+
+    The grammar reads a capital letter as shift (``win+L`` is win+shift+l), but the
+    caller named the row's chord, and this table refuses, so a spec is also read in
+    lowercase.
+    """
+    if platform_id != PLATFORM_WINDOWS:
+        return None
+    effects = _session_chord_effects()
+    try:
+        effect = effects.get(keymap.parse_spec(key))
+    except KeyParseError:
+        return None
+    if effect is None and key != key.lower():
+        effect = effects.get(keymap.parse_spec(key.lower()))
+    if effect is None:
+        return None
+    return REFUSAL_SESSION_CHORD.format(key=key, app=app.bundle_id or app.name, effect=effect)
 
 
 def redact_result(text: str) -> str:

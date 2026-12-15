@@ -353,9 +353,15 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
 `KIRO_AUTH_PORTAL_URL` for the portal):
 
 - **Loopback:** open
-  `GET {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256&redirect_uri=http://localhost:<port>&redirect_from=kirocli`;
+  `GET {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256&redirect_uri=http://localhost:<port>&redirect_from=kirocli&state_ext=amp1`;
   listen on a **Cognito-allowlisted port** (see below); portal redirects to
-  `/oauth/callback?login_option=<google|github>&code=…&state=…`; then
+  `/oauth/callback?login_option=<google|github>&code=…&state=…`, where `state` is the
+  sent state, or `<sent state>.<base64url(device id)>` when the portal answers the
+  `state_ext=amp1` opt-in with its analytics device ID. `portal.split_callback_state`
+  splits at the last `.`; the part before it must equal the sent state exactly, as
+  before, and a missing, empty or undecodable suffix is ignored. The decoded device ID
+  is handed to the exchange in memory only (`callback["amplitude_device_id"]`), never
+  logged or saved, and the callback listener writes no access log line. Then
   `POST {host}/oauth/token` with `{code, code_verifier, redirect_uri}` where
   `redirect_uri` MUST equal `http://localhost:<port>/oauth/callback?login_option=<p>`
   (path + login_option query, exactly as rebuilt in portal.rs). The tab's reply to a
@@ -640,10 +646,13 @@ address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL
 ```
 {portal}/signin?state&code_challenge&redirect_uri=http://localhost:<port>
         &redirect_from=kirocli&signin_methods=external_idp[&external_idp_*]
+        (no state_ext: this sign-in does not ask for the device ID; a suffixed
+         state on this leg is still split and accepted, and no device ID is used)
 -> http://localhost:<port>/signin/callback?login_option=external_idp&state
         &issuer_url&client_id&scopes[&login_hint][&audience]      (no code)
 -> GET {issuer_url}/.well-known/openid-configuration
-        (issuer must equal issuer_url; HTTPS authorization/token endpoints;
+        (no redirect followed; body at most 1 MiB;
+         issuer must equal issuer_url; HTTPS authorization/token endpoints;
          issuer, endpoints and start URL use connections.l0_probe's validators)
 -> 302 to authorization_endpoint, its own query kept
         (fresh PKCE pair, fresh state, scopes + offline_access)
@@ -736,8 +745,9 @@ its polls, the portal and external IdP code exchanges, SSO-OIDC registration,
 device authorization and token polls, the control-plane profile lookup, and all
 three refresh paths) passes `proxy=resolve_proxy(url)` from
 `kiro_crew.http_proxy`. `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`
-apply; when no proxy variable is set (a lone `NO_PROXY` counts as set, as in
-`urllib.request.getproxies()`), Windows and macOS system settings apply. A
+apply; when no proxy variable besides `NO_PROXY` is set (a lone `NO_PROXY` is
+only a bypass list), Windows and macOS system settings apply, and a host on
+`NO_PROXY` or the system bypass list is reached directly. A
 configured route whose scheme is not HTTP or HTTPS raises a credential-redacted
 `ProxyUnavailable`, which follows the same transport-error contract as an
 aiohttp connection failure. The sessions keep aiohttp's `trust_env` off and
@@ -1106,7 +1116,7 @@ started in a new process, runs on whatever account the vault holds then.
   first refusal of each reason at WARNING and the repeats at DEBUG until a callback
   is served, `_kas_host_auth_failure_logged`), and `session/prompt` fails `-32000` with its
   own "not signed in … Please sign in and retry" (`ModelRegistryUnauthenticatedError`
-  / `TokenExpiredError`), which `acp/transport_errors.py`'s auth-failure vocabulary now
+  / `TokenExpiredError`), which `acp/transport_errors_classification.py`'s auth-failure vocabulary now
   recognizes so the dashboard renders the sign-in prompt rather than a raw error.
   A credential the Kiro service refuses reaches Crew as KAS's fixed
   `AccessDeniedError` text, "Access denied. Please check your authentication.
@@ -1198,6 +1208,11 @@ started in a new process, runs on whatever account the vault holds then.
   back to kiro-cli's. For a vault that cannot be read, doctor's `crew vault:` line
   (`auth/bridge.describe_vault_identity`) reads `sign-in vault could not be read ->
   NOT usable -- sign in again or sign out`, so the cause is not left to a log record.
+  From a confined shell (an agent's shell: the sandbox hides the `kas` leaf, which on
+  macOS refuses the read) a refused vault read is not that verdict: the doctor's KAS
+  vault rows, the `kas auth:` row and the LTS `sign-in:` row print the
+  `⏭  skipped — <file> is not readable from this shell` row instead, with no sign-in
+  or sign-out remedy and no issue (`doctor_checks/confinement._crew_vault_hidden`).
 - The Kiro account tab is about the account signed in to Kiro Crew. On any harness
   but Kiro CLI the card names only that sign-in and says nothing about a kiro-cli
   sign-in on the same computer, whether sessions run on it or not: with a sign-in

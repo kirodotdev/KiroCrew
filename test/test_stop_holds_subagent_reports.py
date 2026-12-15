@@ -300,13 +300,11 @@ async def test_a_replay_the_ledger_tracks_is_left_for_the_stop_to_revoke(tmp_pat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("past", ["entries", "content", "meta"])
 async def test_past_the_cap_the_hold_ends_and_the_reports_queue_as_before(tmp_path, past):
-    """The live queue's entry count, or the saved queue's byte ceiling over whole held
+    """The live queue's entry count, or the held reports' byte cap over whole held
     entries (``agent.completion_keep_chars`` 0 keeps a whole result; the meta counts)."""
     from kiro_crew.dashboard import stop_report_hold
-    from kiro_crew.dashboard.slot_queue_repository import (
-        MAX_DURABLE_QUEUE_BYTES,
-        MAX_LIVE_QUEUE_ENTRIES,
-    )
+    from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
+    from kiro_crew.dashboard.stop_report_hold import HELD_REPORTS_MAX_BYTES
 
     state, slot = _stopped_chat(tmp_path)
     await _press_stop(state, slot.key)
@@ -319,14 +317,32 @@ async def test_past_the_cap_the_hold_ends_and_the_reports_queue_as_before(tmp_pa
     if past == "entries":
         _queue_report(slot)
     elif past == "content":
-        slot.queue_append("x" * MAX_DURABLE_QUEUE_BYTES, kind=SUBAGENT_COMPLETION_KIND)
+        slot.queue_append("x" * HELD_REPORTS_MAX_BYTES, kind=SUBAGENT_COMPLETION_KIND)
     else:
-        big = {"resolvedModel": "m" * MAX_DURABLE_QUEUE_BYTES}
+        big = {"resolvedModel": "m" * HELD_REPORTS_MAX_BYTES}
         slot.queue_append(REPORT, kind=SUBAGENT_COMPLETION_KIND, meta=big)
     stop_report_hold.set_aside(state, slot)
 
     assert slot._reports_held is False
     assert (len(slot._queue), slot._held_reports) == (held + 1, [])
+
+
+@pytest.mark.asyncio
+async def test_a_report_past_the_saved_queue_budget_stays_held(tmp_path):
+    """The hold's byte cap is its own, wider than the saved queue's budget."""
+    from kiro_crew.dashboard import stop_report_hold
+    from kiro_crew.dashboard.slot_queue_repository import MAX_DURABLE_QUEUE_BYTES
+    from kiro_crew.dashboard.stop_report_hold import HELD_REPORTS_MAX_BYTES
+
+    state, slot = _stopped_chat(tmp_path)
+    await _press_stop(state, slot.key)
+    content = "x" * (MAX_DURABLE_QUEUE_BYTES + 10_000)
+    assert len(content) < HELD_REPORTS_MAX_BYTES
+    queue_id = slot.queue_append(content, kind=SUBAGENT_COMPLETION_KIND)
+    stop_report_hold.set_aside(state, slot)
+
+    assert slot._reports_held is True
+    assert ([r["id"] for r in slot._held_reports], slot._queue) == ([queue_id], [])
 
 
 @pytest.mark.asyncio

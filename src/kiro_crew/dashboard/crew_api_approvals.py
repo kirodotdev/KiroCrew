@@ -54,10 +54,18 @@ NAMESPACE = "default"
 # record keeps this many approvals; past it the oldest answered or expired ones are
 # dropped, never a pending one.
 MAX_RECORDS = 1000
-#: The longest tool name, reason and argument text a record keeps.
+#: The longest tool name and reason a record keeps.
 TOOL_MAX = 200
 REASON_MAX = 500
+#: The longest argument text a record keeps once its request has ended, so the
+#: ``MAX_RECORDS`` rows kept hold at most 2,000,000 characters of it.
 ARGUMENTS_MAX = 2000
+#: The longest argument text served for a pending request. The approval card itself
+#: takes the input whole, so this is a proposal: the 1 MB the dashboard already caps a
+#: stored tool input at (``chat_utils._MAX_TOOL_FIELD``), counted here in characters,
+#: so one call's argument cannot grow a list reply without bound. A longer input is
+#: served cut, with ``truncated`` true.
+PENDING_ARGUMENTS_MAX = 1_000_000
 LIMIT_DEFAULT = 20
 LIMIT_MAX = 100
 _STATES = ("pending", "allowed", "denied", "expired")
@@ -87,10 +95,19 @@ class LiveApproval:
     #: The tool's name as the engine's trusted identity gave it, or ``""``. ``tool``
     #: falls back to the call's title, which the model can write.
     tool_name: str = ""
+    #: The whole input's length when ``arguments`` was cut to ``PENDING_ARGUMENTS_MAX``;
+    #: ``None`` reads as ``len(arguments)``.
+    arguments_length: int | None = None
 
 
 def _cut(value: object, limit: int) -> str:
     return str(value or "")[:limit]
+
+
+def _pending_arguments(value: object) -> dict[str, Any]:
+    """A pending request's input, cut to ``PENDING_ARGUMENTS_MAX``, with its whole length."""
+    text = str(value or "")
+    return {"arguments": text[:PENDING_ARGUMENTS_MAX], "arguments_length": len(text)}
 
 
 def _app_of(slot: Any) -> str | None:
@@ -125,7 +142,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                 future=future,
                 tool=_cut(record.get("tool"), TOOL_MAX),
                 reason=_cut(record.get("tool_purpose"), REASON_MAX),
-                arguments=_cut(record.get("tool_input"), ARGUMENTS_MAX),
+                **_pending_arguments(record.get("tool_input")),
                 client_id=_app_of(slots.get(slot_key)),
             )
         )
@@ -156,7 +173,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                     future=future,
                     tool=_cut(meta.get("tool_name") or meta.get("tool_title"), TOOL_MAX),
                     reason=_cut(meta.get("tool_purpose"), REASON_MAX),
-                    arguments=_cut(meta.get("tool_input"), ARGUMENTS_MAX),
+                    **_pending_arguments(meta.get("tool_input")),
                     client_id=_app_of(slot),
                     tool_name=_cut(meta.get("tool_name"), TOOL_MAX),
                 )
@@ -202,6 +219,16 @@ async def _to_thread_to_end(step: Callable[[], _T], what: str) -> _T:
     return work.result()
 
 
+def _end(record: dict[str, Any], **ending: Any) -> None:
+    """Record *ending* on *record* and keep only the first ``ARGUMENTS_MAX`` of its input.
+
+    Nobody decides an ended request, so the rest is not needed; ``arguments_length``
+    keeps the whole input's length, and the row says the input was cut.
+    """
+    record.update(ending)
+    record["arguments"] = record["arguments"][:ARGUMENTS_MAX]
+
+
 class ApprovalIndex:
     """The approvals Owner routes have seen: this gateway process's, and the rows an
     earlier process stored. Event-loop only."""
@@ -244,6 +271,7 @@ class ApprovalIndex:
                 "tool_name": "",
                 "reason": "",
                 "arguments": "",
+                "arguments_length": 0,
                 "client_id": None,
                 "decided_by": None,
             }
@@ -310,7 +338,7 @@ class ApprovalIndex:
             state, reason = _ending(future)
             if self._cut_by_closing(state):
                 return
-            record.update(state=state, expired_reason=reason, decided_at=int(self._clock()))
+            _end(record, state=state, expired_reason=reason, decided_at=int(self._clock()))
             task = asyncio.get_running_loop().create_task(self._store_ending(approval_id))
             self._writes.add(task)
             task.add_done_callback(self._writes.discard)
@@ -369,7 +397,7 @@ class ApprovalIndex:
             state, reason = ended.get(target, ("expired", "timeout"))
             if self._cut_by_closing(state):
                 continue
-            record.update(state=state, expired_reason=reason, decided_at=now)
+            _end(record, state=state, expired_reason=reason, decided_at=now)
         for target, item in waiting.items():
             if target in known:
                 continue
@@ -385,6 +413,9 @@ class ApprovalIndex:
                 "tool_name": item.tool_name,
                 "reason": item.reason,
                 "arguments": item.arguments,
+                "arguments_length": (
+                    len(item.arguments) if item.arguments_length is None else item.arguments_length
+                ),
                 "client_id": item.client_id,
                 "state": "pending",
                 "created_at": now,
@@ -402,7 +433,8 @@ class ApprovalIndex:
     def settle(self, approval_id: str, state: str, principal: str) -> dict[str, Any]:
         """Record the route's answer before yielding the event loop."""
         record = self._records[approval_id]
-        record.update(
+        _end(
+            record,
             state=state,
             decided_at=int(self._clock()),
             decided_by={"kind": "owner", "principal": principal, "via": "api"},
@@ -411,8 +443,11 @@ class ApprovalIndex:
 
     def turn_cancelled(self, approval_id: str) -> None:
         """Record that the cancel route ended the request, before yielding the event loop."""
-        self._records[approval_id].update(
-            state="expired", expired_reason=TURN_CANCELLED, decided_at=int(self._clock())
+        _end(
+            self._records[approval_id],
+            state="expired",
+            expired_reason=TURN_CANCELLED,
+            decided_at=int(self._clock()),
         )
 
 
@@ -493,7 +528,11 @@ def _approval(record: dict[str, Any]) -> dict[str, Any]:
         "client_id": record["client_id"],
         "tool": record["tool"],
         "reason": record["reason"],
-        "arguments": {"input": record["arguments"]},
+        "arguments": {
+            "input": record["arguments"],
+            "length": record["arguments_length"],
+            "truncated": len(record["arguments"]) < record["arguments_length"],
+        },
         "state": record["state"],
         "created_at": record["created_at"],
         "decided_at": record["decided_at"],
@@ -610,7 +649,7 @@ async def read_approval(request: web.Request) -> web.Response:
     return web.json_response(body)
 
 
-def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: bool) -> bool:
+def _answer(state: Any, request: web.Request | None, record: dict[str, Any], allow: bool) -> bool:
     """Answer the request *record* names, if it is still the one waiting.
 
     Run on the event loop with no await, so the request checked is the request
@@ -655,7 +694,7 @@ def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: boo
 
 async def stop_turn_refusing_its_approvals(
     state: Any,
-    request: web.Request,
+    request: web.Request | None,
     slot_key: str,
     stop: Callable[[], Awaitable[Any]],
     refused: Callable[[ApprovalIndex, dict[str, Any]], None] | None = None,

@@ -10,11 +10,12 @@ the auto-prune reaper) shares. Reached through ``worktree_ops``, its facade.
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Callable
 
-from kiro_crew.apps.builtins.dev_fleet import fleet_state, live, repository, runtime
-from kiro_crew.apps.builtins.dev_fleet.worktree_ops_pods import _reclaim_pod_locked, _wt_lock
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.apps.builtins.dev_fleet import fleet_state, live, pod_cli, repository, runtime
+from kiro_crew.apps.builtins.dev_fleet.thread_pool import blocking_executor
+from kiro_crew.apps.builtins.dev_fleet.worktree_ops_pods import _POD_DOWN_TIMEOUT_SECS, _wt_lock
 from kiro_crew.loop_lock import LoopBoundLock
 
 # Serializes the destructive git mutations (`git worktree remove` +
@@ -95,9 +96,10 @@ async def _worktree_remove_locked(
 
     Lock order (must never be reversed to prevent deadlock):
       _wt_lock(name)  →  _MAKE_LIVE_LOCK  →  _GIT_MUTATION_LOCK
-    The wrapper owns _wt_lock(name) for this entire function. The make-live
-    lock is held from the protection re-check through destructive deletion,
-    so neither rebase nor a live cutover can claim the target concurrently.
+    The wrapper owns _wt_lock(name) for this entire function. The removal
+    lock and the gateway's removal lease are held from the protection re-check
+    through destructive deletion, so neither rebase nor a live cutover can claim
+    the target concurrently.
     """
     target, err = await repository._find_worktree(name)
     if target is None:
@@ -527,7 +529,7 @@ async def _worktree_remove_locked(
             }
 
     # Hold _MAKE_LIVE_LOCK from the protection re-check through deletion.
-    # A concurrent /make-live can stage this worktree between the
+    # A concurrent cutover can stage this worktree between the
     # eager live-path check above and ``git worktree remove``; every removal
     # caller delegates this ownership to the same internal critical section.
     #
@@ -595,200 +597,56 @@ async def _worktree_remove_locked(
         # other callers).
         if progress is not None:
             progress("stopping_pod")
-        cfg = runtime._load_cfg()
         stopped_pod = False
         # Distinct from ``stopped_pod``: nothing was running, an already-stopped
         # pod's isolated HOME was reclaimed. Conflating the two would report a
         # shutdown that never happened.
         reclaimed_pod_home = False
-        if runtime._POD_AVAILABLE and cfg is None:
-            return {"ok": False, "error": "cannot load pod configuration to verify pod state"}
-        if runtime._POD_AVAILABLE and cfg:
-            # Pre-gate: verify the pod backend is reachable. If absent
-            # (PodBackendAbsent), pods cannot be supervised — a systemd --user
-            # unit requires a reachable session bus for its lifecycle. Even if
-            # the socket were removed under a running pod, that pod is now
-            # uncontrollable and will terminate on its next watchdog cycle.
-            # As a defense-in-depth measure, we also probe the unit file directly.
-            loop = asyncio.get_running_loop()
+        # No pod has a name the pod CLI refuses, so its gates (and the recheck below) skip it.
+        if runtime._POD_AVAILABLE and pod_cli.is_pod_name(name):
+            # Pre-gate: one `pod status`, never polled (on Windows each makes a scheduled
+            # task). Any refusal but a proven absence (no launchctl on macOS too) refuses.
             try:
-                await loop.run_in_executor(subprocess_executor(), runtime.rt.require_backend)
-            except runtime.rt.PodBackendAbsent:
-                # Defense-in-depth: attempt a direct unit-state query. If this
-                # somehow succeeds (bus re-appeared between require_backend and
-                # here), we fall through to the normal active-names path.
-                try:
-                    loop = asyncio.get_running_loop()
-                    unit_state = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.unit_state, cfg, name
-                    )
-                    if unit_state[0] == "active":
-                        return {
-                            "ok": False,
-                            "error": "pod backend reported absent but unit is active — refusing",
-                        }
-                except Exception:
-                    pass  # unit_state also fails → backend truly gone
+                pod = await pod_cli.status(name)
+            except pod_cli.PodCliError as exc:
+                return {
+                    "ok": False,
+                    "error": f"cannot verify pod backend: {runtime._redact(str(exc))}",
+                }
+            if not pod["backend_present"]:
+                if pod["status"] == "up":
+                    return {
+                        "ok": False,
+                        "error": "pod backend reported absent but unit is active — refusing",
+                    }
                 # Name the residue instead of hiding the skip at debug level. The
                 # HOME cannot be reclaimed here — without a backend the pod's
                 # liveness is unprovable, and deleting a HOME that may belong to a
                 # live gateway is the one outcome teardown must never risk — but an
                 # operator who is told the path can reclaim it with `pod down`.
-                # Resolving the path is itself best-effort: a diagnostic must never
-                # be the reason a removal fails.
-                try:
-                    residue: object = runtime.rt.pod_home(cfg, name)
-                except Exception:  # noqa: BLE001
-                    residue = "its isolated HOME under the pod root"
                 runtime.logger.warning(
                     "dev-fleet worktree_remove: pod backend absent, so %r's pod state "
                     "cannot be verified and %s is left in place; reclaim it with "
                     "`kirocrew pod down %s` once the backend is back",
                     name,
-                    residue,
+                    pod.get("home") or "its isolated HOME under the pod root",
                     name,
                 )
-            except runtime.rt.PodError as exc:
-                return {
-                    "ok": False,
-                    "error": f"cannot verify pod backend: {runtime._redact(str(exc))}",
-                }
             else:
                 try:
-                    loop = asyncio.get_running_loop()
-                    active = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.active_names, cfg
-                    )
-                    if name in active:
-                        outcome, detail = await loop.run_in_executor(
-                            subprocess_executor(), _reclaim_pod_locked, cfg, name, path
-                        )
-                        if outcome == "foreign":
-                            return {"ok": False, "error": f"refusing pod shutdown: {detail}"}
-                        if outcome == "handed_over":
-                            # A new pod holds this name. Which checkout it belongs to
-                            # is unknowable from here, and it may be running out of
-                            # THIS worktree -- removing the files under a live pod is
-                            # exactly what the liveness gate exists to prevent, and
-                            # the post-stop recheck below cannot be relied on to see
-                            # a unit that is still bootstrapping.
-                            return {"ok": False, "error": f"refusing removal: {detail}"}
-                        if outcome == "failed":
-                            return {"ok": False, "error": f"pod shutdown failed: {detail}"}
-                        stopped_pod = True
-                        # ``reclaimed_pod_home`` deliberately stays False here: the
-                        # teardown did reclaim the HOME, but the flag's job is to
-                        # distinguish a leftover reclaimed with NOTHING running from a
-                        # real shutdown, and ``stopped_pod`` already reports this one.
-                        try:
-                            active2 = await loop.run_in_executor(
-                                subprocess_executor(), runtime.rt.active_names, cfg
-                            )
-                            if name in active2:
-                                return {"ok": False, "error": "pod still active after shutdown"}
-                        except Exception as exc:
-                            return {
-                                "ok": False,
-                                "error": f"cannot verify pod shutdown: {runtime._redact(str(exc))}",
-                            }
-                    else:
-                        # A STOPPED pod still owns its isolated HOME, and removing the
-                        # worktree is the last moment anything can attribute that
-                        # directory to this checkout: afterwards the pin naming it is
-                        # gone and only a bulk sweep could find it. Real usage stops
-                        # the pod when testing ends and prunes days later once the PR
-                        # merges, so gating reclamation on a LIVE unit meant the common
-                        # path never reclaimed anything — each removal stranded a full
-                        # isolated HOME (a per-instance model copy dominates it) for
-                        # good.
-                        #
-                        # ``orphan_homes`` is the authoritative predicate rather than a
-                        # bare directory probe, so this agrees with `pod ls` / `pod
-                        # prune` by construction: it skips symlinks, and on macOS it
-                        # treats a per-pod plist as "installed, not orphaned" so a name
-                        # mid-``up`` is never reclaimed underneath itself. It keys on
-                        # the pod root, liveness and plist and never on the checkout
-                        # pin, so attribution is the locked helper's job, not its.
-                        #
-                        # Two different fail directions, so two different scopes. The
-                        # ENUMERATION is best-effort cleanup: an orphan scan says
-                        # nothing about liveness, so its failure degrades to a named
-                        # leftover rather than turning a lost directory into a lost
-                        # removal. The RECLAIM is teardown, so it fails CLOSED -- a
-                        # returned failure refuses the removal, and a raised one is
-                        # deliberately left to the liveness handler below rather than
-                        # swallowed here, because a teardown that died mid-flight
-                        # (a stop that timed out against a still-activating unit) is
-                        # exactly the state in which removing the checkout is unsafe.
-                        try:
-                            # Probe the pod root FIRST: ``orphan_homes`` swallows an
-                            # enumeration OSError and answers ``[]``, which is
-                            # indistinguishable from "nothing to reclaim" -- so an
-                            # unreadable pod root would silently skip the HOME without
-                            # the warning this block promises. Reading it here puts the
-                            # error on a path that reaches that warning.
-                            await loop.run_in_executor(
-                                subprocess_executor(), lambda: list(cfg.pod_root.iterdir())
-                            )
-                            orphans = await loop.run_in_executor(
-                                subprocess_executor(), runtime.rt.orphan_homes, cfg
-                            )
-                        except Exception as exc:  # noqa: BLE001
-                            runtime.logger.warning(
-                                "dev-fleet worktree_remove: could not look for %r's pod "
-                                "HOME (%s); the worktree is still removed — sweep the "
-                                "leftover with `kirocrew pod prune`",
-                                name,
-                                runtime._redact(str(exc)),
-                            )
-                            orphans = []
-                        if name in orphans:
-                            outcome, detail = await loop.run_in_executor(
-                                subprocess_executor(), _reclaim_pod_locked, cfg, name, path
-                            )
-                            if outcome == "reclaimed":
-                                reclaimed_pod_home = True
-                            elif outcome == "foreign":
-                                # Not ours to delete, which is a reason to leave it --
-                                # never a reason to refuse this checkout's own removal,
-                                # since nothing of ours is at risk.
-                                runtime.logger.warning(
-                                    "dev-fleet worktree_remove: left a pod HOME named "
-                                    "%r in place (%s); continuing the removal",
-                                    name,
-                                    runtime._redact(detail),
-                                )
-                            else:
-                                # failed, or handed_over -- a new pod now holds this
-                                # name and may be running out of this worktree.
-                                return {
-                                    "ok": False,
-                                    "error": f"pod home reclaim failed: {detail}",
-                                }
-                        else:
-                            # ``orphan_homes`` leaves out a HOME something still uses. On
-                            # systemd that can be a gateway started outside the unit and
-                            # serving from THIS checkout, which must not be removed under it.
-                            from kiro_crew.pod import home_liveness
-
-                            home = cfg.pod_root / name
-                            if await loop.run_in_executor(
-                                subprocess_executor(),
-                                lambda: home.is_dir() and not home_liveness.unused([home]),
-                            ):
-                                return {
-                                    "ok": False,
-                                    "error": (
-                                        f"refusing removal: the HOME of pod {name!r} is still "
-                                        "in use outside its unit (a gateway started by hand?); "
-                                        "stop it, then retry"
-                                    ),
-                                }
+                    teardown = await _stop_or_reclaim_pod(name, path, pod.get("home"))
                 except Exception as exc:
+                    # A teardown that died mid-flight (a stop that timed out against a
+                    # still-activating unit) is exactly the state in which removing the
+                    # checkout is unsafe, so a raise refuses like a failed liveness read.
                     return {
                         "ok": False,
                         "error": f"cannot verify pod state: {runtime._redact(str(exc))}",
                     }
+                if not teardown["ok"]:
+                    return teardown
+                stopped_pod = teardown["stopped_pod"]
+                reclaimed_pod_home = teardown["reclaimed_pod_home"]
 
         if progress is not None:
             progress("removing")
@@ -810,13 +668,10 @@ async def _worktree_remove_locked(
             # behind other removals — long enough for another session to restart
             # the pod. Removing the checkout under a live pod would leave its
             # gateway running from deleted files, so re-verify inactivity now.
-            if runtime._POD_AVAILABLE and cfg:
-                loop = asyncio.get_running_loop()
+            if runtime._POD_AVAILABLE and pod_cli.is_pod_name(name):
                 try:
-                    await loop.run_in_executor(subprocess_executor(), runtime.rt.require_backend)
-                except runtime.rt.PodBackendAbsent:
-                    pass  # backend provably absent — no pods can exist
-                except runtime.rt.PodError as exc:
+                    pod = await pod_cli.status(name)
+                except pod_cli.PodCliError as exc:
                     return {
                         "ok": False,
                         "error": (
@@ -824,11 +679,10 @@ async def _worktree_remove_locked(
                             f"{runtime._redact(str(exc))}"
                         ),
                     }
-                else:
+                # A backend provably absent can run no pod.
+                if pod["backend_present"]:
                     try:
-                        active3 = await loop.run_in_executor(
-                            subprocess_executor(), runtime.rt.active_names, cfg
-                        )
+                        active3 = (await pod_cli.listing()).pods
                         if name in active3:
                             return {
                                 "ok": False,
@@ -881,7 +735,7 @@ async def _worktree_remove_locked(
                     }
                 loop = asyncio.get_running_loop()
                 discard_err = await loop.run_in_executor(
-                    subprocess_executor(),
+                    blocking_executor(),
                     repository._discard_untracked_files,
                     path,
                     pending_discard,
@@ -893,7 +747,7 @@ async def _worktree_remove_locked(
                     # gone: neither refusal is a no-op, so count what is already
                     # deleted and say it.
                     gone = await loop.run_in_executor(
-                        subprocess_executor(),
+                        blocking_executor(),
                         repository._count_missing,
                         path,
                         pending_discard,
@@ -1101,3 +955,142 @@ async def _worktree_remove_locked(
             "reclaimed_pod_home": reclaimed_pod_home,
             "pr": runtime._redact_pr(pr),
         }
+
+
+# --- the pod a removal stops, and the home it reclaims ---
+
+#: The pin states with which a pin refusal says a listed, unused HOME is not this
+#: checkout's: no env file, one that pins no checkout, and one pinned to another checkout.
+_NOT_THIS_CHECKOUTS_PINS = frozenset({pod_cli.PIN_ABSENT, pod_cli.PIN_UNSET, pod_cli.PIN_PINNED})
+
+
+def _refusal(error: str) -> dict:
+    return {"ok": False, "error": error}
+
+
+def _went_on(report: pod_cli.DownReport | None = None) -> dict:
+    """Go on with the removal, saying whether a pod was stopped or only its HOME reclaimed."""
+    if report is None:
+        return {"ok": True, "stopped_pod": False, "reclaimed_pod_home": False}
+    return {
+        "ok": True,
+        "stopped_pod": report.outcome == pod_cli.STOPPED,
+        "reclaimed_pod_home": report.outcome == pod_cli.RECLAIMED and report.had_home is True,
+    }
+
+
+async def _stop_or_reclaim_pod(name: str, path: str, home: object) -> dict:
+    """Stop this checkout's pod, or reclaim the HOME it left, before *path* is removed.
+
+    One ``pod ls --json --orphans`` says whether a pod runs under *name*, and lists the
+    HOMEs left with no running pod, each with whether anything is seen using it. Every
+    stop and reclaim is one ``pod down --json --expect-checkout <path>``: the CLI compares
+    the pin with this checkout and tears down in one hold of the pod's name lock, so a
+    ``pod up`` from another checkout cannot claim the name in between. Only its
+    ``stopped`` and ``reclaimed`` outcomes are acted on.
+
+    A STOPPED pod still owns its HOME, and removing the worktree is the last moment
+    anything can attribute that directory to this checkout: afterwards the pin naming it
+    is gone and only a bulk sweep could find it. So a HOME left behind is reclaimed too,
+    and only one the listing names as unused: on systemd a HOME something still uses can
+    be a gateway started outside the unit and serving from THIS checkout, which must not
+    be removed under it. *home* is the pod's HOME as ``pod status --json`` names it, read
+    only when the HOMEs left behind cannot be listed (:func:`_reclaim_unlisted`).
+
+    Answers ``{"ok": True, "stopped_pod", "reclaimed_pod_home"}`` to go on, or the
+    refusal. A listing or a ``pod down`` that gave no answer raises.
+    """
+    pods = await pod_cli.listing(orphans=True)
+    if name in pods.pods:
+        report = await pod_cli.down(name, path, timeout=_POD_DOWN_TIMEOUT_SECS)
+        if not report.done:
+            if report.refused == pod_cli.REFUSED_EXPECT_CHECKOUT:
+                return _refusal(f"refusing pod shutdown: {report.describe()}")
+            if report.outcome == pod_cli.HANDED_OVER:
+                # A new pod holds this name. Which checkout it belongs to is unknowable
+                # from here, and it may be running out of THIS worktree -- removing the
+                # files under a live pod is what the liveness gate exists to prevent.
+                return _refusal(f"refusing removal: {report.describe()}")
+            return _refusal(f"pod shutdown failed: {report.describe()}")
+        try:
+            still_active = name in (await pod_cli.listing()).pods
+        except Exception as exc:  # noqa: BLE001
+            return _refusal(f"cannot verify pod shutdown: {runtime._redact(str(exc))}")
+        if still_active:
+            return _refusal("pod still active after shutdown")
+        # A real shutdown, whatever its outcome is called: ``reclaimed_pod_home`` is for
+        # a HOME reclaimed with NOTHING running.
+        return {"ok": True, "stopped_pod": True, "reclaimed_pod_home": False}
+    if pods.orphans is None:
+        return await _reclaim_unlisted(name, path, home)
+    row = pods.orphan(name)
+    if row is None:
+        return _went_on()
+    if row.get("unused") is not True:
+        return _refusal(
+            f"refusing removal: the HOME of pod {name!r} is still in use outside its unit "
+            "(a gateway started by hand?); stop it, then retry"
+        )
+    report = await pod_cli.down(name, path, timeout=_POD_DOWN_TIMEOUT_SECS)
+    if report.done:
+        return _went_on(report)
+    if report.refused == pod_cli.REFUSED_EXPECT_CHECKOUT and report.pin in _NOT_THIS_CHECKOUTS_PINS:
+        # Not ours to delete, which is a reason to leave it -- never a reason to refuse
+        # this checkout's own removal: the listing already saw nothing using it.
+        runtime.logger.warning(
+            "dev-fleet worktree_remove: left a pod HOME named %r in place (%s); "
+            "continuing the removal",
+            name,
+            report.describe(),
+        )
+        return _went_on()
+    # An unreadable pin, a stop that did not complete, or a new pod holding the name,
+    # which may be running out of this worktree.
+    return _refusal(f"pod home reclaim failed: {report.describe()}")
+
+
+async def _reclaim_unlisted(name: str, path: str, home: object) -> dict:
+    """The reclaim when ``pod ls --json --orphans`` could not list the HOMEs left behind.
+
+    That listing is what proves a HOME unused, so without it only the CLI's own teardown
+    can: on systemd ``pod down`` refuses to delete a HOME it sees in use. A HOME that is
+    not there is nothing to reclaim, and the removal goes on. One that is there, or cannot
+    be looked at, gets ``pod down --json --expect-checkout``, and only ``stopped`` and
+    ``reclaimed`` go on. A pin refusal refuses too: the CLI refuses on the pin before it
+    looks at the HOME's use, so a HOME a gateway started by hand still uses, pinned
+    nowhere or to another checkout, would otherwise lose the checkout it serves.
+    """
+    runtime.logger.warning(
+        "dev-fleet worktree_remove: could not look for %r's pod HOME among the pod homes "
+        "left behind; list them with `kirocrew pod ls --orphans`, sweep them with "
+        "`kirocrew pod prune`",
+        name,
+    )
+    loop = asyncio.get_running_loop()
+    if await loop.run_in_executor(blocking_executor(), _home_absent, home):
+        return _went_on()
+    report = await pod_cli.down(name, path, timeout=_POD_DOWN_TIMEOUT_SECS)
+    if report.done:
+        return _went_on(report)
+    return _refusal(
+        f"refusing removal: the pod homes could not be listed, so whether the HOME of pod "
+        f"{name!r} is still in use is not proven ({report.describe()}); fix the pod root, "
+        "or run `kirocrew pod ls --orphans` and `kirocrew pod prune`, then retry"
+    )
+
+
+def _home_absent(home: object) -> bool:
+    """Whether nothing at all is at the pod HOME path *home*. Blocking.
+
+    A link counts as present, wherever it points. A path that is not text, and any
+    error but "not there", count as present too: "could not look" is not "gone".
+    """
+    if not isinstance(home, str) or not home:
+        return False
+    try:
+        os.lstat(home)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False

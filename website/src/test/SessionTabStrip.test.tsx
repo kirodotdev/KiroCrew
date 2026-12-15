@@ -11,6 +11,8 @@ import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { createTestStore, expectWheelToScrollRow, openAllTabsMenu } from './helpers'
+import { sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 import type { RootState } from '../store'
 import SessionTabStrip from '../components/SessionTabStrip'
 import { useSessionTabs } from '../hooks/useSessionTabs'
@@ -411,9 +413,11 @@ describe('SessionTabStrip interaction', () => {
     // The assertions name the REASON rather than checking the title is truthy:
     // the session name always satisfies truthy, so a weak assertion passed while
     // an ordering bug (spreading offlineProps before `title`) clobbered the
-    // explanation entirely.
+    // explanation entirely. An outage: the first socket has closed.
+    const store = makeStore()
+    store.dispatch(sseDisconnected())
     render(
-      <Provider store={makeStore()}>
+      <Provider store={store}>
         <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />
       </Provider>,
     )
@@ -423,6 +427,24 @@ describe('SessionTabStrip interaction', () => {
     // Screen-reader users hear the reason too, not just a disabled state.
     expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper disabled — gateway offline')
     expect(tab.className).toContain('cursor-not-allowed')
+  })
+
+  it('while the first socket opens the tab keeps its name and says it is connecting (#52479)', () => {
+    const store = makeStore()
+    render(
+      <Provider store={store}>
+        <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />
+      </Provider>,
+    )
+    const tab = screen.getByTestId('session-tab-chat-2')
+    expect(tab.getAttribute('aria-disabled')).toBe('true')
+    expect(tab.getAttribute('title')).toBe(en.app.gateway_connecting)
+    expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper')
+    // The strip is memoized and `connected` stays false when the first socket
+    // fails, so only the strip's own read of the flag can repaint it.
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(tab.getAttribute('title')).toBe('Gateway offline — reconnect to switch sessions')
+    expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper disabled — gateway offline')
   })
 
   it('keeps the session name as the title while connected', () => {
@@ -474,6 +496,64 @@ describe('useSessionTabs', () => {
     )
     rerender({ active: 'chat-3' })
     expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+  })
+
+  describe('a create while createdOpensTab is on', () => {
+    type Created = { slot: string; requestId: string } | null
+    type P = { active: string; created: Created; on?: boolean }
+    const LIVE4 = [...LIVE, { key: 'chat-4' }]
+    const mount = (initialProps: P) => renderHook(
+      ({ active, created, on = true }: P) => useSessionTabs('chat', active, LIVE4, true, created, on),
+      { initialProps },
+    )
+
+    it('opens its session beside the active tab instead of replacing it', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const { result, rerender } = mount({ active: 'chat-1', created: null })
+      rerender({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1' } })
+      expect(result.current.tabs).toEqual(['chat-1', 'chat-3', 'chat-2'])
+      expect(result.current.cue).toBeNull()
+    })
+
+    it('opens a tab once: a later activation that is not a create still replaces', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const created = { slot: 'chat-3', requestId: 'r1' }
+      const { result, rerender } = mount({ active: 'chat-1', created: null })
+      rerender({ active: 'chat-3', created })
+      expect(result.current.tabs).toEqual(['chat-1', 'chat-3', 'chat-2'])
+      act(() => { result.current.closeTab('chat-3') })
+      rerender({ active: 'chat-1', created })
+      // The same create is still the store's last one, but it already opened.
+      rerender({ active: 'chat-3', created })
+      expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+      rerender({ active: 'chat-4', created })
+      expect(result.current.tabs).toEqual(['chat-4', 'chat-2'])
+    })
+
+    it('ignores the create an earlier visit left in the store', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const stale = { slot: 'chat-3', requestId: 'r0' }
+      const { result, rerender } = mount({ active: 'chat-1', created: stale })
+      rerender({ active: 'chat-3', created: stale })
+      expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+    })
+
+    it('off, replaces the active tab', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const { result, rerender } = mount({ active: 'chat-1', created: null, on: false })
+      rerender({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1' }, on: false })
+      expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+    })
+
+    it('turned on later, never opens a tab for a create made while it was off', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const created = { slot: 'chat-3', requestId: 'r1' }
+      const { result, rerender } = mount({ active: 'chat-1', created: null, on: false })
+      rerender({ active: 'chat-3', created, on: false })
+      rerender({ active: 'chat-2', created, on: true })
+      rerender({ active: 'chat-3', created, on: true })
+      expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+    })
   })
 
   it('leaves the set alone when the activated session is already a tab', () => {

@@ -113,6 +113,30 @@
           "403": {"$ref": "#/components/responses/Error"},
           "503": {"$ref": "#/components/responses/Error"}
         }
+      },
+      "post": {
+        "operationId": "post_v1_crew_owner_grants",
+        "summary": "Make an entry grant for an app on another machine; its secret is shown once",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateEntryGrantRequest"}}}},
+        "responses": {
+          "201": {
+            "description": "The grant, its client_id and its client_secret",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EntryGrantCreated"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
       }
     },
     "/v1/crew/owner/grants/{grant_id}": {
@@ -441,7 +465,7 @@
         "properties": {
           "id": {"type": "string", "pattern": "^grt_"},
           "object": {"const": "grant"},
-          "kind": {"const": "local", "description": "Made through local authorization, by this gateway"},
+          "kind": {"enum": ["local", "entry"], "description": "local: made through local authorization; entry: made by the owner for an app on another machine. Both by this gateway"},
           "namespace": {"const": "default", "description": "Stored on every record; one fixed value today"},
           "client_id": {"type": "string", "maxLength": 128, "description": "As the app reported it"},
           "app": {
@@ -492,6 +516,29 @@
           "first_id": {"type": ["string", "null"]},
           "last_id": {"type": ["string", "null"]},
           "has_more": {"type": "boolean"}
+        }
+      },
+      "CreateEntryGrantRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "client_name", "scopes"],
+        "properties": {
+          "kind": {"const": "entry"},
+          "client_name": {"type": "string", "minLength": 1, "maxLength": 80},
+          "scopes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "not": {"enum": ["bots:chat", "bots:wake"]}}},
+          "bots": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+          "chat_titles": {"type": "boolean"},
+          "expires_in_days": {"type": "integer", "minimum": 1, "maximum": 365}
+        }
+      },
+      "EntryGrantCreated": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["grant", "client_id", "client_secret"],
+        "properties": {
+          "grant": {"$ref": "#/components/schemas/Grant"},
+          "client_id": {"type": "string", "pattern": "^ent_[A-Za-z0-9_-]{16}$"},
+          "client_secret": {"type": "string", "pattern": "^ecs_[A-Za-z0-9_-]{43}$"}
         }
       },
       "UpdateGrantRequest": {
@@ -548,8 +595,13 @@
           "reason": {"type": "string", "maxLength": 500, "description": "Redacted and cut short"},
           "arguments": {
             "type": "object",
-            "required": ["input"],
-            "properties": {"input": {"type": "string", "maxLength": 2000, "description": "The tool call's input as the approval card shows it: redacted and cut short"}}
+            "description": "input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.",
+            "required": ["input", "length", "truncated"],
+            "properties": {
+              "input": {"type": "string", "description": "The tool call's input as the approval card shows it, redacted: its first 1,000,000 characters while pending, its first 2,000 once ended"},
+              "length": {"type": "integer", "minimum": 0, "description": "The whole input's length in characters"},
+              "truncated": {"type": "boolean", "description": "Whether input is shorter than the whole input"}
+            }
           },
           "state": {"$ref": "#/components/schemas/ApprovalState"},
           "created_at": {"type": "integer", "description": "When the gateway gave the id"},
@@ -614,7 +666,6 @@
           "approval_mode": {"type": "string"},
           "worker_model": {"type": "string"},
           "worker_reasoning_effort": {"type": "string"},
-          "dynamic_capabilities": {"type": "boolean"},
           "avatar": {"type": "object"},
           "source": {"type": "string"},
           "starred": {"type": "boolean"},

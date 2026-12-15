@@ -58,11 +58,12 @@ def revoked(file_id: str) -> list[str]:
 def record(file_id: str, removed: list[str], added: list[str]) -> None:
     """Note *removed* approvals as revoked and *added* ones as granted again. Blocking.
 
-    Raises :class:`RevocationsUnreadable` rather than overwrite a record it cannot read.
+    Returns once the record and its directory entry are on disk. Raises
+    :class:`RevocationsUnreadable` rather than overwrite a record it cannot read.
     """
     if not file_id or not (removed or added):
         return
-    from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.atomic_write import atomic_write, fsync_dir
 
     data = _read()
     current = [r for r in data.get(file_id, []) if r not in set(added)]
@@ -73,7 +74,9 @@ def record(file_id: str, removed: list[str], added: list[str]) -> None:
         data.pop(file_id, None)
     path = _path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, json.dumps(data, indent=2, sort_keys=True) + "\n", restrict_to_owner=True)
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    atomic_write(path, text, restrict_to_owner=True, fsync=True)
+    fsync_dir(path.parent)
 
 
 def changed_approvals(

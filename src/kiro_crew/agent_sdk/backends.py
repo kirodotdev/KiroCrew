@@ -349,14 +349,14 @@ with no row here.
    * - ``ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED``,
        ``ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED``
      - driver-internal (whether that transport's permission events say
-       ``child_calls_marked``, which a deny-rule override card and a session
-       waiver require; read per frame by each transport's permission builder)
+       ``child_calls_marked``, which "Trust all tools" answering a deny-rule
+       override card requires; read per frame by each transport's permission builder)
    * - ``ACP_BACKENDS_PERMISSION_REQUESTS_NAME_CHILD``
      - semantic question (``SessionCapabilities.permission_requests_name_child``:
        whether the dashboard's native-crew auto-approve rung may treat a request
        raised while a native sub-agent card is open as that sub-agent's. Not the
        two ``..._CHILD_CALLS_MARKED`` sets above: those let a transport mark one
-       request for a deny-rule override, and claude is in them but not here)
+       request as the agent's own, and claude is in them but not here)
    * - ``ACP_BACKENDS_HOOKS_LIST``
      - driver-internal (whether this harness's agent asks its client for the hooks
        matching a trigger and to run one, read by the session dispatch loop that
@@ -536,8 +536,8 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.6.0 over strands-harness 0.6.0 /
-# strands-agents 1.67.0, the release the captures (``test/fixtures/acp_frames/strands/``)
+# VERIFIED RANGE: @strands-agents/cli 0.7.0 over strands-harness 0.7.0 /
+# strands-agents 1.69.0, the release the captures (``test/fixtures/acp_frames/strands/``)
 # were taken on.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
@@ -1079,6 +1079,17 @@ def kiro_cli_offers_kas() -> bool:
     return _kiro_cli_offers_kas
 
 
+def kiro_cli_kas_started() -> bool:
+    """Whether this process recorded one v3 start this host's kiro-cli did not refuse.
+
+    The fact itself, read apart from :data:`KIRO_SELECTION_BACKEND`, which an edition
+    may point elsewhere: for an edition's background backend policy
+    (``kiro_crew.background_backend``), which decides on this fact rather than on the
+    chats' remap.
+    """
+    return _kiro_cli_kas_started
+
+
 def kiro_cli_pick_verdict_open() -> bool:
     """Whether a Kiro CLI pick could still move onto KAS: no v3 start confirmed, KAS still selectable.
 
@@ -1452,6 +1463,7 @@ from kiro_crew.agent_sdk.backends_launch import (  # noqa: E402,F401 - re-export
     CODEX_CLI_UNRESOLVED,
     COPILOT_VERIFIED_VERSION,
     NODE_ADAPTER_ENTRY_SEGMENTS,
+    STRANDS_AGENTS_REQUIREMENT,
     STRANDS_NODE_FLOOR,
     STRANDS_PYTHON_CRT_REQUIREMENT,
     STRANDS_PYTHON_REQUIREMENT,
@@ -1568,6 +1580,7 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
     KnownLimitation,
     Readback,
     Routing,
+    codex_external_sandbox_enabled,
     gate_probe_command_for,
     gate_readback_for,
     known_limitation_issue,

@@ -455,9 +455,6 @@ def test_no_publish_pattern_chases_a_toolchain_this_repo_does_not_use() -> None:
         for path in sorted((ROOT / ".github" / "workflows").glob("*.yml"))
     ).lower()
     allowed_unmatched = {
-        # An npm/Electron app: `npx electron-builder` already runs here with
-        # `--publish never`, so dropping that flag is the whole distance to a publish.
-        r"\bnpm\s+publish\b": "npm/Electron project",
         # `docker push` matches and `publish-docker.yml` exists; buildx with --push
         # is the same route spelled in one command.
         r"\bdocker\s+buildx\s+build\b[^\n]*\s--push\b": "docker publishing exists",

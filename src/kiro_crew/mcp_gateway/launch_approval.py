@@ -1297,7 +1297,7 @@ def _document(approvals: LaunchApprovals, refused: Mapping[str, Mapping[str, Any
 def _write(path: Path, text: str) -> None:
     # Deferred: ``atomic_write`` and ``owner_only_files`` pull in platform
     # helpers this leaf does not need at import time.
-    from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.atomic_write import atomic_write, fsync_dir
     from kiro_crew.owner_only_files import mkdirs_owner_only
 
     # The store's directory is born ``0700``, whatever the process umask: a bare
@@ -1308,7 +1308,8 @@ def _write(path: Path, text: str) -> None:
     # sandbox precreates it ``0700`` on a Linux spawn; this is the first writer
     # on a host that has not spawned yet, and it must not depend on that order.
     mkdirs_owner_only(path.parent)
-    atomic_write(path, text, mode=0o600)
+    atomic_write(path, text, mode=0o600, fsync=True)
+    fsync_dir(path.parent)
 
 
 def _approved_displays(

@@ -32,7 +32,7 @@ from typing import Any
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.browser_harness import sign_in_guard
 from kiro_crew.browser_harness.budgets import SIGN_IN_NAV_S, SIGN_IN_WORST_S
-from kiro_crew.browser_harness.op_classes import READ_ONLY_OPS
+from kiro_crew.browser_harness.op_classes import reads_only
 
 __all__ = ["run_op"]
 
@@ -67,7 +67,7 @@ async def run_op(
         return await harness_ops.run_op(op, args, ctx)
     target = await _tab(ctx)
     if target:
-        guard.note_caller(target, caller_key, ctx.url_allowed, moves=op not in READ_ONLY_OPS)
+        guard.note_caller(target, caller_key, ctx.url_allowed, moves=not reads_only(op, args))
     raw = args.get("url")
     # Stripped as ``ops._navigate`` strips it, so the host the guard keeps is the one opened.
     raw_url = raw.strip() if isinstance(raw, str) else raw
@@ -99,7 +99,7 @@ async def run_op(
             held = True
         # The route's budget for the signs and re-opens after the op itself.
         deadline = asyncio.get_running_loop().time() + SIGN_IN_WORST_S
-        new_tabs = guard.take_new()
+        new_tabs = guard.take_new(caller_key)
         for tab in ([target] if target else []) + new_tabs:
             await guard.settle(tab)
             outcomes += guard.take(tab)
@@ -109,7 +109,7 @@ async def run_op(
             result, outcomes = await _reopen(ctx, guard, target, url, outcomes, deadline)
     finally:
         # Also when the op was cut (a takeover): a tab it opened ends with it.
-        new_tabs += guard.take_new()
+        new_tabs += guard.take_new(caller_key)
         for tab in ([target] if target else []) + new_tabs:
             guard.end(tab)
     block = sign_in_guard.told(earlier + outcomes)

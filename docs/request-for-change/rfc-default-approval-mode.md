@@ -16,7 +16,10 @@ superseded-by: []
 
 - **Status:** Accepted by maintainer bolichen97 for phases 1-3 only: signed on
   2026-11-13 in the [review of #36369](https://github.com/kirodotdev/KiroCrew/pull/36369),
-  confirmed on 2026-11-24 in a PR comment. Phase 4 (Trust) is not accepted.
+  confirmed on 2026-11-24 in a PR comment. Phase 4 (Trust) accepted by bolichen97 on
+  2026-12-12 in [#51728](https://github.com/kirodotdev/KiroCrew/issues/51728) and built
+  as the third value `trust`; a Trust start counts as owner-set
+  (`docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md`).
   Partial: phase 2 is on main from
   [#42301](https://github.com/kirodotdev/KiroCrew/pull/42301) as
   `dashboard.default_approval_mode` (`dashboard/chat_default_mode.py`); phase 3, the
@@ -121,6 +124,7 @@ starts today:
 |---|---|
 | Owner's New chat in the dashboard, plain | the setting |
 | Owner's chat on a crewmate | unchanged (the crewmate's Profile seed) |
+| Owner's create naming its own `start_mode` (`kirocrew chat --headless --approval-mode trust`) | that mode, through the same gate, clamp and seed, a crewmate's chat included |
 | A Shared Crew teammate's new chat | unchanged (Normal) |
 | Agent `session_create`, `session_fork`, Ultra Mode members | unchanged (the creator's posture, `approval_inheritance`) |
 | A crewmate's dispatched worker | unchanged (the Profile) |

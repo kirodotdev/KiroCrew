@@ -3,7 +3,8 @@
 While a pinned app's wheel copy ships, ``register_builtin_apps`` rewrites the
 builtin-owned record from it at every start: the record's ``app.json`` copy, and an
 approved set of everything that copy declares (``manager.builtin_approved_grants``) but
-an unattended grant, which keeps only the owner's stored approval.
+an unattended or pods grant and a ``hostData`` or ``api`` entry only the owner approves,
+which keep only the owner's stored approval.
 E9 (``builtin_adoption_checks.permission_refusal``) and the swap (``update_app``
 under an adoption) compare the pinned tree with that record. A release that deletes
 the copy ends the rewrite, so a host that never adopted keeps whatever its last
@@ -84,11 +85,14 @@ class GrantBaseline:
     ``grants`` is ``point_grants.grant_source`` of the same copy; ``approved`` is the
     approved set the held-back check starts from. On the record path each is what the
     record holds, None where it holds nothing (no readable copy, no stored set).
+    ``owner_held_api`` is the copy's ``api`` entries only the owner approves
+    (``builtin_host_grants.owner_held_api_entries``), which both checks carry held.
     """
 
     permissions: Any
     grants: dict[str, list[str]] | None
     approved: dict[str, list[str]] | None
+    owner_held_api: frozenset[str] = frozenset()
 
 
 def freeze_grant_inputs(app_json: dict[str, Any]) -> dict[str, Any]:
@@ -270,15 +274,19 @@ def deleted_copy_baseline(
     ``permissions`` parses as a record copy's does, and ``approved`` is what
     ``register_builtin_apps`` stores from that copy at a start that read
     *owner_approved*, the record's stored set, so the adoption ends with the grants the
-    wheel-rewrite path would have carried, no more. An unattended grant keeps the
-    owner's stored approval; with none stored (``None`` included) it is held, and the
-    owner approves it on the adopted app's page.
+    wheel-rewrite path would have carried, no more. An unattended or pods grant, and a
+    ``hostData`` entry only the owner approves, keeps the owner's stored approval; with
+    none stored (``None`` included) it is held, and the owner approves it on the adopted
+    app's page. So does an ``api`` entry the copy's frozen ``host_grants`` row holds for
+    its owner (``builtin_host_grants.frozen_owner_held_api_entries``).
     """
+    from kiro_crew.apps.builtin_host_grants import frozen_owner_held_api_entries
     from kiro_crew.apps.manager import builtin_approved_grants
     from kiro_crew.apps.manifest import Permissions
 
     raw_permissions = document.get("permissions")
     grants = {family: list(entries) for family, entries in document.get("grants", {}).items()}
+    held_api = frozen_owner_held_api_entries(document.get(HOST_GRANTS_KEY))
     return GrantBaseline(
         permissions=(
             Permissions.from_dict(raw_permissions)
@@ -286,7 +294,8 @@ def deleted_copy_baseline(
             else Permissions()
         ),
         grants=grants,
-        approved=builtin_approved_grants(grants, owner_approved),
+        approved=builtin_approved_grants(grants, owner_approved, held_api),
+        owner_held_api=held_api,
     )
 
 

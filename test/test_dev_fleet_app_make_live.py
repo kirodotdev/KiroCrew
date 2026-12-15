@@ -1,9 +1,10 @@
 """Dev Fleet make-live: switching the live gateway to another worktree.
 
-Covers the worktree detail view, the make-live plan, cutover and undo (core's
-cutover, with the fleet's worktree lookup as its target check), the committed latch,
-live-worktree resolution, the pod guard, the staged-only path and the user-unit status
-probes.
+Covers the worktree detail view, that neither Dev Fleet process serves a restart or
+a cutover of its own, and Kiro Crew's cutover driven with the fleet's worktree
+lookup as its target check (``gateway_cutover``): the make-live plan, cutover and
+undo, the committed latch, live-worktree resolution, the pod guard, the staged-only
+path and the user-unit status probes.
 """
 
 from __future__ import annotations
@@ -12,14 +13,15 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _cutover_targets_the_fleet  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import (
-    _POSIX_ONLY,
+from dev_fleet_app_helpers import _POSIX_ONLY
+from dev_fleet_cutover_helpers import _cutover_targets_the_fleet  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import (
     _mk_make_live_wt,
     _stub_make_live,
     simulate_live_platform,
@@ -27,7 +29,6 @@ from dev_fleet_app_helpers import (
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew.apps.builtins.dev_fleet import fleet_state as fleet_state_mod
-from kiro_crew.apps.builtins.dev_fleet import live as live_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 
@@ -177,7 +178,7 @@ async def test_make_live_dry_run_plan(monkeypatch, tmp_path):
         return (0, "", "")
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is True and res["dry_run"] is True
     plan = res["plan"]
     assert plan["mechanism"] == "live-target pointer"
@@ -194,8 +195,8 @@ async def test_make_live_dry_run_plan(monkeypatch, tmp_path):
 async def test_make_live_unknown_path(monkeypatch):
     """A path that is not a discovered worktree is refused."""
     monkeypatch.setattr(repository_mod, "_discover_worktrees", AsyncMock(return_value=[]))
-    monkeypatch.setattr(live_mod, "_in_pod", lambda: False)
-    res = await live_mod.make_live("/nope/not-a-worktree", dry_run=True)
+    monkeypatch.setattr(cutover_mod, "_in_pod", lambda: False)
+    res = await cutover_mod.make_live("/nope/not-a-worktree", dry_run=True)
     assert res["ok"] is False and res["code"] == "unknown_path"
 
 
@@ -204,7 +205,7 @@ async def test_make_live_refuses_in_pod(monkeypatch, tmp_path):
     """Refuse to cut the real live gateway from inside a pod plane (even dry_run)."""
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     _stub_make_live(monkeypatch, wt, in_pod=True)
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "pod"
 
 
@@ -213,7 +214,7 @@ async def test_make_live_already_live(monkeypatch, tmp_path):
     """Refuse when the target is already the live gateway."""
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     _stub_make_live(monkeypatch, wt, live=str(wt.resolve()))
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "already_live"
 
 
@@ -222,7 +223,7 @@ async def test_make_live_missing_venv(monkeypatch, tmp_path):
     """No .venv/bin/kirocrew -> an actionable error that says to provision it."""
     wt = _mk_make_live_wt(tmp_path, venv=False, dist=True)
     _stub_make_live(monkeypatch, wt)
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "missing_venv"
     assert "provision it first" in res["error"]
 
@@ -236,7 +237,7 @@ async def test_make_live_venv_not_executable(monkeypatch, tmp_path):
     be refused before any cutover."""
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True, venv_exec=False)
     _stub_make_live(monkeypatch, wt)
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "venv_not_executable"
     assert "chmod" in res["error"]
     # An executable binary (the realistic provisioned state) passes this gate
@@ -244,7 +245,7 @@ async def test_make_live_venv_not_executable(monkeypatch, tmp_path):
     # not a blanket rejection.
     wt_ok = _mk_make_live_wt(tmp_path / "ok", venv=True, dist=True)
     _stub_make_live(monkeypatch, wt_ok)
-    res_ok = await live_mod.make_live(str(wt_ok), dry_run=True)
+    res_ok = await cutover_mod.make_live(str(wt_ok), dry_run=True)
     assert res_ok["ok"] is True and res_ok.get("dry_run") is True
 
 
@@ -253,7 +254,7 @@ async def test_make_live_missing_dist(monkeypatch, tmp_path):
     """Built venv but no dist/index.html -> an actionable error that says to build it."""
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=False)
     _stub_make_live(monkeypatch, wt)
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "missing_dist"
     assert "build it first" in res["error"]
 
@@ -277,9 +278,9 @@ async def test_make_live_real_cutover_writes_pointer(monkeypatch, tmp_path):
         live=str(previous.resolve()),
         pointer_dir=ptr_dir,
     )
-    monkeypatch.setattr(live_mod, "_dropin_path", lambda: dropin)
-    monkeypatch.setattr(live_mod, "_LIVE_WORKTREE", "sentinel", raising=False)
-    monkeypatch.setattr(live_mod, "_LIVE_CHECK_AT", 123.0, raising=False)
+    monkeypatch.setattr(cutover_mod, "_dropin_path", lambda: dropin)
+    monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", "sentinel", raising=False)
+    monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 123.0, raising=False)
     calls: list = []
 
     async def fake_run_cmd(cmd, **kw):
@@ -287,7 +288,7 @@ async def test_make_live_real_cutover_writes_pointer(monkeypatch, tmp_path):
         return (0, "", "")
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    res = await live_mod.make_live(str(wt), dry_run=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res.get("cutover") is True
     assert res.get("staged_only") is not True
     ptr_file = ptr_dir / "live_target.json"
@@ -303,8 +304,8 @@ async def test_make_live_real_cutover_writes_pointer(monkeypatch, tmp_path):
     assert ["systemctl", "--user", "daemon-reload"] in calls
     # A DETACHED restart was issued (platform-specific; linux = systemd-run).
     assert any(c[:2] == ["systemd-run", "--user"] and "restart" in c for c in calls)
-    assert mod._LIVE_WORKTREE is None
-    assert mod._LIVE_CHECK_AT == 0.0
+    assert cutover_mod._LIVE_WORKTREE is None
+    assert cutover_mod._LIVE_CHECK_AT == 0.0
 
 
 @pytest.mark.asyncio
@@ -323,7 +324,7 @@ async def test_make_live_omits_unusable_previous_checkout(monkeypatch, tmp_path)
         pointer_dir=ptr_dir,
     )
 
-    res = await live_mod.make_live(str(target))
+    res = await cutover_mod.make_live(str(target))
 
     assert res["ok"] is True
     data = json.loads((ptr_dir / "live_target.json").read_text())
@@ -339,15 +340,15 @@ async def test_make_live_from_a_hand_started_gateway_records_its_checkout(monkey
     target = _mk_make_live_wt(tmp_path / "target", venv=True, dist=True)
     running = _mk_make_live_wt(tmp_path / "running", venv=True, dist=True)
     ptr_dir = tmp_path / "ptr"
-    resolve_live = live_mod._live_worktree_path
+    resolve_live = cutover_mod._live_worktree_path
     _stub_make_live(monkeypatch, target, unit_status="no_user_unit", pointer_dir=ptr_dir)
-    monkeypatch.setattr(live_mod, "_live_worktree_path", resolve_live)
-    monkeypatch.setattr(live_mod, "_LIVE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "_LIVE_WORKTREE", None)
-    monkeypatch.setattr(live_mod, "_LIVE_VERIFIED", True)
-    monkeypatch.setattr(live_mod, "_running_checkout", lambda: running.resolve())
+    monkeypatch.setattr(cutover_mod, "_live_worktree_path", resolve_live)
+    monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0)
+    monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None)
+    monkeypatch.setattr(cutover_mod, "_LIVE_VERIFIED", True)
+    monkeypatch.setattr(cutover_mod, "_running_checkout", lambda: running.resolve())
 
-    res = await live_mod.make_live(str(target))
+    res = await cutover_mod.make_live(str(target))
 
     assert res["ok"] is True, res
     data = json.loads((ptr_dir / "live_target.json").read_text())
@@ -370,12 +371,12 @@ async def test_undo_make_live_clears_one_level_history(monkeypatch, tmp_path):
         unit_status="no_user_unit",
         pointer_dir=ptr_dir,
     )
-    live_mod.live_target.write_target(
+    cutover_mod.live_target.write_target(
         current,
         previous_checkout=previous,
     )
 
-    res = await live_mod.make_live(str(previous), undo=True)
+    res = await cutover_mod.make_live(str(previous), undo=True)
 
     assert res["ok"] is True
     assert res["staged_only"] is True
@@ -399,13 +400,13 @@ async def test_undo_make_live_refuses_stale_banner_target(monkeypatch, tmp_path)
         unit_status="no_user_unit",
         pointer_dir=ptr_dir,
     )
-    live_mod.live_target.write_target(
+    cutover_mod.live_target.write_target(
         current,
         previous_checkout=previous,
     )
     before = (ptr_dir / "live_target.json").read_text()
 
-    res = await live_mod.make_live(str(stale), undo=True)
+    res = await cutover_mod.make_live(str(stale), undo=True)
 
     assert res["ok"] is False
     assert res["code"] == "undo_changed"
@@ -426,7 +427,7 @@ async def test_make_live_staged_only_leaves_service_definition_untouched(
     ptr_dir = tmp_path / "ptr"
     dropin = tmp_path / "dropins" / "make-live.conf"
     _stub_make_live(monkeypatch, wt, unit_status="no_user_unit", pointer_dir=ptr_dir)
-    monkeypatch.setattr(live_mod, "_dropin_path", lambda: dropin)
+    monkeypatch.setattr(cutover_mod, "_dropin_path", lambda: dropin)
     calls: list = []
 
     async def fake_run_cmd(cmd, **kw):
@@ -434,7 +435,7 @@ async def test_make_live_staged_only_leaves_service_definition_untouched(
         return (0, "", "")
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    res = await live_mod.make_live(str(wt), dry_run=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res["staged_only"] is True
     assert (ptr_dir / "live_target.json").is_file()
     assert not dropin.exists()
@@ -456,18 +457,18 @@ async def test_make_live_latches_after_cutover(monkeypatch, tmp_path):
         return (0, "", "")
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    assert mod._MAKE_LIVE_COMMITTED is False
-    res = await live_mod.make_live(str(wt), dry_run=False)
+    assert cutover_mod._MAKE_LIVE_COMMITTED is False
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res.get("cutover") is True
-    assert mod._MAKE_LIVE_COMMITTED is True
+    assert cutover_mod._MAKE_LIVE_COMMITTED is True
 
     # Second cutover for a different, otherwise-valid target -> restart_pending.
     wt2 = _mk_make_live_wt(tmp_path / "b", venv=True, dist=True)
     _stub_make_live(monkeypatch, wt2, pointer_dir=ptr_dir)
-    res2 = await live_mod.make_live(str(wt2), dry_run=False)
+    res2 = await cutover_mod.make_live(str(wt2), dry_run=False)
     assert res2["ok"] is False and res2["code"] == "restart_pending"
     # A dry_run is refused too (the latch is checked at entry, before dry_run).
-    res3 = await live_mod.make_live(str(wt2), dry_run=True)
+    res3 = await cutover_mod.make_live(str(wt2), dry_run=True)
     assert res3["ok"] is False and res3["code"] == "restart_pending"
 
 
@@ -481,7 +482,7 @@ async def test_make_live_write_failure_does_not_latch(monkeypatch, tmp_path):
     ptr_dir = tmp_path / "ptr"
     _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir)
 
-    original_write = live_mod.live_target.write_target
+    original_write = cutover_mod.live_target.write_target
     call_count = {"n": 0}
 
     def fail_first_write(checkout, *, previous_checkout=None):
@@ -490,21 +491,21 @@ async def test_make_live_write_failure_does_not_latch(monkeypatch, tmp_path):
             raise OSError("disk full")
         return original_write(checkout, previous_checkout=previous_checkout)
 
-    monkeypatch.setattr(live_mod.live_target, "write_target", fail_first_write)
+    monkeypatch.setattr(cutover_mod.live_target, "write_target", fail_first_write)
 
     async def fake_run_cmd(cmd, **kw):
         return (0, "", "")
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    res = await live_mod.make_live(str(wt), dry_run=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is False and res["code"] == "write_failed"
-    assert mod._MAKE_LIVE_COMMITTED is False
+    assert cutover_mod._MAKE_LIVE_COMMITTED is False
 
     # With the seam repaired, a subsequent cutover proceeds (not latched).
-    monkeypatch.setattr(live_mod.live_target, "write_target", original_write)
-    res2 = await live_mod.make_live(str(wt), dry_run=False)
+    monkeypatch.setattr(cutover_mod.live_target, "write_target", original_write)
+    res2 = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res2["ok"] is True and res2.get("cutover") is True
-    assert mod._MAKE_LIVE_COMMITTED is True
+    assert cutover_mod._MAKE_LIVE_COMMITTED is True
 
 
 @pytest.mark.asyncio
@@ -520,12 +521,12 @@ async def test_live_worktree_path_reads_working_directory_with_spaces(monkeypatc
 
     simulate_live_platform(monkeypatch, "linux")
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
     )
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    monkeypatch.setattr(live_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
-    monkeypatch.setattr(live_mod, "_LIVE_WORKTREE", None, raising=False)
-    got = await mod._live_worktree_path()
+    monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
+    monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None, raising=False)
+    got = await cutover_mod._live_worktree_path()
     assert got == str(spacey.resolve())
 
 
@@ -544,12 +545,12 @@ async def test_live_worktree_path_falls_back_to_execstart(monkeypatch, tmp_path)
 
     simulate_live_platform(monkeypatch, "linux")
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
     )
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    monkeypatch.setattr(live_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
-    monkeypatch.setattr(live_mod, "_LIVE_WORKTREE", None, raising=False)
-    got = await mod._live_worktree_path()
+    monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
+    monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None, raising=False)
+    got = await cutover_mod._live_worktree_path()
     assert got == str(checkout.resolve())
 
 
@@ -568,13 +569,13 @@ async def test_make_live_already_live_space_path(monkeypatch, tmp_path):
     dd.mkdir(parents=True)
     (dd / "index.html").write_text("<html></html>")
     _stub_make_live(monkeypatch, wt, live=str(wt.resolve()))
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "already_live"
 
 
-def test_make_live_is_cores_cutover_route_not_a_dev_fleet_one():
-    """Make live is core's ``POST /api/gateway/live-target/cutover``: the pointer it
-    writes is masked from the backend and every child it spawns, and the copy's own
+def test_make_live_is_kiro_crews_cutover_route_not_one_of_this_apps():
+    """Make live is Kiro Crew's ``POST /api/gateway/live-target/cutover``: the pointer it
+    writes is masked from the backend and every child it spawns, and this app's own
     in-gateway namespace serves no second cutover."""
     from aiohttp import web as _web
 
@@ -602,15 +603,15 @@ def test_in_pod_tristate(monkeypatch, tmp_path):
     pod_home = tmp_path / ".kirocrew-pods" / "kirocrew-wt-x"
     pod_home.mkdir(parents=True)
     monkeypatch.setattr(cfg_loader, "config_dir", lambda: pod_home)
-    assert mod._in_pod() is True
+    assert cutover_mod._in_pod() is True
 
     live_home = tmp_path / ".kirocrew"
     live_home.mkdir()
     monkeypatch.setattr(cfg_loader, "config_dir", lambda: live_home)
-    assert mod._in_pod() is False
+    assert cutover_mod._in_pod() is False
 
     monkeypatch.setattr(cfg_loader, "config_dir", MagicMock(side_effect=RuntimeError("boom")))
-    assert mod._in_pod() is None
+    assert cutover_mod._in_pod() is None
 
 
 @pytest.mark.asyncio
@@ -619,8 +620,8 @@ async def test_make_live_pod_indeterminate_fails_closed(monkeypatch, tmp_path):
     proceed as if not-a-pod."""
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     _stub_make_live(monkeypatch, wt)
-    monkeypatch.setattr(live_mod, "_in_pod", lambda: None)
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    monkeypatch.setattr(cutover_mod, "_in_pod", lambda: None)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "pod_indeterminate"
 
 
@@ -638,7 +639,7 @@ async def test_make_live_stages_only_when_service_not_drivable(monkeypatch, tmp_
     for status in ("no_user_unit", "no_systemd"):
         ptr_dir_sub = ptr_dir / status
         _stub_make_live(monkeypatch, wt, unit_status=status, pointer_dir=ptr_dir_sub)
-        monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
+        monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
         calls: list = []
 
         async def fake_run_cmd(cmd, **kw):
@@ -646,7 +647,7 @@ async def test_make_live_stages_only_when_service_not_drivable(monkeypatch, tmp_
             return (0, "", "")
 
         monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-        res = await live_mod.make_live(str(wt), dry_run=False)
+        res = await cutover_mod.make_live(str(wt), dry_run=False)
         assert res["ok"] is True, f"status={status}: {res}"
         assert res["staged_only"] is True
         assert res["manual_restart"]  # non-empty command string
@@ -660,7 +661,7 @@ async def test_make_live_stages_only_when_service_not_drivable(monkeypatch, tmp_
 
         data = _json.loads(ptr_file.read_text())
         assert Path(data["checkout"]).resolve() == wt.resolve()
-        assert mod._MAKE_LIVE_COMMITTED is False
+        assert cutover_mod._MAKE_LIVE_COMMITTED is False
         assert not any(c[:2] == ["systemd-run", "--user"] for c in calls)
 
 
@@ -670,19 +671,19 @@ async def test_live_user_unit_status_no_manager(monkeypatch):
 
     ``darwin`` has a backend, so this case needs a platform with none.
     """
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="win32"))
-    assert await mod._live_user_unit_status() == "no_systemd"
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="win32"))
+    assert await cutover_mod._live_user_unit_status() == "no_systemd"
 
 
 @pytest.mark.asyncio
 async def test_live_user_unit_status_darwin_no_agent(monkeypatch):
     """macOS with launchctl but no such agent loaded -> no_agent."""
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="darwin"))
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
     monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(1, "", "no such")))
-    assert await mod._live_user_unit_status() == "no_agent"
+    assert await cutover_mod._live_user_unit_status() == "no_agent"
 
 
 @pytest.mark.asyncio
@@ -692,25 +693,25 @@ async def test_live_user_unit_status_darwin_agent_not_indirected(monkeypatch, tm
     Swapping the symlink would then be a silent no-op, so make-live must refuse
     with an actionable code instead of reporting a cutover that did nothing.
     """
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="darwin"))
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
     monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "  pid = 7\n", "")))
     plist = tmp_path / "agent.plist"
     plist.write_text("<string>/usr/local/bin/kirocrew</string>")
     monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
+        cutover_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
     )
-    assert await mod._live_user_unit_status() == "agent_not_indirected"
+    assert await cutover_mod._live_user_unit_status() == "agent_not_indirected"
 
 
 @pytest.mark.asyncio
 async def test_live_user_unit_status_darwin_ok(monkeypatch, tmp_path):
     """Agent loaded AND indirected through the live-gateway symlink -> ok."""
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="darwin"))
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
     monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "  pid = 7\n", "")))
     link = tmp_path / "live-gateway"
@@ -718,41 +719,41 @@ async def test_live_user_unit_status_darwin_ok(monkeypatch, tmp_path):
     plist = tmp_path / "agent.plist"
     plist.write_text(f"<string>{link}</string>")
     monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
+        cutover_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
     )
     monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: link)
+        cutover_mod.gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: link)
     )
-    monkeypatch.setattr(live_mod.gateway_service, "restart_contract_current", lambda _path: True)
+    monkeypatch.setattr(cutover_mod.gateway_service, "restart_contract_current", lambda _path: True)
     monkeypatch.setattr(
-        live_mod.gateway_service, "loaded_restart_contract_current", lambda _out: True
+        cutover_mod.gateway_service, "loaded_restart_contract_current", lambda _out: True
     )
-    assert await mod._live_user_unit_status() == "ok"
+    assert await cutover_mod._live_user_unit_status() == "ok"
 
 
 @pytest.mark.asyncio
 async def test_live_user_unit_status_darwin_loaded_contract_outdated(monkeypatch, tmp_path):
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="darwin"))
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
     link = tmp_path / "live-gateway"
     link.write_text("#!/bin/sh\n")
     plist = tmp_path / "agent.plist"
     plist.write_text(f"<string>{link}</string>")
     monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
+        cutover_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
     )
     monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: link)
+        cutover_mod.gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: link)
     )
-    monkeypatch.setattr(live_mod.gateway_service, "restart_contract_current", lambda _path: True)
+    monkeypatch.setattr(cutover_mod.gateway_service, "restart_contract_current", lambda _path: True)
     monkeypatch.setattr(
-        live_mod.gateway_service, "loaded_restart_contract_current", lambda _out: False
+        cutover_mod.gateway_service, "loaded_restart_contract_current", lambda _out: False
     )
     monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "pid = 7\n", "")))
 
-    assert await mod._live_user_unit_status() == "agent_restart_contract_outdated"
+    assert await cutover_mod._live_user_unit_status() == "agent_restart_contract_outdated"
 
 
 @pytest.mark.asyncio
@@ -765,7 +766,7 @@ async def test_live_user_unit_status_ok_and_missing(monkeypatch):
     """
     simulate_live_platform(monkeypatch, "linux")
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
     )
 
     async def loaded_and_running(cmd, **kw):
@@ -776,13 +777,13 @@ async def test_live_user_unit_status_ok_and_missing(monkeypatch):
         return (0, "# unit contents", "")
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", loaded_and_running)
-    assert await mod._live_user_unit_status() == "ok"
+    assert await cutover_mod._live_user_unit_status() == "ok"
 
     async def cat_missing(cmd, **kw):
         return (1, "", "No files found for kirocrew.service.")
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", cat_missing)
-    assert await mod._live_user_unit_status() == "no_user_unit"
+    assert await cutover_mod._live_user_unit_status() == "no_user_unit"
 
 
 @pytest.mark.asyncio
@@ -802,12 +803,12 @@ async def test_make_live_runs_the_windows_venv_entry_point(monkeypatch, tmp_path
         monkeypatch, wt, platform="win32", unit_status="no_systemd", pointer_dir=ptr_dir
     )
 
-    res = await live_mod.make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is True, res
     assert res["plan"]["exec"] == str(exe)
     assert res["plan"]["restart"] == "manual"
 
-    res = await live_mod.make_live(str(wt))
+    res = await cutover_mod.make_live(str(wt))
     assert res["ok"] is True and res["staged_only"] is True, res
     assert res["manual_restart"] == "kirocrew restart"
-    assert live_mod.live_target.read_target() == wt.resolve()
+    assert cutover_mod.live_target.read_target() == wt.resolve()

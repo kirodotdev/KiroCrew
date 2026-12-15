@@ -1288,6 +1288,41 @@ describe('TerminalCompletion — command tier', () => {
       .toEqual(['gh', '--repo', 'o/r', 'pr'])
   })
 
+  it.each([
+    ['a command run by path', './gradlew bui'],
+    ['a command under a directory', 'bin/foo x'],
+    ['an absolute command path', '/usr/bin/gh pr '],
+    ['an env assignment before the command name', 'FOO=1 gh'],
+    ['a wrapper option before the command', 'sudo -u root gh pr '],
+    ['a non-ASCII command word', 'café x'],
+    ['a subshell paren', '(cd x'],
+    ['more words than the server reads', `gh ${'a '.repeat(24)}`],
+  ])('asks nothing for %s, whose argv the server answers with a 400', async (_, typed) => {
+    // `parse_argv` refuses each of these argv with `terminal_invalid_argv`, so a
+    // request would only fill the audit trail with denials for normal typing.
+    const fetchMock = mockCommand([{ name: 'build', kind: 'sub', desc: '' }])
+    vi.stubGlobal('fetch', fetchMock)
+    const line = `${PROMPT}${typed}`
+    const h = makeTerm(line, line.length)
+    renderCompletion(h.term)
+    await trigger(h)
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('terminal-completion')).not.toBeInTheDocument()
+  })
+
+  it('still asks for a bare command name the server does not know', async () => {
+    // The server answers `cmd_unknown` with 200 and no entries; that request stays.
+    const fetchMock = mockCommand([])
+    vi.stubGlobal('fetch', fetchMock)
+    const line = `${PROMPT}sudo gh`
+    const h = makeTerm(line, line.length)
+    renderCompletion(h.term)
+    await trigger(h)
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).argv).toEqual(['sudo'])
+  })
+
   it('completes a flag word, which the path tier refuses outright', async () => {
     const fetchMock = mockCommand([
       { name: '--title', kind: 'flag', desc: 'Title for the pull request' },

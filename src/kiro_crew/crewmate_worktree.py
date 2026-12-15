@@ -972,7 +972,8 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
     run id, a worktree the repository registers at that exact place is reused.
     Raises :class:`WorktreeRefused` with a plain reason: no repository (or a bare
     one), a repository the edition works in place or lays out per worker, a checkout filter,
-    no parent folder, no allowed root, the place taken by something else, no HEAD, a folder
+    no parent folder, no allowed root, the place taken by something else, a registered
+    worktree there that git still locks as an add that did not finish, no HEAD, a folder
     on the way that cannot be opened, or a failed ``worktree add`` (which leaves no folder,
     registration or ref behind). Blocks; callers run it off the loop.
     """
@@ -1008,6 +1009,9 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
             raise WorktreeRefused("isolate: git could not list this repository's worktrees")
         registered = wt._norm_path(dest) in trees
         if registered and os.path.isdir(dest) and not os.path.islink(dest):
+            if wt._lock_reason(repo, dest) == wt._GIT_ADD_LOCK_REASON:
+                # A killed add: git's own lock says the tree is partial, as in ensure.
+                raise WorktreeRefused(f"isolate: {dest} is from a worktree add that did not finish")
             base = wt._resolve_commit(dest, "HEAD")
             if not base:
                 raise WorktreeRefused(f"isolate: cannot read the HEAD of {dest}")
@@ -1200,10 +1204,9 @@ def remove_crewmate_worktrees(
     """Remove crewmate *slug*'s worktrees, its workers' included; ``(removed, kept)``.
 
     Found by listing ``<workspace>/worktrees/<slug>``. Each goes with ``git worktree
-    remove`` (never ``--force``). A shared one is kept when git does not register it
-    there, it holds ignored files (results, a data file) or the repository
-    configures a checkout filter (:func:`_shared_keep_reason`). A worker's own one,
-    under ``workers/``, goes only when :func:`is_provably_disposable` proves it holds
+    remove`` (never ``--force``, but twice for one still locked as unprepared, which
+    git removes no other way), a shared one and a worker's own one under
+    ``workers/`` alike, only when :func:`is_provably_disposable` proves it holds
     nothing a removal would lose, on whatever branch it has: the crewmate is gone,
     so no later worktree depends on which one. *live_workers* are the slot keys of
     the workers that may be working in their folder now (an open session, a start
@@ -1224,6 +1227,7 @@ def remove_crewmate_worktrees(
     ):
         return [], []
     live = None if live_workers is None else {_name(worker) for worker in live_workers}
+    shared = _unless_disposable(None)
     removed: list[str] = []
     kept: list[str] = []
     for item in sorted(os.scandir(root), key=lambda e: e.name):
@@ -1253,7 +1257,7 @@ def remove_crewmate_worktrees(
                 os.rmdir(item.path)
             continue
         held = os.path.realpath(item.path) in keep_shared
-        _remove_one(wt, item.path, removed, kept, _held_shared if held else _shared_keep_reason)
+        _remove_one(wt, item.path, removed, kept, _held_shared if held else shared)
     with contextlib.suppress(OSError):
         os.rmdir(root)  # only once empty; rmdir never follows a link
     return removed, kept
@@ -1364,22 +1368,6 @@ def _unlink_link(path: str) -> None:
 
 #: ``keep_reason(wt, repo, dest)``: why the worktree *dest* of *repo* stays, ``""`` to remove it.
 _KeepReason = Callable[[Any, str, str], str]
-
-
-def _shared_keep_reason(wt, repo: str, dest: str) -> str:
-    """Why Bot deletion keeps the shared worktree *dest*, else ``""``.
-
-    Not registered there, a checkout filter, or ignored files; ``git worktree
-    remove`` refuses the rest itself.
-    """
-    trees = wt._worktree_branches(repo)
-    if not trees or wt._norm_path(dest) not in trees:
-        return "not a registered worktree"
-    if wt._checkout_filter(dest):
-        return "the repository configures a checkout filter"
-    if ignored := _ignored_files(wt, dest):
-        return f"ignored files ({ignored})"
-    return ""
 
 
 def _held_shared(_wt, _repo: str, _dest: str) -> str:

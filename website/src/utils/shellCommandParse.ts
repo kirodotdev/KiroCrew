@@ -15,19 +15,26 @@
  * One deliberate extension past Codex's strict grammar, display-only: the
  * stderr-silencing redirects `2>/dev/null` / `2>&1` are stripped before
  * parsing. Any other redirect, expansion, glob or subshell still rejects the
- * script. Two deliberate departures the other way, both safety: a `VAR=value`
+ * script. A list or search title also reads a bundle of short options that
+ * ends in a value option (`du -hd 1`, `grep -rnA 3`) as the options written
+ * apart, and a pattern option written as one word (`-eTODO`, `--regexp=TODO`)
+ * as two words, so a value is never taken for the folder or the pattern. Two
+ * deliberate departures the other way, both safety: a `VAR=value`
  * env prefix (which Codex strips) keeps the whole command raw, because the
  * prefix can change what the command does; and a segment that writes, uploads,
  * deletes or rewrites history through a flag the template would not show
  * (`curl -T`, `find -delete`, `xargs rm`, `git push --force`, `gh api -X`)
- * stays raw too. The title may say less than the command only in detail, never
- * in effect. The invariant behind every such rule: **no templated segment may
- * carry code or an exec-capable option.** An interpreter (`sed`, `awk`, `perl`,
- * `ruby`, `python`, `node`) is never an `xargs` target, and is a formatting
- * tail or a read only when its script matches a positive read-only grammar
- * (`parseSedPure`, `awkProgramIsPure`); a tool with an option that runs a
- * program (`find -exec`, `fd -x`, `rg --pre`, `git -c`, `xargs <anything not
- * on the read-only list>`) is raw whenever that option is present.
+ * stays raw too. Codex titles a `find` by its first name test; here a test
+ * that is negated or pruned (`! -path x`, `-path x -prune -o`) names what the
+ * command skips, so it is never the query. The title may say less than the
+ * command only in detail, never in effect. The invariant behind every such
+ * rule: **no templated segment may carry code or an exec-capable option.** An
+ * interpreter (`sed`, `awk`, `perl`, `ruby`, `python`, `node`) is never an
+ * `xargs` target, and is a formatting tail or a read only when its script
+ * matches a positive read-only grammar (`parseSedPure`, `awkProgramIsPure`);
+ * a tool with an option that runs a program (`find -exec`, `fd -x`,
+ * `rg --pre`, `git -c`, `xargs <anything not on the read-only list>`) is raw
+ * whenever that option is present.
  *
  * Rule-change policy: every change to a rule here lands in the same commit
  * with fixture cases in `test/fixtures/tool_call_titles.json` that exercise it,
@@ -205,8 +212,74 @@ function positionalOperands(args: string[], flagsWithVals: string[]): string[] {
   return out
 }
 
+/** The value option a bundle of short options ends in, else undefined. `-hd` is
+ *  `-h -d` in one word, so with `-d` among `flagsWithVals` its value is the next
+ *  word, as it is after `-d` alone. Only the last letter can take the next word:
+ *  a listed letter earlier in the word owns the rest of it as an attached value
+ *  (`-d1`, `-tpy`), and such a word takes nothing. */
+function bundleValueFlag(arg: string, flagsWithVals: string[]): string | undefined {
+  const before = arg.slice(1, -1)
+  const last = '-' + arg.slice(-1)
+  if (!arg.startsWith('-') || !/^[A-Za-z0-9]+$/.test(before)) return undefined
+  if ([...before].some(letter => flagsWithVals.includes('-' + letter))) return undefined
+  return flagsWithVals.includes(last) ? last : undefined
+}
+
+/** The words a pattern option written as one word stands for, else undefined:
+ *  `-eTODO` is `-e TODO` and `--regexp=TODO` is `--regexp TODO`. Only a reader
+ *  whose table lists `-e` takes them, and only a word that starts with the
+ *  option: what the letters in front of an `e` are is for the tool to say
+ *  (`rg -fqueries.txt` names a file), so any other word is left alone. So is the
+ *  option with nothing after it. */
+function attachedPatternWords(arg: string, flagsWithVals: string[]): string[] | undefined {
+  if (!flagsWithVals.includes('-e')) return undefined
+  if (arg.startsWith('--regexp=')) {
+    return arg.length > '--regexp='.length ? ['--regexp', arg.slice('--regexp='.length)] : undefined
+  }
+  if (arg.startsWith('-e') && arg.length > '-e'.length) return ['-e', arg.slice('-e'.length)]
+  return undefined
+}
+
+/** `args` with each bundle that ends in a value option written apart: `-hd 1`
+ *  becomes `-h -d 1`, so a reader that matches a value option as a word of its
+ *  own skips the value instead of taking it for an operand. A pattern option
+ *  written as one word (`-eTODO`, `--regexp=TODO`) is written apart too. The word
+ *  after a value option is that option's value and passes through whole, even
+ *  when it looks like a bundle (`-e -rnA`); so do the words after `--`. */
+function splitValueBundles(args: string[], flagsWithVals: string[]): string[] {
+  const out: string[] = []
+  let isValue = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (isValue) { out.push(a); isValue = false; continue }
+    if (a === '--') { out.push(...args.slice(i)); break }
+    const attached = attachedPatternWords(a, flagsWithVals)
+    if (attached !== undefined) { out.push(...attached); continue }
+    const flag = bundleValueFlag(a, flagsWithVals)
+    if (flag === undefined) out.push(a)
+    else out.push(a.slice(0, -1), flag)
+    isValue = flag !== undefined || flagsWithVals.includes(a)
+  }
+  return out
+}
+
+/** `args` cut at the first `--` that is not an option's value: the words before
+ *  it, and the words after it. From `--` on, every word is an operand, whatever
+ *  it looks like (`rg -- --files` searches for `--files`). A `--` that follows a
+ *  value option is that option's value, as in `-e --`, and cuts nothing. */
+function splitAtDoubleDash(args: string[], flagsWithVals: string[]): [string[], string[]] {
+  let isValue = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (isValue) isValue = false
+    else if (a === '--') return [args.slice(0, i), args.slice(i + 1)]
+    else isValue = bundleValueFlag(a, flagsWithVals) !== undefined || flagsWithVals.includes(a)
+  }
+  return [args, []]
+}
+
 function firstNonFlagOperand(args: string[], flagsWithVals: string[]): string | undefined {
-  return positionalOperands(args, flagsWithVals)[0]
+  return positionalOperands(splitValueBundles(args, flagsWithVals), flagsWithVals)[0]
 }
 
 function singleNonFlagOperand(args: string[], flagsWithVals: string[]): string | undefined {
@@ -334,7 +407,17 @@ function cdTarget(args: string[]): string | undefined {
   return target
 }
 
-function parseGrepLike(args: string[]): ToolAction {
+/** grep options whose value is the next word; a value is neither the pattern nor a path. */
+const GREP_VALUE_FLAGS = [
+  '-m', '--max-count', '-C', '--context', '-A', '--after-context', '-B', '--before-context',
+  '-d', '--directories', '-D', '--devices', '--include', '--exclude', '--exclude-dir',
+  '--exclude-from', '--binary-files', '--label', '--group-separator',
+  // git grep (it shares this parser)
+  '--max-depth', '--threads',
+]
+
+function parseGrepLike(words: string[]): ToolAction {
+  const args = splitValueBundles(words, ['-e', '--regexp', '-f', '--file', ...GREP_VALUE_FLAGS])
   const operands: string[] = []
   let pattern: string | undefined
   let afterDD = false
@@ -347,7 +430,7 @@ function parseGrepLike(args: string[]): ToolAction {
       i++
       continue
     }
-    if (['-m', '--max-count', '-C', '--context', '-A', '--after-context', '-B', '--before-context'].includes(a)) { i++; continue }
+    if (GREP_VALUE_FLAGS.includes(a)) { i++; continue }
     if (a.startsWith('-')) continue
     operands.push(a)
   }
@@ -375,15 +458,67 @@ function findMutates(tail: string[]): boolean {
   return tail.some(a => FIND_MUTATING_ACTIONS.has(a))
 }
 
+const FIND_NAME_TESTS = new Set(['-name', '-iname', '-path', '-regex'])
+const FIND_NEGATIONS = new Set(['!', '-not'])
+const FIND_OR = new Set(['-o', '-or'])
+
+/** One open `( … )` level (or the whole expression) of a `find`: the name tests
+ *  in its current AND-term, whether that term holds `-prune`, and every name
+ *  test in the group, nested groups included. */
+interface FindGroup { negated: boolean; term: number[]; prunes: boolean; tests: number[] }
+
+/** Indexes in `tail` of the name tests that pick what `find` SKIPS. A test is an
+ *  exclusion when it is negated (`! -path x`, `-not -name x`, or inside a
+ *  negated `( … )` group; a second negation cancels the first), or when it sits
+ *  in an AND-term that holds `-prune` and is followed by `-o`: the skip idiom
+ *  `-path x -prune -o …`, `-name x -type d -prune -o …` and `( … ) -prune -o …`.
+ *  Its value names what the command leaves out, so a title must never show it
+ *  as the thing searched for. A bare `-name x -prune` with no `-o` after it
+ *  still prints its matches and stays the query. Mirror of `_find_excluded_tests`. */
+function findExcludedTests(tail: string[]): Set<number> {
+  const excluded = new Set<number>()
+  const groups: FindGroup[] = [{ negated: false, term: [], prunes: false, tests: [] }]
+  let pending = false
+  for (let i = 0; i < tail.length; i++) {
+    const a = tail[i]
+    const group = groups[groups.length - 1]
+    if (FIND_NEGATIONS.has(a)) { pending = !pending; continue }
+    if (a === '(') {
+      groups.push({ negated: group.negated !== pending, term: [], prunes: false, tests: [] })
+    } else if (a === ')' && groups.length > 1) {
+      const inner = groups.pop() as FindGroup
+      groups[groups.length - 1].term.push(...inner.tests)
+      groups[groups.length - 1].tests.push(...inner.tests)
+      // A group whose last term prunes prunes the outer term it sits in.
+      groups[groups.length - 1].prunes = groups[groups.length - 1].prunes || inner.prunes
+    } else if (FIND_OR.has(a)) {
+      if (group.prunes) for (const t of group.term) excluded.add(t)
+      group.term = []
+      group.prunes = false
+    } else if (a === '-prune') {
+      group.prunes = true
+    } else if (FIND_NAME_TESTS.has(a)) {
+      if (group.negated !== pending) excluded.add(i)
+      group.term.push(i)
+      group.tests.push(i)
+      // The value is a pattern, never an operator.
+      i++
+    }
+    pending = false
+  }
+  return excluded
+}
+
 function parseFindQueryAndPath(tail: string[]): { query?: string; path?: string } {
   let path: string | undefined
   for (const a of tail) {
     if (!a.startsWith('-') && a !== '!' && a !== '(' && a !== ')') { path = shortDisplayPath(a); break }
   }
   let query: string | undefined
+  const excluded = findExcludedTests(tail)
   for (let i = 0; i < tail.length; i++) {
     const a = tail[i]
-    if (a === '-name' || a === '-iname' || a === '-path' || a === '-regex') {
+    if (FIND_NAME_TESTS.has(a) && !excluded.has(i)) {
       if (i + 1 < tail.length) query = tail[i + 1]
       break
     }
@@ -504,6 +639,20 @@ const GIT_PATHSPEC_AFTER_DD_SUBS = new Set(['checkout', 'reset'])
 const GIT_GLOBAL_FLAGS_WITH_VALS = ['-C', '--git-dir', '--work-tree']
 const GIT_GLOBAL_FLAGS_BARE = new Set(['--no-pager', '-P', '--no-replace-objects', '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs'])
 const GIT_SUB_FLAGS_WITH_VALS = ['-m', '--message', '-C', '-c', '--author', '--date', '-b', '-B', '-u', '--set-upstream', '-M', '-S', '-G', '--since', '--until', '--grep', '-L', '--format', '--pretty', '-n', '--max-count', '--depth', '-o', '--origin']
+/** `git ls-files` options whose value is the next word; a value is not the folder
+ *  listed. `--abbrev` is not here: git takes its value only when attached. */
+const GIT_LS_FILES_VALUE_FLAGS = ['-x', '--exclude', '-X', '--exclude-from', '--exclude-per-directory', '--with-tree', '--format', '--pathspec-from-file']
+/** The same for the other list commands. An option that takes its value only when
+ *  attached is not here (`ls --hyperlink`, `ls --classify`, `du --time`): the word
+ *  after it is a path. Nor is `eza --icons`, whose value is optional: the eza
+ *  releases that take the next word as that value only when it is `always`, `auto`
+ *  or `never` list `src` for `eza --icons src`. Nor is `ls -T`, which takes a tab
+ *  size on GNU and no value on BSD and macOS (`ls -lT src`), nor `tree -o FILE`:
+ *  skipping its value would hide the file it writes. */
+const LS_VALUE_FLAGS = ['-I', '--ignore', '--hide', '-w', '--width', '--tabsize', '--block-size', '--format', '--sort', '--time', '--time-style', '--indicator-style', '--color', '--quoting-style']
+const EZA_VALUE_FLAGS = ['-I', '--ignore-glob', '-L', '--level', '-s', '--sort', '-t', '--time', '--time-style', '-w', '--width', '--color', '--color-scale-mode', '--colour-scale-mode']
+const TREE_VALUE_FLAGS = ['-L', '-P', '-I', '-H', '-T', '--charset', '--filelimit', '--sort', '--timefmt', '--gitfile', '--infofile', '--hintro', '--houtro', '--scheme', '--authority', '--compress']
+const DU_VALUE_FLAGS = ['-d', '--max-depth', '-B', '--block-size', '-t', '--threshold', '--exclude', '-X', '--exclude-from', '--files0-from', '--time-style', '-I']
 const NODE_PMS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 const LINTERS = new Set(['eslint', 'flake8', 'ruff', 'mypy', 'black', 'prettier', 'isort', 'pylint', 'stylelint'])
 const TEST_RUNNERS = new Set(['pytest', 'vitest', 'jest', 'mocha'])
@@ -589,7 +738,7 @@ function classifyGit(tokens: string[]): ToolAction {
     return a.type === 'unknown' ? unknown(tokens) : a
   }
   if (sub === 'ls-files') {
-    const p = firstNonFlagOperand(subTail, ['--exclude', '--exclude-from', '--pathspec-from-file'])
+    const p = firstNonFlagOperand(subTail, GIT_LS_FILES_VALUE_FLAGS)
     return listAction(p ? shortDisplayPath(p) : undefined)
   }
   if (!GIT_SUBCOMMANDS.has(sub)) return unknown(tokens)
@@ -725,6 +874,32 @@ function classifyCurl(tokens: string[]): ToolAction {
   return unknown(tokens)
 }
 
+/** `rg` options whose value is the next word; a value is neither the pattern nor a
+ *  path. An option that runs a program (`--pre`) is not here:
+ *  skipping its value would hide that program from the title. */
+const RG_VALUE_FLAGS = [
+  '-g', '--glob', '--iglob', '-t', '--type', '--type-add', '--type-not', '-m', '--max-count', '-A',
+  '-B', '-C', '--context', '--max-depth', '-d', '-e', '--regexp', '-T', '-j', '--threads', '-M',
+  '--max-columns', '-r', '--replace', '--sort', '--sortr', '--color', '--colors', '-E',
+  '--encoding', '--engine', '--max-filesize', '--path-separator', '--context-separator',
+  '--ignore-file', '--after-context', '--before-context', '--type-clear', '--dfa-size-limit',
+  '--regex-size-limit', '--field-match-separator', '--field-context-separator',
+  '--hyperlink-format', '--maxdepth',
+]
+
+/** Index of the first `-e` or `--regexp` that is an option, else -1. The word
+ *  after a value option is that option's value, so the `-e` of `-g -e` is a glob. */
+function rgPatternOption(words: string[]): number {
+  let isValue = false
+  for (let i = 0; i < words.length; i++) {
+    const a = words[i]
+    if (isValue) isValue = false
+    else if (a === '-e' || a === '--regexp') return i
+    else isValue = RG_VALUE_FLAGS.includes(a)
+  }
+  return -1
+}
+
 /** Classify one pipeline segment. `single` is true when the whole script is
  *  this one segment (gates the Print rule: a chained `echo` is noise, a lone
  *  `echo` is the action). */
@@ -737,18 +912,15 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
     case 'ls':
     case 'eza':
     case 'exa': {
-      const flags = head === 'ls'
-        ? ['-I', '-w', '--block-size', '--format', '--time-style', '--color', '--quoting-style']
-        : ['-I', '--ignore-glob', '--color', '--sort', '--time-style', '--time']
-      const p = firstNonFlagOperand(tail, flags)
+      const p = firstNonFlagOperand(tail, head === 'ls' ? LS_VALUE_FLAGS : EZA_VALUE_FLAGS)
       return listAction(p ? shortDisplayPath(p) : undefined)
     }
     case 'tree': {
-      const p = firstNonFlagOperand(tail, ['-L', '-P', '-I', '--charset', '--filelimit', '--sort'])
+      const p = firstNonFlagOperand(tail, TREE_VALUE_FLAGS)
       return listAction(p ? shortDisplayPath(p) : undefined)
     }
     case 'du': {
-      const p = firstNonFlagOperand(tail, ['-d', '--max-depth', '-B', '--block-size', '--exclude', '--time-style'])
+      const p = firstNonFlagOperand(tail, DU_VALUE_FLAGS)
       return listAction(p ? shortDisplayPath(p) : undefined)
     }
     case 'rg':
@@ -756,12 +928,19 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
     case 'ripgrep-all': {
       // `--pre <cmd>` runs a command over every file; the search title would hide it.
       if (rgHasPreprocessor(tail)) return unknown(tokens)
-      const hasFiles = tail.includes('--files')
-      const nonFlags = skipFlagValues(tail, ['-g', '--glob', '--iglob', '-t', '--type', '--type-add', '--type-not', '-m', '--max-count', '-A', '-B', '-C', '--context', '--max-depth', '-e', '--regexp']).filter(a => !a.startsWith('-'))
+      // The words after `--` are operands whatever they look like: they are kept
+      // whole and are never read as options.
+      const [options, operands] = splitAtDoubleDash(tail, RG_VALUE_FLAGS)
+      // `-nC 3` reads as `-n -C 3`, and `-ne PATTERN` as `-n -e PATTERN`.
+      const words = splitValueBundles(options, RG_VALUE_FLAGS)
+      const optionWords = skipFlagValues(words, RG_VALUE_FLAGS)
+      // `--files` as an option's value (`-e --files`) is a pattern, not the option.
+      const hasFiles = optionWords.includes('--files')
+      const nonFlags = [...optionWords.filter(a => !a.startsWith('-')), ...operands]
       if (hasFiles) return listAction(nonFlags[0] ? shortDisplayPath(nonFlags[0]) : undefined)
       // `-e PATTERN` is the pattern; otherwise the first operand is.
-      const eIdx = tail.findIndex(a => a === '-e' || a === '--regexp')
-      const query = eIdx >= 0 ? tail[eIdx + 1] : nonFlags[0]
+      const eIdx = rgPatternOption(words)
+      const query = eIdx >= 0 ? words[eIdx + 1] : nonFlags[0]
       const path = eIdx >= 0 ? nonFlags[0] : nonFlags[1]
       return searchAction(query, path ? shortDisplayPath(path) : undefined, tokens)
     }

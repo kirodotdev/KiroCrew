@@ -152,7 +152,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Chat
   'chat.apply-folder-suggestions-automatically': ['auto file sessions', 'auto sort chats into folders', 'move chats into folders automatically'],
-  'chat.approval-mode-for-new-chats': ['default approval mode', 'start new chats on reads', 'stop asking for read-only commands', 'approval mode for new chats', 'trust reads by default'],
+  'chat.approval-mode-for-new-chats': ['default approval mode', 'start new chats on reads', 'stop asking for read-only commands', 'approval mode for new chats', 'trust reads by default', 'start new chats in trust', 'trust by default instead of yolo'],
   'chat.auto-compact-threshold': ['context window', 'compaction', 'memory', 'conversation length', 'auto compact', 'compact at percent', 'context is full', 'summarize old messages', 'compacts too early'],
   'chat.auto-open-board-in-side-panel': ['open the board automatically', 'board side panel', 'show board on start'],
   'chat.auto-open-git-in-side-panel': ['open the git panel automatically', 'git side panel', 'show git changes'],
@@ -194,7 +194,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.message-font-size': ['chat text size', 'bigger chat text', 'smaller chat text', 'message text size'],
   'chat.minimap-location': ['minimap', 'conversation minimap', 'scroll map', 'minimap side'],
   'chat.new-session-folders': ['folder per chat', 'working directory for new chats', 'new chat workspace folder', 'project folder for each chat'],
-  'chat.open-sidebar-sessions-in-a-session-tab': ['open chats in tabs', 'session tabs', 'tabbed sessions'],
+  'chat.open-sessions-in-their-own-tab': ['open chats in tabs', 'session tabs', 'tabbed sessions', 'open sidebar sessions in a session tab', 'sidebar click opens tab'],
   'chat.optimize-before-sending': ['improve my prompt', 'rewrite prompt before sending', 'prompt optimizer', 'auto optimize prompt'],
   'chat.optimize-prompt-effort': ['prompt optimizer effort', 'optimize effort'],
   'chat.optimize-prompt-instructions': ['prompt optimizer rules', 'rewrite instructions', 'optimizer system prompt'],
@@ -232,6 +232,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.show-full-titles-while-scrolling': ['long titles', 'full chat title', 'truncated titles'],
   'chat.show-optimize-prompt': ['optimize prompt button', 'prompt optimizer button', 'hide optimize button'],
   'chat.show-pasted-text-in-full': ['large paste', 'pasted text collapsed', 'expand paste'],
+  'chat.show-section-markers': ['section markers', 'section dividers', 'end of section', 'chapter breaks', 'show section breaks', 'hide section markers'],
   'chat.show-thinking-inline': ['show thinking', 'show thinking in chat', 'show reasoning', 'hide thinking', 'thinking blocks', 'see the model thinking'],
   'chat.show-timestamps': ['time', 'clock', 'message time'],
   'chat.simplified-tool-call-names': ['friendly tool names', 'raw tool names', 'tool call labels'],
@@ -269,6 +270,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Computer use
   'computer-use.attach-screenshots': ['screen capture', 'screenshot', 'pixels', 'window image'],
   'computer-use.enable-computer-use': ['accessibility', 'desktop', 'click', 'keyboard', 'screenshot', 'a11y', 'automation', 'gui', 'control my computer'],
+  'computer-use.live-view-of-the-agent-s-window': ['watch the agent work', 'stream the desktop', 'live desktop stream', 'see what the agent clicks', 'watch my screen live'],
+  'computer-use.max-frame-rate': ['desktop fps', 'desktop stream frame rate', 'live desktop fps', 'smoother desktop stream'],
   'computer-use.max-tree-nodes': ['accessibility tree size', 'ui tree limit', 'element limit'],
   'computer-use.screenshot-width': ['screenshot size', 'screenshot resolution', 'image width'],
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
@@ -289,6 +292,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction': ['jev compaction scoring', 'score compaction', 'decision model compaction'],
   'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls': ['jev risky calls', 'flag risky tool calls', 'tool call risk'],
   'developer.app-browser-access': ['apps use the browser', 'app browser tabs', 'let apps read the browser'],
+  'developer.let-installed-apps-chat-with-your-bots': ['installed app crew api', 'apps call the crew api', 'app grant', 'app crew api token', 'apps use v1 api'],
   'developer.app-tools-in-bot-chats': ['app tools for bots', 'apps in bot chats', 'bot app tools'],
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
   'developer.automatic-cards-for-all-sessions': ['session cards', 'all dashboards', 'auto cards', 'next steps cards'],
@@ -301,6 +305,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.folder-conductor': ['folder parent chat', 'conductor at top of folder', 'folder lead chat'],
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kas-sub-agents': ['kas subagents', 'engine sub-agents', 'in-engine subagents'],
+  'developer.usage-limit-windows': ['5-hour limit', 'weekly limit', 'usage window', 'credit limit reset'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
@@ -461,6 +466,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Voice. Dictation (speech to text) rows come from sttSettings, read-aloud
   // (text to speech) rows from voicePanel; a "-2" id is the second of two
   // settings that share a label.
+  'voice.auto-speak-only-replies-to-dictated-messages': ['speak after dictation', 'read aloud after dictation', 'only speak when i dictate', 'quiet when typing', 'silent for typed messages'],
   'voice.auto-speak-responses': ['tts', 'speak', 'read aloud', 'narrate', 'text-to-speech', 'automatic speech', 'auto read', 'read replies aloud', 'speak every answer', 'turn off read aloud'],
   'voice.auto-submit-when-i-finish-speaking': ['send after speaking', 'auto send dictation', 'hands free'],
   'voice.aws-profile-amazon-polly': ['polly profile', 'polly credentials', 'text to speech aws profile'],

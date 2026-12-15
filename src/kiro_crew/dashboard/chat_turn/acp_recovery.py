@@ -592,7 +592,11 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     )
     # A Stop that already resolved to idle is invisible to the suppress
     # check; the replay snapshots below are post-Stop, so only this gate
-    # can see it.
+    # can see it. It also keeps an owed completion's discard: no signal here
+    # tells a hard kill that settled back to idle from a soft Stop, and a kill
+    # discards it with the rest of the queue.
+    # shortcut: a soft Stop on the turn drops an owed completion too; upgrade if
+    # the stop machine gains a kill-only counter.
     if _should_suppress_requeue(slot) or _stop_pressed(turn):
         pass
     elif _prompt_depth == 0 and not slot._session_not_found_retry_used:
@@ -610,6 +614,12 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
                 ),
             },
         )
+        # A sub-agent completion the model never read is still owed to the
+        # parent: as in the binding and image-history arms, it is queued as the
+        # completion it is, with no replay record a newer message could revoke.
+        if not _turn_emitted and _replay_owes_delivery(turn):
+            _requeue_owed_completion(turn)
+            return
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
             _turn_emitted,
@@ -824,7 +834,6 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     _message_without_merge_cards = turn._message_without_merge_cards
     _msg = turn._msg
     _prompt_depth = turn._prompt_depth
-    client = turn.client
     slot = turn.slot
     # Transient backend 5xx (InternalServerError / DispatchFailure /
     # ConnectionReset, JSON-RPC -32603): the kiro-cli process is ALIVE —
@@ -944,7 +953,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-            await _discard_unanswered_attempt(client, slot.key)
+            await _discard_unanswered_attempt(turn)
         # Re-read the STOP signals after the multi-second backoff: the
         # guard above ran before the wait, and a Stop pressed during it
         # resolves while no prompt is active, so nothing downstream
@@ -1090,7 +1099,6 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
     """A transient error before the first token, with the retries spent."""
     _is_synthetic = turn._is_synthetic
     _message_without_merge_cards = turn._message_without_merge_cards
-    client = turn.client
     slot = turn.slot
     # ── Throttle-exhaustion model fallback (agent.fallback_model) ──
     # The same-model budget of `_on_acp_transient_retry` is spent and the error is still
@@ -1120,7 +1128,7 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
     await asyncio.sleep(transient_retry_delay(1))
     # The rewind runs before the Stop guard below, as in _on_acp_transient_retry.
     if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-        await _discard_unanswered_attempt(client, slot.key)
+        await _discard_unanswered_attempt(turn)
     # Stop guard AFTER the sleep: a Stop
     # pressed during this backoff resolves while no prompt is active,
     # so without this check the cancelled prompt would be requeued and
@@ -1268,8 +1276,9 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # intentionally identical semantics — same activity predicate,
     # same one-shot post-activity rule. A fix to either copy's
     # predicate or budget rules must be mirrored in the other. One deliberate
-    # divergence: the subagent copy sends again, after a wait on the dependency
-    # scope, a continue a throttle or capacity error refused before any event
+    # divergence: the subagent copy sends a continue again, after a wait on the
+    # dependency scope, when a throttle or capacity error ends its continue, whether
+    # that continue streamed first or not, since its whole run is one turn
     # (docs/system-specs/modules/subagent.md, the in-turn ladder).
     #
     # ACCEPTED TRADEOFF (owner decision — do NOT re-add a

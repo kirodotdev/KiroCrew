@@ -583,6 +583,7 @@ async def _cron_stream_with_posttoken_resume(
     *,
     job_name: str,
     directive_refusals: list[str],
+    directives_completed: set[str] | None = None,
     on_resume: Callable[[], None] | None = None,
     **stream_kwargs: Any,
 ) -> tuple[str, float | None]:
@@ -638,14 +639,16 @@ async def _cron_stream_with_posttoken_resume(
     is refused instead, audited as the chat path's refusal is, and its refusal
     is appended to ``directive_refusals`` for the caller to lead the run's
     result with (``person_only_directive_refuser``, shared with workflow agent
-    steps).
+    steps). Each directive tool the turn completes, by the same call identity,
+    is added to *directives_completed* when the caller passes one, so it can
+    tell a run that ended on ``nothing_to_do`` (``_cron_quiet_end``).
     """
     from kiro_crew.cron_turn_agents import cron_turn_agent
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.session_directive import strip_quoted_markers
 
     _refuse_person_only = person_only_directive_refuser(
-        stream_kwargs.get("session_key", ""), directive_refusals
+        stream_kwargs.get("session_key", ""), directive_refusals, completed=directives_completed
     )
 
     parts: list[str] = []

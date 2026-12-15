@@ -200,10 +200,11 @@ app-sdk default rows an embedded app draws are unchanged.
 ## Backend Error Classification
 
 `acp/transport_errors.py` (re-exported by `acp/client.py`) rewrites raw JSON-RPC
-backend errors into actionable user text (`_format_acp_error`) and decides
+backend errors into actionable user text (`_format_acp_error`), and
+`acp/transport_errors_classification.py` (re-exported by both) decides
 retry-eligibility (`_is_transient_raw_error`).
-Both key off the SAME module-level `_RE_*` patterns so wording and retry verdict
-never drift. A KAS model-gateway error (a `data.errorType` in
+Both key off the SAME module-level `_RE_*` patterns, defined in the classification
+module, so wording and retry verdict never drift. A KAS model-gateway error (a `data.errorType` in
 `acp/kas_gateway_errors.KAS_GATEWAY_ERROR_TYPES`) skips both and is raised in KAS's
 own words, terminal and untagged
 ([acp-client](../modules/acp-client.md), "KAS model-gateway errors").
@@ -388,6 +389,26 @@ Notable terminal (non-retryable) classes:
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent
   allowance a retry cannot recover.
+  Every field name and value Kiro Crew ASSUMES about a Kiro limit that names its
+  window (5-hour, weekly, monthly) lives in one module,
+  `src/kiro_crew/usage_limit_contract.py`: the `UsageWindow` enum, the frozen
+  `LimitWindow(window, percent, reset_at)`, the Kiro engine's limit `errorType`s,
+  the assumed 402 `data` keys for the reason and the reset, and the assumed
+  GetUsageLimits window keys. A reader imports it and never spells a wire name
+  itself, so the real contract is an edit to that file alone. Every user-visible
+  use sits behind the `usage_limit_windows` Feature Preview, default off.
+  With it on, `acp/usage_limit_window.kiro_window_limit` reads a frame from the Kiro
+  family only (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude
+  seat's "5-hour limit" never gets a Kiro window. Such a frame is a spent limit when
+  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for every
+  HTTP 402), when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro
+  sentences that pattern misses (an hourly limit, a "5-hour usage limit"); it is
+  then terminal and takes the usage-limit wording and card. Its window comes from
+  the assumed `data` reason, else the sentence, else `unknown`; its reset from the
+  assumed `data` reset, else the sentence's clause. `AcpError.usage_limit_window`
+  carries it, the row's meta carries `window` (an `unknown` one is left out), and
+  the card's reset line names it. Off, the raise path is exactly what it was; on,
+  a frame the pattern already matched keeps its message word for word.
 
 The auth family has exactly ONE transient member, **credential propagation**.
 Bedrock refuses a freshly minted credential with "The security token included in
@@ -447,13 +468,27 @@ for Kiro/Bedrock, "try your request again" for the claude-agent-acp seam's
 generic upstream 500, whose frame has no named exception and no HTTP status, so
 the hint is its only transient marker). Onboarding a backend means auditing that
 alternation. The status and named-token patterns carry provider spellings too:
-`_RE_5XX_STATUS` reads a status after `HTTP`, `status` or the claude-agent-acp
+`_RE_5XX_STATUS` reads a status after `HTTP`, `status` (with or without Codex's
+colon, as in `exceeded retry limit, last status: 502 Bad Gateway`, whose reason
+phrase is no named token; the colon spelling counts only in a frame with no
+standalone 4xx number other than 429) or the claude-agent-acp
 seam's `API Error:` prefix, so Anthropic's overload answer (`API Error: 529
 {...overloaded_error...}`) is a retryable `http_5xx`, and `_RE_5XX_NAMED`'s
 `overloaded error` token covers Claude Code's summary once its own retries are
 spent (`API Error: Repeated 529 Overloaded errors`). A bare `529` without a prefix
 stays prose, and the adapter's `API Error: NNN Input is too long` size verdict is
-checked ahead of the 5xx family, so it stays terminal. The kiro-cli mid-stream envelope ("Encountered an error in the
+checked ahead of the 5xx family, so it stays terminal. `_throttle_match` is the one
+throttle test both readers and the formatter apply: a named exception or
+`_RE_THROTTLE_GENERIC` ("rate limit", "throttle") anywhere, or a 429 a harness relays
+in plain words (`acp/plain_throttle_errors.py`): "too many requests", "rate limits", "been /
+being rate-limited", and "too many tokens" only after a 429 or before "please wait" or
+"per second / minute". A plain-word 429 is no throttle in a frame the auth or
+session-expiry branch claims, beside any standalone 4xx number other than 429 (a
+status set off by a space or punctuation, or a stray number such as "limit: 400"), or beside a
+window of a day or longer or a spent or blocked allowance ("today", "7 days", "weeks",
+"months", "years",
+"quota exceeded", "used all of", "suspended"): that frame keeps the class and the
+wording it has without those words. The kiro-cli mid-stream envelope ("Encountered an error in the
 response stream: …") is deliberately NOT a hint — matching it would make the
 branch a catch-all that discards the real cause.
 
@@ -527,13 +562,17 @@ pins the card cases.
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
-`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`) or a
-connector dispatch failure, with no throttle, usage limit, auth or
+`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
+connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError` or
+`NetworkUnreachableError` (`_RE_KAS_NETWORK_ERROR` in
+`acp/structured_error_data.py`), with no throttle, usage limit, auth or
 session-expiry rejection, or model-availability answer outranking it. The
 formatter checks the same connector patterns before the 5xx family, so a
 dispatch failure shows the "Could not reach the model backend" card rather than
-the generic 5xx prose; the verdict still travels as a tag so the retry layer
-never reads it back from the message. On an
+the generic 5xx prose; a KAS network error keeps KAS's own sentence. KAS's
+`ServerConnectionResetError` stays a 5xx: its sentence carries a retry hint,
+and its card and fallback row name a server error. The verdict still travels as
+a tag so the retry layer never reads it back from the message. On an
 interactive dashboard turn
 (`chat_runner`'s pre-stream transient branch) a connection failure keeps
 re-prompting the same live session past `TRANSIENT_RETRIES` until

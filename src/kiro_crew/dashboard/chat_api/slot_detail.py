@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         slot_not_found,
         stop_declined_armed,
     )
+    from kiro_crew.dashboard.full_chat_waits import waits_on_question_only
 
 
 async def api_chat_slots(request: web.Request) -> web.Response:
@@ -1369,6 +1370,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admission_pending
 
     admission_queued = admission_pending(key)
+    background_queued = bool(slot._background_waits)
     # A turn another path runs on this slot's linked session (the Slack thread a
     # channel-born tab is bound to) has no task here but IS in flight: the same
     # read the slots summary makes, so the open pane and the sidebar agree and
@@ -1395,6 +1397,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # session waits on something only the full chat shows.
     full_chat_waits = slot._full_chat_waits
     needs_full_chat = full_chat_waits(key) is True if full_chat_waits is not None else False
+    # Whether that wait is only an MCP question, which ChatEmbed draws read-only and
+    # names in its own words.
+    question_only = needs_full_chat and waits_on_question_only(state, slot)
     # The work the session still owns, the closed list ``session_status`` reports:
     # a turn can end while its sub-agents run, so ``running`` alone reads idle for
     # a session that will still report back. An in-memory read, on the loop like
@@ -1563,11 +1568,13 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 # started yet (``shared_crew.admission_entry.admission_pending``).
                 "running": running,
                 "admission_queued": admission_queued,
+                "background_queued": background_queued,
                 **turn_identity,
                 "stopping": stopping,
                 "stop_state": stop_state,
                 "stop_declined": stop_declined,
                 "needs_full_chat": needs_full_chat,
+                **({"full_chat_question_only": True} if question_only else {}),
                 "activity": activity,
                 **({"thinking": _redact_for_display(live_thinking)} if live_thinking else {}),
             }

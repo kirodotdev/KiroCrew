@@ -293,22 +293,24 @@ export const LOCATIONS = {
   // model, the dashboard lock). The card opens from the header pill
   // (`members.edit`) on Sessions, so a guide walks: choose the crewmate, open
   // its card, its Profile tab, here.
-  // A bot's own chat draws no effort control and no context meter
-  // (CrewComposer): its page here holds the Reasoning effort row and the
-  // threshold at which its chats are summarized. Each term that answers for
-  // those is the question it answers plus two content words ("... in a bot
-  // chat on its profile card"; "settings", "page" and "its" are question
-  // words and count for nothing): find_ui answers any question that shares
-  // 60% of a term's words, so a term of four words also answers a question
-  // with one of them swapped ("telegram bot context window") or a question
-  // about the bot elsewhere ("which slack workspace is my bot in"), while the
-  // question itself shares 3 of 5 or 4 of 6. `members.permissions` and
-  // `members.profile-tab` carry terms built the same way.
+  // A bot's own chat draws no model chip, no effort control and no context
+  // meter (CrewComposer): its page here holds the model row, the Reasoning
+  // effort row, the threshold at which its chats are summarized, and the
+  // Workers at once and Workers can conduct rows for the workers its chat
+  // opens. Each term
+  // that answers for those is the question it answers plus two content words
+  // ("... in a bot chat on its profile card"; "settings", "page" and "its" are
+  // question words and count for nothing): find_ui answers any question that
+  // shares 60% of a term's words, so a term of four words also answers a
+  // question with one of them swapped ("telegram bot context window") or a
+  // question about the bot elsewhere ("which slack workspace is my bot in"),
+  // while the question itself shares 3 of 5 or 4 of 6. `members.permissions`
+  // and `members.profile-tab` carry terms built the same way.
   'members.settings': {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model', 'reasoning effort in a bot chat on its profile card', 'change the bot crewmate\'s own effort', 'context window in a bot chat on its profile card'],
+      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model', 'reasoning effort in a bot chat on its profile card', 'change the bot crewmate\'s own effort', 'context window in a bot chat on its profile card', 'model picker in a bot chat on its profile card', 'model chip in a bot thread on its profile card', 'how many workers at once in a bot chat on its profile card', 'let workers conduct in a bot chat on its profile card', 'Workers at once for a bot', 'Workers can conduct for a bot'],
       'zh-CN': ['队友设置', '队友的模型', '锁定仪表板布局'],
       ja: ['クルーメイトの設定'],
       ko: ['크루메이트 설정'],

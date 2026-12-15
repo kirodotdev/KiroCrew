@@ -162,6 +162,15 @@ def register_security_parser(sub: _Commands) -> None:
     sec_sub = sec_parser.add_subparsers(dest="sec_action")
     sec_sub.add_parser("audit", help="Scan conversation history for suspicious tool usage")
     sec_sub.add_parser("deny-list", help="Show active deny patterns")
+    ports_parser = sec_sub.add_parser(
+        "ssh-ports",
+        help="List the loopback ports that are tunnels to other machines (owner only)",
+    )
+    ports_sub = ports_parser.add_subparsers(dest="ssh_ports_action")
+    ports_sub.add_parser("list", help="Show the listed ports")
+    for _verb, _what in (("add", "List"), ("remove", "Stop listing")):
+        _p = ports_sub.add_parser(_verb, help=f"{_what} a loopback tunnel port")
+        _p.add_argument("port", help="Port number, 1-65535, not 22")
     sel_parser = sec_sub.add_parser("events", help="Show recent security event log entries")
     sel_parser.add_argument(
         "-n",
@@ -334,6 +343,23 @@ Examples:
         dest="keep_run_logs",
         action="store_true",
         help="Also keep each run's kiro-cli logs and sessions, usage rows and gateway log, redacted",
+    )
+    run.add_argument(
+        "--crew-model",
+        dest="crew_model",
+        metavar="ID",
+        help="Model every Crew arm runs on (default: claude-opus-5.5)",
+    )
+    run.add_argument(
+        "--claude-model",
+        dest="claude_model",
+        metavar="ID",
+        help="Model the claude-code arm runs on (default: claude-opus-5-5)",
+    )
+    run.add_argument(
+        "--effort",
+        metavar="LEVEL",
+        help="Reasoning effort on every arm: low, medium, high, xhigh or max (default: xhigh)",
     )
     run.add_argument(
         "--check",
