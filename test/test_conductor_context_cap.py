@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from chat_runner_coverage_helpers import _slot, _state
+from member_essential_context_helpers import env  # noqa: F401  (fixture)
 from turn_harness import TurnScript, run_turn
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
@@ -930,3 +931,117 @@ def test_the_trim_note_names_the_tools_that_really_return_tool_output():
     assert "tool_call_id" in note and "get_chat_session" in note
     assert "re-read a file" in note
     assert "search_chat_history searches it and get_chat_session reads it" not in note
+
+
+# ── a Bot's own chat and a Bot's worker ─────────────────────────────────────
+# Owner ruling: the docs/decisions/ entry on a Bot's chat getting the conductor context cap.
+
+BOT = "writer"
+MATE_CONDUCTOR = "kirocrew-mate-conductor"
+MATE_WORKER = "kirocrew-mate-worker"
+
+
+def _bot(tmp_path, sessions: _Sessions, *, runs: str = MATE_CONDUCTOR) -> tuple[Any, Any]:
+    """A Bot's own chat: the slot names the Bot, the live session the agent it runs."""
+    state, slot = _conductor(tmp_path, sessions)
+    slot.agent, slot.mode = BOT, "member"
+    if sessions.provider is not None:
+        sessions.provider._agent = runs
+    return state, slot
+
+
+@pytest.mark.parametrize(
+    ("tokens", "idle", "result"),
+    [
+        (412_000, 300.0, "trimmed"),
+        (200_001, 3_600.0, "trimmed"),
+        (900_000, 0.0, "below_marks"),
+        (412_000, 299.9, "below_marks"),
+        (200_000, 3_600.0, "below_marks"),
+    ],
+    ids=["cold-over", "cold-just-over", "warm-over", "just-warm", "cold-at-line"],
+)
+@pytest.mark.asyncio
+async def test_a_bots_chat_has_the_conductors_line_and_cold_only_rule(
+    tmp_path, monkeypatch, tokens, idle, result
+):
+    sessions = _Sessions(_Provider(tokens), idle_secs=idle)
+    state, slot = _bot(tmp_path, sessions)
+    monkeypatch.setattr(  # flake-ok: pins the idle-gap reading; nothing waits on it
+        chat_runner, "_context_cap_idle_secs", lambda _state, _key: idle
+    )
+
+    assert await _check(state, slot) == result
+
+    assert sessions.discards == ([(KEY, True, True)] if result == "trimmed" else [])
+    assert chat_runner._take_context_cap_seed(KEY) is (result == "trimmed")
+
+
+@pytest.mark.asyncio
+async def test_a_bots_chat_follows_the_conductors_switch_not_the_workers(tmp_path):
+    sessions = _Sessions(_Provider(412_000), idle_secs=3_600.0)
+    state, slot = _bot(tmp_path, sessions)
+    assert await _check(state, slot, cfg=_cfg(on=False, worker=True)) == "cap_off"
+    assert sessions.discards == []
+    assert await _check(state, slot, cfg=_cfg(on=True, worker=False)) == "trimmed"
+
+
+@pytest.mark.asyncio
+async def test_a_bot_on_another_template_keeps_its_session(tmp_path):
+    """Only a Bot chat whose live session runs the Bot conductor is in scope."""
+    sessions = _Sessions(_Provider(900_000), idle_secs=3_600.0)
+    state, slot = _bot(tmp_path, sessions, runs="kirocrew")
+    assert await _check(state, slot) == "out_of_scope"
+    assert sessions.discards == []
+
+
+@pytest.mark.parametrize(
+    ("worker_on", "tokens", "result"),
+    [
+        (True, 300_001, "trimmed"),
+        (True, 250_000, "below_marks"),
+        (False, 900_000, "cap_off"),
+    ],
+    ids=["on-over", "on-under", "off"],
+)
+@pytest.mark.asyncio
+async def test_a_bots_worker_follows_the_worker_setting(tmp_path, worker_on, tokens, result):
+    sessions = _Sessions(_Provider(tokens), idle_secs=3_600.0)
+    state, slot = _conductor(tmp_path, sessions)
+    slot.agent = MATE_WORKER
+
+    assert await _check(state, slot, cfg=_cfg(on=True, worker=worker_on)) == result
+
+    assert len(sessions.discards) == (1 if result == "trimmed" else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_trimmed_bot_keeps_its_identity_soul_and_rules(
+    tmp_path, env, snapshot_reads  # noqa: F811
+):
+    """The trim ends only the KAS conversation: the new session's first message is a
+    Bot cold start, so the member section (Soul, rules) is read again from disk, and
+    the trim's seed rides behind it as the history."""
+    from kiro_crew.members import write_member_soul
+
+    write_member_soul(env.member, member=BOT, text="WRITER_SOUL warm and brief", voice=False)
+    sessions = _Sessions(_Provider(412_000), idle_secs=3_600.0)
+    state, slot = _bot(tmp_path, sessions)
+    _transcript(state, rows=40)
+
+    assert await _check(state, slot) == "trimmed"
+    seed = await _replay(state, slot)
+    assert seed.startswith(chat_runner.CONTEXT_CAP_TRIM_NOTE)
+
+    message, _ = env.builder.build_message(
+        "hello",
+        True,
+        session_key=KEY,
+        memory_store=env.store,
+        member=env.member,
+        project=str(env.project),
+        compressed_history=seed,
+    )
+    assert "WRITER_SOUL warm and brief" in message
+    assert "Do not publish drafts." in message
+    assert "[Context trimmed:" in message

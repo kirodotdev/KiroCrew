@@ -52,7 +52,7 @@ from typing import Callable, Iterator
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import app_identity, effect, floors, focus_guard
 from kiro_crew.computer_use import index as snapshot_index
-from kiro_crew.computer_use import lookup_drift, policy, render
+from kiro_crew.computer_use import live_source, lookup_drift, policy, render
 from kiro_crew.computer_use.backend import (
     AlreadyRunning,
     ComputerUseBackend,
@@ -75,6 +75,7 @@ from kiro_crew.computer_use.types import (
     NOTE_FOCUS_MAY_HAVE_MOVED,
     NOTE_FOCUS_TAKEN,
     NOTE_POINTER_MOVED,
+    OBS_SCREENSHOT,
     OMITTED_CAPTURE_FAILED,
     POST_ACTION_SETTLE_SECS,
     SCREENSHOT_DIR_NAME,
@@ -437,8 +438,10 @@ class ComputerUseService:
                 # flags, and the no-window refusal stays unannounced as before.
                 snap = replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
         # The dashboard live view mirrors the spooled frame from here, once, for
-        # every backend; nothing captures a second time for it.
+        # every backend. The owner's live stream learns the target window and its
+        # budget here too, and captures on its own only while someone watches.
         floors.emit_live_frame(snap)
+        live_source.publish_target(snap, req)
         # Stamp the budget this walk actually used, so the drift-verification
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
@@ -713,6 +716,69 @@ class ComputerUseService:
     def end_turn(self, *, session_key: str) -> None:
         """Drop THIS session's cached snapshots (the explicit early release)."""
         self.index.end_turn(session_key=session_key)
+        live_source.driving().turn_ended(session_key)
+
+    # ── the owner's live stream ──
+
+    def live_frame(
+        self,
+        app: AppRef,
+        req: SnapshotRequest,
+        *,
+        session_key: str,
+        agent: str = "",
+        scope_app: str = "",
+    ) -> live_source.LiveFrame:
+        """One live-stream frame of *app*, under the model's own screenshot floors.
+
+        The keystone is read first, on every frame: Computer Use off, or kept off by a
+        policy, holds it ``disabled``. Then the screenshot channel and the desktop
+        session are asked, then the backend walks and captures once, and the result is
+        hardened and checked as the model's capture is: :func:`floors.harden_snapshot`,
+        then :func:`floors.live_hold_reason`, then the target policy on the title that
+        walk read. Nothing here writes the index, spools a file or relays a frame: the
+        JPEG goes back to the hub in memory and nowhere else. Never raises; a failure
+        holds the frame.
+        """
+        from kiro_crew.computer_use import enable_state, gate, policy
+
+        try:
+            state = enable_state.load_state()
+            if not enable_state.is_enabled(state):
+                return live_source.held(live_source.REASON_DISABLED)
+            channels = gate.permitted_observation_channels(
+                session_key=session_key, agent=agent, app=scope_app
+            )
+            if OBS_SCREENSHOT not in channels:
+                return live_source.held(live_source.REASON_OBSERVATION_WITHHELD)
+            if self.session_refusal() is not None:
+                return live_source.held(live_source.REASON_NO_DESKTOP_SESSION)
+            cfg = enable_state.load_policy_config(state)
+            verify_anchor = self.anchor_verifier()
+            if policy.check_app(app, cfg, verify_anchor=verify_anchor) is not None:
+                return live_source.held(live_source.REASON_DENIED_APP)
+            result = self.backend.live_frame(app, req)
+            if not result.ok or result.snapshot is None:
+                return live_source.held(result.text if not result.ok else "")
+            snap = floors.harden_snapshot(result.snapshot)
+            fingerprint = live_source.walk_fingerprint(snap)
+            reason = floors.live_hold_reason(snap)
+            if reason:
+                return live_source.held(reason, fingerprint=fingerprint)
+            # The title this walk read, not the one the model's walk saw: a browser tab
+            # that became the dashboard since must stop the stream.
+            walked = replace(snap.app, window_title=snap.window_title or snap.app.window_title)
+            if policy.check_app(walked, cfg, verify_anchor=verify_anchor) is not None:
+                return live_source.held(live_source.REASON_DENIED_APP, fingerprint=fingerprint)
+            return live_source.LiveFrame(
+                jpeg=snap.image_jpeg,
+                width=snap.image_width,
+                height=snap.image_height,
+                fingerprint=fingerprint,
+            )
+        except Exception:
+            logger.debug("computer-use live frame failed", exc_info=True)
+            return live_source.held(live_source.REASON_WINDOW_UNAVAILABLE)
 
     # ── internals ──
 

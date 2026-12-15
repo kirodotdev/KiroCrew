@@ -913,6 +913,9 @@ export interface Notification {
    *  drops every underscore-prefixed meta key, so no stored note carries it. */
   _local?: true
   slot?: string; session_key?: string; slack_link?: string
+  /** On a note an app sent through `POST /v1/crew/notifications`: the app name the
+   *  owner saw when giving consent. The gateway sets it; the app cannot. */
+  crew_api_app?: string
   /** Set on a `send_message` bell note that offers the person choices: it waits
    *  on them, so "Silence chats opened by Bots and scheduled jobs"
    *  keeps it audible. */

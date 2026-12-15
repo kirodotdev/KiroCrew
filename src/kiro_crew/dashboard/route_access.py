@@ -59,6 +59,9 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
+    # cron job, remove it, or allow it once and run the job now.
+    ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
     # Owner dashboard only (handlers/soft_confirm_rows.py). The write turns one
     # soft-confirm row on or off in the keystone denied_commands.json.
     ("GET", "/api/security/soft-confirm"): RouteAccess("security.soft_confirm.list", UNSTABLE),
@@ -224,6 +227,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.
     ("GET", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.list", PREVIEW),
+    # Owner gate, then the machine owner alone (crew_api_entry_grants): make an entry
+    # grant and answer its secret once. Contract test: test_crew_api_entry_grants.py.
+    ("POST", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.create", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_grant_changes): pause a grant or
     # remove its Bots, and resume it. Contract test: test_crew_api_grant_pause_routes.py.
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): RouteAccess("crew_api.grants.update", PREVIEW),
@@ -489,6 +495,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # knowledge:read (crew_api_scopes judges it). Contract test:
     # test_crew_api_knowledge.py.
     ("POST", "/v1/crew/knowledge/search"): RouteAccess("crew_api.knowledge.search", PREVIEW),
+    # The machine owner, and an app credential that holds notifications.send and
+    # notifications:send (crew_api_scopes judges it). Contract test:
+    # test_crew_api_notifications.py.
+    ("POST", "/v1/crew/notifications"): RouteAccess("crew_api.notifications.send", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -508,6 +518,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Runs one setup step: installs, verifies or restarts the driver, resets setup, or sets
     # the keystone's ``driver`` back to ``auto``.
     ("POST", "/api/computer-use/setup"): RouteAccess("computer_use.setup.run", UNSTABLE),
+    # The owner's live stream of the window the agent drives. The machine owner alone
+    # (handlers/computer_use_live): 403 for the internal secret, an app token, a
+    # teammate and a non-owner. Visibility starts or stops a stream; ack records a paint.
+    ("POST", "/api/computer-use/live/visibility"): RouteAccess(
+        "computer_use.live.visibility", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/live/ack"): RouteAccess("computer_use.live.ack", UNSTABLE),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.
     # Contract test: test_crew_api_instance.py.
@@ -521,6 +538,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # first-party session is answered 404. Reads only.
     # Contract test: test_crew_api_grant_self.py.
     ("GET", "/v1/crew/grant"): RouteAccess("crew_api.grant.read", PREVIEW),
+    # No bearer, entry port only: an entry grant's client id and secret buy a 5-minute
+    # token (crew_api_entry_grants); 404 anywhere else. Contract test:
+    # test_crew_api_entry_grants.py.
+    ("POST", "/v1/crew/token"): RouteAccess("crew_api.token.create", PREVIEW),
     # A verified app credential lists the Bots of its grant; otherwise the owner gate
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.

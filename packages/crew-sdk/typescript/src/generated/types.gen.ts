@@ -505,6 +505,44 @@ export type CreateConversationRequest = {
     metadata?: Metadata;
 };
 
+export type CreateEntryGrantRequest = {
+    /**
+     * Bots of this Kiro Crew the app may use. Left out, none.
+     */
+    bots?: Array<string>;
+    /**
+     * Whether a grant that holds the chat list scope lists titles. Left out, it does.
+     */
+    chat_titles?: boolean;
+    /**
+     * The app's name as the owner wants to read it in the grant list.
+     */
+    client_name: string;
+    /**
+     * Left out, 90 (proposal).
+     */
+    expires_in_days?: number;
+    kind: 'entry';
+    /**
+     * Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing.
+     */
+    scopes: Array<string>;
+};
+
+/**
+ * Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
+ */
+export type CreateNotificationRequest = {
+    body?: string;
+    conversation?: string;
+    group_key?: string;
+    /**
+     * Third parties cannot send critical.
+     */
+    priority?: 'default' | 'passive';
+    title: string;
+};
+
 /**
  * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
  */
@@ -591,6 +629,33 @@ export type Deleted = {
  */
 export type Entitlement = 'memory.read' | 'memory.global' | 'knowledge.read' | 'workflows.run' | 'schedules.manage' | 'notifications.send' | 'quota.elevated' | 'bots.create';
 
+export type EntryGrantCreated = {
+    client_id: string;
+    /**
+     * Shown in this answer alone.
+     */
+    client_secret: string;
+    grant: Grant;
+};
+
+export type EntryToken = {
+    access_token: string;
+    crew_endpoint?: string;
+    expires_in: number;
+    grant_id: string;
+    scope: string;
+    token_type: 'Bearer';
+};
+
+/**
+ * Other form fields are ignored, as an OAuth token endpoint ignores unrecognized request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+ */
+export type EntryTokenRequest = {
+    client_id: string;
+    client_secret: string;
+    grant_type: 'client_credentials';
+};
+
 /**
  * Unified error body. Shape follows OpenAI. Clients treat an unknown code by its HTTP status.
  */
@@ -651,7 +716,7 @@ export type ErrorCode = string;
 export type ErrorType = string;
 
 /**
- * In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor.
+ * In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned.
  */
 export type Event = {
     conversation?: string | null;
@@ -671,7 +736,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started';
 };
 
 export type EventPage = {
@@ -743,9 +808,9 @@ export type Grant = {
     grant_type?: 'backend' | 'embed';
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
      */
-    kind?: 'remote' | 'local' | 'installed';
+    kind?: 'remote' | 'local' | 'installed' | 'entry';
     last_used_at?: number | null;
     /**
      * Team Crew: the member who granted it.
@@ -965,9 +1030,9 @@ export type GrantSelf = {
     entitlements?: Array<Entitlement>;
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
      */
-    kind: 'remote' | 'local' | 'installed';
+    kind: 'remote' | 'local' | 'installed' | 'entry';
     memory_global?: boolean;
     object: 'grant';
     /**
@@ -1202,6 +1267,12 @@ export type Model = {
 export type ModelList = {
     data: Array<Model>;
     object: 'list';
+};
+
+export type Notification = {
+    created_at: Timestamp;
+    id: string;
+    object: 'notification';
 };
 
 export type OutputItem = ({
@@ -3319,6 +3390,69 @@ export type SearchKnowledgeResponses = {
 
 export type SearchKnowledgeResponse = SearchKnowledgeResponses[keyof SearchKnowledgeResponses];
 
+export type CreateNotificationData = {
+    body: CreateNotificationRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/notifications';
+};
+
+export type CreateNotificationErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateNotificationError = CreateNotificationErrors[keyof CreateNotificationErrors];
+
+export type CreateNotificationResponses = {
+    /**
+     * Success
+     */
+    201: Notification;
+};
+
+export type CreateNotificationResponse = CreateNotificationResponses[keyof CreateNotificationResponses];
+
 export type ListOwnerApprovalsData = {
     body?: never;
     headers?: {
@@ -3791,6 +3925,61 @@ export type ListOwnerGrantsResponses = {
 
 export type ListOwnerGrantsResponse = ListOwnerGrantsResponses[keyof ListOwnerGrantsResponses];
 
+export type CreateOwnerEntryGrantData = {
+    body: CreateEntryGrantRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/owner/grants';
+};
+
+export type CreateOwnerEntryGrantErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerEntryGrantError = CreateOwnerEntryGrantErrors[keyof CreateOwnerEntryGrantErrors];
+
+export type CreateOwnerEntryGrantResponses = {
+    /**
+     * The grant, its client_id and its client_secret. The secret is in this answer alone.
+     */
+    201: EntryGrantCreated;
+};
+
+export type CreateOwnerEntryGrantResponse = CreateOwnerEntryGrantResponses[keyof CreateOwnerEntryGrantResponses];
+
 export type RevokeOwnerGrantData = {
     body?: never;
     headers?: {
@@ -3982,6 +4171,65 @@ export type ResumeOwnerGrantResponses = {
 };
 
 export type ResumeOwnerGrantResponse = ResumeOwnerGrantResponses[keyof ResumeOwnerGrantResponses];
+
+export type CreateEntryTokenData = {
+    body: EntryTokenRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/token';
+};
+
+export type CreateEntryTokenErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateEntryTokenError = CreateEntryTokenErrors[keyof CreateEntryTokenErrors];
+
+export type CreateEntryTokenResponses = {
+    /**
+     * A 5-minute access token of the entry grant. No refresh token.
+     */
+    200: EntryToken;
+};
+
+export type CreateEntryTokenResponse = CreateEntryTokenResponses[keyof CreateEntryTokenResponses];
 
 export type ListModelsData = {
     body?: never;

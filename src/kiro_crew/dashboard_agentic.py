@@ -1182,10 +1182,12 @@ def _unresolved_reason(reason: str, fold: str, path: str) -> str:
     return crewmate_prompts.fill("dashboard.reason_path_missing", fold=fold, path=path)
 
 
-def _unresolved_fold_fields(slug: str, member: str, manifest: TemplateManifest) -> dict[str, str]:
+def _unresolved_fold_fields(
+    slug: str, member: str, manifest: TemplateManifest, state: Any = None
+) -> dict[str, str]:
     """The fold fields of *manifest* that do not resolve for this crewmate, with why.
 
-    The page's own read (``member_dashboard.read_fields``), so the crewmate is told
+    The page's own read (``member_dashboard.read_fields`` with *state*), so the crewmate is told
     about the fields its reader's cells are dimmed for. A TREE-keyed fold has no bus
     scope, so the feed always reports its fields unresolved; they are read cold here
     the way the live page reads them, and dropped when they resolve. TOTAL: a read
@@ -1209,7 +1211,7 @@ def _unresolved_fold_fields(slug: str, member: str, manifest: TemplateManifest) 
 
         # NO WAIT for a cold fold's prime: this runs on every prompt build, and a
         # fold still priming reads as unseen, which `unresolved_line` leaves out.
-        read = read_fields(slug, member, manifest, prime_wait=0)
+        read = read_fields(slug, member, manifest, prime_wait=0, state=state)
         unresolved = dict(read.unresolved)
         tree_names = [
             name
@@ -1554,7 +1556,7 @@ def _member_slot(member: str, slug: str) -> str:
         return ""
 
 
-def turn_block(slug: str, member: str = "", *, page_tools: bool = True) -> str:
+def turn_block(slug: str, member: str = "", *, page_tools: bool = True, state: Any = None) -> str:
     """The ``[DASHBOARD]`` lines for a crewmate's turn, or ``""`` when it has none.
 
     A few lines on purpose: which page is in force, which fields are the crewmate's
@@ -1570,7 +1572,8 @@ def turn_block(slug: str, member: str = "", *, page_tools: bool = True) -> str:
     (:func:`unresolved_line`). The person's page draws no warning about such a field,
     so this line is the only place it is reported, and it leaves the block once the
     field resolves. No read is made without *member* (the apply reply) or with the
-    crew panel off, because the fix is a tool call neither can make.
+    crew panel off, because the fix is a tool call neither can make. *state*, the
+    dashboard's, makes it the tab's read: the live session's folds, not a later chain's.
 
     With the ``dashboard_stale_fields`` preview on, the block also names each agentic
     field that is out of date (:func:`stale_line`), read from the crewmate's DM slot.
@@ -1617,9 +1620,9 @@ def turn_block(slug: str, member: str = "", *, page_tools: bool = True) -> str:
     if member and writes:
         # Only when the crewmate can act: with the crew panel off there is no
         # dashboard_save to call.
-        unresolved = unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest))
-        if unresolved:
-            block += "\n" + unresolved
+        line = unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest, state))
+        if line:
+            block += "\n" + line
     # The out-of-date line, preview on only, read from the crewmate's DM slot.
     if writes and member and names and stale_fields_enabled():
         page_slot = _member_slot(member, slug)
@@ -1630,7 +1633,7 @@ def turn_block(slug: str, member: str = "", *, page_tools: bool = True) -> str:
     return block + ("\n" + dashboard_upkeep.pointer() if writes and names else "")
 
 
-def unresolved_notice(slug: str, member: str) -> str:
+def unresolved_notice(slug: str, member: str, state: Any = None) -> str:
     """The ``[DASHBOARD]`` unresolved-field line alone, for a WARM turn, or ``""``.
 
     A V2 crewmate's essentials rebuild its member section, and so :func:`turn_block`,
@@ -1640,7 +1643,7 @@ def unresolved_notice(slug: str, member: str) -> str:
     in force, the crew panel on -- without the rest of the block, which
     the section already carried. No upkeep sync: that is the section's job. With the
     ``dashboard_stale_fields`` preview on it also carries :func:`stale_line`, which a
-    field crosses between warm turns just as a binding breaks. TOTAL.
+    field crosses between warm turns just as a binding breaks. *state* as there. TOTAL.
     """
     if not member:
         return ""
@@ -1654,7 +1657,7 @@ def unresolved_notice(slug: str, member: str) -> str:
             manifest = _package_manifest(slug)
             if manifest is None:
                 return ""
-        lines = [unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest))]
+        lines = [unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest, state))]
         # The out-of-date line rides here too (preview on), under the same gates as
         # in `turn_block`.
         if agentic_fields(manifest) and stale_fields_enabled():

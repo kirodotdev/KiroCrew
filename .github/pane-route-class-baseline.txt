@@ -439,6 +439,8 @@ POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
 POST /api/computer-use/frame
 POST /api/computer-use/invoke
+POST /api/computer-use/live/ack
+POST /api/computer-use/live/visibility
 POST /api/connected-computers/devices/{device_id}/remove
 POST /api/connected-computers/devices/{device_id}/revoke
 POST /api/connected-computers/local/off
@@ -604,6 +606,7 @@ POST /v1/crew/artifacts/{artifact_id}/comments
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
+POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume

@@ -1,4 +1,8 @@
-"""The ``browser`` tool's URL gate: public http(s), or a loopback origin the operator listed.
+"""The ``browser`` tool's URL gate: public http(s), or a local origin the operator listed.
+
+A listed origin is exact ``host:port``: a loopback spelling, a dev name, or a
+private-network IPv4 address (a router's admin page). Nothing a page or the agent
+writes can add one.
 
 One module, two callers. The ``browser`` MCP tool (``mcp_tools/browser.py``, the
 stdio shim) applies :func:`url_allowed` to the URL an op is ASKED to open, before
@@ -136,10 +140,11 @@ def target_is_allowed_local(url: str, allowed: frozenset[str], gateway_port: int
     it: the same parser-differential refusals run first, then the URL's own
     ``host:port`` (default port filled in from the scheme) must equal an entry
     byte for byte. Only the shapes ``config.sections`` admits can ever match (the
-    three loopback spellings, or a host name the operator typed such as
-    ``myapp.test:80``), so an alternate IPv4 encoding (``0x7f000001``,
-    ``2130706433``) or a ``*.localhost`` name stays refused even when
-    ``localhost:<port>`` is listed. A listed name is not resolved by
+    three loopback spellings, a host name the operator typed such as
+    ``myapp.test:80``, or a dotted-quad RFC 1918 address such as ``10.0.0.1:80``),
+    so an alternate IPv4 encoding (``0x7f000001``, ``2130706433``, ``010.0.0.1``)
+    or a ``*.localhost`` name stays refused even when the address it spells is
+    listed. A listed name is not resolved by
     ``host_vet``: the operator named it, and a page cannot write the list.
     Userinfo is refused outright so ``http://localhost:5173@host/`` cannot be
     read two ways. The gateway's own port (*gateway_port*) is refused even when

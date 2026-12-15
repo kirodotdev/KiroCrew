@@ -1438,6 +1438,10 @@ paths:
               - bot.reply
               - bot.turn.completed
               - chat.turn.completed
+              - chat.created
+              - chat.updated
+              - chat.closed
+              - chat.turn.started
               example: |
                 id: 43
                 event: approval.requested
@@ -1654,7 +1658,28 @@ paths:
         every event after `since` that the credential is sent, up to `latest_seq`, so a client continues from
         `latest_seq`. (2) On SSE, when the gateway reads past the last event it sent over events the credential
         is not sent, it sends one frame that holds only `id:`, the last `seq` it read; it sets the client''s
-        last event id and is no event.'
+        last event id and is no event.
+        Chat list events amendment, 2026-12-14, proposed: (1) Four more events are sent on the instance stream
+        for the user''s dashboard chats, to the readers and under the rule of chat.turn.completed: chat.created
+        when a chat the list shows opens or comes into the list, chat.closed when it closes or leaves the list,
+        chat.updated when a field of its row in GET /v1/crew/chats changes, and chat.turn.started when a turn
+        opens in the chat''s crew log. Each carries `chat`; chat.created and chat.updated also carry `status`,
+        the row''s status now; chat.updated also carries `changed`, the names of the fields that changed, in
+        the row''s order; chat.turn.started also carries `turn`, the number chat.turn.completed carries for the
+        same turn. None carries a title, message text, tool, model or person. (2) A grant whose rows carry no
+        titles is not told of a change of `title` alone, and its `changed` never names `title`. (3) While a
+        chat''s status is `running`, a change of `last_activity_at` alone sends no event; the chat''s next
+        event names it in `changed`. (4) The gateway compares each list it sends the dashboard with the rows it
+        last reported, so a burst of changes between two lists is reported once, and the events of one chat
+        are in the order the changes were seen. (5) A gateway that stops with its shutdown step keeps the rows
+        it last reported. After a gateway restart, an app may receive chat.created for a chat it already
+        knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only
+        from the first complete list after the restore for saved chats that never returned; a gateway that
+        stops without that step leaves the streams to resync, as (5) of the chat turn event delivery amendments
+        says. (6) A client applies these events to its copy of the list: chat.created creates or replaces the
+        chat by chat id, chat.updated sets its status, and chat.closed removes it. After a 410 it reads
+        GET /v1/crew/chats and continues from `latest_seq`. (7) Served on both forms of the instance stream, to the machine owner and to a local
+        app credential whose grant holds chats:list.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals
@@ -3351,6 +3376,8 @@ paths:
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
           $ref: ./components.yaml#/components/responses/Forbidden
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -3360,6 +3387,15 @@ paths:
       x-crew-tier: public
       x-crew-scope: notifications:send
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/notification_coordinator.py:175
       x-crew-coverage: done
@@ -3367,6 +3403,22 @@ paths:
       description: Needs the entitlement notifications.send; in phase 1 a local-development entitlement is enough.
         Each grant sends at most 10 per hour by default, and the user can change it through notify_per_hour of PATCH
         /v1/crew/owner/grants/{id}. Past the limit, 429 notification_limited with Retry-After.
+        Proposed, 2026-12-15. (1) The machine owner may call it, and so may a delegated credential whose grant
+        holds the entitlement notifications.send and the scope notifications:send; without the entitlement it
+        is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) The note
+        goes to the dashboard bell only, on one channel for every app (system.crew_api) that the owner can
+        mute; it is labelled with the app name the owner saw when giving consent, which the app cannot change.
+        Every note stacks with its own sender's notes, and a group_key subdivides only those. (3) notify_per_hour is not served yet,
+        so every grant keeps the default of 10 an hour, and the owner's own calls are not counted. A note that
+        was refused does not count. (4) A body field the request does not name, an empty title, a title over
+        500 or a body over 20000 characters, a priority other than default or passive, and a conversation
+        that is not a conv_ id of the caller's own conversation are 400 invalid_request with param naming
+        the field; an unknown conversation and another caller's answer alike. A body over its size bound,
+        or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read.
+        (5) Idempotency-Key is honoured, so a retry with the same key answers the first note and sends none.
+        (6) No route reads a note back to an app. (7) A note is answered 201 only once it is written to the
+        notification log; when that write fails the answer is 503 instance_unavailable and is not kept for its
+        Idempotency-Key.
       requestBody:
         required: true
         content:
@@ -4336,6 +4388,66 @@ paths:
         and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
         of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the
         decision and has not taken back (proposed amendment, 2026-12-07).
+  /v1/crew/token:
+    post:
+      operationId: post_v1_crew_token
+      summary: Trade an entry grant's client id and secret for an access token
+      tags:
+      - crew
+      security: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: ./components.yaml#/components/schemas/EntryTokenRequest
+      responses:
+        '200':
+          description: A 5-minute access token of the entry grant. No refresh token.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/EntryToken
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: none
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: app
+      x-crew-reuses:
+      - The access token and verification of local authorization.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendment, 2026-12-14. Takes no bearer on the entry port, and is served there only.
+        On the gateway''s own port it needs a credential like any Crew API route, so a request without one is 401
+        `invalid_token`, and a request that passes that check is 404, as is one the relay delivered. The body is a
+        form of at most 1 KiB with `grant_type=client_credentials`, `client_id` and `client_secret` of an entry grant
+        the owner made (POST /v1/crew/owner/grants). An unknown client id, a wrong secret and a paused, revoked or
+        expired grant all get the same 401 `invalid_client`. After 10 failures in 5 minutes for one client id, or
+        100 from the connection that delivers the request, a failure is answered 429 `rate_limited` with
+        `Retry-After` (the numbers are proposals); a correct secret is still served. The answer has no
+        `crew_endpoint`. The token is honoured on the entry port only.'
 components:
   securitySchemes:
     delegatedCredential:

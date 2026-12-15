@@ -171,6 +171,7 @@ GET /api/crons/{job_id} api_cron_get
 DELETE /api/crons/{job_id} api_cron_delete
 PATCH /api/crons/{job_id} api_cron_update
 PUT /api/crons/{job_id}/secrets api_cron_secret_grant
+PUT /api/crons/{job_id}/deny-rules api_cron_deny_rules
 POST /api/crons/{job_id}/enable api_cron_enable
 POST /api/crons/{job_id}/run api_cron_run
 POST /api/crons/{job_id}/cancel api_cron_cancel

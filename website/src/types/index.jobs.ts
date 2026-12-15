@@ -81,6 +81,11 @@ export interface CronJob {
    * command changed after the request refuses with `code_changed`. */
   secret_env_pending?: Record<string, string> | null
   secret_env_pending_ts?: number | null
+  /** Deny rules the owner allowed for this job alone: `rule` is what Remove sends,
+   *  `label` its plain name. Null for anyone but the owner; absent on an older gateway. */
+  deny_rule_allows?: { rule: string; label: string }[] | null
+  /** The version of the job the owner sees; an allow sends it back (owner view only). */
+  deny_rule_work?: string | null
   folder_id?: string
   /** Sidebar chat folder this job's `cron-{id}` tab is filed into, or ""/absent
    *  for a job that is not filed. A `new_chat_per_run` job files each run's new

@@ -834,7 +834,6 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     _message_without_merge_cards = turn._message_without_merge_cards
     _msg = turn._msg
     _prompt_depth = turn._prompt_depth
-    client = turn.client
     slot = turn.slot
     # Transient backend 5xx (InternalServerError / DispatchFailure /
     # ConnectionReset, JSON-RPC -32603): the kiro-cli process is ALIVE —
@@ -954,7 +953,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-            await _discard_unanswered_attempt(client, slot.key)
+            await _discard_unanswered_attempt(turn)
         # Re-read the STOP signals after the multi-second backoff: the
         # guard above ran before the wait, and a Stop pressed during it
         # resolves while no prompt is active, so nothing downstream
@@ -1100,7 +1099,6 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
     """A transient error before the first token, with the retries spent."""
     _is_synthetic = turn._is_synthetic
     _message_without_merge_cards = turn._message_without_merge_cards
-    client = turn.client
     slot = turn.slot
     # ── Throttle-exhaustion model fallback (agent.fallback_model) ──
     # The same-model budget of `_on_acp_transient_retry` is spent and the error is still
@@ -1130,7 +1128,7 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
     await asyncio.sleep(transient_retry_delay(1))
     # The rewind runs before the Stop guard below, as in _on_acp_transient_retry.
     if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-        await _discard_unanswered_attempt(client, slot.key)
+        await _discard_unanswered_attempt(turn)
     # Stop guard AFTER the sleep: a Stop
     # pressed during this backoff resolves while no prompt is active,
     # so without this check the cancelled prompt would be requeued and

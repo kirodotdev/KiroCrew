@@ -11,9 +11,11 @@ request may take, and shapes what goes back to the browser.
 
 Nothing here turns the feature on. The primary enable stays the keystone written by
 ``PUT /api/computer-use/config``, and the setup module decides ``ready``. On the
-upstream driver and on the built-in Linux driver it needs both that enable and a
-passed desktop check. On the built-in macOS and Windows drivers it needs that
-enable and a supported desktop session, and no desktop check runs there yet.
+upstream driver and on the built-in Linux and macOS drivers it needs both that
+enable and a passed desktop check. On the built-in Windows driver it needs that
+enable and a supported desktop session, and no desktop check runs there yet. The
+macOS check bounds itself below the ``verify`` deadline, so a capture that waits on
+a question macOS shows ends as a recorded timeout, not as this deadline.
 
 Three properties the handler owns, because the setup module cannot:
 
@@ -108,6 +110,9 @@ ACTION_TIMEOUT_SECS: dict[str, float] = {
 _PLATFORMS = frozenset({"macos", "windows", "linux", "unknown"})
 _DRIVER_KINDS = frozenset({"upstream", "native", "none"})
 _SESSION_KINDS = frozenset({"x11", "wayland", "windows_interactive", "session0", "aqua", "none"})
+#: Why a session was refused: the keys of ``session_macos.CAUSE_TEXT``, pinned by a parity test.
+#: Anything else leaves as "".
+_SESSION_CAUSES = frozenset({"nobody_signed_in", "other_user_at_console", "outside_window_server"})
 _STEP_IDS = frozenset({"install", "session", "verify", "ready"})
 _STEP_STATUSES = frozenset({"done", "current", "pending", "failed", "not_applicable"})
 #: ``setup.FAILURE_STATES``: the states that always carry a ``problem``.
@@ -132,6 +137,7 @@ _PROBLEM_CODES = frozenset(
         "crash_loop",
         "driver_check_failed",
         "verify_failed",
+        "verify_waiting",
         "unnamed_desktop",
         "status_unreadable",
         "keystone_unreadable",
@@ -248,6 +254,7 @@ def shape_document(raw: object) -> dict[str, Any]:
         "session": {
             "kind": _token(session.get("kind"), _SESSION_KINDS, "none"),
             "detail": _text(session.get("detail")),
+            "cause": _token(session.get("cause"), _SESSION_CAUSES, ""),
         },
         "capabilities": {key: _bool(caps.get(key)) for key in _CAPABILITY_KEYS},
         "limitations": limitations,

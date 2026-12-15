@@ -258,7 +258,7 @@ def test_check_setting_value_holds_each_str_list_item_to_the_routes_item_pattern
 
     spec = _EDITABLE_CONFIG["dashboard.browser_local_origins"]
     cards.check_setting_value(spec, ["localhost:5173", "127.0.0.1:8080"])
-    for bad in (["https://example.com"], ["localhost:5173", "localhost"], ["10.0.0.1:80"]):
+    for bad in (["https://example.com"], ["localhost:5173", "localhost"], ["169.254.169.254:80"]):
         with pytest.raises(catalog.CardCatalogError) as exc:
             cards.check_setting_value(spec, bad)
         assert exc.value.code == "invalid_value", bad

@@ -27,13 +27,20 @@ def _fresh_computer_use_warning(_floor_monkeypatch):
 
 @per_test_guard
 def _fresh_computer_use_driver_runtime():
-    """Start and end every test with no driver state left by another.
+    """Start and end every test with no driver or live view state left by another.
 
     The shared supervisor keeps the data home it was first built for (and a child),
     ``install.PROGRESS`` the last install's outcome, ``setup._install_thread`` and
-    the setup handler's ``_inflight`` the last action, and ``stuck_windows._held``
-    the calls into each window that have not returned, all process-wide. A test that
-    never imported a module pays one dict lookup.
+    the setup handler's ``_inflight`` the last action, ``setup._macos_check`` a macOS
+    desktop check that may still wait on macOS, and ``stuck_windows._held`` the calls
+    into each window that have not returned, all process-wide. So do the live view's
+    two: ``computer_use_live_hub._hub``, the gateway's one live hub, which building
+    the dashboard app binds to that app's senders and event loop and a watcher gives a
+    thread, and ``live_source._shared_driving``, which keeps which session drives
+    which window, when a model capture last returned an image, the key fold the routes
+    install and every hub's listener. A later test on the same worker would otherwise
+    send through an earlier test's senders, or read its model image as the macOS
+    capture consent. A test that never imported a module pays one dict lookup.
     """
 
     def clear():
@@ -46,6 +53,7 @@ def _fresh_computer_use_driver_runtime():
         setup = sys.modules.get("kiro_crew.computer_use.setup")
         if setup is not None:
             setup._install_thread = None
+            setup._macos_check = None
         handler = sys.modules.get("kiro_crew.dashboard.handlers.computer_use_setup")
         if handler is not None:
             handler._inflight = None
@@ -55,6 +63,14 @@ def _fresh_computer_use_driver_runtime():
         if stuck_windows is not None:
             with stuck_windows._lock:
                 stuck_windows._held.clear()
+        hub_module = sys.modules.get("kiro_crew.dashboard.computer_use_live_hub")
+        if hub_module is not None:
+            hub, hub_module._hub = hub_module._hub, None
+            if hub is not None:
+                hub.close()
+        source = sys.modules.get("kiro_crew.computer_use.live_source")
+        if source is not None:
+            source._shared_driving = source.DrivingRegistry()
 
     clear()
     try:

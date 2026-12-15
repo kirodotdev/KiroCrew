@@ -136,6 +136,10 @@ _ALLOW_SHELL: frozenset[tuple[str, str]] = frozenset(
 #: minting route lands beside its siblings when a human classifies it.
 _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
     {
+        # Entry grants (crew_api_entry_grants): making one answers its client
+        # secret, and the exchange answers an access token.
+        ("POST", "/v1/crew/owner/grants"),
+        ("POST", "/v1/crew/token"),
         # The remote terminal: both routes start an unsandboxed shell on the
         # remote host, and a shell can run the remote's own token mint as a
         # verified local process, which hands back an owner credential that
@@ -317,6 +321,9 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/shared-crew/tailscale/invites"),
         # Writes a cron job's secrets, a sibling of the secret-store create.
         ("PUT", "/api/crons/{job_id}/secrets"),
+        # Lets a cron job pass a deny rule: a standing grant past the owner's own
+        # ceiling that would outlive the pane's capability.
+        ("PUT", "/api/crons/{job_id}/deny-rules"),
         # A pane capability on the remote for a crew it reaches: a bearer secret
         # that would outlive this pane's own capability.
         ("POST", "/api/instances/{id}/pane-relay"),
