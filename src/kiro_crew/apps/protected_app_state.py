@@ -17,6 +17,9 @@ file tools refuse (:mod:`kiro_crew.member_records`):
   (``apps.builtin_owner_held``); only the owner's install consent or approval on the
   app's page writes it, and a failed uninstall, install or approval puts back the text
   it read before (:func:`owner_held_snapshot`).
+  ``app-grants/<app>.connection-grants.json`` names, for each approved Connection
+  tool, the id of the sign-in it was approved under; only the owner's approval
+  writes it (``apps.connection_call_grants``).
 * ``app-disabled/<app>`` -- present while the owner's disable of the app stands. Every
   read of an app's ``installed.json`` reports the app disabled while it exists, whatever
   the file says; only the owner-authenticated enable and an uninstall remove it.
@@ -452,7 +455,59 @@ def restore_revoked_tools(app_name: str, text: str | None) -> None:
         logger.warning("Could not restore an app's revoked agent tools", exc_info=True)
 
 
-AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None]
+def _connection_grants_path(app_name: str) -> Path:
+    return _record_path(APP_GRANTS_KIND, app_name, ".connection-grants.json")
+
+
+def connection_grants_lock(app_name: str) -> contextlib.AbstractContextManager[None]:
+    """Serialize every read-modify-write of *app_name*'s bindings. Not reentrant."""
+    return _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".connection-grants.lock"))
+
+
+def read_connection_grants_text(app_name: str) -> str | None:
+    """The Connection-grant bindings' text, or ``None`` when there is none. Faults raise."""
+    try:
+        return _connection_grants_path(app_name).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def write_connection_grants_text(app_name: str, text: str | None) -> None:
+    """Store the bindings as *text*, under their own lock; ``None`` removes them."""
+    path = _connection_grants_path(app_name)
+    with connection_grants_lock(app_name):
+        if text is None:
+            path.unlink(missing_ok=True)
+            return
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, text)
+
+
+def read_connection_grants(app_name: str) -> dict[str, str]:
+    """``{"<slug>/<tool>": "<grant id>"}``. Raises ``OSError``/``ValueError`` when unreadable."""
+    text = read_connection_grants_text(app_name)
+    if text is None:
+        return {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("an app's Connection grant bindings are not an object")
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def update_connection_grants(app_name: str, bindings: dict[str, str]) -> None:
+    """Set each entry of *bindings*, keeping the others, in one locked rewrite.
+
+    Raises ``OSError``/``ValueError`` when the record cannot be read or written, so a
+    caller reports the approval as not saved.
+    """
+    path = _connection_grants_path(app_name)
+    with connection_grants_lock(app_name):
+        merged = {**read_connection_grants(app_name), **bindings}
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, json.dumps(merged, sort_keys=True) + "\n")
+
+
+AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None, str | None]
 
 
 def snapshot_app(app_name: str) -> AppSnapshot:
@@ -463,12 +518,13 @@ def snapshot_app(app_name: str) -> AppSnapshot:
         read_startup_text(app_name),
         _read_revoked_text(app_name),
         owner_held_snapshot(app_name),
+        read_connection_grants_text(app_name),
     )
 
 
 def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     """Put back what :func:`snapshot_app` read; the disable first, so a fault keeps it."""
-    grants_text, disabled, startup_text, revoked_text, held_text = snapshot
+    grants_text, disabled, startup_text, revoked_text, held_text, bindings_text = snapshot
     set_owner_disabled(app_name, disabled)
     # Before the set, as every write of it: a held entry the set stores counts only
     # once this names it again.
@@ -476,6 +532,7 @@ def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     write_grants_text(app_name, grants_text)
     write_startup_text(app_name, startup_text)
     _write_revoked_text(app_name, revoked_text)
+    write_connection_grants_text(app_name, bindings_text)
 
 
 def _owner_held_path(app_name: str) -> Path:
@@ -548,8 +605,7 @@ def restore_owner_held(app_name: str, text: str | None) -> None:
 
 
 def forget_grants(app_name: str) -> None:
-    """Remove the approved set, the startup approval, the revoked tools and the owner-held
-    approvals, for an uninstall.
+    """Remove the approved set and the records beside it, for an uninstall.
 
     A later app under the name starts clean. The disable record stays until the
     uninstall commits (``uninstall_app`` removes it then), so the app is never
@@ -560,6 +616,7 @@ def forget_grants(app_name: str) -> None:
         _record_path(APP_STARTUP_KIND, app_name, ".json").unlink(missing_ok=True)
         _write_revoked_text(app_name, None)
         _owner_held_path(app_name).unlink(missing_ok=True)
+        write_connection_grants_text(app_name, None)
 
 
 def secret_path(app_name: str) -> Path:
