@@ -29,7 +29,9 @@ memory: the owner does that with ``PUT /api/memory/provider``.
 State lives in :func:`kiro_crew.config.loader_locations.memory_provider_migrations_dir`:
 ``<job>.json`` and ``<job>.ledger.jsonl``, holding counts, ids and text hashes only,
 never memory text. The last 20 jobs are kept. A job found ``running`` when the
-gateway starts was interrupted, and reads as ``paused``.
+gateway starts was interrupted: a real move reads as ``paused`` and resumes from its
+checkpoint, and a dry-run plan reads as ``cancelled`` (plan again). The job body
+carries ``resumable``, the one rule the resume route applies.
 
 The export format is JSONL ``kirocrew-memory/1``: a header line, one item per line
 in the contract's wire form (``revisions`` added when asked for), and a trailer line
