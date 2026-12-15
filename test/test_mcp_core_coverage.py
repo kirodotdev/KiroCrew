@@ -1126,6 +1126,7 @@ class TestSkillSearch:
         self._gateway(monkeypatch, [], scoped=True)
         out = _call_tool("skill_search", {"query": "babysit"})
         assert "No skills matched 'babysit'. Search covers only this agent's skill://" in out
+        assert "for a custom agent, the skills in ~/.kiro/skills and a trusted" in out
         assert "not found" in out
 
     def test_pid_walked_identity_never_selects_a_project(self, monkeypatch: pytest.MonkeyPatch):

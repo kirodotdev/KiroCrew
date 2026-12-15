@@ -1088,7 +1088,8 @@ mapping, and only an unmapped custom agent's row also depends on the harness:
 default maps nothing. A Bot's conductor and worker take the `kirocrew` rows
 too, being default agents (`KIROCREW_DEFAULT_AGENT_NAMES`, which the set is built
 from), except that on kiro-cli an unmapped one gets the inherited skill trees. In
-every row the `skill_search` scope is the same set the skill directory lists.
+every row the `skill_search` scope is the same set the skill directory lists, plus,
+for a custom agent, the skills its own `permissions` allow by name (below).
 
 The inherited trees are what kiro-cli gives a custom agent by default:
 `~/.kiro/skills` and the workspace's `.kiro/skills`
@@ -1099,14 +1100,50 @@ keyed on the harness label a turn is built with: the backend carrying that label
 must have `SessionCapabilities.inherits_kiro_default_resources`, which only kiro-cli has.
 A chat or member session is built with its served harness's label, and KAS's is
 `kas`, not `acp`, so there an unmapped custom agent on KAS, Claude Code or any
-other harness gets no skill directory and an empty `skill_search` scope; map its
-skills with `skill://` entries to give it any. Webhook turns from
+other harness gets no skill directory. Its `skill_search` scope holds only the
+skills its `permissions` allow by name (below). Map its skills with `skill://`
+entries to give it any others. Webhook turns from
 `/api/hooks/agent` follow the same rule: their first turn is built with the
-served label too, so on KAS its skill directory and `skill_search` scope agree.
+served label too, so on KAS its skill directory and `skill_search` scope are the
+ones a KAS chat gets.
 
 On kiro-cli, a workspace that
 sets `chat.disableInheritingDefaultResources` gets none, and so does an agent that
 excludes or disables `skill_search`.
+
+A custom agent also reaches each skill of `~/.kiro/skills` or a trusted workspace's
+`.kiro/skills` that its own `permissions` allow by name, through `skill_search` and
+a `$name` token (`agent_sdk.named_skill_allows.with_named_skill_allows`). Kiro
+cloud's replica is left out, because only KAS loads its skills and applies the
+organization's policy to them. A skill counts when a plain
+`{"capability": "skill", "effect": "allow", "match": [...]}` rule lists its name
+literally. A pattern entry, or a rule with any other key, names no skill. The KAS
+projection keeps each such skill for the same spec's own skill tool. On every
+harness, Crew's scope adds only the ones that pass the checks that follow, and none
+of the replica's. The named allows add nothing to the skill directory,
+which lists such a skill only when the agent inherits its tree. A skill the spec
+also denies or asks for is left out. A skill whose name, or whose folder name
+in any case, the agent's scope already holds is left out too, so a mapped copy keeps
+its key and a `$` token of its folder name still loads it. The skills of a
+`skill://` entry inside the workspace's `.kiro` folder, or of one with a part that
+starts with `.` at or after its first wildcard, hold no name for this check. A skill with a
+companion (`living-ui` with `living-ui-blocks`) joins the scope with it or not at
+all. Both checks also apply to the companion, unless the agent's scope already
+holds that same file. A skill whose folder, or whose companion's folder, links to a
+folder outside its tree is left out, unless the link resolves inside Kiro Crew's
+installed package or the data home's `apps` folder, as Crew's skill catalog treats
+such a link when it walks a skills folder. A skill whose companion's folder or
+`SKILL.md` file is a link that leads to no skill file, such as a broken link, is
+left out too, and so is a skill whose companion file or folder Kiro Crew lacks
+permission to read. In a trusted workspace's `.kiro/skills`,
+a linked folder or file is left out wherever it points, as Crew's skill catalog
+leaves it out of a project's tree, and only the tree's top-level skills count. When
+the agent's scope matches more skill files than one read covers
+(`kas_skill_scope._MAX_SKILL_FILES`), the names it holds are unknown, so the agent
+takes no named skill. Only a custom
+agent, as `default_crew_servers.is_custom_agent` decides, takes them. Crew's own
+agents, a Bot's conductor and worker, an app's agent, an agent with saved or pending
+capability choices and one whose capability state Kiro Crew cannot read take none.
 
 Every other spec Kiro Crew generates for itself, except a Bot's conductor and worker
 (`is_kirocrew_default_agent`), is a `custom` row, so a generated agent

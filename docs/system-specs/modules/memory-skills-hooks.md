@@ -8893,14 +8893,58 @@ not recorded for older turns.
 **`skill_search` MCP tool (`kirocrew-core`):** supports `search`, `list` and `read`.
 A signed session resolves its active template and project at the gateway. An
 unreadable or missing custom template fails scope resolution rather than widening
-to the global catalog. A custom template with no mapping has an empty scope; only
-the default `kirocrew` template without mappings gets the global catalog. Every
+to the global catalog. A custom template with no mapping has an empty scope, except
+that on kiro-cli one that may inherit takes the inherited skill trees
+(`inherited_skill_globs`), and on every harness the scope of one that
+`default_crew_servers.is_custom_agent` accepts also holds the skills its own
+`permissions` name (below). Only the default `kirocrew` template without
+mappings gets the global catalog. Every
 spec Kiro Crew generates for itself counts as a custom template under that rule, so
 each generated agent whose prompt names a skill carries a `skill://` entry for it,
 written by `agent_materialization/skill_resources.py` from `skills_dir()` at
 install time and merged into whatever `resources` already hold. Without it those
 agents would search an empty scope and could not find the operating procedure their own
-prompt tells them to read. An
+prompt tells them to read. A custom agent, as `default_crew_servers.is_custom_agent`
+decides, also reaches each skill of `~/.kiro/skills` or a trusted workspace's
+`.kiro/skills` that its own `permissions` allow by literal name
+(`agent_sdk.named_skill_allows.with_named_skill_allows`). That check leaves out
+every spec Kiro Crew writes, a Bot's conductor and worker, an app's agent, an agent with
+saved or pending capability choices and one whose capability state Crew cannot read
+(`agent_state.get_capabilities` raises). The KAS skill scope above keeps each such skill for the
+KAS skill tool. This step adds only the ones that pass the checks below, and no
+skill of Kiro cloud's replica, whose skills only KAS loads (`kiro_cloud_skills`).
+The named allows add nothing to the startup directory, which
+lists such a skill only when the agent inherits its tree. A skill the spec
+also denies or asks for is left out, and so is one whose skill name, or folder name
+in any case, the scope already holds, so a `$` token of a folder name keeps one
+match. A skill with a companion joins the scope with it or not at all. Both checks
+also apply to the companion, unless the scope already holds that same file. A skill
+or companion whose file resolves outside its tree, and outside the roots
+`skills_discovery._trusted_skill_roots` trusts (the installed `kiro_crew` package
+and the data home's `apps` folder), is left out, as the catalog's walk of that tree
+leaves out such a link. A `skill://` entry inside the workspace's `.kiro` folder is
+not read for the names the scope holds. An entry with a part that starts with `.` at
+or after its first wildcard, such as `skill://~/src/*/.kiro/skills/*/SKILL.md`, is
+not read for them either, as the catalog's walk of a mapping skips every folder
+whose name starts with `.` (`skills_discovery._skippable_skill_dir`). The catalog
+still matches either kind of entry against the rows its other roots list, such as
+the trusted workspace's `.kiro/skills`, so a skill it selects that way holds no
+name, and a named skill of that name can join beside it. An entry that
+reaches the `.kiro` folder by another path, such as through a link outside it, is
+read. An entry whose literal prefix the path fence refuses, such as a UNC folder on
+Windows outside the temp folder, the data home and the kiro agents folder, is not
+read for those names, and the catalog serves no file of such an entry. The trusted workspace's `.kiro/skills` is listed by the catalog's confined
+walk (`skills_discovery._iter_skill_files` with `confine_to`), which leaves out every
+linked folder and file. Only that tree's `<folder>/SKILL.md` files count, as KAS
+reads the tree. In either tree, a skill is left out unless the read of each companion
+returns its name, or `os.lstat` reports no entry at the companion's path and the
+companion's folder is not a link. A broken link and a companion file or folder that
+the process may not read therefore keep the skill out. In the workspace tree these
+rules leave out every skill whose
+companion folder or file is a link, because the confined walk lists neither. When
+the scope matches more skill files than one
+read covers (`kas_skill_scope._MAX_SKILL_FILES`), the names it holds are unknown,
+and no named skill is added. An
 unsigned caller searches the global installed catalog, without borrowing a session.
 Search combines metadata and body term matches: query coverage first, then inverse
 term frequency, metadata coverage, usage and stable full key. This prevents common

@@ -59,7 +59,7 @@ import os
 import stat
 import time
 import weakref
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -110,34 +110,53 @@ def _literal(name: str) -> bool:
     return len(name) <= _MAX_PATTERN_LENGTH and not (_PATTERN_CHARS & set(name))
 
 
+def _skill_files(
+    globs: list[str], *, ordered: bool = True, skip: Collection[str] = ()
+) -> tuple[dict[str, str | None], bool]:
+    """Each skill file *globs* match, as its path mapped to its :func:`_skill_name`,
+    and whether the walk read every match.
+
+    A file two globs match is read and counted once. A path in *skip* counts
+    without being read or listed. A match whose ``stat`` fails, such as one behind
+    a folder the process may not search, counts as no file. The walk stops past
+    :data:`_MAX_SKILL_FILES` files and then answers ``False``. With *ordered*, each
+    pattern's matches are listed whole and read in sorted order. Without it, they
+    are read in the order the file system lists them, so the listing also stops at
+    the bound.
+    """
+    names: dict[str, str | None] = {}
+    counted: set[str] = set()
+    for pattern in globs:
+        matches = glob.iglob(pattern, recursive=True)
+        for match in sorted(matches) if ordered else matches:
+            if match in counted or not os.path.isfile(match):
+                continue
+            counted.add(match)
+            if len(counted) > _MAX_SKILL_FILES:
+                return names, False
+            if match not in skip:
+                names[match] = _skill_name(Path(match))
+    return names, True
+
+
 def skill_names(globs: list[str]) -> set[str]:
     """The names of the skill files *globs* match, bounded by :data:`_MAX_SKILL_FILES`."""
-    names: set[str] = set()
-    seen = 0
-    for pattern in globs:
-        for match in sorted(glob.glob(pattern, recursive=True)):
-            path = Path(match)
-            if not path.is_file():
-                continue
-            seen += 1
-            if seen > _MAX_SKILL_FILES:
-                logger.warning(
-                    "KAS skill scope: more than %d skill files matched; the rest are left out",
-                    _MAX_SKILL_FILES,
-                )
-                return names
-            name = _skill_name(path)
-            if name:
-                names.add(name)
-    return names
+    names, complete = _skill_files(globs)
+    if not complete:
+        logger.warning(
+            "KAS skill scope: more than %d skill files matched; the rest are left out",
+            _MAX_SKILL_FILES,
+        )
+    return {name for name in names.values() if name}
 
 
-def _default_tree_globs(work_dir: str | Path | None) -> list[str]:
+def _default_tree_globs(work_dir: str | Path | None, *, replica: bool = True) -> list[str]:
     """The skill trees KAS loads for every session, whatever the agent maps, as far
     as Crew admits them: ``~/.kiro/skills``, Kiro cloud's replica
     (:mod:`kiro_crew.kiro_cloud_skills`) and, only for a project trust admits, the
-    workspace's ``.kiro/skills`` (KAS loads that one either way). Each root is
-    escaped, so a folder name holding ``[`` matches itself."""
+    workspace's ``.kiro/skills`` (KAS loads that one either way). With *replica*
+    false, the replica is left out. Each root is escaped, so a folder name holding
+    ``[`` matches itself."""
     from kiro_crew.config import paths
     from kiro_crew.kiro_cloud_skills import replica_skill_globs
     from kiro_crew.skills import project_skill_tree_present
@@ -145,7 +164,7 @@ def _default_tree_globs(work_dir: str | Path | None) -> list[str]:
     def tree(root: Path) -> str:
         return str(Path(glob.escape(str(root))) / "*" / "SKILL.md")
 
-    globs = [tree(paths.kiro_home() / "skills"), *replica_skill_globs()]
+    globs = [tree(paths.kiro_home() / "skills"), *(replica_skill_globs() if replica else [])]
     if work_dir and project_skill_tree_present(work_dir):
         globs.append(tree(Path(work_dir) / ".kiro" / "skills"))
     return globs
@@ -602,27 +621,34 @@ def _authored_skill_allows(spec: dict[str, Any]) -> set[str]:
 def _allowed_default_tree_skills(spec: dict[str, Any], work_dir: str | Path | None) -> list[str]:
     """The default-tree skill files whose name *spec*'s own ``permissions`` allow.
 
-    KAS loads the default trees for every session, and the deny rule would refuse
-    a skill there that the agent's author allowed by name; the author's allow is
+    KAS loads the default trees for every session. The deny rule would refuse a
+    skill there that the agent's author allowed by name, and the author's allow is
     the narrower statement of intent, so such a skill stays in scope. Each path is
-    escaped, since :func:`skill_names` reads the list as globs.
+    escaped, because :func:`skill_names` reads the list as globs.
+    """
+    return [glob.escape(path) for _name, path in _allowed_default_tree_files(spec, work_dir)]
+
+
+def _allowed_default_tree_files(
+    spec: dict[str, Any],
+    work_dir: str | Path | None,
+    *,
+    skip: Collection[str] = (),
+    replica: bool = True,
+) -> list[tuple[str, str]]:
+    """The files of :func:`_allowed_default_tree_skills` as ``(name, path)`` pairs.
+
+    The name is the one :func:`_skill_name` reads, which a plain allow rule of
+    *spec* lists (:func:`_authored_skill_allows`). The pairs come in tree order.
+    The trees are walked as :func:`_skill_files` walks them, with *skip*, so at
+    most :data:`_MAX_SKILL_FILES` files count. With *replica* false, Kiro cloud's
+    replica is not walked. Each path is unescaped.
     """
     allowed = _authored_skill_allows(spec)
     if not allowed:
         return []
-    paths: list[str] = []
-    seen = 0
-    for pattern in _default_tree_globs(work_dir):
-        for match in sorted(glob.glob(pattern)):
-            path = Path(match)
-            if not path.is_file():
-                continue
-            seen += 1
-            if seen > _MAX_SKILL_FILES:
-                return paths
-            if _skill_name(path) in allowed:
-                paths.append(glob.escape(match))
-    return paths
+    names, _complete = _skill_files(_default_tree_globs(work_dir, replica=replica), skip=skip)
+    return [(name, path) for path, name in names.items() if name is not None and name in allowed]
 
 
 def _inherits_default_trees(

@@ -188,6 +188,7 @@ def agent_skill_globs(
     inherit_defaults: bool = False,
     session_key: str = "",
     member_id: str | None = None,
+    with_named_allows: bool = False,
 ) -> list[str]:
     """Return fnmatch globs for the skills mapped to *agent*, or ``[]``.
 
@@ -205,6 +206,11 @@ def agent_skill_globs(
     The crewmate conductor and worker resolve from the crewmate folder; *session_key*
     names the worker's crewmate (``mate_worker.mate_service_scope_spec``), or
     *member_id* does for a worker whose session is not opened yet.
+    With *with_named_allows*, the scope of a spec read from the agents directories
+    also takes ``agent_sdk.named_skill_allows.with_named_skill_allows``. The
+    session scope readers set it.
+    The startup skill directory leaves it off, so the named allows add nothing to
+    that directory.
     """
     if not agent:
         return []
@@ -282,8 +288,14 @@ def agent_skill_globs(
         and data is not None
         and can_inherit_skills(data)
     ):
-        return inherited_skill_globs(project_dir)
-    return mate_conductor_scope(agent, data or {}, globs, project_dir)
+        globs = inherited_skill_globs(project_dir)
+    else:
+        globs = mate_conductor_scope(agent, data or {}, globs, project_dir)
+    if with_named_allows and data is not None:
+        from kiro_crew.agent_sdk.named_skill_allows import with_named_skill_allows
+
+        return with_named_skill_allows(agent, data, globs, project_dir)
+    return globs
 
 
 def served_provider_label(provider: object) -> str | None:
@@ -343,7 +355,10 @@ def session_skill_globs(
     An unmapped custom agent's inherited skill trees count only when
     *provider_type* names kiro-cli, the same rule as
     ``context._skills_injection_plan``. Callers pass the served harness
-    (:func:`served_provider_label`); ``None`` grants no inherited trees.
+    (:func:`served_provider_label`), and ``None`` grants no inherited trees.
+    Unlike that plan, the scope also holds the skills of ``~/.kiro/skills`` and a
+    trusted workspace's ``.kiro/skills`` that a custom agent's own ``permissions``
+    allow by name (``agent_sdk.named_skill_allows.with_named_skill_allows``).
     """
     from kiro_crew.execution_context import read_session_execution
 
@@ -365,6 +380,7 @@ def session_skill_globs(
             strict=True,
             inherit_defaults=inherit,
             session_key=session_key,
+            with_named_allows=True,
         )
     )
     if template in WHOLE_CATALOG_TEMPLATES and not mapped:
@@ -393,6 +409,7 @@ def child_skill_globs(
         strict=True,
         inherit_defaults=provider_type == PROVIDER_ACP,
         member_id=member_id,
+        with_named_allows=True,
     )
     if template in WHOLE_CATALOG_TEMPLATES and not mapped:
         return None
