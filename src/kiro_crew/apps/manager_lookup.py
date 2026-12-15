@@ -475,6 +475,9 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
     from kiro_crew.apps.browser_recipes import browser_recipes_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sdk import browser_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+        connection_calls_grant_row,
+    )
     from kiro_crew.apps.crew_api_grant import crew_api_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
@@ -558,6 +561,7 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
                     **frame_sources_grant_row(entry.name, manifest_data),
                     **browser_sites_grant_row(entry.name, manifest_data),
                     **kiro_operations_grant_row(entry.name, manifest_data),
+                    **connection_calls_grant_row(entry.name, manifest_data),
                     **members_grant_row(entry.name, manifest_data),
                     **unattended_grant_row(entry.name, manifest_data),
                     **slack_grant_row(entry.name, manifest_data),
@@ -597,6 +601,9 @@ def get_app(name: str) -> dict[str, Any] | None:
     from kiro_crew.apps.browser_recipes import browser_recipes_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sdk import browser_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+        connection_calls_grant_row,
+    )
     from kiro_crew.apps.crew_api_grant import crew_api_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
@@ -644,6 +651,7 @@ def get_app(name: str) -> dict[str, Any] | None:
         **frame_sources_grant_row(name, manifest_data),
         **browser_sites_grant_row(name, manifest_data),
         **kiro_operations_grant_row(name, manifest_data),
+        **connection_calls_grant_row(name, manifest_data),
         **members_grant_row(name, manifest_data),
         **unattended_grant_row(name, manifest_data),
         **slack_grant_row(name, manifest_data),

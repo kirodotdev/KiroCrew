@@ -719,6 +719,10 @@ send. At most two apps get a box, first come, first served. The host clips each 
 names it with the app's name. It adds no permission, route or backend SDK name: the hook cannot send, change the draft or read it, and a startup component that calls it
 cannot send through the SDK: ``useHostSessions().send``, the scoped client's send routes
 and ``useChatLauncher().openChat`` with a message to send all refuse it.
+
+Level 100 adds ``permissions.connectionCalls``: ``POST /api/apps/<name>/connections/<slug>/call``
+and ``ctx.connection_call`` call the Connection tools the owner approved for the app, with
+the sign-in Crew holds for that Connection, which never reaches the app.
 """
 
-APP_SDK_LEVEL = 99
+APP_SDK_LEVEL = 100

@@ -26,6 +26,7 @@ export const CORE_APP_ROUTE_SEGMENTS = new Set([
   'bot-grants',
   'browser-sites',
   'config',
+  'connections',
   'dev',
   'disable',
   'enable',

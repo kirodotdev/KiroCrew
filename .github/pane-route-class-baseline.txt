@@ -407,6 +407,7 @@ POST /api/apps/ops-mission-control/webhook
 POST /api/apps/{app}/_jobs/{kind}/start
 POST /api/apps/{app}/_jobs/{run_id}/cancel
 POST /api/apps/{name}/_sel
+POST /api/apps/{name}/connections/{slug}/call
 POST /api/apps/{name}/dev
 POST /api/apps/{name}/frames/{point}/{point_id}
 POST /api/apps/{name}/kiro/{operation}

@@ -1252,6 +1252,7 @@ def test_the_pin_tool_keeps_level_one_for_a_tree_without_newer_seams(monkeypatch
     assert _measure_tree(monkeypatch, tmp_path, tool, {}, 1)["minAppSdkLevel"] == 1
 
 
+# One past the running level, so the case stays out of reach as the level grows.
 @pytest.mark.parametrize("level", [0, APP_SDK_LEVEL + 1])
 def test_the_pin_tool_refuses_a_level_this_build_cannot_run_before_any_git_call(monkeypatch, level):
     tool = _pin_tool(monkeypatch)

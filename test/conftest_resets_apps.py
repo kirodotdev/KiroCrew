@@ -55,6 +55,27 @@ def _forget_hook_load_backoff():
 
 
 @per_test_guard
+def _forget_connection_call_state():
+    """Give every test a Connection call path with no cached tool list or call in flight.
+
+    ``apps.connection_calls`` keeps each Connection's tool list in ``_tools_cache``
+    and each app's running calls in ``_in_flight``. A test that leaves either set
+    would hand a later test on the same worker another server's tools, or refuse
+    its calls as too many. Cleared before and after, so a test that never imported
+    the module pays one dict lookup.
+    """
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.clear()
+        calls._in_flight.clear()
+    yield
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.clear()
+        calls._in_flight.clear()
+
+
+@per_test_guard
 def _forget_host_exec_grant_cards():
     """Give every test no open host-exec grant card and no owner's no remembered.
 

@@ -318,5 +318,8 @@
  * the SDK (`useHostSessions()` `send`, `decide` and `create`, `createChat`, an `openChat`
  * that would send), and
  * its scoped client writes only to its own `/api/apps/<name>/` routes.
+ * Level 100 adds `permissions.connectionCalls`: the gateway calls the Connection tools the
+ * owner approved for the app, with Crew's sign-in for that Connection, through
+ * `/api/apps/<name>/connections/<slug>/call`; a page gains no SDK export at that level.
  */
-export const APP_SDK_LEVEL = 99
+export const APP_SDK_LEVEL = 100

@@ -5,6 +5,7 @@
  * app's page: each family's entries outside the approved set are "staged". Pure,
  * and never imports the page.
  */
+import { connectionCallSelectable } from './connectionCallGrant'
 import type {
   ComposerActionGrantRow,
   LinkOpenGrantRow,
@@ -89,6 +90,10 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedBrowserSites = app?.browserSitesGrant?.staged || []
   // Kiro operations an install did not show, or an update added.
   const stagedKiroOperations = app?.kiroOperationsGrant?.staged || []
+  // Connection tools (`<connection>/<tool>`): an install never approves them either. Only
+  // a tool whose Connection's sign-in Crew holds can be approved; the card links the rest
+  // to Connect.
+  const stagedConnectionCalls = (app?.connectionCallsGrant?.staged || []).filter(e => connectionCallSelectable(app?.connectionCallsGrant, e))
   // gh commands an install did not approve, or an update added.
   const stagedGithubCli = app?.githubCliGrant?.staged || []
   const stagedCrewApi = app?.crewApiGrant?.staged || []
@@ -103,7 +108,7 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedBrowser = knownBrowserVerbs(app?.browserGrant?.staged)
   // Agent tools an install or update holds back; the ones the owner turned off are not here.
   const stagedAgentTools = app?.agentToolsGrant?.staged || []
-  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedCrewApi.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
+  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedConnectionCalls.length + stagedGithubCli.length + stagedCrewApi.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
   const stagedFlag = stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack || stagedPods || stagedPullRequests
   const hasStagedGrants = stagedCount > 0 || stagedFlag
   // Only Kiro operations wait, and none was ever approved: this is the first approval
@@ -118,14 +123,14 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   // agent tools its card listed, so approved tools, and ones the owner turned off since,
   // count only while another tool waits.
   const stagedBots = stagedBotScopes(app)
-  const ownerStaged = stagedBots.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
+  const ownerStaged = stagedBots.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedConnectionCalls.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
   const firstApproval = ownerStaged > 0 && ownerStaged === stagedCount + stagedBots.length && !stagedFlag
-    && ![app?.approvedGrants?.bots, app?.browserSitesGrant?.approved, app?.kiroOperationsGrant?.approved, app?.browserRecipesGrant?.approved, app?.browserGrant?.approved,
+    && ![app?.approvedGrants?.bots, app?.browserSitesGrant?.approved, app?.kiroOperationsGrant?.approved, app?.connectionCallsGrant?.approved, app?.browserRecipesGrant?.approved, app?.browserGrant?.approved,
       ...(stagedAgentTools.length ? [app?.agentToolsGrant?.approved, app?.agentToolsGrant?.revoked] : [])].some(a => (a || []).length > 0)
   return {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
   }
 }
