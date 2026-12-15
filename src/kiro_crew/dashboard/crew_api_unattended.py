@@ -70,9 +70,13 @@ def listed_call(grant_id: str, event: Any) -> tuple[str, str] | None:
         unattended_tools,
     )
     from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.crew_api_unattended_harness import harness_builtin_name
 
     names = call_names(event)
-    if names is None:
+    # An engine that stamps no ``tool_name`` on its own tool names it only by its own
+    # id; only a built-in no MCP server served is read that way.
+    harness = harness_builtin_name(event)
+    if names is None and not harness:
         return None
     try:
         store = la.gateway_local_authorization()
@@ -96,7 +100,7 @@ def listed_call(grant_id: str, event: Any) -> tuple[str, str] | None:
     if approved is None:
         return None
     tools = unattended_tools(approved)
-    server, aliases = names
+    server, aliases = names if names is not None else ("", ())
     if server:
         # One MCP tool, named whole: never the ``@server`` form, and never a server
         # whose own name holds the ``/`` that ends it.
@@ -104,6 +108,8 @@ def listed_call(grant_id: str, event: Any) -> tuple[str, str] | None:
         candidates: tuple[str, ...] = () if "/" in server else (f"@{server}/{tool_name}",)
     else:
         candidates = tuple(name for name in aliases if not name.startswith("@"))
+        if harness:
+            candidates += (harness,)
     tool = next((name for name in candidates if name in tools), "")
     return (app, tool) if app and tool else None
 
@@ -238,6 +244,11 @@ async def approve_listed_call(
         "request_id": str(getattr(event, "request_id", "") or ""),
     }
     meta = {"reason": REASON, "unattended": True, "app": app, "grant": grant_id}
+    # The engine's own id beside the declared name it matched, so the owner reads which
+    # call ran (``antigravity#edit_file`` under ``fs_write``).
+    engine_id = getattr(event, "harness_tool_id", "")
+    if isinstance(engine_id, str) and engine_id:
+        meta["engine_tool"] = engine_id
     # From the first audit row until the transport has answered, an error or a cancel
     # (the turn's deadline, a stop) must not leave that row standing alone as the record
     # of an approval: every await in between is covered, and the second row is shielded.
