@@ -4686,7 +4686,15 @@ authorization: it carries the template's `name`, `description`, `model` and
 is bounded whatever a spec spells) rather than listing them, so a template
 declaring hundreds of `skill://` paths keeps a core that fits; the skills reach
 the agent through the skill index and the `file://` guides are documents of
-their own. An over-budget envelope drops whole guides from the
+their own. The one core part outside the 65,000 characters is a persona prompt
+Kiro Crew writes itself: the inline prompt of the spec file its installer writes
+for one of its own agents (`member_essential_context._crew_writes_spec`; a
+conductor's charter, for one) is carried on top of the cap at its own rendered
+length, because the user cannot trim it and it would otherwise take the room their
+guides share. The same prompt in a project override, a fork or any other file that
+declares the name keeps counting. The guide fit, the folder-steering fit,
+`render_essentials`'s refusal and the profile-save validation below all use that
+one cap. An over-budget envelope drops whole guides from the
 tail of declaration order, gives back (in declaration order) each one that still
 fits, and names each one left out, with its size, in one in-band
 `essential-context#omitted` notice whose cost is reserved (a count-only notice
