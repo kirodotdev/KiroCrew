@@ -3792,7 +3792,9 @@ shares `apply_log_level` with the Logs page's `POST /api/logs/level`, and that
 one function moves the `kiro_crew` logger only — which is the ONLY level gate
 on the way to `gateway.log`: the file handler and the queue handler
 `cli._setup_cli_logging` installs carry no level of their own (kiro_crew
-records are gated at the kiro_crew logger, third-party records on the detached
+records are gated at the kiro_crew logger, an admitted edition companion's
+records with them because discovery makes its top-level logger a child of
+`kiro_crew` (`platform.discovery._log_through_kiro_crew`), third-party records on the detached
 gateway's root-attached handler at the root logger's WARNING), so the runtime
 change reaches the file with nothing else to update. A level set on either
 handler would be a boot-time copy that nothing updates, so a gateway booted at

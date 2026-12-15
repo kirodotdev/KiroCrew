@@ -1403,7 +1403,11 @@ value back.
 | `-vv` | DEBUG | ACP events, message updates, full traces |
 
 Once logging is set up, every record at the `kiro_crew` logger's level goes to
-`gateway.log`, and a command run from a terminal echoes it there too.
+`gateway.log`, and a command run from a terminal echoes it there too. An
+admitted edition companion's records count as `kiro_crew` records here, for the
+file and for the console filters below: discovery makes the companion's
+top-level logger a child of `kiro_crew` before its entry point loads
+(`platform.discovery._log_through_kiro_crew`).
 `kirocrew chat`, `kirocrew doctor` and `kirocrew cloud` without `-v` are the
 exceptions, whatever `agent.log_level` says: chat's terminal is the conversation
 and doctor's and cloud's are their reports, so each echoes only `kiro_crew`
