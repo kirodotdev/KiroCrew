@@ -28,6 +28,7 @@ from kiro_crew.config.memory_sections import relevance_rule_mode_from
 from kiro_crew.embeddings import PRIORITY_BULK, query_priority, stop_if_abandoned
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
+from kiro_crew.memory_item_identity import unit_vector
 from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
@@ -1535,8 +1536,17 @@ def publish_committed_write(
     else:
         embed_generation = store._space_generation
         vec = None
-    if vec and not already_embedded:
-        blob = struct.pack(f"{len(vec)}f", *vec)
+    blob = struct.pack(f"{len(vec)}f", *vec) if vec and not already_embedded else None
+    # The lesson readers' rule: a NaN, an infinity or all zeros reads as no vector, and
+    # stored it would read as embedded for good. Left NULL, the row stays pending and the
+    # repair sweep embeds it again.
+    if blob is not None and unit_vector(blob, len(blob) // 4) is None:
+        logger.warning(
+            "Semantic embedding for %s is unusable (a NaN, an infinity or all zeros); left NULL",
+            key,
+        )
+        blob = None
+    if blob is not None:
         with store._vector_commit(vec, best_effort=True) as current:
             if current and store._space_generation == embed_generation:
                 store.db.execute(

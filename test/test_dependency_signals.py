@@ -194,6 +194,119 @@ class TestGitHubAdapter:
         failure = github.parse_gh_stderr("HTTP 429 (Retry-After: 45)", now=NOW)
         assert failure.retry_at == NOW + 45
 
+    @pytest.mark.parametrize(
+        "text,scope,retry_at",
+        [
+            (
+                "HTTP 429: Too Many Requests (Retry-After: 45) https://api.github.com/repos/o/r",
+                "github:api",
+                NOW + 45,
+            ),
+            (
+                "HTTP 403: API rate limit exceeded for user ID 1 (https://api.github.com/graphql)"
+                f" x-ratelimit-reset: {int(NOW + 900)}",
+                "github:api",
+                NOW + 900,
+            ),
+            (
+                "HTTP 403: You have exceeded a secondary rate limit. Retry-After: 120"
+                " (https://api.github.com/graphql)",
+                "github:secondary",
+                NOW + 120,
+            ),
+            (
+                "HTTP 429: Too Many Requests (Retry-After: 45) https://api.github.com/repos/o/r"
+                f" x-ratelimit-reset: {int(NOW + 900)}",
+                "github:api",
+                NOW + 45,
+            ),
+        ],
+        ids=["retry-after", "reset", "secondary-retry-after", "retry-after-and-reset"],
+    )
+    def test_an_error_text_with_a_status_keeps_the_retry_time_it_names(
+        self, text: str, scope: str, retry_at: float
+    ) -> None:
+        sig = classify_exception(HttpErr(text))
+        assert sig is not None and sig.kind == KIND_RATE_LIMITED
+        assert (sig.dependency_scope, sig.retry_at) == (scope, retry_at)
+        by_stderr = github.classify_stderr(text, now=NOW)
+        assert by_stderr is not None and by_stderr.retry_at == retry_at
+
+    def test_a_header_time_wins_over_the_text(self) -> None:
+        text = "HTTP 429: Too Many Requests (Retry-After: 45)"
+        by_header = classify_exception(
+            HttpErr(text, status=429, headers={"Retry-After": "60"}, url="https://api.github.com/x")
+        )
+        assert by_header is not None and by_header.retry_at == NOW + 60
+        by_reset = classify_exception(
+            HttpErr(
+                text,
+                status=403,
+                headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(NOW + 900))},
+                url="https://api.github.com/x",
+            )
+        )
+        assert by_reset is not None and by_reset.retry_at == NOW + 900
+
+    def test_a_text_reset_already_past_leaves_the_backoff(self) -> None:
+        text = (
+            "HTTP 403: API rate limit exceeded for user ID 1 (https://api.github.com/graphql)"
+            f" x-ratelimit-reset: {int(NOW - 30)}"
+        )
+        sig = classify_exception(HttpErr(text))
+        assert sig is not None and sig.kind == KIND_RATE_LIMITED and sig.retry_at is None
+
+    def test_a_text_retry_time_keeps_the_kind_the_status_gives(self) -> None:
+        denied = classify_exception(
+            HttpErr(
+                "HTTP 403: Resource not accessible by integration (Retry-After: 45)"
+                " https://api.github.com/x"
+            )
+        )
+        assert denied is not None and denied.kind == KIND_AUTH_FAILED
+        assert denied.retry_at is None
+        down = classify_exception(
+            HttpErr("HTTP 502: Server Error (Retry-After: 30) https://api.github.com/x")
+        )
+        assert down is not None and down.kind == KIND_DEPENDENCY_UNAVAILABLE
+        assert down.retry_at == NOW + 30
+
+    def test_only_a_rate_limit_waits_for_the_reset_its_text_names(self) -> None:
+        # GitHub sends X-RateLimit-Reset on every reply, a 502's included.
+        down = classify_exception(
+            HttpErr(
+                "HTTP 502: Server Error https://api.github.com/x"
+                f" x-ratelimit-reset: {int(NOW + 3_000)}"
+            )
+        )
+        assert down is not None and down.kind == KIND_DEPENDENCY_UNAVAILABLE
+        assert down.retry_at is None
+
+    @pytest.mark.parametrize(
+        "text,wait",
+        [
+            ("HTTP 429: Too Many Requests (Retry-After: 45) https://api.github.com/repos/o/r", 45),
+            (
+                "HTTP 403: API rate limit exceeded for user ID 1 (https://api.github.com/graphql)"
+                f" x-ratelimit-reset: {int(NOW + 900)}",
+                900,
+            ),
+        ],
+        ids=["retry-after-45s", "reset-15m"],
+    )
+    def test_the_scope_wakes_its_waiter_at_the_time_the_text_names(
+        self, text: str, wait: int
+    ) -> None:
+        clock = [NOW]
+        coord = dependency.DependencyCoordinator(None, clock=lambda: clock[0])
+        signal = classify_exception(HttpErr(text))
+        assert signal is not None
+        coord.report("task-1", signal)
+        clock[0] = NOW + wait - 1
+        assert coord.tick() == [], "the step re-ran before the time GitHub named"
+        clock[0] = NOW + wait
+        assert coord.tick() == ["task-1"]
+
     def test_non_github_error_is_left_to_the_http_adapter(self) -> None:
         sig = classify_exception(HttpErr("x", status=429, url="https://example.org/api"))
         assert sig is not None and sig.source == "http"

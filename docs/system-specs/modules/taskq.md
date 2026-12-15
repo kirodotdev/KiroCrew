@@ -1666,7 +1666,9 @@ task reporting the same scope waits on the same schedule; scopes never share
 one.
 
 `classify_exception(exc, scope)` runs the registered adapters in order —
-`github` (headers, GraphQL `errors[]`, `gh` stderr wording), `http` (status
+`github` (headers, or, when no header names a time, the `Retry-After` the error
+text names or, for a rate limit, its `X-RateLimit-Reset`, a text reset already past
+naming none; GraphQL `errors[]`; `gh` stderr wording), `http` (status
 codes, `Retry-After` delay-seconds or HTTP-date, `X-RateLimit-Reset` epoch
 (or, below `1e9`, seconds left in the window),
 duck-typed over `urllib`/`aiohttp`/`httpx` error shapes; a retry hint that is

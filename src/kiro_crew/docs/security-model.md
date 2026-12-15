@@ -437,11 +437,15 @@ that should drive the host-versus-container decision at the end.
   and re-sign it could cover its own tracks. Closing this means moving those
   in-sandbox log writers behind the gateway, not tightening a mask.
 
-- **Your shell startup files are not write-protected.** Credential directories
-  and Kiro Crew's own trust root are blocked, but ordinary files like `~/.bashrc`
-  or `~/.zshrc` are not — blocking the whole home directory would make the agent
-  useless for real work. A write there is a genuine persistence vector, held back
-  only by the approval gate and the destructive-command rules.
+- **Your shell startup files are writable at the default tier.** Credential
+  directories and Kiro Crew's own trust root are blocked. At `standard`, ordinary
+  files like `~/.bashrc` or `~/.zshrc` are not, because people ask an agent to add
+  a line to them. A write there is a genuine persistence vector, held back only by
+  the approval gate and the destructive-command rules. At `cc` and `strict`, the
+  shell start files and global git files that already exist are read-only (Linux
+  and macOS); a new one can still be created. On Linux, the folders whose files a
+  program outside the sandbox runs later (systemd user units, session-bus
+  services, autostart) are read-only at every tier.
 
 - **The command gate is not a shell parser.** It normalizes aggressively and
   closes the well-known evasions, but a payload assembled at runtime leaves

@@ -507,6 +507,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     parsed = _parse_list_value(key, value)
                 else:
                     parsed = _parse_value(value)
+                    escaped = _escaped_control_error(key, value, parsed)
+                    if escaped:
+                        raise ValueError(escaped)
             except ValueError as list_error:
                 print(f"❌ {key}: {list_error}", file=sys.stderr)
                 sys.exit(1)
@@ -1759,12 +1762,35 @@ def _parse_list_value(key: str, raw: str) -> list:
                 raise ValueError(
                     f"item {number} holds a control character (a JSON escape such as \\t)\n"
                     + _list_hint(key, backslash=True)
-                    + "\n   A value that needs a tab or a newline is saved in config.json with"
-                    " kirocrew config edit."
+                    + _CONTROL_CHARACTER_EDIT_LINE
                 )
         return loaded
     raise ValueError(
         f"expected a JSON array, got a JSON {type(loaded).__name__}\n" + _list_hint(key)
+    )
+
+
+_CONTROL_CHARACTER_EDIT_LINE = (
+    "\n   A value that needs a tab or a newline is saved in config.json with kirocrew config edit."
+)
+
+
+def _escaped_control_error(key: str, raw: str, parsed: object) -> str | None:
+    """The refusal of *raw* for *key*, not list-typed, when JSON put a control character in it.
+
+    JSON refuses a raw control character inside a string, so one in a value read as
+    JSON came from an escape: the ``\\t`` and ``\\n`` of a typed ``C:\\temp\\new.pem``,
+    which a shell passes through unchanged (the list rule of ``_parse_list_value``).
+    Text the parser kept as typed (*parsed* equals *raw*) is never refused: None.
+    The retry example is an object for an object value, a JSON string otherwise.
+    """
+    if parsed == raw or not _holds_control_character(parsed):
+        return None
+    example = '{"NAME": "C:\\\\tools"}' if isinstance(parsed, dict) else '"C:\\\\tools"'
+    return (
+        "the value holds a control character (a JSON escape such as \\t)\n"
+        + _list_hint(key, backslash=True, example=example)
+        + _CONTROL_CHARACTER_EDIT_LINE
     )
 
 
@@ -1795,7 +1821,7 @@ def _doubled_backslashes_mend(raw: str) -> bool:
     return isinstance(loaded, list) and not _holds_control_character(loaded)
 
 
-def _list_hint(key: str, *, backslash: bool = False) -> str:
+def _list_hint(key: str, *, backslash: bool = False, example: str | None = None) -> str:
     """The retry lines for a refused list value: the forms that survive PowerShell.
 
     Both the example items (``["a","b"]``) and the key are rendered so that nothing
@@ -1815,8 +1841,10 @@ def _list_hint(key: str, *, backslash: bool = False) -> str:
     which only an escape puts in a parsed string, and for a value that doubling
     each backslash makes an accepted list. Every other refusal gets the quote
     lines, the stripped-quote array of a doubled path (``[C:\\\\tools]``) included.
+    *example* replaces the static array with another static JSON text, for
+    ``_escaped_control_error``'s value that is not a list.
     """
-    as_json = '["C:\\\\tools"]' if backslash else '["a","b"]'
+    as_json = example or ('["C:\\\\tools"]' if backslash else '["a","b"]')
     escaped = as_json.replace('"', '\\"')
     safe_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.*-")
     safe_key = key if key and set(key) <= safe_chars else "<key>"
