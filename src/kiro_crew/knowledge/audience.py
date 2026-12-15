@@ -188,9 +188,11 @@ def hidden_item_sql(alias: str, scope: Scope) -> tuple[str, list[Any]]:
         return "0", []
     sub, sub_params = scope.sources_sql()
     # An owner that is no source at all (NULL, or a row since deleted) counts as
-    # no owner: the item is then hidden when its only holders are hidden.
+    # no owner: the item is then hidden when its only holders are hidden. The
+    # IS NOT NULL keeps a NULL owner's ``IN`` from making the whole condition
+    # NULL, which ``NOT`` would read as hidden.
     sql = (
-        f"(({alias}.source_id IN ({sub}) OR (({alias}.source_id IS NULL OR NOT EXISTS ("
+        f"((({alias}.source_id IS NOT NULL AND {alias}.source_id IN ({sub})) OR (({alias}.source_id IS NULL OR NOT EXISTS ("
         f"SELECT 1 FROM sources os WHERE os.id = {alias}.source_id)) AND EXISTS ("
         f"SELECT 1 FROM source_locations hl WHERE hl.item_id = {alias}.id))) "
         f"AND NOT EXISTS (SELECT 1 FROM source_locations vl "

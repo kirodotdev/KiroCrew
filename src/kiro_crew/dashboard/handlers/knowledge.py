@@ -138,6 +138,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import _namespace_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _readable_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _related_items  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _scoped_search  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _search_until_exhausted  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _stats_counts  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _visible_counts  # noqa: F401

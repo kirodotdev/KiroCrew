@@ -296,7 +296,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   // Whose documents the page shows and adds: '' every source, 'global', or a
   // bot's name. The Memory page links here with ?audience=<bot>.
   const [audience, setAudience] = useState(() => new URLSearchParams(window.location.search).get(AUDIENCE_PARAM) ?? '')
-  const audienceBots = useAudienceBots()
+  const { bots: audienceBots, error: audienceBotsError } = useAudienceBots()
   const [showAutocomplete, setShowAutocomplete] = useState(false)
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set())
   const selectTab = (t: Tab) => { setTab(t); setSelectedId(null); setSelectedItems(new Set()) }
@@ -730,11 +730,19 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
       )}
 
       {/* Whose documents: every source, the Global ones, or one bot's own. */}
-      <div className="flex items-center gap-2 px-4 md:px-6 pb-2">
-        <span className="text-muted text-[12px] shrink-0">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
+      {/* Wraps on a narrow screen, so the label and the picker never overflow. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 md:px-6 pb-2 min-w-0">
+        <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
         <AudiencePicker value={audience} bots={audienceBots}
           onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()) }} />
       </div>
+      {audienceBotsError ? (
+        <div className="px-4 md:px-6 pb-2">
+          <ErrorNotice askAgent testId="knowledge-audience-bots-error"
+            title={i18nT('pages.knowledge.audience.bots_failed')}
+            message={errMessage(audienceBotsError)} />
+        </div>
+      ) : null}
 
       {/* Tabs — horizontally scrollable on narrow viewports so the active
           underline never spills past the container. A WAI-ARIA tablist on

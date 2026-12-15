@@ -492,6 +492,8 @@ async def ingest_file(request: web.Request) -> web.Response:
                     ).fetchone()
                 )
                 if existing is not None and normalize_audience(existing[0]) != audience:
+                    # No ingest runs, so this reply hands the admission back.
+                    pipeline.release_import_budget(budget_token)
                     _remove_staged_file(staged)
                     return web.json_response(
                         {

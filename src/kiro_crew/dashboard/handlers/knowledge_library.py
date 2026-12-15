@@ -834,7 +834,9 @@ def _entity_items_rows(store, name: str) -> list:
     ).fetchall()
 
 
-def _related_items(store, item_id: str, limit: int) -> list[dict]:
+def _related_items(
+    store, item_id: str, limit: int, scope: audience.Scope = audience.EVERYTHING
+) -> list[dict]:
     """Items sharing entities with *item_id*, in one off-loop take.
 
     Sync on purpose: the ranking is a GROUP BY over the ``items``/``mentions``
@@ -843,6 +845,9 @@ def _related_items(store, item_id: str, limit: int) -> list[dict]:
     since the connection is autocommit, so a mention deleted between them just
     drops out of the ranking. The caller dispatches this to a worker thread;
     ``store.db`` is thread-local, so the thread gets its own connection.
+
+    *scope* is applied in the query, before the ``LIMIT``, so a caller gets
+    *limit* items it may read rather than fewer.
     """
     # Find entities mentioned in this item
     entity_ids = [
@@ -856,12 +861,14 @@ def _related_items(store, item_id: str, limit: int) -> list[dict]:
 
     # Find other items that mention the same entities, ranked by overlap count
     placeholders = ",".join("?" * len(entity_ids))
+    hidden_sql, hidden_params = hidden_item_sql("i", scope)
     rows = store.db.execute(
         f"SELECT i.*, COUNT(DISTINCT m.entity_id) as shared_entities "  # noqa: S608
         f"FROM items i JOIN mentions m ON i.id = m.item_id "
         f"WHERE m.entity_id IN ({placeholders}) AND i.id != ? AND i.status = 'active' "
+        f"AND NOT {hidden_sql} "
         f"GROUP BY i.id ORDER BY shared_entities DESC LIMIT ?",
-        [*entity_ids, item_id, limit],
+        [*entity_ids, item_id, *hidden_params, limit],
     ).fetchall()
     return [{**store._serialize_item(r), "shared_entities": r["shared_entities"]} for r in rows]
 
@@ -880,8 +887,8 @@ async def get_related_items(request: web.Request) -> web.Response:
     except ValueError:
         return web.json_response({"error": "invalid limit"}, status=400)
 
-    items = await asyncio.to_thread(_related_items, store, item_id, limit)
     scope = await caller_scope(request)
+    items = await asyncio.to_thread(_related_items, store, item_id, limit, scope)
     if scope:
         items = await asyncio.to_thread(lambda: audience.scoped_item_rows(store.db, items, scope))
     return web.json_response(items)

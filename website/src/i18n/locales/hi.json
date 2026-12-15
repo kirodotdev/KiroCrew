@@ -14143,6 +14143,7 @@
         "all_sources": "सभी स्रोत",
         "global": "वैश्विक",
         "show_documents_for": "किसके दस्तावेज़ दिखाएँ",
+        "bots_failed": "Bot सूची लोड नहीं हो सकी, इसलिए केवल Global या सभी स्रोत दिखाए जा सकते हैं।",
         "for_bot": "{{name}} के लिए",
         "removed_bot": "हटाया गया एक Bot",
         "adds_for_bot": "यहाँ नए स्रोत सिर्फ़ {{name}} के लिए हैं।",
@@ -22074,6 +22075,7 @@
     "copy_reason_bot_deleted": "{{target}} हटा दिया गया। इसे पूर्ववत करने के लिए, उसकी मेमोरी के साथ एक बॉट बनाओ।",
     "copy_reason_restored": "रुकी: {{store}} की मेमोरी बैकअप से वापस लाई गई। जारी रखने के लिए फिर से कॉपी करो।",
     "copy_reason_repeated_error": "रुकी: लगातार 3 बार विफल हुई। जारी रखने के लिए फिर से कॉपी करो।",
+    "knowledge_docs_failed": "इस Bot के Knowledge स्रोत नहीं पढ़े जा सके।",
     "knowledge_docs": "इस Bot के स्रोत: {{formatted}}"
   },
   "uiLocations": {

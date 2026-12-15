@@ -13792,6 +13792,7 @@
         "all_sources": "모든 소스",
         "global": "전체",
         "show_documents_for": "표시할 문서",
+        "bots_failed": "Bot 목록을 불러오지 못해 Global 또는 모든 소스만 표시할 수 있습니다.",
         "for_bot": "{{name}} 전용",
         "removed_bot": "삭제된 Bot",
         "adds_for_bot": "여기서 추가하는 소스는 {{name}} 전용이에요.",
@@ -21554,6 +21555,7 @@
     "copy_reason_bot_deleted": "{{target}} 봇이 삭제되었습니다. 실행 취소하려면 그 기억으로 봇을 만드세요.",
     "copy_reason_restored": "멈춤: {{store}}의 기억이 백업에서 복원되었습니다. 다시 복사하면 이어서 진행됩니다.",
     "copy_reason_repeated_error": "멈춤: 3번 연속 실패했습니다. 다시 복사하면 이어서 진행됩니다.",
+    "knowledge_docs_failed": "이 Bot의 Knowledge 소스를 읽지 못했습니다.",
     "knowledge_docs": "이 Bot의 소스: {{formatted}}"
   },
   "uiLocations": {

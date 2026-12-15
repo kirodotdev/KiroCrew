@@ -14494,6 +14494,7 @@
         "all_sources": "Tutte le fonti",
         "global": "Globale",
         "show_documents_for": "Mostra documenti per",
+        "bots_failed": "Impossibile caricare i Bot, quindi si possono mostrare solo Global o tutte le fonti.",
         "for_bot": "Per {{name}}",
         "removed_bot": "un Bot rimosso",
         "adds_for_bot": "Le nuove fonti qui sono solo per {{name}}.",
@@ -22594,6 +22595,7 @@
     "copy_reason_bot_deleted": "{{target}} è stato eliminato. Per annullare, crea un bot con la sua memoria.",
     "copy_reason_restored": "Interrotta: la memoria di {{store}} è stata ripristinata da un backup. Copia di nuovo per continuare.",
     "copy_reason_repeated_error": "Interrotta: non è riuscita 3 volte di fila. Copia di nuovo per continuare.",
+    "knowledge_docs_failed": "Impossibile leggere le fonti Knowledge di questo Bot.",
     "knowledge_docs": "Fonti di questo Bot: {{formatted}}"
   },
   "uiLocations": {

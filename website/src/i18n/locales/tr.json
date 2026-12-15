@@ -9259,6 +9259,7 @@
     "topics": "Konular",
     "updated_on": "{{date}} tarihinde güncellendi",
     "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}",
+    "knowledge_docs_failed": "Bu Bot'un Knowledge kaynakları okunamadı.",
     "knowledge_docs": "Bu botun kaynakları: {{formatted}}"
   },
   "memoryRecall": {
@@ -14915,6 +14916,7 @@
         "all_sources": "Tüm kaynaklar",
         "global": "Genel",
         "show_documents_for": "Belgeleri gösterilecek",
+        "bots_failed": "Bot'lar yüklenemedi, bu yüzden yalnızca Global veya tüm kaynaklar gösterilebilir.",
         "for_bot": "{{name}} için",
         "removed_bot": "kaldırılmış bir bot",
         "adds_for_bot": "Buraya eklenen kaynaklar yalnızca {{name}} için.",

@@ -14494,10 +14494,11 @@
         "all_sources": "Toutes les sources",
         "global": "Global",
         "show_documents_for": "Afficher les documents de",
+        "bots_failed": "Impossible de charger les Bots : seules Global ou toutes les sources peuvent s’afficher.",
         "for_bot": "Pour {{name}}",
         "removed_bot": "un Bot supprimé",
         "adds_for_bot": "Les nouvelles sources ici sont pour {{name}} seulement.",
-        "adds_for_global": "Les nouvelles sources ici sont globales : chaque Bot peut les lire."
+        "adds_for_global": "Les nouvelles sources ici sont globales : chaque Bot peut les lire."
       }
     },
     "localStorageDebug": {
@@ -22594,7 +22595,8 @@
     "copy_reason_bot_deleted": "{{target}} a été supprimé. Pour annuler ceci, crée un bot avec sa mémoire.",
     "copy_reason_restored": "Arrêtée : la mémoire de {{store}} a été restaurée depuis une sauvegarde. Copie à nouveau pour continuer.",
     "copy_reason_repeated_error": "Arrêtée : échec 3 fois de suite. Copie à nouveau pour continuer.",
-    "knowledge_docs": "Sources de ce Bot : {{formatted}}"
+    "knowledge_docs_failed": "Impossible de lire les sources Knowledge de ce Bot.",
+    "knowledge_docs": "Sources de ce Bot : {{formatted}}"
   },
   "uiLocations": {
     "description": {

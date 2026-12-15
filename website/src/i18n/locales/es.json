@@ -14494,6 +14494,7 @@
         "all_sources": "Todas las fuentes",
         "global": "Global",
         "show_documents_for": "Mostrar documentos de",
+        "bots_failed": "No se pudieron cargar los Bots, así que solo se puede mostrar Global o todas las fuentes.",
         "for_bot": "Para {{name}}",
         "removed_bot": "un Bot eliminado",
         "adds_for_bot": "Las fuentes nuevas de aquí son solo para {{name}}.",
@@ -22594,6 +22595,7 @@
     "copy_reason_bot_deleted": "{{target}} se eliminó. Para deshacer esto, crea un bot con su memoria.",
     "copy_reason_restored": "Detenida: la memoria de {{store}} se restauró desde una copia de seguridad. Copia de nuevo para continuar.",
     "copy_reason_repeated_error": "Detenida: falló 3 veces seguidas. Copia de nuevo para continuar.",
+    "knowledge_docs_failed": "No se pudieron leer las fuentes de Knowledge de este Bot.",
     "knowledge_docs": "Fuentes de este Bot: {{formatted}}"
   },
   "uiLocations": {

@@ -13792,6 +13792,7 @@
         "all_sources": "全部来源",
         "global": "全局",
         "show_documents_for": "显示谁的文档",
+        "bots_failed": "无法加载 Bot 列表，所以只能显示 Global 或全部来源。",
         "for_bot": "给 {{name}}",
         "removed_bot": "已删除的 Bot",
         "adds_for_bot": "在这里新加的来源只给 {{name}}。",
@@ -21554,6 +21555,7 @@
     "copy_reason_bot_deleted": "{{target}} 已被删除。要撤销，请用它的记忆新建一个 bot。",
     "copy_reason_restored": "已停止：{{store}} 的记忆已从备份恢复。再复制一次即可继续。",
     "copy_reason_repeated_error": "已停止：连续失败 3 次。再复制一次即可继续。",
+    "knowledge_docs_failed": "无法读取这个 Bot 的知识来源。",
     "knowledge_docs": "这个 Bot 的来源：{{formatted}}"
   },
   "uiLocations": {

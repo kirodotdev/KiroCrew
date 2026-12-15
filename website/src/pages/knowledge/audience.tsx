@@ -24,13 +24,17 @@ export const GLOBAL_VIEW = 'global'
 /** The URL parameter the Memory page links with, so it opens with that bot picked. */
 export const AUDIENCE_PARAM = 'audience'
 
-export function useAudienceBots(): AudienceBot[] {
-  const { data } = useQuery({
+/** The bots the picker lists, and the read's error when it failed. */
+export function useAudienceBots(): { bots: AudienceBot[]; error: unknown } {
+  const { data, isError, error } = useQuery({
     queryKey: ['knowledge-config'],
     queryFn: () => knowledgeApi<{ audience_bots?: AudienceBot[] }>('/config'),
     staleTime: 60_000,
   })
-  return Array.isArray(data?.audience_bots) ? data.audience_bots : []
+  return {
+    bots: Array.isArray(data?.audience_bots) ? data.audience_bots : [],
+    error: isError ? error ?? true : null,
+  }
 }
 
 /** Whether *source* is in the audience the picker shows. */
@@ -52,7 +56,7 @@ export function AudiencePicker({ value, onChange, bots }: {
 }) {
   return (
     <SimpleSelect
-      style={{ minWidth: 180 }}
+      style={{ minWidth: 'min(180px, 100%)' }}
       options={['', GLOBAL_VIEW, ...bots.map(b => b.name)]}
       optionLabels={[
         i18nT('pages.knowledge.audience.all_sources'),

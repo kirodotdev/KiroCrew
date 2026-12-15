@@ -437,6 +437,7 @@
    "kiro_crew.kiro_cli",
    "kiro_crew.kiro_cli_bundle",
    "kiro_crew.knowledge",
+   "kiro_crew.knowledge.audience",
    "kiro_crew.knowledge.chunker",
    "kiro_crew.knowledge.dedup",
    "kiro_crew.knowledge.embedder",

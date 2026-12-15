@@ -150,7 +150,7 @@ async def test_agent_context_hides_a_source_made_while_the_search_was_queued(lib
         return func(*args, **kwargs)
 
     with (
-        patch.object(ctx, "run_in_embed_pool", queued),
+        patch("kiro_crew.dashboard.handlers.knowledge.run_in_embed_pool", queued),
         patch(
             "kiro_crew.knowledge.connectors.bedrock_kb.augment_with_remote", lambda s, q, n, r: r
         ),
@@ -238,3 +238,74 @@ def test_a_scoped_vector_window_stays_under_the_sqlite_variable_limit(library):
     ranked = [(f"missing-{n}", 1.0) for n in range(40000)]
     kept = retriever._visible_top(ranked, 10000, audience.scope_for(audience.GLOBAL_ONLY))
     assert len(kept) >= 10000
+
+
+@pytest.mark.asyncio
+async def test_an_upload_refused_for_another_audience_gives_back_its_import_budget(library):
+    import contextlib
+    from unittest.mock import AsyncMock, MagicMock
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.handlers import knowledge as kh
+
+    store, _ids = library
+    store.add_source("x.md", "local_file", "upload://bot/member-b/x.md", audience="member-b")
+    pipeline = SimpleNamespace(
+        ingest_file=AsyncMock(),
+        reserve_import_budget=AsyncMock(return_value="token-1"),
+        release_import_budget=MagicMock(),
+        ingestion_in_flight=contextlib.nullcontext,
+    )
+    app = web.Application()
+    app["state"] = SimpleNamespace(knowledge_store=store, owner_id="owner")
+    app["knowledge_pipeline"] = pipeline
+    app.router.add_post("/api/knowledge/ingest", kh.ingest_file)
+
+    async def owner_gate(_request, _operation):
+        return None
+
+    # A Global file name that spells bot B's upload row, sent raw as a browser may
+    # (aiohttp's own client would percent-encode the slashes).
+    raw = (
+        b"--b0\r\n"
+        b'Content-Disposition: form-data; name="file"; filename="bot/member-b/x.md"\r\n'
+        b"Content-Type: text/markdown\r\n\r\n# x\nbody\n\r\n--b0--\r\n"
+    )
+    with patch.object(kh, "require_owner_for_dashboard_caller", owner_gate):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(
+                "/api/knowledge/ingest",
+                data=raw,
+                headers={"Content-Type": "multipart/form-data; boundary=b0"},
+            )
+            body = await resp.json()
+    assert resp.status == 409 and body["code"] == "upload_audience_conflict", body
+    pipeline.release_import_budget.assert_called_once_with("token-1")
+    pipeline.ingest_file.assert_not_called()
+
+
+def test_an_item_with_no_source_and_no_holder_stays_visible(library):
+    store, _ids = library
+    loose = store.add_item("loose note", f"{WORD} with no holder", "chunk", None)
+    store.db.commit()
+    app_view = audience.scope_for(audience.GLOBAL_ONLY)
+    assert audience.visible_ids_among(store.db, [loose], app_view) == {loose}
+    assert not audience.item_is_hidden(store.db, loose, app_view)
+
+
+@pytest.mark.asyncio
+async def test_related_items_fill_the_limit_with_items_the_caller_may_read(library):
+    store, ids = library
+    g_item, a_item = _item_of(store, ids["global"]), _item_of(store, ids["a"])
+    other = store.add_item("other global", "another global note", "chunk", ids["global"])
+    # Bot A's item shares two entities with the Global item, the other Global one only one.
+    extra = store.add_entity("Extraname", "thing")
+    for item in (g_item, a_item):
+        store.add_mention(item, extra)
+    store.add_mention(other, store.find_entity("Quartzling")["id"])
+    store.db.commit()
+    status, rows = await _app_get(store, f"/api/knowledge/items/{g_item}/related?limit=1")
+    assert status == 200
+    assert [r["id"] for r in rows] == [other]

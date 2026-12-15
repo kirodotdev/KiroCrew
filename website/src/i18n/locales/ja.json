@@ -13792,6 +13792,7 @@
         "all_sources": "すべてのソース",
         "global": "グローバル",
         "show_documents_for": "表示する文書",
+        "bots_failed": "Bot の一覧を読み込めなかったため、Global かすべてのソースだけを表示できます。",
         "for_bot": "{{name}} 用",
         "removed_bot": "削除された Bot",
         "adds_for_bot": "ここで追加するソースは {{name}} だけのものです。",
@@ -21554,6 +21555,7 @@
     "copy_reason_bot_deleted": "{{target}} は削除されました。元に戻すには、その記憶を使うボットを作成してください。",
     "copy_reason_restored": "停止：{{store}} の記憶がバックアップから復元されました。もう一度コピーすると続けられます。",
     "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。",
+    "knowledge_docs_failed": "この Bot の Knowledge ソースを読み込めませんでした。",
     "knowledge_docs": "この Bot のソース: {{formatted}}"
   },
   "uiLocations": {
