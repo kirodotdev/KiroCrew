@@ -13929,6 +13929,7 @@
         "chat_on_a_crew": "Ekipte sohbet",
         "chat_on_a_crew_desc": "Oluşturma menüsüne “Ekipte yeni sohbet” öğesini ekler. Ayarlar → Uzak Ekip altında bağladığınız başka bir makinede sohbet başlatır. Her ekibin oturumları, Oturumlar listesinde kendi grubunda yer alır.",
         "chat_runtime_sharing": "ACP çalışma zamanı paylaşımı",
+        "chat_runtime_sharing_desc": "Aşağıda açık olan bir altyapıdaki yeni sohbetler, bellekten tasarruf etmek için tek bir arka plan programını paylaşır. Aynı anda yanıt verirler ve birbirlerinin iletilerini göremezler. Program durursa tüm sohbetleri yeniden başlar.",
         "chat_runtime_sharing_harness_claude": "Claude Code kullanan sohbetler",
         "chat_runtime_sharing_harness_codex": "OpenAI Codex kullanan sohbetler",
         "chat_runtime_sharing_harness_deepseek": "DeepSeek Harness kullanan sohbetler",
