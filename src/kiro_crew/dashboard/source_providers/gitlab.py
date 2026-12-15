@@ -87,6 +87,14 @@ _GITLAB_MERGE_STATE_MAP = {
     "policies_denied": "blocked",
     "security_policy_violations": "blocked",
     "merge_request_blocked": "blocked",
+    # Further documented reasons an open MR cannot merge. An unmapped value reads as
+    # "unknown" (still computing), which re-reads the MR and shows no banner.
+    "commits_status": "blocked",
+    "merge_time": "blocked",
+    "locked_paths": "blocked",
+    "locked_lfs_files": "blocked",
+    "title_regex": "blocked",
+    "security_policy_pipeline_check": "blocked",
     "draft_status": "draft",
 }
 
