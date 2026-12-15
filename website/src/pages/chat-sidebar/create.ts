@@ -22,6 +22,7 @@ import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { crewVersionMismatchText, crewWindowCalls, currentCrewWindow, openCrewWindow } from '../chat/crew-window/crewWindowStore'
 import { useStore } from 'react-redux'
 import type { RootState } from '../../store'
+import { runsConductor } from '../../lib/crewMode'
 
 /**
  * How a create opens into the tab strip. `foreground` (Cmd/Ctrl+Shift-click)
@@ -275,10 +276,11 @@ export function useFolderChatCreate({ folders, mode, dispatch, dropSlotMutation,
 }
 
 /** The New chat variants and the Crew Members door. */
-export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotInNewTab, onSelectSlot, setRemoteCrewError, setNewChatMenuOpen, onOpenPeerSession }: {
+export function useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, mode, onOpenSlotInNewTab, onSelectSlot, setRemoteCrewError, setNewChatMenuOpen, onOpenPeerSession }: {
   /** Where a crew window opens on a host with no chat pane (see ChatSidebar). */
   onOpenPeerSession?: (instanceId: string, key: string) => void
   setNewChatError: Dispatch<SetStateAction<string>>
+  setNewChatNotice: Dispatch<SetStateAction<string>>
   dispatch: AppDispatch
   mode: string | undefined
   onOpenSlotInNewTab: ((key: string, opts?: { background?: boolean | undefined; requestSeq?: number } | undefined) => void) | undefined
@@ -320,12 +322,29 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
   // tab exists is what keeps the old tab: activating first would replace it.
   // The click site only sets `inNewTab` when that callback exists (embedded
   // hosts have no tab strip), so a modifier click there stays a plain create.
+  //
+  // `conductor` names the chat type outright, for the New menu's row that makes
+  // the type New does not: `true` asks for conductor mode the way a
+  // `?new=1&conductor=1` link does, `false` makes a plain chat whatever
+  // `dashboard.new_chat_crew_mode` says. Unset, the create follows that setting.
   const createChatMutation = useMutation({
-    mutationFn: ({ inNewTab }: { inNewTab: NewTabMode }) => {
+    mutationFn: ({ inNewTab, conductor }: { inNewTab: NewTabMode; conductor?: boolean }) => {
       setNewChatError('')
-      return createSlotWithOrigin(dispatch, { mode: mode || '', activate: !inNewTab, defaultFolder: true, crewModeDefault: true, previousProject: true })
+      setNewChatNotice('')
+      const type = conductor === undefined ? { crewModeDefault: true } : conductor ? { conductor: true, startModeDefault: true } : { startModeDefault: true }
+      return createSlotWithOrigin(dispatch, { mode: mode || '', activate: !inNewTab, defaultFolder: true, previousProject: true, ...type })
     },
-    onSuccess: ({ slot, origin }, { inNewTab: requested }) => {
+    onSuccess: ({ slot, origin }, { inNewTab: requested, conductor }) => {
+      // The chat is not the type the row named. Asked for conductor mode and it is
+      // plain: the switch was refused or the chat could not take it (another agent
+      // pinned, a private memory mode), an error. Asked for a plain chat and it
+      // runs a conductor: the default folder's agent pin named one, and a pin wins
+      // over a create that names no agent. Nothing failed there and the person can
+      // still turn conductor mode off, so it is a notice, not an error.
+      if (conductor !== undefined && conductor !== runsConductor(slot.agent, slot.agent_kind)) {
+        if (conductor) setNewChatError(i18nT('pages.chatPage.conductor_link_not_started'))
+        else setNewChatNotice(i18nT('pages.chatSidebar.new_plain_chat_not_started'))
+      }
       const inNewTab = settledTabMode(store, requested, origin)
       if (inNewTab && onOpenSlotInNewTab) {
         onOpenSlotInNewTab(slot.key, { background: inNewTab === 'background', ...(inNewTab === 'foreground' ? { requestSeq: origin.seq } : {}) })

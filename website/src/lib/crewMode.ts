@@ -250,6 +250,14 @@ export function memoryModeAllowsCrewMode(memoryMode: string | undefined): boolea
   return (memoryMode ?? 'persistent') === 'persistent'
 }
 
+/** Whether a plain New chat can be either type: the gateway runs Crew Mode and
+ *  its default agent is not itself a conductor (then every chat starts on the
+ *  conductor and there is nothing to switch from). The chat-independent half of
+ *  `newChatCrewModeAgent`; the Sessions New menu offers the other type on it. */
+export function newChatCrewModeOffered(): boolean {
+  return gatewayRunsCrewMode() && !runsConductor(catalogDefaultAgent, 'template')
+}
+
 /** The conductor a just-created chat is switched to when the
  *  `dashboard.new_chat_crew_mode` setting is on, or `null` to leave it plain.
  *  Only a chat the composer would offer the conductor mode chip on
@@ -260,8 +268,8 @@ export function memoryModeAllowsCrewMode(memoryMode: string | undefined): boolea
 export function newChatCrewModeAgent(slot: {
   agent?: string; agent_kind?: string; mode?: string; memory_mode?: string; instance_id?: string; origin?: string
 }): string | null {
-  if (!gatewayRunsCrewMode() || slot.mode || slot.instance_id || slot.origin === 'app') return null
-  if (!memoryModeAllowsCrewMode(slot.memory_mode) || runsConductor(catalogDefaultAgent, 'template')) return null
+  if (!newChatCrewModeOffered() || slot.mode || slot.instance_id || slot.origin === 'app') return null
+  if (!memoryModeAllowsCrewMode(slot.memory_mode)) return null
   if (slot.agent_kind === 'member' || !isDefaultAgentName(slot.agent ?? '', catalogDefaultAgent)) return null
   return configuredAgent
 }
