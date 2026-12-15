@@ -266,6 +266,14 @@ describe('DetailView — content rendering', () => {
     expect(onEntityClick).toHaveBeenCalledWith('Ledger')
   })
 
+  // The shape the store returns (ingestion tags a markdown chunk, and a tag
+  // save writes a list): a JSON array string.
+  it('renders markdown for the stored JSON tag string', async () => {
+    itemFixture = item({ tags: '["ops","content_type:markdown"]', content: 'json tagged' })
+    renderDetail()
+    expect(await screen.findByTestId('markdown')).toHaveTextContent('json tagged')
+  })
+
   it('accepts an array of tags when deciding the content is markdown', async () => {
     itemFixture = item({ tags: ['content_type:markdown'] as unknown as string, content: 'array tagged' })
     renderDetail()
