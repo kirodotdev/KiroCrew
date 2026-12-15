@@ -73,7 +73,7 @@ does not stop its answer.
 | `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation and the model and effort level it runs on, kept in memory from the frames its process sends. |
 | `src/kiro_crew/kas_workflows/project_root.py` | Which project directories a request may name. |
 | `src/kiro_crew/kas_workflows/step_identity.py` | Re-exports the step identity caches and `with_chat_session_rules` (a step's event with what the chat's session stamps on its agent's requests) from `src/kiro_crew/agent_sdk/kas_step_identity.py`. |
-| `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply, and re-exports of the ACP names the step transcripts and the turn-end check read (`turn_boundary`, `KIND_TURN_END`, `kiro_meta` and seven `UPDATE_*` kinds). |
+| `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply, and re-exports of the ACP names the step transcripts and the turn-end check read (`turn_boundary`, `KIND_TURN_END`, `KIND_USER_MESSAGE_ID_ASSIGNED`, `kiro_meta` and seven `UPDATE_*` kinds). |
 | `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
 | `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
 
@@ -246,10 +246,19 @@ Every run has a visible parent, the chat it belongs to:
   `run_start` is read, or a mirror full of live runs does not hide the run; its
   stop is sent once a notification routes it (`router_gate._send_card_stop`). A run
   with neither sighting, such as a person's run Kiro Agent resumes during a card's
-  turn, is not stopped, and neither is one whose card's turn a Stop ended before the
-  router read that call's frame, nor one the turn Kiro Agent wakes for a card run's
-  end starts when the call's completion and the run's `run_start` are both read
-  before the observe turn reading it has entered the card mark.
+  turn, is not stopped.
+  The router also decides once per turn of the chat's session whether it is a
+  card's, at the turn's first frame (`router_gate._note_turn_boundary`), and every
+  frame up to its `turn_end` is that turn's: a prompt's turn by the card mark when
+  Kiro Agent reports the prompt stored (`user_message_id_assigned`), a turn Kiro
+  Agent starts on its own (`turn_start` with no prompt) by whether a card run's end
+  or waking note was read for the session since its last boundary
+  (`router_gate._note_card_wake`) or an observe turn for one is pending. A call or
+  first sight read in a card's turn stops its run as the card mark does, so a Stop
+  that ends the card's turn before the call's frames are read, or the turn Kiro
+  Agent wakes for a stopped card run's end starting a run at once, still stops it.
+  Replayed boundaries decide nothing. The two records are in memory, bounded like
+  the run routes, and leave with the chat's session.
   A call whose first frame (`tool_call`) was read
   while no card's turn ran, and no observe turn for a card run's end was pending
   on its session (`router_gate._card_end_unread`), stays that turn's: its run is

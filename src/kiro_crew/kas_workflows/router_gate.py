@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Collection, Mapping
+from typing import TYPE_CHECKING, Any, Collection, Mapping, NamedTuple
 
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
@@ -416,7 +416,9 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     """
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
     _note_run_origin(self, workflow_id, from_channel=_turn_from_channel(self, slot_key))
-    if slot_key and _card_turn_runs(self, slot_key):
+    if slot_key and (
+        _card_turn_runs(self, slot_key) or _turn_is_cards(self, self.mirror.parent_of(workflow_id))
+    ):
         _stop_card_run(self, workflow_id)
 
 
@@ -514,6 +516,7 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     slot_key = self._parent_slot.get(session_id)
     if slot_key is None or not isinstance(update, Mapping):
         return
+    _note_turn_boundary(self, session_id, slot_key, update)
     kind, call_id = update.get("sessionUpdate"), update.get("toolCallId")
     key = (session_id, call_id) if isinstance(call_id, str) else None
     ended = kind == "tool_call_update" and update.get("status") in ("completed", "failed")
@@ -527,7 +530,11 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     if called.get("workflowPath") is None and called.get("workflowPrompt") is None:
         return
     if kind == "tool_call":
-        card = _card_turn_runs(self, slot_key) or _card_end_unread(self, session_id)
+        card = (
+            _turn_is_cards(self, session_id)
+            or _card_turn_runs(self, slot_key)
+            or _card_end_unread(self, session_id)
+        )
         if key is not None and not card:
             self._person_calls[key] = _turn_from_channel(self, slot_key)
             while len(self._person_calls) > MAX_ROUTED_RUNS:
@@ -542,15 +549,98 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
         return
     if from_channel is not None:
         _note_run_origin(self, workflow_id, from_channel=from_channel)
-    elif _card_turn_runs(self, slot_key):
+    elif _turn_is_cards(self, session_id) or _card_turn_runs(self, slot_key):
         _stop_card_run(self, workflow_id)
         _send_card_stop(self, workflow_id)
 
 
 def _forget_person_calls(self: KasWorkflowRouter, session_id: str) -> None:
-    """Drop the record of *session_id*'s calls, once its chat runs on another session or process."""
+    """Drop the record of *session_id*'s calls and turn, once its chat runs on another
+    session or process."""
     for key in [k for k in self._person_calls if k[0] == session_id]:
         del self._person_calls[key]
+    self._session_turns.pop(session_id, None)
+    self._card_wakes.pop(session_id, None)
+
+
+class SessionTurn(NamedTuple):
+    """What the router decided about a chat session's current turn, at its first frame."""
+
+    #: Kiro Agent reported a client's prompt stored for it (a prompt's turn).
+    prompted: bool
+    #: It is a Dashboard card's turn: a card's prompt, or Kiro Agent's own turn that
+    #: a card run's end or note woke.
+    card: bool
+    #: Its ``turn_start`` was read.
+    started: bool
+
+
+def _note_turn_boundary(
+    self: KasWorkflowRouter, session_id: str, slot_key: str, update: Any
+) -> None:
+    """Decide, at a chat session's turn boundary, whether the turn that follows is a card's.
+
+    A prompt's turn begins with Kiro Agent's report that the prompt was stored
+    (``user_message_id_assigned``), read while the card's turn that sent it still
+    holds its mark. A turn Kiro Agent starts on its own has only its ``turn_start``,
+    and is a card's when a card run's end or note was read for the session since its
+    last boundary (:func:`_note_card_wake`) or an observe turn for one is pending.
+    ``turn_end`` drops both records. A replayed frame decides nothing.
+    """
+    from kiro_crew.agent_sdk import kas_workflows_driver as driver
+
+    if not isinstance(update, Mapping):
+        return
+    kiro = driver.kiro_meta(dict(update)) or {}
+    if kiro.get("replay") is True:
+        return
+    if kiro.get("kind") == driver.KIND_USER_MESSAGE_ID_ASSIGNED:
+        self._card_wakes.pop(session_id, None)
+        _keep_turn(self, session_id, SessionTurn(True, _card_turn_runs(self, slot_key), False))
+        return
+    boundary = driver.turn_boundary(dict(update))
+    if boundary is None:
+        return
+    if boundary[0] == driver.KIND_TURN_END:
+        self._session_turns.pop(session_id, None)
+        self._card_wakes.pop(session_id, None)
+        return
+    held = self._session_turns.get(session_id)
+    if held is not None and held.prompted and not held.started:
+        _keep_turn(self, session_id, held._replace(started=True))
+        return
+    woken = session_id in self._card_wakes
+    self._card_wakes.pop(session_id, None)
+    _keep_turn(
+        self, session_id, SessionTurn(False, woken or _card_end_unread(self, session_id), True)
+    )
+
+
+def _keep_turn(self: KasWorkflowRouter, session_id: str, turn: SessionTurn) -> None:
+    from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
+
+    self._session_turns.pop(session_id, None)
+    self._session_turns[session_id] = turn
+    while len(self._session_turns) > MAX_ROUTED_RUNS:
+        self._session_turns.pop(next(iter(self._session_turns)))
+
+
+def _note_card_wake(self: KasWorkflowRouter, workflow_id: str, parent: str | None) -> None:
+    """Record that a card run's end or note was read for *parent*, the session it may wake."""
+    from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
+
+    if workflow_id not in self._card_runs or not parent or parent not in self._parent_slot:
+        return
+    self._card_wakes.pop(parent, None)
+    self._card_wakes[parent] = None
+    while len(self._card_wakes) > MAX_ROUTED_RUNS:
+        self._card_wakes.pop(next(iter(self._card_wakes)))
+
+
+def _turn_is_cards(self: KasWorkflowRouter, session_id: str | None) -> bool:
+    """Whether the turn *session_id*'s frames now belong to is a card's (:func:`_note_turn_boundary`)."""
+    held = self._session_turns.get(session_id) if session_id else None
+    return held is not None and held.card
 
 
 def _card_end_unread(self: KasWorkflowRouter, session_id: str) -> bool:

@@ -17,7 +17,8 @@ driver live here, each imported lazily so loading this module starts nothing:
   history reads;
 - the ``session/update`` names a step's transcript and a turn's end are read
   with, re-exported from the ACP layer (:data:`_OWNED`): ``kas_wire``'s
-  ``turn_boundary``, ``KIND_TURN_END`` and ``kiro_meta``, and the seven
+  ``turn_boundary``, ``KIND_TURN_END``, ``KIND_USER_MESSAGE_ID_ASSIGNED`` and
+  ``kiro_meta``, and the seven
   ``UPDATE_*`` kinds of ``acp.types``.
 
 The re-exported names are read through :func:`__getattr__` (:pep:`562`) from
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
     # list equal to ``_OWNED``.
     from kiro_crew.acp.kas_wire import (  # noqa: F401 - typed re-exports
         KIND_TURN_END,
+        KIND_USER_MESSAGE_ID_ASSIGNED,
         kiro_meta,
         turn_boundary,
     )
@@ -50,7 +52,10 @@ if TYPE_CHECKING:
 
 #: Re-exported name -> the dotted name of the ACP module that owns it.
 _OWNED: dict[str, str] = {
-    **{name: "kiro_crew.acp.kas_wire" for name in ("KIND_TURN_END", "kiro_meta", "turn_boundary")},
+    **{
+        name: "kiro_crew.acp.kas_wire"
+        for name in ("KIND_TURN_END", "KIND_USER_MESSAGE_ID_ASSIGNED", "kiro_meta", "turn_boundary")
+    },
     **{
         name: "kiro_crew.acp.types"
         for name in (

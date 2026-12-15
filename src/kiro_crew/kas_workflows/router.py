@@ -294,6 +294,11 @@ class KasWorkflowRouter:
         #: ``run_workflow`` calls whose first frame was read with no card mark, by session and
         #: call id, to that turn's channel origin (``router_gate._note_card_run_call``).
         self._person_calls: dict[tuple[str, str], bool] = {}
+        #: Each chat session's current turn, decided at its first frame
+        #: (``router_gate._note_turn_boundary``); and the sessions a card run's end or
+        #: note was read for since their last turn boundary.
+        self._session_turns: dict[str, _r_gate.SessionTurn] = {}
+        self._card_wakes: dict[str, None] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
@@ -1540,6 +1545,7 @@ class KasWorkflowRouter:
         session IS the one KAS woke, so a parent that is not the chat's current
         session shows a notice, not a read.
         """
+        _r_gate._note_card_wake(self, workflow_id, parent)
         starter = self._turn_starter
         if starter is None or not parent or len(parent) > asks.MAX_ID_CHARS:
             return False
