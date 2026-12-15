@@ -138,7 +138,13 @@ async def test_after_a_restart_whose_claims_replay_stopped_the_regrant_scopes_th
 ):
     port, folder = front
     [element] = await http_session.serve_over_http(SOCK, ME, KEY, STUB, [GIT], work_dir=folder)
-    claim = {"pid": ME, "caller": {"session_key": KEY}, "work_dir": folder}
+    # A built claim carries a start token; without one replay drops it unsent.
+    claim = {
+        "pid": ME,
+        "pid_start_id": "start-1",
+        "caller": {"session_key": KEY},
+        "work_dir": folder,
+    }
     monkeypatch.setattr(claim_mod, "_SENT_CLAIMS", OrderedDict({STUB: claim}))
     monkeypatch.setattr(claim_mod, "_BOUND_AGENTS", {})
 

@@ -70,8 +70,13 @@ async def test_a_request_held_at_listen_gets_its_re_grant_behind_a_slow_claim_re
     monkeypatch, clock
 ):
     await start_front(_daemon, regrant_pending=True)
+    # Each built claim carries its runtime's start token; replay drops one without it.
     claims = OrderedDict(
-        (f"tok-{n}", {"type": "claim", "pid": ME, "session_key": f"s{n}"}) for n in range(SESSIONS)
+        (
+            f"tok-{n}",
+            {"type": "claim", "pid": ME, "pid_start_id": f"start-{n}", "session_key": f"s{n}"},
+        )
+        for n in range(SESSIONS)
     )
     monkeypatch.setattr(claim_mod, "_SENT_CLAIMS", claims)
     # Lean sessions, fully served on the front by Crew's control plane: their claims

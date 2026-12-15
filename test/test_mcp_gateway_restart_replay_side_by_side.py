@@ -70,7 +70,13 @@ def restart(monkeypatch):
         log["bindings"].append(len(log["claims"]))
         return True
 
-    claim_frame = {"type": "claim", "pid": ME, "caller": {"session_key": "stub-chat"}}
+    # A built claim carries its runtime's start token; replay drops one without it.
+    claim_frame = {
+        "type": "claim",
+        "pid": ME,
+        "pid_start_id": "start-stub",
+        "caller": {"session_key": "stub-chat"},
+    }
     monkeypatch.setattr(claim_mod, "_SENT_CLAIMS", OrderedDict({STUB_TOKEN: claim_frame}))
     monkeypatch.setattr(claim_mod, "_BOUND_AGENTS", {STUB_TOKEN: (ME, None, frozenset({"a"}))})
     monkeypatch.setattr(http_session, "_grant", _grant)

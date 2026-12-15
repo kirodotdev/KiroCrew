@@ -55,11 +55,21 @@ def restart(monkeypatch):
     port = http_listener.held_port(SOCK)
     claims: dict[str, dict] = OrderedDict()
     granted: dict[str, Any] = {}
+    # Each built claim carries its runtime's start token; replay drops one without it.
     for n in range(LEAN):
-        claims[f"lean-{n}"] = {"pid": ME, "caller": {"session_key": f"lean-{n}"}}
+        claims[f"lean-{n}"] = {
+            "pid": ME,
+            "pid_start_id": f"start-{n}",
+            "caller": {"session_key": f"lean-{n}"},
+        }
         granted[f"lean-{n}"] = _record(True)
     for token in NEEDED:
-        claims[token] = {"pid": ME, "caller": {"session_key": token}, "work_dir": f"/w/{token}"}
+        claims[token] = {
+            "pid": ME,
+            "pid_start_id": f"start-{token}",
+            "caller": {"session_key": token},
+            "work_dir": f"/w/{token}",
+        }
     claims["confined"]["confined"] = True
     granted["confined"] = _record(True)
     granted["pooled-third-party"] = _record(False)
