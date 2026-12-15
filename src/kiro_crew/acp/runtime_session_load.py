@@ -120,10 +120,6 @@ from kiro_crew.bot_chat_ending_fence import (
     runtime_session_start,
 )
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
-from kiro_crew.kas_workflows.chat import is_chat_session_key as kas_is_chat_session_key
-from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
-from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
-from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import StartPriority
 
@@ -612,22 +608,25 @@ async def load_session(
         # the request it arrives on; the allowlist must name its tools too
         # (see create_session). Written after the agent batch, which owns
         # ``_meta.kiro`` and would replace a settings key written before it.
-        kas_wants = await kas_chat_wants_workflows(session_key)
+        # Imported only on this Kiro Agent path, so another harness loads no workflow module.
+        from kiro_crew.kas_workflows import chat as kas_chat
+
+        kas_wants = await kas_chat.wants_workflows(session_key)
         kas_workflows_on = self._workflow_sink is not None and kas_wants
         if kas_workflows_on:
             attach_kas_custom_agents(
                 load_params,
-                kas_with_workflow_tools(kas_agents, active_agent),
+                kas_chat.with_workflow_tools(kas_agents, active_agent),
                 memory_mode=kas_memory_mode,
             )
         else:
             attach_kas_custom_agents(load_params, kas_agents, memory_mode=kas_memory_mode)
-        if kas_is_chat_session_key(session_key):
+        if kas_chat.is_chat_session_key(session_key):
             # A chat's load states the setting, on or off: KAS keeps the value it
             # saved when a load states none, which after a gateway restart could be
             # an earlier ``true`` the switch has since turned off.
             load_params = with_client_meta_settings(
-                load_params, kas_workflow_settings(kas_workflows_on)
+                load_params, kas_chat.workflow_settings(kas_workflows_on)
             )
         # The same last word session/new gets, asked before the steps below that
         # read what it returned.

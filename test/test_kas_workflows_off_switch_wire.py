@@ -136,7 +136,7 @@ async def test_a_switched_off_kas_chats_frames_are_mains_byte_for_byte(monkeypat
 @pytest.mark.asyncio
 async def test_only_a_kas_start_asks_whether_the_chat_wants_workflows(monkeypatch, backend, asked):
     # harness-parity H13: a kiro-cli start awaits nothing it did not await before.
-    from kiro_crew.acp import runtime_session_create
+    from kiro_crew.kas_workflows import chat as kas_chat
 
     calls: list[str] = []
 
@@ -144,9 +144,10 @@ async def test_only_a_kas_start_asks_whether_the_chat_wants_workflows(monkeypatc
         calls.append(session_key)
         return False
 
-    monkeypatch.setattr(runtime_session_create, "kas_chat_wants_workflows", _wants)
+    monkeypatch.setattr(kas_chat, "wants_workflows", _wants)
     await _session_new(backend, monkeypatch)
-    assert calls == (["dashboard:chat-7"] if asked else [])
+    # The helper starts the chat's session and then loads it: a KAS chat asks at each.
+    assert calls == (["dashboard:chat-7"] * 2 if asked else [])
 
 
 @pytest.mark.asyncio
@@ -283,10 +284,10 @@ async def test_the_workflow_setting_rides_beside_the_memory_setting(monkeypatch)
 @pytest.mark.asyncio
 async def test_a_kiro_cli_resume_reads_no_workflow_record(monkeypatch):
     # harness-parity H13: the kiro load path does no KAS workflow bookkeeping.
-    from kiro_crew.acp import runtime_session_load
+    from kiro_crew.kas_workflows import chat as kas_chat
 
     asked: list[str] = []
-    monkeypatch.setattr(runtime_session_load, "kas_chat_wants_workflows", asked.append)
+    monkeypatch.setattr(kas_chat, "wants_workflows", asked.append)
     _new, load = await _frames(ACP_BACKEND_KIRO, monkeypatch)
     assert asked == []
     assert "workflows" not in json.dumps(load)

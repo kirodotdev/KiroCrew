@@ -4,7 +4,8 @@ A dashboard turn on another harness builds no workflow router and tells it about
 chat, and a message there that has the shape of a reconnect or observe marker reaches
 the model as the person's text. On Kiro Agent with ``agent.kas_workflows`` off an
 ordinary turn builds no router either; a marker is still answered without a prompt
-there (``test_kas_workflows_reconnect_switch.py``).
+there (``test_kas_workflows_reconnect_switch.py``). Importing the ACP runtime loads no
+workflow module.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from kas_workflow_helpers import ChatProvider, FakeRuntime
+from test_perf_boot_path import _probe
 from turn_harness import SlotSpec, TurnScript, run_turn
 
 from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
@@ -63,3 +65,16 @@ async def test_an_ordinary_turn_on_kiro_agent_with_the_switch_off_builds_no_rout
     # Then: the turn goes on, with no row and no workflow router built
     assert flow is None and rows == []
     assert router_mod._ROUTER is None
+
+
+def test_importing_the_acp_runtime_loads_no_workflow_module():
+    # Given: a fresh interpreter
+    # When: it imports the ACP runtime, as every harness's session does
+    loaded = _probe(
+        "import json, sys\n"
+        "import kiro_crew.acp.runtime\n"
+        "print(json.dumps(sorted(m for m in sys.modules "
+        "if m.startswith('kiro_crew.kas_workflows.'))))\n"
+    )
+    # Then: no Kiro Workflows module came with it
+    assert loaded == []
