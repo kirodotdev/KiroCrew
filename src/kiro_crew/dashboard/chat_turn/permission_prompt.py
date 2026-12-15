@@ -107,6 +107,7 @@ if TYPE_CHECKING:
         _override_waivers,
         _session_card_lead,
     )
+    from kiro_crew.dashboard.chat_turn.pre_tool_gate import _steer_pre_tool_hook_notes
     from kiro_crew.dashboard.chat_turn.recipient import slack_approval_withheld
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _audit_approve_refused,
@@ -1419,6 +1420,9 @@ async def _on_permission_prompt(
                     }
                 ),
             )
+            # After the audit row and the transcript row: a turn cancelled while
+            # the note is steered must not lose the approval's record.
+            await _steer_pre_tool_hook_notes(turn)
     else:
         # Explain WHY when the command tripped the read-only safety
         # gate, so the pill reads "Cancelled due to unsafe shell

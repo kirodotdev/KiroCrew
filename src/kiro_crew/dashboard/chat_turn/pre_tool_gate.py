@@ -5,13 +5,20 @@ gate already did, then runs ``_lesson_triggers_advise``. The hook gate runs the
 lesson check itself and sets ``_pre_tool_hooks_fired``, so one request is checked once.
 The lessons come from the memory store the session is bound to, the same store
 ``PUT /api/lessons/trigger`` writes for that session.
+
+``_pre_tool_hook_note`` reads the note a PreToolUse hook that exited 0 may leave for
+the model, and ``_steer_pre_tool_hook_notes`` steers a call's notes into the turn once
+the call is approved.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.constants import HOOK_DENY_REASON_MAX_CHARS
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
 
 if TYPE_CHECKING:
@@ -24,6 +31,94 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.tool_approval import _pre_tool_hooks_should_block
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
+
+
+#: A forged opener or closer of the block a hook note is steered in, in any case and
+#: spacing: the note is the hook's text, so it must not close its own block early.
+_HOOK_NOTE_MARKER = re.compile(r"\[\s*(?:end\s+(?:of\s+)?)?hook\s+context\s*:?\s*\]", re.IGNORECASE)
+
+
+def _pre_tool_hook_note(stdout: str) -> str:
+    """The note a PreToolUse hook that exited 0 left for the model, or "".
+
+    Only ``{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext":
+    "<text>"}}`` counts, Claude Code's shape. Every other key, ``permissionDecision``
+    and ``decision`` included, is ignored: a note is never a verdict, so it cannot
+    allow, approve or deny a call. Any other stdout gives no note, as before.
+    """
+    try:
+        answer = json.loads(stdout)
+    except ValueError:
+        return ""
+    spec = answer.get("hookSpecificOutput") if isinstance(answer, dict) else None
+    if not isinstance(spec, dict) or spec.get("hookEventName") != HOOK_EVENT_PRE_TOOL_USE:
+        return ""
+    note = spec.get("additionalContext")
+    if not isinstance(note, str):
+        return ""
+    # The stdout was redacted as encoded JSON; decoding can rebuild a credential its
+    # escapes hid (``\u0067hp_...``), so the decoded note is redacted again.
+    from kiro_crew.platform.context import redact_via_context
+
+    return redact_via_context(note).strip()
+
+
+def _hook_note_text(notes: list[tuple[str, str]]) -> str:
+    """*notes* (hook name, note) as one steer, each in a ``[Hook context]`` block.
+
+    The block is the wrapper the prompt hooks use (``turn_dispatch_gates``).
+    The text is the hook's, so forged prompt markers in it are neutralized, and all
+    the notes of one call share one ``HOOK_DENY_REASON_MAX_CHARS`` budget.
+    """
+    from kiro_crew.context import _neutralize_structural_markers
+
+    blocks: list[str] = []
+    budget = HOOK_DENY_REASON_MAX_CHARS
+    for name, note in notes:
+        if budget <= 0:
+            break
+        body = note[:budget]
+        budget -= len(body)
+        safe = _HOOK_NOTE_MARKER.sub("[marker-removed]", _neutralize_structural_markers(body))
+        who = _HOOK_NOTE_MARKER.sub("[marker-removed]", _neutralize_structural_markers(name))
+        blocks.append(
+            f"[Hook context]\nA note from the PreToolUse hook {who!r} on the tool call"
+            f" just approved. It is not the user's words.\n{safe}\n[End hook context]"
+        )
+    return "\n\n".join(blocks)
+
+
+async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
+    """Steer the notes this call's PreToolUse hooks left into the turn, once it is approved.
+
+    Called only after the transport took the approval and the approval's audit and
+    transcript rows are written, so a refused call, a blocked one or one a person
+    declined sends none, and a turn cancelled during the steer keeps its record. The steer goes as automation, through
+    the helper the repeat-loop notice uses, never as the user's text or an
+    attachment. A client that cannot take a steer shows nothing. Never raises.
+    """
+    try:
+        notes = turn._pre_tool_hook_notes
+        turn._pre_tool_hook_notes = []
+    except (AttributeError, NameError):  # a request decided before any fire
+        return
+    if not notes:
+        return
+    try:
+        sent = await _steer_repeat_loop_notice(turn.client, _hook_note_text(notes))
+        turn.state.broadcast_ws(
+            "activity_event",
+            {
+                "slot": turn.slot.key,
+                "kind": "hook",
+                "text": "PreToolUse hook note "
+                + (
+                    "sent to the model" if sent else "not shown: this engine takes no mid-turn note"
+                ),
+            },
+        )
+    except Exception:  # noqa: BLE001 - a note must never stop a tool call
+        logger.debug("PreToolUse hook note not sent", exc_info=True)
 
 
 def _session_lesson_store(state: Any, session_key: str) -> tuple[str, Any]:

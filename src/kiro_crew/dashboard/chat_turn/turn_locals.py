@@ -317,6 +317,9 @@ class _ChatTurn:
     # The permission request being decided had its PreToolUse hooks fired by the
     # gate and they passed; reset at the start of each request's decision.
     _pre_tool_hooks_fired: "bool"
+    # The (hook name, note) pairs the request's PreToolUse hooks left for the model
+    # (``_fire``), steered once the call is approved; reset with the flag above.
+    _pre_tool_hook_notes: "list[tuple[str, str]]"
     _produced_visible_output: "bool"
     _pending_budget_notice_text: "str | None"
     _provider_budget_banner: "bool"
