@@ -221,8 +221,10 @@ a plain re-export silently stops the patch reaching the moved code.
 Windows) on every change, including the leaf-test and frontend-only reductions,
 and pins every rule. Only tracked files count, so `git add` a new file before
 checking it locally.
-Generated output, vendored code, data, prose and workflow YAML are exempt; the
-script's `EXEMPTIONS` table names each one with its reason. A line counts the way
+Generated output (the regenerated Python client under
+`packages/kirocrew-client-py/kirocrew_client/_generated/` included), vendored code,
+data, prose and workflow YAML are exempt; the script's `EXEMPTIONS` table names each
+one with its reason. A line counts the way
 `wc -l` counts it, plus one for an unterminated last line.
 
 The files that were already over the cap are listed in

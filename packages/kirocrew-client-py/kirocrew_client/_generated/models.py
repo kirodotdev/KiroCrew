@@ -1143,6 +1143,7 @@ class Error1(BaseModel):
                 "model_not_found",
                 "method_not_supported",
                 "response_in_progress",
+                "chat_busy",
                 "approval_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
@@ -1688,6 +1689,18 @@ class Capabilities(BaseModel):
     """
     This crew's retention in days (30 by default). It decides how far back cursors, stream resumption and files reach.
     """
+
+
+class ChatItemList(BaseModel):
+    """
+    One page of a chat's message items. Amendment, 2026-12-15, proposed.
+    """
+
+    data: list[MessageItem]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
 
 
 class ChatList(BaseModel):
