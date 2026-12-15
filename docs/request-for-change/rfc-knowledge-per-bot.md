@@ -183,15 +183,26 @@ When the gateway cannot answer, the tool reads Global only, the safe side.
 
 ### 5.6 The page's routes and the Crew API
 
-Every `/api/knowledge/*` page route is registered through `library_route`
-(`knowledge_lifecycle.py`). The owner's dashboard passes through as today. Any
-other caller (an app token, an agent's tool reaching a page route) is refused with
-403 `knowledge_owner_only` once some source is for one bot; while none is, it is
-served as today. So no page route can hand a bot's documents to another reader,
-and no existing app breaks on an unsplit library.
+Decided (2026-12-15): apps keep working once a bot has its own source. Every
+`/api/knowledge/*` page route keeps the owner gate it always had and refuses
+nobody for a source being for one bot. Instead each route answers the caller's
+own view (`knowledge_access.py`, `caller_hidden`): every source for the owner's
+dashboard, **Global only for an app token**, Global plus its own bot's for an
+agent's tool. Lists and counts (sources, items and their search, source counts,
+namespaces, stats, entities, the graph, an entity's items, related items,
+search-for-context, export) leave hidden documents out, and an entity known only
+from hidden documents is left out with them. A route about one item or one source
+(read, content, export, edit, delete, sync, pause, files, ingest-text, its job)
+answers for a hidden one exactly as for an absent one. A visible item's detail
+shows only the relations, entities and holders that come from readable
+documents, and the graph shows only edges a readable document backs. An app or a
+tool cannot name an audience, neither in `audience_bot` nor in a bundle, and a
+bundle that names an item this caller may not read is refused, so an import
+cannot attach a readable source to a bot's document.
 
 `POST /v1/crew/knowledge/search` searches every source for the machine owner and
-Global sources only for an app credential (`crew_api_knowledge.py`).
+Global sources only for an app credential (`crew_api_knowledge.py`), and the Crew
+API contract says so.
 
 ### 5.7 The owner on the Knowledge page
 
@@ -252,8 +263,12 @@ source, one matching document each.
 | `knowledge_dedup` | never names B's document | | | n/a | n/a | `test_knowledge_dedup_never_names_another_bots_document` |
 | dedup sweep, a Global copy of B's text | not paired; B's items stay hidden from A | | | | | `test_dedup_never_pairs_documents_of_different_audiences` |
 | a row also held by Global | visible, cites the Global source, not B's | | | | | `test_a_visible_row_cites_a_holder_the_reader_may_read` |
-| page routes once split | 403 | 403 | 403 | 403 | served | `test_page_routes_refuse_everyone_but_the_owner_once_a_source_is_for_one_bot` |
-| page routes, unsplit library | served | served | served | served | served | same, `Global only` |
+| every page route, app token | n/a | n/a | n/a | Global view; a bot's item or source reads as absent | all | `test_an_app_reads_the_global_view_of_every_page_route_and_never_a_bots` |
+| a Global item's detail, app token | n/a | n/a | n/a | no relation, entity or holder from a bot's document | all | same test |
+| `?source_id=<bot source>`, app token | n/a | n/a | n/a | empty page | all | same test |
+| import naming a bot's item, app token | n/a | n/a | n/a | 400, nothing written | allowed | same test |
+| graph and stats, app token | n/a | n/a | n/a | only entities and edges from readable documents | all | same test |
+| every page route, owner | n/a | n/a | n/a | n/a | every source | `test_the_owner_still_reads_every_source_on_the_page` |
 | every page route takes the gate | | | | | | `test_every_page_route_takes_the_library_gate_and_only_the_agent_add_skips_it` |
 | Crew API search | n/a | n/a | n/a | Global | all | `test_the_crew_api_searches_global_only_for_an_app_credential` |
 | `knowledge_remove_source` | own: removed; B's: 404; Global: 403 | | not a bot: 403 | | | `test_a_bot_removes_only_its_own_source` |
@@ -265,19 +280,19 @@ source, one matching document each.
 | bundle uri held here by other readers | import refused, nothing written | | | | | `test_a_bundle_cannot_file_one_audiences_documents_under_another` |
 | who the reader is | from the verified session only | | | | | `test_the_reader_comes_from_the_callers_identity`, `test_an_unverified_session_reads_global_only` |
 
-52 tests, all green. Three mutations each turned tests red: dropping the dedup
-audience check (1 red), dropping the citation re-point (1 red), dropping the keyword
-leg's condition (15 red).
+48 tests, all green (the app case checks 14 page routes in one test). Four mutations
+each turned tests red: dropping the dedup audience check (1 red), dropping the
+citation re-point (1 red), dropping the keyword leg's condition (15 red), and
+giving an app the owner's view (1 red).
 
 ## 8. Backward compatibility
 
 - Every existing source is Global after the migration; every bot finds what it
   found before. A library where no source is for one bot runs exactly the old
   queries (no filter is added) and the MCP tools never call the gateway.
-- Apps that read the page's routes (`/api/knowledge` grants) keep working until
-  some source is for one bot; then they get 403 `knowledge_owner_only` on those
-  routes (open question 1). That happens without the owner's step too: the first
-  `knowledge_add_document` from a bot makes that bot's own source.
+- Apps that read the page's routes (`/api/knowledge` grants) keep working; once
+  some source is for one bot (which the first `knowledge_add_document` from a bot
+  also makes) they read the Global view.
 - `knowledge_add_document` from a bot now lands in that bot's own source. Its
   documents from before stay in the Global row.
 
@@ -289,8 +304,8 @@ leg's condition (15 red).
 - Every failure reads Global only: an unverified session, no session, a gateway
   the tool cannot reach, an unmigrated library (no column means no source for one
   bot).
-- The page routes fail closed for every caller but the owner once the library is
-  split.
+- The page routes give every caller but the owner its own view; a hidden item or
+  source reads as absent.
 - Not closed here: a bot's shell reading `knowledge.db` directly (section 4).
 
 ## 10. Follow-ups
@@ -299,14 +314,9 @@ leg's condition (15 red).
    server reads it through the gateway or through a sealed view, so the boundary
    also holds against a bot's own shell.
 2. Change a source's audience in place, if the owner asks for it.
-3. Say in the Crew API contract text for `POST /v1/crew/knowledge/search` that an
-   app credential searches Global sources only (the generated reference and SDKs).
 
 ## 11. Open questions
 
-1. Should an app that holds a `/api/knowledge` grant read the Global part of a
-   split library instead of being refused? This RFC refuses, the smaller change;
-   a Global view for apps is a filter on each page route.
-2. Should a chat that is not a bot's (the owner's own plain chat) read every
+1. Should a chat that is not a bot's (the owner's own plain chat) read every
    source, as the owner does on the page? This RFC gives it Global only, so a
    document given to one bot is found by that bot alone.
