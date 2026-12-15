@@ -587,3 +587,35 @@ class TestImportKeepsEverySource:
         target = store_factory("target.db")
 
         self._assert_arrived(target, target.import_bundle(bundle), sid, untouched)
+
+
+def _entity_ids(store):
+    return {r[0] for r in store.db.execute("SELECT id FROM entities").fetchall()}
+
+
+class TestEntitiesAfterARemoval:
+    def test_an_entity_nothing_references_is_kept(self, store):
+        standalone = store.add_entity("imported alone", "concept")
+        sid, item_id = _baseline(store)
+        store.add_mention(item_id, store.add_entity("legacy only", "concept"))
+
+        assert [r["id"] for r in store.remove_auto_registered_folders()] == [sid]
+
+        assert _entity_ids(store) == {standalone}
+
+    def test_only_entities_the_removed_items_alone_referenced_go(self, store):
+        sid, item_id = _baseline(store)
+        mine = _add(store, "/tmp/mine", {}, status="pending_confirmation")
+        kept_item = _item(store, mine, "my note")
+        mentioned = store.add_entity("legacy mention", "concept")
+        shared = store.add_entity("shared", "concept")
+        head = store.add_entity("relation head", "concept")
+        tail = store.add_entity("relation tail", "concept")
+        store.add_mention(item_id, mentioned)
+        store.add_mention(item_id, shared)
+        store.add_mention(kept_item, shared)
+        store.add_entity_relation(head, tail, "links", source_item_id=item_id)
+
+        assert [r["id"] for r in store.remove_auto_registered_folders()] == [sid]
+
+        assert _entity_ids(store) == {shared}

@@ -118,7 +118,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "delete_item": ("function", "c968aad76a4e", "item_rows"),
     "delete_items_batch": ("function", "403c1f3a03c9", "item_rows"),
     "delete_items_batch_in_txn": ("function", "403c1f3a03c9", "item_rows"),
-    "delete_source_cascade": ("function", "7d1fb9c514d9", "item_rows"),
+    "delete_source_cascade": ("function", "64df4cc857f9", "item_rows"),
     "detach_source_location_by_hash": ("function", "75820b543a01", "item_ownership"),
     "entity_alias_index_ready": ("function", "a6632a57e602", "entity_graph"),
     "entity_identity_candidates": ("function", "144e688a27c3", "entity_graph"),

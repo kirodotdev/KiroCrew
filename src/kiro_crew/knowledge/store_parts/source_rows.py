@@ -255,7 +255,8 @@ def remove_auto_registered_folders(
     commits, so the caller audits every removal even when a later one raises.
     Each row goes through :meth:`delete_source_cascade`
     with the predicate re-read under the write lock, so a folder a person
-    confirms, pauses or edits while this runs is kept. Files on disk are never
+    confirms, pauses or edits while this runs is kept, and with ``prune="own"``,
+    so only entities the removed items referenced can go. Files on disk are never
     touched. A write lock it cannot take leaves the rest for the next sweep.
 
     The deletes run inside :meth:`maintenance_window`, and each re-reads its
@@ -292,7 +293,9 @@ def remove_auto_registered_folders(
         try:
             for row in rows:
                 if self.delete_source_cascade(
-                    row["id"], only_if=lambda current: _may_remove_source_row(self.db, current)
+                    row["id"],
+                    only_if=lambda current: _may_remove_source_row(self.db, current),
+                    prune="own",
                 ):
                     entry = {"id": row["id"], "uri": row["uri"], "items": row["items"]}
                     removed.append(entry)
