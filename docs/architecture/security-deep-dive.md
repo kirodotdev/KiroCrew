@@ -930,16 +930,26 @@ launcher unshares only the user and mount namespaces. It deliberately adds no
 PID namespace: an earlier PID-namespace version broke session identity, which is
 keyed on host pids, and seccomp denies the host-wide `kill(-1)` broadcast
 instead. A process that detaches from a sandboxed command, such as a build
-daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server), keeps running
+daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server) or a terminal
+multiplexer server (`tmux`, GNU `screen`), keeps running
 after the command and can outlive its agent runtime's teardown, under the
 confinement it was spawned with (on Linux, inside the sandbox's mount
 namespace). A later `agent.sandbox` change does not re-confine it. On Linux
 with systemd, the agent-scope reaper keeps an intentional detached server left
 after its agent runtime exits
 ([session.md § Reaping abandoned agent scopes](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)).
-A later build that connects to it runs under that confinement, not its own.
+A later build that connects to it, or a window or command that a later `tmux`
+or `screen` call opens in it, runs under that confinement, not its own.
 Only Gradle has a guard, on Linux: the launcher adds
 `-Dorg.gradle.daemon=false` to `GRADLE_OPTS`. No other tool has one and the
 macOS path has none, because each guard covers one tool and the class is
-open-ended. Stopping the daemon (`gradle --stop`, `mvnd --stop`,
-`bazel shutdown`) ends it. **Status: ACCEPTED.**
+open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
+`mvnd --stop`, `bazel shutdown`, `tmux -L <socket-name> kill-server`,
+`screen -S <session> -X quit`) ends it, with no reboot. To find a multiplexer
+server, `tmux -L <socket-name> display -p '#{pid}'` prints a tmux server's pid
+(the socket names are the files in tmux's socket directory, `/tmp/tmux-<uid>/`
+by default) and `screen -ls` lists screen's sessions. On Linux with systemd,
+the `kept scopes:` row of `kirocrew doctor` names each runtime scope the reaper
+keeps, with the `systemctl --user stop <unit>` command that ends everything
+left in it ([cli.md](../system-specs/modules/cli.md) doctor item 24).
+**Status: ACCEPTED.**
