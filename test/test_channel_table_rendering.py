@@ -1029,6 +1029,38 @@ class TestDiscordStreaming:
         assert "| OAuth app |" not in frame
 
     @pytest.mark.asyncio
+    async def test_prose_after_an_over_cap_table_is_not_rendered_per_chunk(
+        self, monkeypatch: Any
+    ) -> None:
+        # A converted table longer than one message stays held until the seal, so
+        # prose streaming after it changes nothing a render would show before then.
+        head = _expanding_wide_table(200) + "\n\nDone.\n"
+        prose = "\n".join(f"Line {index} of the summary below the table." for index in range(60))
+        client = FakeDiscordClient()
+        renderer = DiscordRenderer(client, "chan", DISCORD_CAPABILITIES, session_key="sk")
+        await renderer.on_text_chunk(head)
+        render = renderer.render_tables_for_target_with_metadata
+        calls: list[str] = []
+
+        def counted(text: str, **kwargs: Any) -> tuple[str, bool]:
+            calls.append(text)
+            return render(text, **kwargs)
+
+        monkeypatch.setattr(renderer, "render_tables_for_target_with_metadata", counted)
+        for start in range(0, len(prose), 40):
+            await renderer.on_text_chunk(prose[start : start + 40])
+        assert calls == []
+        assert client.delivered() == []
+
+        await renderer.on_done()
+        whole = FakeDiscordClient()
+        once = DiscordRenderer(whole, "chan", DISCORD_CAPABILITIES, session_key="sk")
+        await once.on_text_chunk(head + prose)
+        await once.on_done()
+        assert client.delivered() == whole.delivered()
+        assert "**Provider 199**" in "".join(client.delivered())
+
+    @pytest.mark.asyncio
     async def test_conversion_happens_before_the_length_rotation(self) -> None:
         # Cards are longer than the pipes they replace, so converting only at
         # the send seam could seal a message past Discord's hard 2000-char cap.
