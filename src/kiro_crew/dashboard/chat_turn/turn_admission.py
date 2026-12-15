@@ -1418,6 +1418,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         await _notice_seed_declined(state, slot, client)
         turn_timing.lap("prompt", "_notice_seed_declined")
         await surface_claude_project_settings(state, slot, client)
+        turn_timing.lap("prompt", "surface_claude_project_settings")
         await _notice_unresolved_control_plane(state, slot, client)
         turn_timing.lap("prompt", "_notice_unresolved_control_plane")
         await surface_harness_project_config(state, slot, client)
