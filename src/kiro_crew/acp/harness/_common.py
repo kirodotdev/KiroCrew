@@ -44,6 +44,7 @@ from kiro_crew.acp.types import (
     METHOD_MCP_SERVER_INITIALIZED,
     METHOD_SESSION_UPDATE,
     METHOD_SUBAGENT_LIST_UPDATE,
+    UPDATE_CURRENT_MODE,
 )
 
 __all__ = [
@@ -190,3 +191,37 @@ class MembershipHarness(HarnessAdapter):
         kiro family does, so the operator's configuration is the whole answer.
         """
         return ReclaimPolicy(max_age_secs=max_age_secs, max_rss_mb=max_rss_mb)
+
+
+def mode_update_issue(update: object, backend: str) -> tuple[str, str]:
+    """``(issue, mode)`` for a ``session/update`` that reports a mode move.
+
+    ``("", "")`` for every update that is not a ``current_mode_update``, and for one
+    that names the required mode (a harness re-emits the current mode on load).
+    *mode* is the reported id, scrubbed, for the refusal's log line and audit row.
+    Shared by every read-back harness (goose, mistral-vibe); *backend* selects the
+    routing row whose required mode the report is judged against.
+    """
+    from kiro_crew import acp_tool_gate
+    from kiro_crew.acp.client_permissions import _scrub_observed
+
+    if not isinstance(update, dict) or update.get("sessionUpdate") != UPDATE_CURRENT_MODE:
+        return "", ""
+    mode_id = update.get("currentModeId")
+    observed = str(_scrub_observed(mode_id)) if isinstance(mode_id, str) else ""
+    return acp_tool_gate.seeded_setting_issue(backend, observed), observed
+
+
+def refuse_routing(issue: str, backend: str) -> None:
+    """Raise the tool gate's refusal for *issue* on *backend*, as the ACP-layer type."""
+    from kiro_crew import acp_tool_gate
+    from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
+
+    try:
+        acp_tool_gate.enforce_runtime_routing(
+            backend,
+            issue,
+            remedy=acp_tool_gate.remediation_for(backend),
+        )
+    except acp_tool_gate.ToolGateUnroutable as exc:
+        raise AcpToolGateUnroutable(str(exc)) from None

@@ -13,7 +13,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: none.
 
-Instance fields read: ``_session_id``, ``_session_key``, ``_side_read_only``.
+Instance fields read: ``_session_id``, ``_side_read_only``.
 """
 
 from __future__ import annotations
@@ -21,9 +21,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from kiro_crew import sel as sel_module
+from kiro_crew.acp.client_permissions import _tripwire_seeded_mode as _shared_tripwire
+from kiro_crew.acp.harness import _common as harness_common
 from kiro_crew.acp.harness import goose as goose_harness
 from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.acp_backends import ACP_BACKEND_GOOSE
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import GooseAcpClient
@@ -79,7 +81,7 @@ def _verify_goose_routing(self: GooseAcpClient, resp: dict) -> None:
     # ACP-layer type ``ensure_ready`` catches, so a failed spawn is reaped.
     issue = goose_harness.session_mode_issue(resp)
     if issue:
-        goose_harness.refuse_routing(issue)
+        harness_common.refuse_routing(issue, ACP_BACKEND_GOOSE)
 
 
 def _note_goose_version(self: GooseAcpClient) -> None:
@@ -123,33 +125,9 @@ async def _tripwire_goose_mode(self: GooseAcpClient, msg: JsonRpcMessage) -> Non
     gate's own reason. Every frame that is not this one, or that names the required
     mode (goose re-emits the current mode on load), is a no-op.
     """
-    params = msg.params if isinstance(msg.params, dict) else {}
-    issue, observed = goose_harness.mode_update_issue(params.get("update"))
-    if not issue:
-        return
-    logger.error(
-        "goose routing: session reported mode %r mid-session, which is not the "
-        "required one; stopping the harness before it approves on its own [session=%s]",
-        observed,
-        self._session_id,
-    )
-    try:
-        sel_module.sel().log_tool_invocation(
-            session_key=self._session_key or "",
-            source="acp",
-            tool_name="session/set_mode",
-            tool_kind="other",
-            outcome="denied",
-            metadata={
-                "reason": "goose_mode_tripwire",
-                "backend": self.backend,
-                "mode": observed,
-            },
-        )
-    except Exception:  # pragma: no cover - audit is best-effort
-        logger.debug("goose routing: audit of the mode tripwire failed", exc_info=True)
-    await self._kill_process_ending_leftovers(force=True)
-    goose_harness.refuse_routing(issue)
+    # The shared seeded-mode tripwire body; goose's routing row is the one the
+    # reported mode is judged against.
+    await _shared_tripwire(self, msg, ACP_BACKEND_GOOSE)
 
 
 def _goose_session_mcp_servers(self: GooseAcpClient) -> list:
