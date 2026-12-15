@@ -817,8 +817,12 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   which the durable queue keeps across a restart, or the router started the turn on
   an idle chat (`_router_marker`), as when the chat moved off Kiro Agent or the
   backend changed while the marker waited. The marker is then answered as above, also
-  once its token is gone (a restart, the token lifetime, an eviction). A person's
-  text of a marker's shape there, token or not, reaches the model. On Kiro Agent with the
+  once its token is gone (a restart, the token lifetime, an eviction). A turn's
+  recovery that requeues the marker itself (`turn_ledgers._queue_recovery`, as when
+  the harness's process died during the session claim) puts the mark on the new
+  entry, and a person's edit that changes a queued entry's text takes it off
+  (`queue_edit_by_id`). A person's text of a marker's shape there, token or not,
+  edited into a router's entry or not, reaches the model. On Kiro Agent with the
   switch off an ordinary turn names nothing to the router either; a marker is still
   answered as above.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`

@@ -4,7 +4,8 @@ A dashboard turn on another harness builds no workflow router and tells it about
 chat, and a message there that has the shape of a reconnect or observe marker reaches
 the model as the person's text, unless the router sent it: its queue entry carries
 ``DRAINS_ALONE_META``, or the router started the turn itself. The router answers that
-one as before, whatever this process still remembers of its token. On Kiro Agent with
+one as before, whatever this process still remembers of its token, also when a recovery
+requeued it; a person's edit of its queued text makes it the person's. On Kiro Agent with
 ``agent.kas_workflows`` off an ordinary turn builds no router either; a marker is still
 answered without a prompt there (``test_kas_workflows_reconnect_switch.py``). Importing
 the ACP runtime, and the harness check of a turn, load no workflow module.
@@ -23,6 +24,7 @@ from turn_harness import SlotSpec, TurnScript, run_turn
 from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
 from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
 from kiro_crew.dashboard.slot_queue_repository import (
+    SlotQueueRepository,
     durable_queue_entries,
     sanitize_restored_queue,
 )
@@ -239,6 +241,73 @@ def test_an_observe_entry_past_its_lifetime_is_answered_with_the_routers_row():
     # Then: the router's expired row is the reply, and no prompt is sent
     assert record.calls("stream") == []
     assert _answers(record) == [OBSERVE_EXPIRED]
+
+
+@pytest.mark.parametrize("sender", ["queued", "started"])
+def test_a_marker_requeued_by_its_turns_recovery_is_still_the_routers(sender):
+    # Given: a reconnect the router queued, or started on an idle chat, for a chat now on
+    # another harness, whose session claim fails because that harness's process died
+    from kiro_crew.acp.transport_errors import AcpProcessDied
+
+    message = router_mod.get_router().prepare_reconnect("chat-1")
+    marked = _drained(message) if sender == "queued" else {"_router_marker": True}
+    first = asyncio.run(
+        run_turn(
+            TurnScript(
+                message=message,
+                user_row=False,
+                run_kwargs=marked,
+                allocation_error=AcpProcessDied("runtime died"),
+            ),
+            slot=SlotSpec(),
+            config=SWITCHED_ON,
+        )
+    )
+    [retry] = first.successors
+    entries = retry.kwargs["_queued_entries"]
+    # When: the entry the recovery queued drains as the chat's next turn
+    record = asyncio.run(
+        run_turn(
+            TurnScript(
+                message=entries[0]["content"],
+                user_row=False,
+                run_kwargs={"_queued_entries": entries},
+            ),
+            slot=SlotSpec(),
+            config=SWITCHED_ON,
+        )
+    )
+    # Then: no attempt sends a prompt, and the router answers the retry
+    assert first.calls("stream") == [] and record.calls("stream") == []
+    assert _answers(record) == [RECONNECT_NOT_ON_KIRO_AGENT]
+
+
+def test_a_persons_edit_of_the_routers_queued_marker_reaches_the_model():
+    # Given: a reconnect the router queued for a chat now on another harness, whose text a
+    # person replaced in the queue with another reconnect message they pasted
+    router = router_mod.get_router()
+    pasted = router.prepare_reconnect("chat-1")
+    (queued,) = _drained(router.prepare_reconnect("chat-1"))["_queued_entries"]
+    owner = SimpleNamespace(_queue=[queued])
+    assert SlotQueueRepository().queue_edit_by_id(
+        owner, "q-marker", pasted, directive_user_origin=True
+    )
+    [entry] = owner._queue
+    # When: the edited entry drains as the chat's turn, with Kiro Workflows on
+    record = asyncio.run(
+        run_turn(
+            TurnScript(
+                message=pasted,
+                user_row=False,
+                run_kwargs={"_queued_entries": (entry,), "_directive_user_origin": True},
+            ),
+            slot=SlotSpec(),
+            config=SWITCHED_ON,
+        )
+    )
+    # Then: the entry no longer carries the router's mark, and the model gets the text
+    assert DRAINS_ALONE_META not in entry["meta"]
+    assert any(pasted in call.args[0] for call in record.calls("stream"))
 
 
 @pytest.mark.parametrize(
