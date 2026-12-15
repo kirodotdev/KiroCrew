@@ -304,6 +304,7 @@
       "frame-load-log.js",
       "window-focus-log.js",
       "pane-asset-journal.js",
+      "pane-load-failure.js",
       "remote-crew-usage.js",
       "cage-trace.js",
       "pyspy-dump.js",
