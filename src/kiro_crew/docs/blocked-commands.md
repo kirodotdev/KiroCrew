@@ -440,7 +440,9 @@ project, terminating an instance, releasing an address, and similar commands for
   A step of a Kiro Agent workflow run, which `agent.kas_workflows` turns on,
   asks you in its chat only where the chat's own turn would ask. Under YOLO, and
   in a run that a monitor's wake-up turn started, it runs the command without
-  asking.
+  asking. Kiro Crew remembers which runs a wake-up turn started only until it
+  restarts, and only the latest 700 of them. A step of such a run that it no
+  longer remembers asks you, as a step of a run you started does.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the
