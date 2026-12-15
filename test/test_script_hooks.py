@@ -1203,12 +1203,24 @@ class TestRunScriptHookSpawnForm:
 
         monkeypatch.setattr("asyncio.create_subprocess_shell", fake_shell)
         monkeypatch.setattr("kiro_crew.sandbox.create_subprocess_limited", fake_limited)
+        # Both forms also start suspended until the hook joins the agent job.
+        from kiro_crew import windows_agent_job
+
+        win_suspended = 0x00000004  # winbase.h CREATE_SUSPENDED
+        contained: list[object] = []
+
+        async def contain(proc, **_kwargs):
+            contained.append(proc)
+
+        monkeypatch.setattr(windows_agent_job, "suspended_flag", lambda: win_suspended)
+        monkeypatch.setattr(windows_agent_job, "contain_async_child", contain)
 
         result = await run_script_hook(self._hook("echo hi"), "ctx")
 
         assert [form for form, _ in spawns] == ["argv" if wrapped else "shell"]
         kwargs = spawns[0][1]
-        assert kwargs["creationflags"] == win_new_group | win_no_window
+        assert kwargs["creationflags"] == win_new_group | win_no_window | win_suspended
+        assert len(contained) == 1
         assert kwargs["stdin"] == asyncio.subprocess.PIPE
         assert json.loads(bytes(stdin_seen))["hook_event_name"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert result.exit_code == 0 and not result.error, result

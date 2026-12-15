@@ -849,19 +849,21 @@ Two details are load-bearing rather than incidental:
   closed by construction rather than merely made small. kernel32 has no
   `ResumeProcess`, so the resume enumerates the Toolhelp thread snapshot and
   resumes every thread owned by that pid.
-- **`KILL_ON_JOB_CLOSE` is not set on this ceiling job.** The limits do not
-  depend on a held handle: a job stays alive while processes are assigned to it.
-  The agent tree's cleanup state keeps the handle, and ending that runtime ends
-  the job after the exact-handle drain, so a member whose parent exited first
-  goes too.
-- **The agent job ends agents with the gateway.** Before the ceiling job, each
-  agent runtime, each script or command cron child, each Task Runner test
-  command and each script hook joins one more Job, the agent job
-  (`windows_agent_job`), which the owner-token check uses to tell an
-  agent's process from the owner's. That job is kill-on-close and the gateway
-  holds its only handle, so when the gateway exits, restarts or crashes, every
-  agent runtime and cron child and their descendants end with it. A restarted
-  gateway therefore never meets a live agent process it has no record of.
+- **`KILL_ON_JOB_CLOSE` is deliberately not set.** It would terminate the agent
+  tree as soon as the last job handle closed, turning a resource ceiling into a
+  process-lifecycle change (a gateway exit would kill running agents). Leaving it
+  off also means the limits do not depend on a held handle: a job stays alive
+  while processes are assigned to it. The agent tree's cleanup state keeps the
+  handle, and ending that runtime ends the job after the exact-handle drain, so a
+  member whose parent exited first goes too; a gateway exit just closes it.
+- **The agent job marks agent processes for the owner-token check.** Before
+  the ceiling job, each agent runtime, each script or command cron child, each
+  Task Runner test command and each script hook joins one more Job, the agent
+  job (`windows_agent_job`), which the owner-token check uses to tell an
+  agent's process from the owner's. It sets no limits and is not
+  kill-on-close either, so a gateway exit ends no agent process. It is named
+  per user, so a restarted gateway opens the same job and still refuses an
+  agent process that outlived the gateway before it.
 
 ### Sub-agent work as background work (opt-in)
 
@@ -906,8 +908,8 @@ kinds of survivor: a process still active at the deadline is reported by pid
 where nothing is live but a terminal snapshot never completed. There is no
 token-only fallback in this backend; it is dispatched only on win32, and the
 exact-handle primitives fail closed everywhere else. The existing Job object
-remains a resource ceiling with `KILL_ON_JOB_CLOSE` unset; the agent job above
-is what ends agent processes when the gateway exits.
+remains a resource ceiling; `KILL_ON_JOB_CLOSE` is still deliberately unset, so
+normal restart semantics do not change.
 
 
 Failure modes are asymmetric on purpose. The **ceiling** fails soft — any Win32

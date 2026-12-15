@@ -582,7 +582,9 @@ async def run_script_hook(
         # hook runs, because a hook can run an agent-writable script, and the
         # owner-token check refuses agent job members. A hook that cannot join
         # is killed unrun and reported as an error.
-        await windows_agent_job.contain_async_child(proc)
+        await windows_agent_job.contain_async_child(
+            proc, hop=functools.partial(timing.hop, "agent_job")
+        )
         timing.end(spawn_phase)
         exit_phase = timing.begin("communicate")
         try:
