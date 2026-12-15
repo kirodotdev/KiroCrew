@@ -10831,6 +10831,13 @@ a hook is therefore **not portable across platforms**. A Hooks-page tool hook's 
 Both platforms receive the same `KIROCREW_HOOK_EVENT` / `KIROCREW_HOOK_CONTEXT`
 env vars and the same hook-event JSON on stdin.
 
+cmd.exe refuses a network-share (UNC) working directory and starts in `C:\Windows`,
+so a hook given a share folder as its working directory (a spec hook on a share
+project) starts in its drive-letter spelling when a drive letter of this logon
+session is mapped to that folder or one above it (`chat_folders_paths._drive_spelling`).
+Kiro Crew maps no letter itself; with none mapped the share is passed as before. The event JSON's
+`cwd` keeps the session's spelling.
+
 **A failed hook is logged once, by `fire()`.** A hook command whose exit is
 neither 0 nor 2 logs one WARNING, `Hook <name> (<event>) failed: <failure_detail>`;
 exit 0 and exit 2 log the INFO `Hook <name> (<event>): <status> in Nms (exit=N)`.
@@ -11093,11 +11100,12 @@ A slow fire logs one WARNING (`hook_fire_timing.py`). When one hook's fire in
 `ScriptHookStore.fire`, from its matcher to its verdict, takes 1 s or more
 (`SLOW_FIRE_WARN_MS`), the line `Slow hook fire: <hook> (<event>) took <n>ms: ...`
 names every phase in order: `matcher`, `gov_capability`, `gov_event`, `gov_hook`,
-`deny_list`, `hook_path`, `prepare`, `spawn`, `communicate`. Each thread-pool hop is split into
+`deny_list`, `hook_path`, `hook_cwd` (Windows, a share working directory only), `prepare`,
+`spawn`, `communicate`. Each thread-pool hop is split into
 `wait` (until a pool worker started it), `run` (in the worker) and `resume` (until
 the event loop resumed the fire), so a busy pool or a stalled loop shows apart from
-slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path` and
-the status write's `persist`) run on the hook path's own bounded pool
+slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path`,
+`hook_cwd` and the status write's `persist`) run on the hook path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
 per hook before a tool call is approved; every check still runs for each hook.
