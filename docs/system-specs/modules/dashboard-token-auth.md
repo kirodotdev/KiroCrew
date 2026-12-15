@@ -678,6 +678,9 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `POST /v1/crew/knowledge/search` (`crew_api_knowledge`), which searches the
      user's knowledge library for a credential that holds the entitlement
      `knowledge.read` and the scope `knowledge:read`, and
+     `POST /v1/crew/notifications` (`crew_api_notifications`), which puts a note in
+     the user's bell, labelled with the app's consented name, for a credential that
+     holds the entitlement `notifications.send` and the scope `notifications:send`, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds

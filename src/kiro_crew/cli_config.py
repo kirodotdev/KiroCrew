@@ -328,7 +328,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
     if action == "get":
 
         cfg = KiroCrewConfig.load()
-        d = cfg.to_dict()
+        d = cfg.to_dict(live=True)
         drop_unserved_fabric_keys(d, main_kept=False)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)

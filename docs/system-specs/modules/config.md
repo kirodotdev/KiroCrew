@@ -2139,7 +2139,8 @@ at the last moment both documents exist, and captures against that. `save()`
 then emits the base value, the subtraction leaves it (it differs from the overlay
 leaf), and the overlay still wins on the next load. The base copy rides in the
 validated-data cache's sidecar (`ConfigCache.get_with_sidecar`) so a cache hit — where
-the overlay is no longer in scope — captures exactly as the disk read did.
+the overlay is no longer in scope — captures exactly as the disk read did. A third
+capture serves `config get` and `diagnose_settings` only (`KiroCrewConfig.to_dict` below).
 
 A key is NOT captured when it is a field of the section's dataclass, starts with
 an underscore, or appears in one of two explicit maps in `resolution.py`:
@@ -2968,10 +2969,13 @@ discovery beside `apps/registry`.
 Returns a factory for LLMProvider instances. Resolves `"auto"` model
 before creating the provider.
 
-### `KiroCrewConfig.to_dict() -> dict`
+### `KiroCrewConfig.to_dict(*, live=False) -> dict`
 Serializes config to the JSON structure used by `config.json`. Uses `_configured_port`
 (the file value) instead of `dashboard_port` (which may be overridden by `KIROCREW_PORT`
-env var) to avoid clobbering the saved port on write-back.
+env var) to avoid clobbering the saved port on write-back. `live=True`, which `config get`
+and `diagnose_settings` pass, reports the unmodelled keys whose readers merge
+`config.local.json` (`resolution.OVERLAY_READ_UNMODELLED_KEYS`) as they load, not as
+`config.json`'s copy `save()` writes back; other unmodelled keys are read from `config.json`.
 
 ### `KiroCrewConfig.save() -> None`
 Writes current config to `~/.kiro/crew/config.json` via `to_dict()`, through

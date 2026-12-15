@@ -5047,6 +5047,9 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Bot-Details konnten nicht geladen werden, daher werden Name und Avatar des Absenders nicht angezeigt.",
         "retry": "Erneut versuchen"
+      },
+      "notificationCard": {
+        "from_app": "Von {{name}}"
       }
     },
     "onboardingChapterShell": {
@@ -17948,7 +17951,9 @@
         "channel_tip_memory": "Einmal pro Woche, wenn ein Tool-Fehler des Agenten immer wiederkam. Nur wenn du den wöchentlichen Hinweis unter Gedächtnis eingeschaltet hast.",
         "channel_tip_relay": "Einmal pro Crew, wenn eine geteilte Crew, die du über das Relay öffnen kannst, zum ersten Mal in deiner Liste erscheint.",
         "dnd_until_off": "Bis ich es ausschalte",
-        "dnd_on_manual": "Aktiv, bis du es ausschaltest"
+        "dnd_on_manual": "Aktiv, bis du es ausschaltest",
+        "channel_crew_api": "Apps über die Crew API",
+        "channel_tip_crew_api": "Wenn eine App, die du mit diesem {{productName}} verbunden hast, dir eine Benachrichtigung schickt. Jede zeigt den Namen der App."
       },
       "privacyPanel": {
         "recordMetricsDescription": "Leistungsmetriken nur auf diesem Rechner aufzeichnen.",

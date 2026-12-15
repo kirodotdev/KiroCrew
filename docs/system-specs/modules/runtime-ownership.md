@@ -797,8 +797,15 @@ Its contract:
   already spent.
 - **Hand-over at the limit.** At the threshold the caller performs the actuator
   the counter stood in for (the same reset the breaker performs) rather than
-  charging the session; the streak is cleared after that hand-over returns, and on
-  any landed turn. Nothing refunds a charge.
+  charging the session; the streak is cleared after that hand-over returns. A
+  session key's streak is also cleared on any landed turn. A cron agent run's
+  streak is not: apart from the hand-over, it clears only at the gate verdict of
+  a clean run the engine did not stop early, before the delivery. A landed run
+  with a call security-blocked while another ran, with no call approved and
+  some refused another way, or with a call lost to a refused spec hook, moves
+  neither counter, so it leaves the streak as it is. A command or script job
+  clears its streak beside `record_success` on its own successful outcomes.
+  Nothing refunds a charge.
 - **Keys.** A session's own key; a cron job's streak is keyed `cron:<job.id>`.
 - **Table bounds.** At most `_SHARED_STREAK_MAX_KEYS` (512) keys, evicting the
   least recently touched; a key longer than 256 characters is stored as a

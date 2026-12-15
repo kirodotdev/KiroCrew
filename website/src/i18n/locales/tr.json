@@ -6220,6 +6220,9 @@
         "cron_deny_refused_body_about": "{{rule}} kuralı reddetti: {{command}}. Bu kural hakkında: {{about}}. Bu kurala bir görev için izin verilemez.",
         "cron_deny_allow_once_action": "Bir kez izin ver ve yeniden çalıştır",
         "cron_deny_review_action": "Görevde incele"
+      },
+      "notificationCard": {
+        "from_app": "{{name}} tarafından"
       }
     },
     "onboardingChapterShell": {
@@ -19527,7 +19530,9 @@
         "unread_only_when_done_or_waiting": "Oturumları yalnızca size ihtiyaç duyduklarında okunmadı olarak işaretle",
         "unread_only_when_done_or_waiting_description": "Arka plandaki bir oturum, her yeni iletide değil, ajanı işini bitirdiğinde veya yanıtınızı beklediğinde okunmadı olarak işaretlenir.",
         "use_default": "Varsayılanı kullan",
-        "volume": "Ses düzeyi"
+        "volume": "Ses düzeyi",
+        "channel_crew_api": "Crew API üzerinden uygulamalar",
+        "channel_tip_crew_api": "Bu {{productName}}'a bağladığınız bir uygulama size bildirim gönderdiğinde. Her biri uygulamanın adını gösterir."
       },
       "postureDisclosure": {
         "count_audit_surfaces_one": "{{count}} oturum anahtarı yüzeyi",
