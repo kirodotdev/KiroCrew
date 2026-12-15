@@ -869,6 +869,24 @@ describe('a preserved code the user has already approved', () => {
     await waitFor(() => expect(api.cloudLaunchSigninRestart).toHaveBeenCalledWith(STALE.id))
   })
 
+  it('offers a new code instead of a recheck on a lane the gateway cannot recheck', async () => {
+    // Only a built-in crew is re-probed. On another lane the recheck asked nothing:
+    // "Couldn't check the sign-in" on every retry, or a "Not signed in yet" from a
+    // check that never ran (the 409 the beforeEach mocks).
+    useJob({ ...STALE, provider_id: 'kiro_managed_env' })
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+
+    const actionRow = await screen.findByTestId('signin-action-row')
+    expect(within(actionRow).getByRole('button')).toHaveAccessibleName(/Start over with a new code/i)
+    expect(screen.queryByRole('button', { name: /I approved it/i })).not.toBeInTheDocument()
+    expect(screen.getByTestId('signin-recovery-hint')).not.toHaveTextContent(/keeping the code above/i)
+    await u.click(within(actionRow).getByRole('button'))
+    await waitFor(() => expect(api.cloudLaunchSigninRestart).toHaveBeenCalledWith(STALE.id))
+    expect(api.cloudLaunchSignin).not.toHaveBeenCalled()
+  })
+
   it('still offers only the fetch when a job is awaiting with no code', async () => {
     // The other state this button serves must keep its own label.
     const awaitingNoCode = { ...STALE, status: 'awaiting_signin' as const, signin: null }
