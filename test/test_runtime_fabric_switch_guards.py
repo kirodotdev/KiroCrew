@@ -1007,3 +1007,17 @@ def test_off_the_served_settings_are_mains_plus_the_switchs_key(tmp_path: Path) 
     main = gs.off_setting_paths(tmp_path / "src", home)
     assert head is not None and main is not None
     assert gs.judge_off_settings(head, main, DATA.OFF_SETTINGS_EXTRA) == []
+
+
+def test_main_projection_finds_a_byte_moved_function_through_git_grep() -> None:
+    """``push_slot_patch`` lives in slots_patch.py here and in slots_push.py on main: the
+    same-module read misses, and the ``git grep`` fallback finds main's function."""
+    _need_main()
+    row = g.read_rows()[("kiro_crew.dashboard.state_parts.slots_patch", "push_slot_patch")]
+    hit = g.main_projection(DATA.MAIN_BASE, row.module, row.function, row.digest)
+    assert hit is not None and hit[0] == row.main_at and g.digest_of(hit[1]) == row.digest
+
+
+def test_main_projection_raises_on_a_git_grep_error() -> None:
+    with pytest.raises(RuntimeError, match="git grep at"):
+        g.main_projection("0" * 40, "kiro_crew.no_such_module", "no_such_function")
