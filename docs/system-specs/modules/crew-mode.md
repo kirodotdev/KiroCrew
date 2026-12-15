@@ -4714,6 +4714,21 @@ sync-shaped record the row was judged as. The pass itself:
   those installs too. All three markers are kept: each one's `removed` list is
   adoption provenance, and `removed_crewmate_names` unions the three, so
   deleting a marker would strand the records its pass left behind.
+- **Removal journal.** Before each delete commits, the pass appends the name
+  (one JSON string per line, synced) to
+  `<config dir>/crewmate_prune_v3_removed.jsonl`, and `removed_crewmate_names`
+  unions it with the markers. When the config write is then refused or fails,
+  the row stays and the pass cuts the journal back to its size before that
+  entry. Only a process killed between the entry and the write, or a take-back
+  that fails (it is logged), leaves a row that is still in `config.json`
+  listed, and the next pass judges it again. A pass that refuses a row writes
+  no marker, and neither does one that dies mid-pass; the journal keeps the
+  rows such a pass already deleted listed as removed. Each entry starts on a
+  fresh line, so a torn line adds nothing and cannot hide the next one. The
+  journal is written and read only as a regular file, never through a link or
+  junction at its name (POSIX and Windows), so a link, FIFO or device at its
+  path fails the pass before its first delete instead of redirecting the write
+  or hanging the pass.
 
 ### Records that picked a removed row
 
@@ -4729,8 +4744,9 @@ is unavailable`), and the prompt builder's member lookup.
 So the record DECODER answers once for every reader:
 `execution_from_record` passes each decoded record through
 `adopt_removed_synced_crewmate`, which re-reads exactly that shape as the
-installed template on the same `default` store when a prune marker lists its
-name as removed and the name is absent from `config.agents`. A name that is
+installed template on the same `default` store when a prune marker or the
+removal journal lists its name as removed and the name is absent from
+`config.agents`. A name that is
 merely absent, never recorded as removed, keeps refusing. That is the binding the removed row carried, so no other store
 becomes reachable. A member with an identity, its own store, or a name that
 differs from its template keeps refusing, and so does a record whose config
