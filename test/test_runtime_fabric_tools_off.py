@@ -146,8 +146,9 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 #: Each server's whole ``tools/list`` with the fabric off, by sha256 of its sorted JSON,
 #: as a fresh process on a fresh home lists it (this suite's own floor changes a list).
 # B=41b3bb88f3c value: sha256(json.dumps(<module>._list_tools(), sort_keys=True)) in a fresh home
+# mcp_core_tool_list is main 4dc354ab44c's.
 MAINS_LIST_SHAS = {
-    "mcp_core_tool_list": "0335c84dd6eaddb00ba852c9afa0e1ce10dd9ee0fd2268ce92e9db2ea5089058",
+    "mcp_core_tool_list": "6ad98e4c6ac9f2a767e9b3354ebee66212f9bcc66798aead77c7c385d174d1f5",
     "mcp_dashboard_tool_list": "bd66b6c5da17c182a28bdc784457e36c35ec78652a0aa2a74ac4dda992b03032",
     "mcp_work_tool_list": "f197169ff5e4552836f363d2161a7cde7e311e901a61d4822c86622a454a45f3",
 }
