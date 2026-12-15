@@ -167,8 +167,9 @@ own PreToolUse gate before the harness is allowed to run it. See
 | `test/` | pytest suite |
 
 A skill that a shipped feature depends on must live in
-`src/kiro_crew/builtin_skills/`; only `src/` is packaged, so a required skill
-placed in top-level `skills/` never reaches an installed user.
+`src/kiro_crew/builtin_skills/` or `src/kiro_crew/deploy/skills/` (installed by
+`kiro_crew.deploy`); only `src/` is packaged, so a required skill placed in
+top-level `skills/` never reaches an installed user.
 
 ## Backend component map
 
