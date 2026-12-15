@@ -1718,7 +1718,11 @@ every ssh child failed with `ssh exited 255: Error: session-manager-plugin is no
 installed` while the plugin sat in `/usr/local/bin`. Every ssh spawn — tunnel,
 token mint, `restart_remote`, the diagnostics probes — therefore goes through
 `token_mint.ssh_spawn_argv_env`: the `ssh` head is resolved against the inherited
-`PATH` only, and the child gets `deploy.engine.tool_spawn_env`, the env the
+`PATH` only (`resolve_ssh_bin`, which logs the file it found and the `PATH`
+entry that matched by the file's folder (`via=cwd` when Windows searched the current
+directory before `PATH` and found it there), or `via=not_found`, at INFO once per process per distinct
+answer, through `program_resolution.resolution_record` with the home folder
+written `~`), and the child gets `deploy.engine.tool_spawn_env`, the env the
 SSM transport's `aws` child is built from. That helper APPENDS the well-known install dirs
 (`/opt/homebrew/bin`, `/usr/local/bin`; on Windows the plugin installer's
 `%ProgramFiles%\Amazon\SessionManagerPlugin\bin` and the CLI v2 installer's

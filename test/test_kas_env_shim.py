@@ -23,6 +23,7 @@ import pytest
 
 from kiro_crew import kas_env_shim
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
+from kiro_crew.program_resolution import home_collapsed
 from kiro_crew.testing.wait import default_timeout
 
 SESSION, AGENT, SERVER, VERSION = "dashboard_chat-shim", "kirocrew", "srv", "a" * 32
@@ -302,9 +303,46 @@ def test_the_windows_child_that_cannot_start_ends_with_the_one_line(monkeypatch,
     assert exc.value.code == 127
     err = capsys.readouterr().err
     assert err == (
+        f"kirocrew: MCP server resolved program: command=server-bin "
+        f"path={home_collapsed(str(tmp_path / 'server-bin'))} via=path[0]\n"
         "kirocrew: MCP server command 'server-bin' could not be started: "
         "The system cannot find the file specified\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "via"),
+    [("server-bin", "path[1]"), (os.path.join("tools", "server-bin"), "given")],
+)
+def test_the_windows_child_logs_the_file_it_starts(monkeypatch, tmp_path, capsys, command, via):
+    """One line names the command, the file and the PATH entry, with no argument or env value."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    real = tools / ("server-bin.cmd" if os.name == "nt" else "server-bin")
+    real.write_text("")
+    real.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    monkeypatch.setattr(kas_env_shim.subprocess, "Popen", lambda argv, **_k: _Proc(0))
+    monkeypatch.setattr(kas_env_shim.os, "_exit", _exit_raises)
+    env = {"PATH": os.pathsep.join([os.curdir, str(tools)]), "TOKEN_FOR_TEST": "value"}
+    with pytest.raises(SystemExit):
+        kas_env_shim._spawn_child([command, "--secret-flag"], env)
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(f"kirocrew: MCP server resolved program: command={command} path=")
+    assert lines[0].endswith(f" via={via}")
+    assert "--secret-flag" not in lines[0] and "value" not in lines[0]
+
+
+def test_a_windows_child_miss_is_logged_before_the_refusal(monkeypatch, tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        kas_env_shim._spawn_child(["zz-no-such-server"], {"PATH": str(tmp_path)})
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == (
+        "kirocrew: MCP server resolved program: command=zz-no-such-server path=- via=not_found"
+    )
+    assert "could not be started" in lines[1]
 
 
 def test_the_windows_child_is_stopped_when_the_launcher_is_interrupted(monkeypatch, tmp_path):
@@ -487,7 +525,7 @@ def test_a_launcher_whose_engine_is_gone_never_starts_the_server(monkeypatch, tm
     _on_fake_windows(monkeypatch, lambda: _Kernel32(parent=0))
     monkeypatch.setattr(kas_env_shim, "_last_error", lambda: 87)
     monkeypatch.setattr(kas_env_shim, "_exit_process", _end)
-    monkeypatch.setattr(kas_env_shim, "windows_child_command", lambda command, env: command)
+    monkeypatch.setattr(kas_env_shim, "windows_child_resolution", lambda c, env: (c, "given"))
     monkeypatch.setattr(kas_env_shim.subprocess, "Popen", lambda argv, **_k: started.append(argv))
     with pytest.raises(_Ended):
         kas_env_shim._spawn_child(["server-bin"], {"PATH": str(tmp_path)})
@@ -518,7 +556,7 @@ def test_a_windows_launcher_joins_its_job_before_the_server_starts(monkeypatch, 
     order: list[str] = []
     module = kas_env_shim if launcher == "kas_env_shim" else stub_fallback
     monkeypatch.setattr(module, "windows_bind_children_to_self", lambda: order.append("job"))
-    monkeypatch.setattr(module, "windows_child_command", lambda command, env: command)
+    monkeypatch.setattr(module, "windows_child_resolution", lambda c, env: (c, "given"))
 
     def _popen(argv, **_kwargs):
         order.append("spawn")
