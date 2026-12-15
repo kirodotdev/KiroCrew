@@ -61,7 +61,8 @@ class _RunClaim:
     #: The run generation drawn at the run's first step (:meth:`RunClaims.next_generation`),
     #: stamped on the record the finalizer merges. None until drawn.
     generation: int | None = None
-    #: ``time.monotonic()`` when the run body started; the reaper's deadline clock.
+    #: ``platform_compat.awake_now()`` when the run body started; the reaper's
+    #: deadline clock, which a host sleep does not move.
     #: None while a manual claim is still parked in its store refresh (the
     #: reaper then measures on the wall clock from ``claimed_at``).
     started_monotonic: float | None = None
