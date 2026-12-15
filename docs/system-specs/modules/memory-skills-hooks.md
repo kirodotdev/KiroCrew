@@ -11127,13 +11127,16 @@ names every phase in order: `matcher`, `gov_capability`, `gov_event`, `gov_hook`
 `spawn`, `communicate`. Each thread-pool hop is split into
 `wait` (until a pool worker started it), `run` (in the worker) and `resume` (until
 the event loop resumed the fire), so a busy pool or a stalled loop shows apart from
-slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path`,
-`hook_cwd` and the status write's `persist`) run on the hook path's own bounded pool
+slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path`
+and `hook_cwd`) run on the hook path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
 per hook before a tool call is approved; every check still runs for each hook.
 `prepare` runs in the caller's context on its own small pool
-(`hook_prepare_executor`, threads `mc-hookprep`), apart from the hop pool.
+(`hook_prepare_executor`, threads `mc-hookprep`), apart from the hop pool, and the
+status write's `persist` on a one-worker pool of its own (`hook_persist_executor`,
+threads `mc-hookpersist`), so saves stalled on a stuck filesystem never hold the
+hop pool.
 `other` is the fire's time outside every phase, and `gc runs` counts the
 collector's runs per generation (`0/1/2`) during the fire. A matcher that does not
 match ends that hook's fire and logs the same way when it was slow. The `hooks.json`
@@ -11646,7 +11649,10 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   by the hook's own timeout, on its own two-worker pool
   (`hook_fire_timing.hook_audit_executor`), so appends stalled on a stuck
   filesystem never hold the hop pool every hook's governance checks run on, nor
-  hold up the gateway's exit (the pool is left out of the exit join); a symlink, a
+  hold up the gateway's exit (the pool is left out of the exit join); with 16
+  appends already queued behind those workers (timed-out ones count until a
+  worker takes them), the append is skipped and the run is a warned failure, so a
+  stuck filesystem costs audit lines, not gateway memory; a symlink, a
   FIFO or a second hard link at the name is refused, so a person who points
   `audit.log` elsewhere with a symlink gets a warned
   failed run there while kiro-cli still follows it. The same command in a Hooks-page hook, a user's
