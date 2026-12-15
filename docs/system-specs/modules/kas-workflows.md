@@ -156,18 +156,32 @@ nobody watches.
   `mcp_<server>_<tool>` in front of the model, so the model sees the two as
   `mcp_kirocrew_core_send_message` and `send_message`.
 - Only a chat agent whose own tools allow what a run's steps do gets the surface
-  (`chat.agent_allows_workflows`): a `"*"` list, a list naming `run_workflow`, or
-  one granting both the shell and file writes (`execute_bash` and `fs_write`, or
-  `shell` and `write`), with neither taken away by `excludedTools`. A run's steps
+  (`chat.agent_allows_workflows`): a `"*"` list, a list reaching `run_workflow`, or
+  one reaching both the shell and file writes, with neither reached by an
+  `excludedTools` entry. An entry is read as Kiro Crew's tool rules read it: `@builtin`,
+  `@builtin/` and `@builtin/*` reach every built-in, a meta capability (`builtin`,
+  `filesystem`, `all`) what it expands into (`META_CAPABILITY_EXPANSION`), and any
+  other entry what Kiro Agent's matcher gives it: an id or tag (`execute_bash`,
+  `shell`, `fs_write`, `write`, `@builtin`, with kiro-cli's other spellings
+  folded), or a `*` or `?` pattern over them. A run's steps
   run as Kiro Agent's own step agents unless its plan names another, each with
   that agent's own tools, which carry the shell and writes. Any other chat's start
   and load say `enabled: false` and add no tool: an agent with no tools (`[]`, the
   guest, lite and knowledge agents, an agent with no list), read tools only (a blank
   agent's `fs_read`, `grep` and `glob`, the Bot Dashboard manager), or a custom list
   missing the shell or writes. The default agent, the team lead and a Bot's chat
-  keep it. A step's call is still judged by the chat's approval mode, the deny
+  keep it, unless the chat's session runs in a remote workspace: there every
+  built-in is replaced by the workspace's tools before this check
+  (`runtime_remote_workspace._remote_workspace_agents`, which also drops a bare
+  `run_workflow`), so no chat agent's list reaches the shell, writes or
+  `run_workflow` and the chat gets no workflows, because a step's own shell
+  and writes would act on this machine, outside the workspace's fence. A step's
+  call is still judged by the chat's approval mode, the deny
   rules, the chat agent file's limits, governance and the hooks ("A step's
-  request", below).
+  request", below). A load that says `enabled: false` for the session its chat
+  was recorded with the surface on drops that record (`chat.forget_workflow_chat`),
+  so Kiro Crew's own workflow routes stop redirecting the chat to a `run_workflow`
+  it no longer has.
 - Every `session/new` and `session/load` of a dashboard chat on Kiro Agent states
   the value, `enabled: true` or `enabled: false`. KAS saves it on the session record
   and keeps it on a load that states none, so a load that said nothing would bring a

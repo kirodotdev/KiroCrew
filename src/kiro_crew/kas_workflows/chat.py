@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -133,8 +133,17 @@ async def wants_workflows(session_key: str) -> bool:
         await asyncio.wait({wiring})
     enabled = await asyncio.to_thread(chat_workflows_enabled)
     if not enabled:
-        _ENABLED_CHATS.pop(_chat_id(session_key), None)
+        forget_workflow_chat(session_key)
     return enabled
+
+
+def forget_workflow_chat(session_key: str) -> None:
+    """Forget that *session_key*'s chat runs with workflows on.
+
+    Called when the switch is off and by a session start or load that turned them
+    off for the chat's agent, so :func:`has_kas_workflows` answers no for it.
+    """
+    _ENABLED_CHATS.pop(_chat_id(session_key), None)
 
 
 def note_workflow_chat(session_key: str, session_id: str) -> None:
@@ -205,47 +214,94 @@ WORKFLOW_CHAT_TOOLS = (
 )
 
 
+class _StepTool(NamedTuple):
+    """A tool a run's steps use, as a ``tools`` or ``excludedTools`` entry reaches it."""
+
+    #: Its ids on Kiro Agent and under Crew's name (``execute_pwsh`` is the shell's
+    #: Windows id, which Kiro Agent's matcher treats as the same tool).
+    ids: frozenset[str]
+    #: Kiro Agent's tags for it (``tools/tool-tags.ts``), which an entry also matches.
+    tags: frozenset[str]
+    #: The permission capability it is evaluated under, which a meta capability
+    #: (``builtin``, ``filesystem``, ``all``) covers (``META_CAPABILITY_EXPANSION``).
+    capability: str
+
+
 #: The tools a run's steps use whatever the chat agent's list says: Kiro Agent's
 #: step agents carry the shell and file writes. A chat agent whose list grants
 #: neither cannot start work it could not do itself.
-_STEP_POWER_TOOLS = frozenset({"execute_bash", "fs_write"})
-#: The tag that names every built-in tool on Kiro Agent, in an exclusion list too.
-_EVERY_BUILTIN = "@builtin"
+_STEP_SHELL = _StepTool(
+    frozenset({"execute_bash", "execute_pwsh"}), frozenset({"shell", "@builtin"}), "shell"
+)
+_STEP_WRITES = _StepTool(frozenset({"fs_write"}), frozenset({"write", "@builtin"}), "fs_write")
+#: The tool that starts a run; a list naming it asks for runs outright.
+_RUN_TOOL = _StepTool(frozenset({"run_workflow"}), frozenset({"@builtin"}), "")
+
+
+def _reaches(entry: str, tool: _StepTool) -> bool:
+    """Whether one ``tools`` or ``excludedTools`` *entry* reaches *tool*, as Crew reads it.
+
+    Every built-in for ``@builtin``, ``@builtin/`` and ``@builtin/*``; a meta
+    capability by what it expands into; otherwise Kiro Agent's matcher
+    (``tools/tool-filter.ts`` ``matchesPattern``): the entry, with kiro-cli's other
+    spellings folded, equal to one of the tool's ids or tags, or a ``*`` / ``?``
+    pattern matching one.
+    """
+    import re
+
+    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
+    from kiro_crew.platform.tool_names import (
+        _ALL_BUILTINS_REFS,
+        KIRO_TOOL_ALIASES,
+        canonical_kiro_cli_tool_name,
+    )
+
+    entry = entry.strip()
+    if entry in _ALL_BUILTINS_REFS:
+        return True
+    if tool.capability and tool.capability in META_CAPABILITY_EXPANSION.get(entry, ()):
+        return True
+    words = tool.ids | tool.tags
+    if "*" in entry or "?" in entry:
+        pattern = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in entry)
+        return any(re.fullmatch(pattern, word) for word in words)
+    name = canonical_kiro_cli_tool_name(entry)
+    return entry in words or KIRO_TOOL_ALIASES.get(name, name) in words
 
 
 def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: str) -> bool:
     """Whether *active_agent*'s definition in *agents* allows what a run's steps do.
 
-    True for a ``"*"`` list, a list naming ``run_workflow``, or one granting both the
-    shell and file writes (:data:`_STEP_POWER_TOOLS`, under kiro-cli's and Kiro
-    Agent's short names alike), when ``excludedTools`` takes neither away. False for
-    any other list, for a definition with no list, and when *agents* holds no
-    definition of *active_agent*: such a chat starts with workflows off.
+    True for a ``"*"`` list, a list reaching ``run_workflow``, or one reaching both
+    the shell and file writes, when no ``excludedTools`` entry reaches either; each
+    entry read as :func:`_reaches` reads it (``@builtin``, a meta capability, a
+    tag or a pattern included). False for any other list, for a definition with no
+    list, and when *agents* holds no definition of *active_agent*: such a chat
+    starts with workflows off.
     """
-    from kiro_crew.platform.tool_names import KIRO_TOOL_ALIASES, canonical_kiro_cli_tool_name
-
-    def names(entries: Any) -> set[str]:
-        if not isinstance(entries, list):
-            return set()
-        out = set()
-        for entry in entries:
-            if isinstance(entry, str) and entry:
-                name = canonical_kiro_cli_tool_name(entry)
-                out.add(KIRO_TOOL_ALIASES.get(name, name))
-        return out
-
     for definition in agents or ():
         if not isinstance(definition, dict) or definition.get("id") != active_agent:
             continue
-        tools = definition.get("tools")
-        excluded = names(definition.get("excludedTools"))
-        if _EVERY_BUILTIN in excluded or excluded & _STEP_POWER_TOOLS:
+        excluded = _entries(definition.get("excludedTools"))
+        if any(_reaches(e, t) for e in excluded for t in (_STEP_SHELL, _STEP_WRITES)):
             return False
+        tools = definition.get("tools")
         if tools == "*":
             return True
-        granted = names(tools)
-        return "*" in granted or "run_workflow" in granted or _STEP_POWER_TOOLS <= granted
+        entries = _entries(tools)
+
+        def granted(tool: _StepTool) -> bool:
+            return any(_reaches(e, tool) for e in entries)
+
+        return granted(_RUN_TOOL) or (granted(_STEP_SHELL) and granted(_STEP_WRITES))
     return False
+
+
+def _entries(value: Any) -> list[str]:
+    """The non-blank string entries of a ``tools`` or ``excludedTools`` *value*; none for a non-list."""
+    if not isinstance(value, list):
+        return []
+    return [e for e in value if isinstance(e, str) and e.strip()]
 
 
 def with_workflow_tools(
@@ -411,6 +467,7 @@ __all__ = [
     "workflow_settings",
     "chat_workflows_enabled",
     "dashboard_wired",
+    "forget_workflow_chat",
     "has_kas_workflows",
     "note_dashboard_wiring",
     "note_workflow_chat",

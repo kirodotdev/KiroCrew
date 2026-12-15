@@ -121,8 +121,10 @@ from kiro_crew.bot_chat_ending_fence import (
 )
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.kas_workflows.chat import agent_allows_workflows as kas_agent_allows_workflows
+from kiro_crew.kas_workflows.chat import forget_workflow_chat as forget_kas_workflow_chat
 from kiro_crew.kas_workflows.chat import is_chat_session_key as kas_is_chat_session_key
 from kiro_crew.kas_workflows.chat import note_workflow_chat as note_kas_workflow_chat
+from kiro_crew.kas_workflows.chat import started_with_workflows as kas_started_with_workflows
 from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
 from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
 from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
@@ -779,6 +781,9 @@ async def load_session(
         loaded_session_id = resume_sid
         if kas_workflows_on:
             note_kas_workflow_chat(session_key, resume_sid)
+        elif kas_started_with_workflows(session_key, resume_sid):
+            # This very session is now without them: its chat's record goes too.
+            forget_kas_workflow_chat(session_key)
     except AcpFrameTooLarge as exc:
         exc.session_start_failed = True
         raise

@@ -165,10 +165,22 @@ async def test_a_chat_agent_whose_tools_do_not_allow_a_run_gets_no_workflows(
         ["execute_bash", "fs_write"],
         ["shell", "write"],
         ["fs_read", "run_workflow"],
+        ["@builtin"],
+        ["@builtin/"],
+        ["@builtin/*"],
+        ["@builtin", "@git"],
+        ["builtin"],
+        ["all"],
+        ["filesystem", "execute_bash"],
+        ["@builtin/shell", "@builtin/write"],
+        ["execute_*", "fs_*"],
+        ["sh*", "wr?te"],
+        ["*_workflow"],
     ],
 )
 def test_a_chat_agent_whose_tools_allow_a_run_gets_workflows(tools):
-    # Given: an agent that allows every tool, the shell and writes, or names run_workflow
+    # Given: an agent whose list, read as Kiro Crew's tool rules read it, gives every
+    # tool, the shell and writes, or run_workflow
     agents = [{"id": "mine", "tools": tools}, {"id": "other", "tools": []}]
 
     # When / Then: the active agent allows workflows; another agent's list is not read
@@ -178,13 +190,87 @@ def test_a_chat_agent_whose_tools_allow_a_run_gets_workflows(tools):
     assert chat.agent_allows_workflows(None, "mine") is False
 
 
-def test_an_excluded_shell_or_write_takes_workflows_away():
-    # Given: an agent whose list grants the shell and writes but excludes one of them
-    for excluded in (["execute_bash"], ["fs_write"], ["@builtin"]):
-        agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
+@pytest.mark.parametrize(
+    "tools",
+    [
+        ["filesystem"],
+        ["@builtin/fs_read", "@git"],
+        ["read", "web"],
+        ["fs_*", "@git"],
+    ],
+)
+def test_a_wide_form_that_gives_no_shell_or_writes_gives_no_workflows(tools):
+    # Given: an agent whose list, read as Kiro Crew's tool rules read it, lacks the
+    # shell or writes
+    agents = [{"id": "mine", "tools": tools}]
 
-        # When / Then: it does not allow a run's steps
-        assert chat.agent_allows_workflows([agent], "mine") is False
+    # When / Then: it does not allow a run's steps
+    assert chat.agent_allows_workflows(agents, "mine") is False
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        ["execute_bash"],
+        ["fs_write"],
+        ["@builtin"],
+        ["@builtin/"],
+        ["@builtin/*"],
+        ["@builtin/shell"],
+        ["shell"],
+        ["write"],
+        ["builtin"],
+        ["all"],
+        ["filesystem"],
+        ["*"],
+        ["fs_*"],
+        ["execute_*"],
+        ["@built*"],
+    ],
+)
+def test_an_excluded_shell_or_write_takes_workflows_away(excluded):
+    # Given: an agent whose list grants every tool but whose exclusions take the shell
+    # or writes away, in any form Kiro Crew's tool rules read
+    agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
+
+    # When / Then: it does not allow a run's steps
+    assert chat.agent_allows_workflows([agent], "mine") is False
+
+
+@pytest.mark.asyncio
+async def test_a_chat_in_a_remote_workspace_gets_no_workflows(monkeypatch):
+    # Given: the switch on, and a chat whose session runs in a remote workspace with
+    # an agent that has the shell and writes on this machine
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    rt, sent = _kas_runtime(monkeypatch)
+    rt._remote_workspace = {"server": {"name": "ws", "args": []}, "workdir": "/guest"}
+
+    # When: the chat's session loads
+    await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+
+    # Then: its built-ins are the workspace's tools, so it is told workflows are off
+    params = sent[0][1]
+    assert _workflows_meta(params) == {"enabled": False}
+    (agent,) = params["_meta"]["kiro"]["customAgents"]
+    assert "execute_bash" not in agent["tools"] and "run_workflow" not in agent["tools"]
+    assert not chat.started_with_workflows("chat-abc", "sid-1")
+
+
+@pytest.mark.asyncio
+async def test_a_load_that_turns_workflows_off_forgets_the_chats_record(monkeypatch):
+    # Given: a chat whose session loaded with workflows on
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    rt, _sent = _kas_runtime(monkeypatch)
+    await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+    assert chat.started_with_workflows("chat-abc", "sid-1")
+
+    # When: its agent's list is narrowed and the same session loads again
+    rt, sent = _kas_runtime(monkeypatch, tools=["fs_read"])
+    await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+
+    # Then: the load says off, and the chat is no longer recorded with workflows
+    assert _workflows_meta(sent[0][1]) == {"enabled": False}
+    assert not chat.started_with_workflows("chat-abc", "sid-1")
 
 
 def test_workflow_tools_join_only_the_active_agents_list_without_mutating_it():
