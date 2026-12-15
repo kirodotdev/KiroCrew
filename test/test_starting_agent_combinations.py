@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from source_corpus import parsed_candidates, untraced
 from test_session_create_backend_guards import (  # noqa: F401 - fixtures are found by name
     _CALLER,
     _HOOKED,
@@ -157,17 +158,24 @@ _STARTS = {
 }
 
 
-def _agent_args(path: Path, call: str) -> list[ast.expr]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+#: The session-start calls whose ``agent=`` must come from ``requested_start_agent``.
+_HAND_SPELLED_CALLS = ("get_or_create", "acquire")
+
+
+def _agent_args(tree: ast.AST, calls: tuple[str, ...]) -> list[ast.expr]:
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-        if name == call:
+        if name in calls:
             found.extend(k.value for k in node.keywords if k.arg == "agent")
     return found
+
+
+def _parse(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
 def _is_starting_agent(expr: ast.expr) -> bool:
@@ -184,12 +192,16 @@ def test_every_chat_start_takes_its_agent_from_the_one_function():
 
     root = Path(kiro_crew.__file__).parent
     for rel, call in sorted(_STARTS):
-        args = _agent_args(root / rel, call)
+        args = _agent_args(_parse(root / rel), (call,))
         assert args, f"{rel}: no {call}(agent=...) left to scan"
         assert all(_is_starting_agent(a) for a in args), f"{rel}: {call} builds its own agent"
-    # No start under src/ spells the chat's agent by hand any more.
-    for path in sorted(root.rglob("*.py")):
-        for call in ("get_or_create", "acquire"):
-            for arg in _agent_args(path, call):
+    # No start under src/ spells the chat's agent by hand any more. A call to one of
+    # these names spells the name in the file's NFKC-folded text, so only the files
+    # holding one are parsed, each once, with the coverage tracer off.
+    with untraced():
+        for path, _text, tree in parsed_candidates(
+            require_any=_HAND_SPELLED_CALLS, skip_syntax_errors=False
+        ):
+            for arg in _agent_args(tree, _HAND_SPELLED_CALLS):
                 text = ast.unparse(arg)
                 assert "slot.agent" not in text or _is_starting_agent(arg), (path, text)
