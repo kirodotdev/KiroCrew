@@ -6,9 +6,9 @@ is, without Crew's session context, only where the provider's backend has
 backend here: the one the old ``is_kiro_backend`` or ``is_kas_backend`` check
 gave. The CLI turn itself is driven in ``test_cli_chat_context.py``.
 
-``SessionCapabilities.loads_global_steering`` is the narrower half: a harness
-that loads the global ``~/.kiro/steering`` tree itself, so a member's essential
-context leaves its copy out (driven end to end in ``test_essential_delivery.py``).
+``SessionCapabilities.loads_steering_natively`` also says the harness loads the
+global ``~/.kiro/steering`` tree itself, so a member's essential context leaves
+its copy out (driven end to end in ``test_essential_delivery.py``).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def test_only_kas_loads_the_global_steering_tree_itself(backend: str) -> None:
     from kiro_crew.context_assembly.member import harness_loads_global_steering
 
     expected = backend == ACP_BACKEND_KAS
-    assert capabilities_for(backend).loads_global_steering is expected
+    assert capabilities_for(backend).loads_steering_natively is expected
     assert harness_loads_global_steering(provider_label_for_backend(backend)) is expected
 
 
@@ -51,7 +51,7 @@ def test_a_label_no_backend_carries_loads_no_global_steering(label: str | None) 
     from kiro_crew.context_assembly.member import harness_loads_global_steering
 
     assert harness_loads_global_steering(label) is False
-    assert capabilities_for("some-harness-nobody-registered").loads_global_steering is False
+    assert capabilities_for("some-harness-nobody-registered").loads_steering_natively is False
 
 
 def test_a_relocated_kiro_home_keeps_the_essentials_copy(

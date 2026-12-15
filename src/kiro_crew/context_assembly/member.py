@@ -41,7 +41,7 @@ def harness_loads_global_steering(provider_type: str | None) -> bool:
     """Whether the harness behind *provider_type* loads ``~/.kiro/steering`` itself.
 
     Asked of the backend that carries the label
-    (``SessionCapabilities.loads_global_steering``). A label no known backend
+    (``SessionCapabilities.loads_steering_natively``). A label no known backend
     carries, ``None`` and ``""`` answer False.
 
     shortcut: the harness reads the tree under its Kiro home (``KIRO_HOME``), while
@@ -54,7 +54,7 @@ def harness_loads_global_steering(provider_type: str | None) -> bool:
     from kiro_crew.config.paths import kiro_home
 
     backend = backend_of_provider_label(provider_type)
-    if backend is None or not capabilities_for(backend).loads_global_steering:
+    if backend is None or not capabilities_for(backend).loads_steering_natively:
         return False
     return os.path.realpath(kiro_home()) == os.path.realpath(Path.home() / ".kiro")
 

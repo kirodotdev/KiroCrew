@@ -4532,9 +4532,9 @@ files and the project's `CLAUDE.md` links to or imports it; a profile validation
 pass keeps it. The global `~/.kiro/steering` documents are left out where the
 harness loads that tree itself
 (`context_assembly.member.harness_loads_global_steering`, read from
-`SessionCapabilities.loads_global_steering`): KAS, while its Kiro home
-(`KIRO_HOME`) is the host `~/.kiro` the snapshot reads; under a relocated Kiro
-home the snapshot keeps its copy. kiro-cli, Claude Code and every other harness
+`SessionCapabilities.loads_steering_natively`, the field the folder-steering
+dedup reads): KAS, while its Kiro home (`KIRO_HOME`) is the host `~/.kiro` the
+snapshot reads; under a relocated Kiro home the snapshot keeps its copy. kiro-cli, Claude Code and every other harness
 keep them, and so does a profile validation pass. The native skill
 projection keeps each template's declared resources unchanged. The verdict is
 computed once per normal turn, where the harness is known, and handed to the
