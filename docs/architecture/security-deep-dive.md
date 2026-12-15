@@ -844,6 +844,12 @@ persistence targets such as `~/.bashrc` or `~/.zshrc` are not: they are not
 credential stores, and blocking the whole home directory would make the agent
 useless for its normal work. An agent write there is therefore a real persistence
 vector, mitigated only by the approval gate and the destructive-command rules.
+On Linux the namespace sandbox narrows this: the folders whose files a program
+outside the sandbox runs later (user units, session-bus services, autostart, user
+tmpfiles rules) and the existing files their links reach are read-only at every tier, and existing shell start files and global git files are
+read-only at `cc` and `strict`. A start file that does not exist yet can still be
+created there, and at `standard` they stay writable
+(`docs/system-specs/modules/security.md`, `sandbox_run_later`).
 
 **Resource ceilings depend on the platform.** Linux uses cgroup v2 for
 subtree process and memory ceilings when delegation is available. Windows ACP
