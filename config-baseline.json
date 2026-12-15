@@ -13442,7 +13442,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Default shell",
-      "help": "Shell the built-in terminal launches — an absolute path or a command on PATH. Empty = the system default ($SHELL).",
+      "help": "Shell the built-in terminal launches — an absolute path or a command on PATH. Empty = $SHELL on macOS and Linux, Windows PowerShell on Windows.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -13484,7 +13484,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Default working directory",
-      "help": "Directory a terminal opens in when the chat passes no project directory of its own. Empty = $HOME.",
+      "help": "Directory a terminal opens in when the chat passes no project directory of its own. Empty = your home folder.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""

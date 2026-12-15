@@ -484,18 +484,18 @@ def _init_database(self: VectorMemoryStore) -> None:
                     exc,
                 )
         # A store provisioned before records kept an incarnation token gets the table
-        # here, before any write: every accepted write records a token in it.
-        if not self._db.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name='memory_record_incarnation'"
-        ).fetchone():
-            from kiro_crew.memory_record_metadata import INCARNATION_TABLE_SQL
-
+        # here, before any write: every accepted write records a token in it. This path
+        # never reconciles, so the triggers that start and keep a life are installed here.
+        if not record_meta.life_trigger_is_current(self._db):
             try:
                 with self._db:
-                    self._db.execute(INCARNATION_TABLE_SQL)
+                    self._db.execute("BEGIN IMMEDIATE")  # no writer lands between the DDL
+                    self._db.execute(record_meta.INCARNATION_TABLE_SQL)
+                    record_meta.install_life_trigger(self._db)
             except sqlite3.OperationalError as exc:
                 logger.warning(
-                    "member memory: could not add the incarnation table to %s; will retry: %s",
+                    "member memory: could not add the incarnation table or its triggers "
+                    "to %s; will retry: %s",
                     self._db_path,
                     exc,
                 )

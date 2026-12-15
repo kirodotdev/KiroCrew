@@ -115,6 +115,8 @@ export interface DecisionsLocalModel {
   download_bytes: number
   /** Weights and environment are already on this machine. Absent on an older gateway. */
   installed?: boolean
+  /** Every weight file is verified on this machine, even when its environment never built. Absent on an older gateway. */
+  downloaded?: boolean
 }
 
 /** What the gateway is doing with the local model it runs (`decisions/local_runtime.py`). */
@@ -139,6 +141,8 @@ export interface DecisionsLocalRuntimeData {
 
 export interface DecisionsProviderData {
   presets: DecisionsLocalModel[]
+  /** This host's glibc and the one the presets' torch needs, when it is older; `null` otherwise. Absent on an older gateway. */
+  host_glibc?: { found: string; required: string } | null
   /** `jev`, `none` (no decision model), a preset id, or `custom` for an address set by hand in config.json. */
   active: string
   configured_endpoint: string

@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from functools import cache
 from typing import TYPE_CHECKING, Any
@@ -200,12 +201,49 @@ def resolve_system_tts() -> tuple[str, str] | None:
         # instead would produce a provider that reports available and then
         # fails on every call.
         found = trusted_system_bin("powershell")
-        return (SYSTEM_ENGINE_SAPI, found) if found else None
+        return (SYSTEM_ENGINE_SAPI, found) if found and _powershell_full_language(found) else None
     for name in ("espeak-ng", "espeak"):
         found = trusted_system_bin(name)
         if found:
             return (SYSTEM_ENGINE_ESPEAK, found)
     return None
+
+
+@cache
+def _powershell_full_language(powershell: str) -> bool:
+    """Return False when *powershell* answers a language mode other than FullLanguage.
+
+    Both SAPI scripts load System.Speech with ``Add-Type`` and ``New-Object``,
+    which Constrained Language Mode (what an AppLocker or WDAC policy imposes)
+    refuses, so on such a host the engine is present and every call fails. The
+    mode comes from the host's policy, so one probe per process answers it; its
+    argv is fixed and its environment scrubbed, as for the voice listing. A probe
+    that cannot run says nothing about the mode and leaves the engine reported.
+    """
+    try:
+        proc = platform_compat.run_killing_tree_on_timeout(
+            [
+                powershell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-NoLogo",
+                "-Command",
+                "$ExecutionContext.SessionState.LanguageMode",
+            ],
+            env=scrub_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+            creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("Windows PowerShell language mode probe failed to run")
+        return True
+    mode = proc.stdout.decode(errors="replace").strip() if proc.returncode == 0 else ""
+    if mode and mode != "FullLanguage":
+        logger.warning("Windows PowerShell is not in FullLanguage mode; no built-in voice")
+        return False
+    return True
 
 
 async def resolve_system_tts_async() -> tuple[str, str] | None:

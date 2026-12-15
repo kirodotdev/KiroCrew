@@ -1181,14 +1181,13 @@ def _provider_payload() -> dict:
     from kiro_crew.decisions import gate as _gate
     from kiro_crew.decisions import impl_sagemaker, local_models
     from kiro_crew.decisions.capability import PROVIDER_SAGEMAKER, denied_sides
-    from kiro_crew.decisions.local_runtime import get_runtime
+    from kiro_crew.decisions.local_runtime import get_runtime, host_glibc_too_old, presets_payload
 
     cfg = live.snapshot() or KiroCrewConfig.load()
     provider = getattr(getattr(cfg, "decisions", None), "provider", None)
     endpoint = _gate.configured_endpoint(cfg)
     model = getattr(provider, "model", "")
     runtime = get_runtime()
-    installed = set(runtime.installed_ids())
     status = runtime.status()
     active = local_models.active_id(endpoint, model)
     sagemaker = configured_sagemaker(endpoint)
@@ -1224,10 +1223,10 @@ def _provider_payload() -> dict:
         active = local_models.PRESET_NONE
         configured_refused = True
     payload = {
-        "presets": [
-            {**local_models.as_payload(m), "installed": m.id in installed}
-            for m in local_models.LOCAL_MODELS
-        ],
+        "presets": presets_payload(runtime),
+        # This host's glibc and the presets' floor when it is older, so the card draws
+        # every preset not available with that floor; null otherwise.
+        "host_glibc": host_glibc_too_old(),
         # The server the gateway runs for the chosen preset: downloading, installing,
         # starting, running or error. ``idle`` when no local preset is wanted.
         "runtime": status,

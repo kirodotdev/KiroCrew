@@ -30,7 +30,8 @@ from kiro_crew.mcp_shared import DEFERRED_STEP_WORKERS, DeferredTool
 from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.subagent_read_collected import post_mark_collected
-from kiro_crew.validation import (
+from kiro_crew.validation import (  # noqa: F401 -- MAX_MEDIUM_STRING: the facade serves it
+    MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
     MAX_RESPONSE_LEN,
     MAX_SHORT_STRING,
@@ -275,12 +276,18 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return result_text
 
     # Validate individual agent entries (schema guarantees dict entries)
-    for entry in agents_input:
+    refused: dict[int, str] = {}
+    for i, entry in enumerate(agents_input):
         p = entry.get("prompt", "")
         if not isinstance(p, str):
             return "Error: each agents[] member's 'prompt' must be a string"
-        if len(p) > MAX_MEDIUM_STRING:
-            entry["prompt"] = p[:MAX_MEDIUM_STRING]
+        if len(p) > MAX_LONG_STRING:
+            # A brief takes spawn_run's bound. Past it this member alone is refused,
+            # in the validator's words, and never posted: a cut one loses its end.
+            refused[i] = (
+                f"agents[{i}].prompt: exceeds max length {MAX_LONG_STRING} "
+                f"(got {len(p)}, trim {len(p) - MAX_LONG_STRING} chars)"
+            )
         a = entry.get("agent_or_mode") or ""
         if not isinstance(a, str):
             # A non-string here is unbounded by the length clamp below and
@@ -289,10 +296,22 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         if len(a) > MAX_SHORT_STRING:
             entry["agent_or_mode"] = a[:MAX_SHORT_STRING]
 
+    # The parked step retains its members until each is submitted, so it keeps
+    # only the two bounded fields it reads; any other key a caller sent is
+    # dropped here, as the blocking tool ignored it.
+    pending = [
+        {"prompt": entry["prompt"], "agent_or_mode": entry.get("agent_or_mode") or ""}
+        for i, entry in enumerate(agents_input)
+        if i not in refused and entry.get("prompt", "").strip()
+    ]
+    if refused and not pending:
+        # No member is left to spawn, so the call itself is the refusal.
+        return "Error: " + "\n".join(refused.values())
+
     # One-line allowed-only audit, mirroring spawn_run: a one-task call is only
     # visible here now that the solo gate is gone, so log it to keep the
     # one-task rate measurable without reviving the removed gate.
-    if sum(1 for e in agents_input if e.get("prompt", "").strip()) == 1:
+    if len(pending) == 1:
         mcp_core.sel().log_api_access(
             caller="internal",
             operation="spawn.solo",
@@ -309,15 +328,6 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         metadata={"agent_count": len(agents_input)},
     )
 
-    # The parked step retains its members until each is submitted, so it keeps
-    # only the two clamped fields it reads; any other key a caller sent is
-    # dropped here, as the blocking tool ignored it.
-    pending = [
-        {"prompt": entry["prompt"], "agent_or_mode": entry.get("agent_or_mode") or ""}
-        for entry in agents_input
-        if entry.get("prompt", "").strip()
-    ]
-
     try:
         max_wait = float(os.environ.get("KIROCREW_SPAWN_SUB_AGENTS_MAX_WAIT", "7200"))
     except (TypeError, ValueError):
@@ -328,7 +338,8 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         mcp_servers = args.get("mcp_servers")
     return _SubAgentsStep(
         sa_ids=[],
-        sa_errors=[],
+        # The refused members did not start; the reply lists them with the others.
+        sa_errors=list(refused.values()),
         parent_session=parent_session,
         max_wait=max_wait,
         inline_result=_inline_result,

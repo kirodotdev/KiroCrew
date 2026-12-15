@@ -503,7 +503,9 @@ that stops a second run also stops a retry. A save writes each held steer that
 is not marked delivered into the saved queue (`deferred_steer.saved_queue_entries`)
 as the plain queued peer send the teardown would make of it, at the head in send
 order, so a gateway restart hands it back as that queue card; a marked steer is
-left out, so a restart never runs it twice. The live slot keeps its held list, and
+left out, so a restart never runs it twice. The held steers spend the saved queue's
+count cap and byte budget (`MAX_DURABLE_QUEUE_BYTES`) ahead of the queue, so a
+steer past them is left out of the save and logged. The live slot keeps its held list, and
 a hold starts the queue write as a queued send does. Admission
 closes at the start of each turn hand-off, so a steer sent while a turn ends is
 queued for the next turn instead of held. A running target whose client cannot

@@ -98,6 +98,7 @@ _SOURCES = (
     _SRC / "cli_server.py",
     _SRC / "cli_server_peer.py",
     _SRC / "cli_server_requests.py",
+    _SRC / "cli_server_status.py",
     _SRC / "cli_server_stop.py",
     _SRC / "cli_server_restart.py",
     _SRC / "cli_restart_idle.py",

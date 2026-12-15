@@ -1297,6 +1297,7 @@ def _cron_preview(args: argparse.Namespace) -> None:
         KeptMcpServers,
         Report,
         Skip,
+        _keep_returned,
         _redact_deep,
         _scanned_tool_args,
         resolve_script_path,
@@ -1377,14 +1378,17 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self.job = _PreviewJob()
             # Bare on purpose: the preview presents no cron identity to its servers.
             self._kept_servers = KeptMcpServers()
+            self._returned: dict[str, str] = {}
 
         def call_tool(self, server: str, tool: str, args: dict) -> str:
-            # The argument scan and one server per name kept for the run, stopped by
-            # close() once the script returns (same as production ScriptContext.call_tool)
+            # The argument scan, told what the same server returned earlier in the run, and
+            # one server per name kept for the run, stopped by close() once the script
+            # returns (same as production ScriptContext.call_tool)
             outcome = "ok"
             try:
-                safe_args = _scanned_tool_args(server, tool, args)
+                safe_args = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
                 result = self._kept_servers.call_tool(server, tool, safe_args)
+                _keep_returned(self._returned, server, result)
             except Exception:
                 outcome = "error"
                 raise
