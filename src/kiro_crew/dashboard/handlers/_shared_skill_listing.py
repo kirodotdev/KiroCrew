@@ -492,14 +492,31 @@ def _load_parsed_agents() -> list[tuple[str, dict[str, Any], Path]]:
     (sidecars, symlink loops, sensitive targets, oversized files, and
     invalid JSON are skipped best-effort rather than 500ing the response).
     Rows are shared with that cache: treat them as read-only.
+
+    Kiro Crew's own generated specs (a side turn's ``<agent>--readonly`` copy,
+    an app launch copy) are left out, as every agent picker leaves them out
+    (:func:`~kiro_crew.agent_discovery.is_internal_agent_spec`): none of them is
+    an agent a person can pick, and a copy of an agent's ``resources`` would
+    credit each of its skills to a second name.
     """
+    # Imported here: every module-level name of this family is served by the
+    # ``_shared`` facade, and these are not part of that surface.
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_discovery import is_internal_agent_spec
+
     parsed: list[tuple[str, dict[str, Any], Path]] = []
     for agents_dir in _agent_dirs():
         for data, agent_path in parsed_agent_specs(
             agents_dir, operation="skills_loaded_by_agents", source="dashboard"
         ):
-            name = data.get("name") or agent_path.stem
-            parsed.append((str(name), data, agent_path))
+            name = str(data.get("name") or agent_path.stem)
+            row = SimpleNamespace(
+                name=name, filename=agent_path.name, description=data.get("description")
+            )
+            if is_internal_agent_spec(row):
+                continue
+            parsed.append((name, data, agent_path))
     return parsed
 
 
