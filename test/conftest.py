@@ -503,6 +503,8 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
+    _fresh_spawn_guard_locks,
+    _fresh_telegram_approval_nonces,
 )
 from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
     _dev_fleet_backend_lease_client,
