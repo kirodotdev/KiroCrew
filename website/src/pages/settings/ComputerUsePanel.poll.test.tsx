@@ -27,6 +27,13 @@ const POLL_MS = 5000
 const POLL_MAX_MS = 180_000
 
 const MAC_NATIVE = setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native', version: '' } })
+/** A Mac at the desktop check: the only place the card shows the grant rows and their Open shortcut. */
+const MAC_AT_CHECK = setupDoc('not_configured', {
+  platform: 'macos',
+  session: { kind: 'aqua' },
+  driver: { kind: 'native', version: '' },
+  steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+})
 
 function config(platform: string, permissions: Partial<ComputerUsePermissions>): ComputerUseConfigData {
   return {
@@ -42,7 +49,7 @@ function config(platform: string, permissions: Partial<ComputerUsePermissions>):
     screenshot_jpeg_quality: 55,
     allowed_apps: [],
     extra_denied_apps: [],
-    permissions: { accessibility: 'granted', screen_recording: 'granted', responsible_hint: '', ...permissions },
+    permissions: { accessibility: 'granted', screen_recording: 'granted', responsible: { kind: 'unknown', name: '' }, ...permissions },
     limits: { max_tree_nodes: [1, 5000], screenshot_max_px: [320, 4096] },
   }
 }
@@ -92,7 +99,7 @@ describe('ComputerUsePanel grant poll', () => {
   })
 
   it('re-reads Screen Recording on macOS while Accessibility is already granted', async () => {
-    await mount(config('macos', { accessibility: 'granted', screen_recording: 'missing' }), MAC_NATIVE)
+    await mount(config('macos', { accessibility: 'granted', screen_recording: 'missing' }), MAC_AT_CHECK)
     await openMore()
     expect(screen.getByTestId('cu-status-screen-recording')).toHaveTextContent('Not allowed')
     getConfig.mockResolvedValue(config('macos', { accessibility: 'granted', screen_recording: 'granted' }))
@@ -136,7 +143,7 @@ describe('ComputerUsePanel grant poll', () => {
   })
 
   it('restarts the bound on each Open click, without an extra read', async () => {
-    await mount(config('macos', { accessibility: 'missing', screen_recording: 'granted' }), MAC_NATIVE)
+    await mount(config('macos', { accessibility: 'missing', screen_recording: 'granted' }), MAC_AT_CHECK)
     await openMore()
     await tick(POLL_MAX_MS)
     const atBound = getConfig.mock.calls.length

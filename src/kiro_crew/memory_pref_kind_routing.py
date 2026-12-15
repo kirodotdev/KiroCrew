@@ -27,7 +27,7 @@ touched.
   ``project.*``. A failed call raises :class:`KindLabelUnavailable` and the pass
   takes kind routing's failure path. Stored rows are never changed.
 
-The log follows :mod:`kiro_crew.memory_fact_origin_gate`: the store's
+The log follows :mod:`kiro_crew.memory_kind_routing`: the store's
 ``memory_meta`` table, keys and counts only, never a value:
 
 * one counter row per UTC day (``memory_pref_kind_log:counts:<day>``), by mode and

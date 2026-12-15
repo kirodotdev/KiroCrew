@@ -695,7 +695,9 @@ attributes takes the attribute-keeping merge pattern before its next tag.
 
 The standalone Python client in `packages/kirocrew-client-py/` is the one
 package this repository publishes to PyPI from a tag, as `kirocrew-client`.
-Until its first release is on PyPI, install it from a source checkout.
+The install lines in the docs pin the version (`kirocrew-client==<version>`),
+so a release bumps them with `pyproject.toml`;
+`packages/kirocrew-client-py/tests/test_packaging.py` checks they match.
 `publish-client-py.yml` runs on a pushed `kirocrew-client-v<version>` tag, and
 fails unless the tag version equals the `version` in
 `packages/kirocrew-client-py/pyproject.toml`. It copies the repository's

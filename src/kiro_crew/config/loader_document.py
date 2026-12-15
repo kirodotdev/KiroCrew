@@ -458,7 +458,13 @@ def _refuse_vault_env_plaintext(
     """
     agent = data.get("agent") if isinstance(data, dict) else None
     mapping = agent.get(key) if isinstance(agent, dict) else None
-    plaintext = _sections.deepseek_env_plaintext_keys(mapping)
+    # A base URL under agent.strands_env is an address, not a key: plain text is
+    # allowed there, and the spawn checks it.
+    plaintext = (
+        _sections.strands_env_plaintext_keys(mapping)
+        if key == "strands_env"
+        else _sections.deepseek_env_plaintext_keys(mapping)
+    )
     if not plaintext:
         return
     names = ", ".join(repr(name) for name in plaintext)

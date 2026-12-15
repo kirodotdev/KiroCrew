@@ -1043,7 +1043,7 @@ def token_auth_middleware(
         if path in _BYPASS_EXACT:
             return await handler(request)  # type: ignore[operator]
         # Method-scoped exact bypasses; other methods meet the ordinary token gate.
-        if _exact_method_bypass(path, request.method):
+        if _exact_method_bypass(path, request.method, request):
             return await handler(request)  # type: ignore[operator]
         # Icon files: anchored regex with bounded digit count to prevent
         # ReDoS and ensure only legitimate PWA icon paths bypass auth.
@@ -1730,6 +1730,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CONNECTOR_CONNECT_PATH,
         CREW_OAUTH_CALLBACK_PATH,
         CSRF_EXEMPT_EXACT_METHODS,
+        ENTRY_TOKEN_PATH,
         LOCAL_AUTH_AUTHORIZE_PATH,
         LOCAL_AUTH_METADATA_PATH,
         LOCAL_AUTH_REVOKE_PATH,

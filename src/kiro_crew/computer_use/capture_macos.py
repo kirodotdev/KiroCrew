@@ -45,6 +45,10 @@ before anything leaves the process. The owner's live stream is the one other
 caller: :mod:`live_capture_macos` walks the window again and captures it through
 :func:`capture_window_frame`, the same floor and re-check without the spool.
 
+The setup desktop check measures a frame through :func:`measure_snapshot_image`:
+the same floor, window re-check and encode, with the bytes kept in memory only.
+Nothing is spooled, so no file is written and nothing can be relayed.
+
 Accepted residual risk, stated here because a reviewer will find it: the persisted
 JPEGs live in a ``0o700`` temp dir the agent can reach with ``fs_read``. That is
 the posture the browse module already ships. Computer use widens WHAT can be in
@@ -235,6 +239,21 @@ def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapsh
     return replace(snap, image_jpeg=raw, image_width=width, image_height=height)
 
 
+def measure_snapshot_image(snap: Snapshot, *, max_px: int = MIN_SCREENSHOT_MAX_PX) -> Snapshot:
+    """Capture and encode *snap*'s window for the desktop check, and keep nothing.
+
+    :func:`capture_window_frame` at the smallest long edge: the same floor, window
+    re-check and encode as :func:`capture_snapshot_image`, so a window the floor
+    withholds comes back unchanged, and a capture that attaches nothing sets the same
+    ``image_omitted`` code. A frame sets ``image_jpeg`` and the encoded size, so the
+    caller can measure it, and nothing is spooled: no file is written and no
+    ``image_path`` is set, so nothing can relay it. The capture is a direct one, so on
+    macOS 15 and later it is what makes macOS ask whether the responsible app may
+    capture the screen. Never raises.
+    """
+    return capture_window_frame(snap, max_px=max_px, quality=DEFAULT_SCREENSHOT_JPEG_QUALITY)
+
+
 def _window_identity(window_id: int) -> "WindowIdentity | None":
     """The window's owner, layer and bounds now, or ``None`` when they cannot be read."""
     try:
@@ -396,6 +415,7 @@ __all__ = [
     "capture_snapshot_image",
     "capture_window_frame",
     "ensure_shots_dir",
+    "measure_snapshot_image",
     "persist_jpeg",
     "shots_dir",
     "trim_shots_dir",

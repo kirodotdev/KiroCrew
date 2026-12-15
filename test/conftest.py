@@ -437,6 +437,9 @@ from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
 )
+from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_browser_windows,
+)
 from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_chat_slot_crew_log_budgets,
 )

@@ -333,7 +333,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         """``"held"`` / ``"loaded"`` per :attr:`local_memory_held`, else ``""``. A str,
         so the shared runtime's harness-state read forwards it (``AcpProvider``)."""
         held = self.local_memory_held
-        return "" if held is None else ("held" if held else "loaded")
+        if held is None:
+            return ""
+        return "held" if held else "loaded"
 
     @property
     def local_memory_held(self) -> bool | None:

@@ -28,7 +28,9 @@ A folder is removable when nothing that still runs would notice it going:
 
 Archived sessions do not keep a folder, except one inside a Bot's home. Deleting the folder leaves them in
 Older Sessions, unfiled, the same as the single-folder delete does: a
-``folder_id`` that names no folder is ignored when the history is read.
+``folder_id`` that names no folder is ignored when the history is read. While
+the session store cannot be listed in full, those archived sessions are
+unknown, so the request deletes nothing, as for an unreadable cron store.
 
 Top-level folders are spared unless the request asks for them. They are the
 ones a person usually made by hand, while the deep ones are what agents leave
@@ -70,9 +72,9 @@ from kiro_crew.dashboard.chat_folders import (
     _CHAT_FOLDER_PENDING_ICON_TASKS,
     _audit_origin,
     _effective_request_app,
-    _folder_history_counts,
     _prune_icon_tasks_from_other_loops,
     _refuse_unattributable_caller,
+    archived_folder_counts,
 )
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
@@ -394,9 +396,17 @@ class _CronUnreadable(Exception):
     """The cron store was busy or unreadable."""
 
 
+class _HistoryUnreadable(Exception):
+    """The session store was not listed in full, so archived sessions are unknown."""
+
+
 def _unreadable(exc: Exception) -> web.Response:
     logger.warning("folder cleanup: refused, %s", type(exc).__name__, exc_info=exc)
-    return _cron_unreadable() if isinstance(exc, _CronUnreadable) else _config_unreadable()
+    if isinstance(exc, _CronUnreadable):
+        return _cron_unreadable()
+    if isinstance(exc, _HistoryUnreadable):
+        return _history_unreadable()
+    return _config_unreadable()
 
 
 def _cron_unreadable() -> web.Response:
@@ -414,6 +424,16 @@ def _config_unreadable() -> web.Response:
         {
             "error": "channel settings could not be read, so no folder was deleted",
             "code": "config_unreadable",
+        },
+        status=503,
+    )
+
+
+def _history_unreadable() -> web.Response:
+    return web.json_response(
+        {
+            "error": "archived sessions could not be read, so no folder was deleted",
+            "code": "history_unreadable",
         },
         status=503,
     )
@@ -549,7 +569,11 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
         # The archive scan is a synchronous walk of the session store; keep it
         # off the loop like the folder list read does.
         loop = asyncio.get_running_loop()
-        history = await loop.run_in_executor(discovery_executor(), _folder_history_counts, state)
+        history, listed = await loop.run_in_executor(
+            discovery_executor(), archived_folder_counts, state
+        )
+        if not listed:
+            return _unreadable(_HistoryUnreadable())
         # Read committed folder state under the store lock: an unlocked read
         # could see a mutation whose write is about to be rolled back.
         # A root preview shows the tree once its sessions are closed.
@@ -620,7 +644,11 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
         # and is seen here -- or runs after and finds the folder gone.
         jobs, default_ids, referents["names"] = await _referents()
         loop = asyncio.get_running_loop()
-        history = await loop.run_in_executor(discovery_executor(), _folder_history_counts, state)
+        history, listed = await loop.run_in_executor(
+            discovery_executor(), archived_folder_counts, state
+        )
+        if not listed:
+            raise _HistoryUnreadable()
         referents["archived"] = {fid for fid, n in history.items() if n}
         # The default folder is kept the way a job's folder is: as occupied.
         referents["jobs"] = jobs | default_ids
@@ -648,7 +676,7 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
 
     try:
         removed = await state.mutate_folders(_prune, prepare=_prepare)
-    except (_CronUnreadable, _ConfigUnreadable) as exc:
+    except (_CronUnreadable, _ConfigUnreadable, _HistoryUnreadable) as exc:
         return _unreadable(exc)
     _prune_icon_tasks_from_other_loops(asyncio.get_running_loop())
     for fid in removed:
