@@ -451,7 +451,7 @@ class _WorkflowSessionWorker:
                 # can do that (``AcpProvider.new_conversation``), so the next step does
                 # not wait for the engine's ``_kiro/session/delete``.
                 if self._fabric and _takes_background_end(new_conv):
-                    await new_conv(end_old_in_background=True)
+                    await prov.new_conversation(end_old_in_background=True)
                 else:
                     await prov.new_conversation()
                 await self._reapply_effort()
@@ -502,9 +502,9 @@ class _WorkflowSessionWorker:
         try:
             prov.set_delete_delay(await self._configured_delete_delay())
             if _takes_background_end(new_conv):
-                await new_conv(end_old_in_background=True)
+                await prov.new_conversation(end_old_in_background=True)
             else:
-                await new_conv()
+                await prov.new_conversation()
             await self._reapply_effort()
         except Exception:
             logger.debug(
