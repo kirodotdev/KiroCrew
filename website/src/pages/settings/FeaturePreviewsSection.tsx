@@ -403,17 +403,6 @@ export function FeaturePreviewsSection() {
             onChange={v => setPreviewFlag(PREVIEW_WORKER_GRILL, v)}
           />
         )}
-        {/* Usage limit windows (`usage_limit_windows`): a gateway switch
-            (`usage_limit_contract.usage_limit_windows_on`). NO ingress button: the
-            windows show on a limit's error card and in the usage readout. */}
-        {!previewsOff && (
-          <SettingsToggle
-            label={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')}
-            hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows_desc')}
-            checked={usageLimitWindows}
-            onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS, v)}
-          />
-        )}
         {/* Worker guidance for conductor chats (`conductor_worker_guidance`): a
             gateway switch read at each conductor turn and dispatch
             (`worker_guidance.py`). NO ingress button: the chip appears on the
@@ -604,6 +593,17 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.kas_subagents_desc')}
             checked={kasSubagents}
             onChange={v => setPreviewFlag(PREVIEW_KAS_SUBAGENTS, v)}
+          />
+        )}
+        {/* Usage limit windows (`usage_limit_windows`): a gateway switch
+            (`usage_limit_contract.usage_limit_windows_on`). NO ingress button: the
+            windows show on a limit's error card and in the usage readout. */}
+        {!previewsOff && (
+          <SettingsToggle
+            label={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')}
+            hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows_desc')}
+            checked={usageLimitWindows}
+            onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS, v)}
           />
         )}
         {/* App tools in a Bot's chat (`bot_chat_app_tools`): a gateway switch read at
