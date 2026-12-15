@@ -28,7 +28,7 @@ from kiro_crew.knowledge.store_parts.source_rows import (
     _WALKING_SOURCE_TYPES,
     PENDING_REASON_PROP,
     _without_sync_status,
-    is_unadopted_auto_folder,
+    may_remove_auto_folder,
 )
 
 if TYPE_CHECKING:
@@ -185,6 +185,40 @@ def _bundle_item_group(value: object) -> list[str]:
 #: the Sources UI has no per-document group label for them, and a later ingest of
 #: the same document adds a second copy instead of replacing the first.
 BUNDLE_STATE_KEY_COL: dict[str, str] = dict(_DOC_STATE_KEY_COL)
+
+
+def _bundle_auto_folder_facts(bundle: dict) -> tuple[set[str], set[str]]:
+    """The bundle source ids that own an edited item, and those that share content.
+
+    The bundle-side facts :func:`may_remove_auto_folder` needs. An item counts as
+    edited when it ships an ``updated_at`` apart from its ``created_at``, the stamp
+    the import writes and the store reads as a person's edit. A source shares
+    content when a location links an item it owns to another source, or when it
+    holds a location on an item it does not own (one the bundle does not carry
+    included). Ids are compared as text, like the refused-source check.
+    """
+    owners: dict[str, str | None] = {}
+    edited: set[str] = set()
+    for item in bundle.get("items", []):
+        owner = item.get("source_id")
+        owner_id = None if owner is None else str(owner)
+        if item.get("id") is not None:
+            owners[str(item["id"])] = owner_id
+        stamp = item.get("updated_at")
+        if owner_id is not None and stamp and stamp != item.get("created_at"):
+            edited.add(owner_id)
+    shared: set[str] = set()
+    for loc in bundle.get("source_locations", []):
+        holder = loc.get("source_id")
+        holder_id = None if holder is None else str(holder)
+        item_id = loc.get("item_id")
+        owner_id = owners.get(str(item_id)) if item_id is not None else None
+        if holder_id == owner_id:
+            continue
+        for sid in (holder_id, owner_id):
+            if sid is not None:
+                shared.add(sid)
+    return edited, shared
 
 
 def export_item(self: KnowledgeStore, item_id) -> dict:
@@ -383,14 +417,8 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
     sources_refused = 0
     auto_sources_dropped = 0
     refused_source_ids: set[str] = set()
-    dropped_auto_source_ids: set[str] = set()
     refused_item_ids: set[str] = set()
-    item_source_ids = {
-        row["source_id"]
-        for rows in (bundle.get("items", []), bundle.get("source_locations", []))
-        for row in rows
-        if isinstance(row.get("source_id"), str)
-    }
+    edited_source_ids, shared_source_ids = _bundle_auto_folder_facts(bundle)
     now = datetime.now().isoformat()
     # A bundle names its sources by the ids the EXPORTING store minted, and
     # ``sources.uri`` carries the UNIQUE constraint, so the same logical source
@@ -554,17 +582,18 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             restored = src.get("sync_status")
             if not isinstance(restored, str) or not restored:
                 restored = props.get("sync_status")
-            # A folder nobody adopted on the exporting install is dropped. Shared
-            # items can still arrive under a kept source that holds a location.
-            if is_unadopted_auto_folder(
+            # A folder the cleanup sweep would remove on the exporting install is
+            # dropped here with everything filed under it, judged on the bundle's
+            # own status, sync stamp, edits and locations.
+            if may_remove_auto_folder(
                 src.get("source_type"),
                 props,
                 restored,
                 src.get("last_synced"),
-                claimed_id in item_source_ids,
+                edited=claimed_id in edited_source_ids,
+                shared=claimed_id in shared_source_ids,
             ):
                 auto_sources_dropped += 1
-                dropped_auto_source_ids.add(claimed_id)
                 refused_source_ids.add(claimed_id)
                 continue
             # A source whose scan WALKS A TREE is never restored as scannable,
@@ -630,6 +659,16 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
         # exists to remove.
         self._bundle_membership_ids(bundle)
         self._bundle_group_bounds(bundle)
+        blocked_items, withheld_account = self._bundle_blocked_items(bundle, source_id_map)
+        # The ids this import actually INSERTED. Ownership is granted over these
+        # alone: an id the bundle ships that already exists here was skipped by
+        # ``INSERT OR IGNORE``, so the row in the store is local content, and
+        # letting an imported state row name it would hand a foreign document the
+        # authority to replace or delete it.
+        inserted_items: set[str] = set()
+        inserted_entities: set[str] = set()
+        bundle_entity_refs: set[str] = set()
+        live_entity_refs: set[str] = set()
         # An account-bound source holds no items: it is queried live and
         # nothing local is ever stored under it. A bundle item filed under
         # one -- a row this import just refused, or, through the uri map, a
@@ -661,44 +700,6 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             # because a refused item was called "None".
             return item_id is not None and str(item_id) in refused_item_ids
 
-        # Reassign only auto-folder content. Items filed under an account-bound
-        # source remain refused even when a portable source holds a location.
-        surviving_holders: dict[str, str] = {}
-        for loc in bundle.get("source_locations", []):
-            sid = loc.get("source_id")
-            item_id = loc.get("item_id")
-            if (
-                isinstance(sid, str)
-                and sid in source_id_map
-                and not _names_bound_source(sid)
-                and isinstance(item_id, str)
-            ):
-                surviving_holders.setdefault(item_id, sid)
-
-        # Filed under its kept holder before the withholding check below, so a
-        # document that holder already holds here is withheld, not inserted twice.
-        bundle = {
-            **bundle,
-            "items": [
-                (
-                    {**item, "source_id": surviving_holders[item["id"]]}
-                    if str(item.get("source_id")) in dropped_auto_source_ids
-                    and item.get("id") in surviving_holders
-                    else item
-                )
-                for item in bundle.get("items", [])
-            ],
-        }
-        blocked_items, withheld_account = self._bundle_blocked_items(bundle, source_id_map)
-        # The ids this import actually INSERTED. Ownership is granted over these
-        # alone: an id the bundle ships that already exists here was skipped by
-        # ``INSERT OR IGNORE``, so the row in the store is local content, and
-        # letting an imported state row name it would hand a foreign document the
-        # authority to replace or delete it.
-        inserted_items: set[str] = set()
-        inserted_entities: set[str] = set()
-        bundle_entity_refs: set[str] = set()
-        live_entity_refs: set[str] = set()
         for item in bundle.get("items", []):
             if _names_bound_source(item.get("source_id")):
                 items_refused += 1

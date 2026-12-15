@@ -811,13 +811,7 @@ class TestRetireAutoRegisteredFolders:
 
     @pytest.mark.asyncio
     async def test_the_sweep_refuses_it_too(self, store, tmp_path):
-        """The sweep reaches the same gate rather than carrying its own copy.
-
-        The sweep's one-time removal of such rows has already run here, as it has
-        on any library past its first sweep, so the row stands for one a bundle or
-        an older database brings in later.
-        """
-        assert store.remove_auto_registered_folders() == []
+        """The sweep reaches the same gate rather than carrying its own copy."""
         folder = tmp_path / "swept"
         folder.mkdir()
         sid = self._add(store, {"auto_added": True}, uri=str(folder))

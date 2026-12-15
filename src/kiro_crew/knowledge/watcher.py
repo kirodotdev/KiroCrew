@@ -120,12 +120,12 @@ class KnowledgeWatcher:
             lambda: self.store.db.execute(sql, params).fetchall())
 
     async def _remove_auto_registered_folders(self) -> None:
-        """Run the store's one-time removal of folders an older Kiro Crew added itself.
+        """Remove the folders an older Kiro Crew added itself that nobody touched.
 
         On the sweep rather than at store open, so the write lock it takes never
-        sits on the startup path. After the pass has run once, this is one indexed
-        read per sweep. One audit line per removed source, beside the scan funnel's
-        ``knowledge.source.scan_denied``.
+        sits on the startup path. With nothing to remove, this is one read of the
+        walking sources at ``pending_confirmation``. One audit line per removed
+        source, beside the scan funnel's ``knowledge.source.scan_denied``.
         """
         removed = await asyncio.to_thread(self.store.remove_auto_registered_folders)
         for source in removed:
@@ -146,7 +146,7 @@ class KnowledgeWatcher:
         try:
             await self._remove_auto_registered_folders()
         except Exception:
-            # Never blocks the sweep; the pass is not recorded, so the next one retries.
+            # Never blocks the sweep; the next sweep runs the pass again.
             logger.exception("Removing auto-registered knowledge folders failed")
         # Global sweep budget: caps total extraction calls across ALL sources in
         # one sweep. Read live so the knob takes effect without a restart.

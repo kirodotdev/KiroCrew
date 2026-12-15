@@ -257,13 +257,6 @@ def _init_schema(self: KnowledgeStore):
                 dismissed_at TEXT NOT NULL
             );
 
-            -- One row per one-time maintenance pass that has finished on this
-            -- library, so it never runs again (remove_auto_registered_folders).
-            CREATE TABLE IF NOT EXISTS maintenance_runs (
-                name TEXT PRIMARY KEY,
-                done_at TEXT NOT NULL
-            );
-
         """)
     self.db.commit()
 

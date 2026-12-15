@@ -71,99 +71,97 @@ def is_auto_registered(props: dict) -> bool:
     )
 
 
-def is_unadopted_auto_folder(source_type, props, sync_status, last_synced, has_items) -> bool:
-    """True for a folder an older Kiro Crew registered by itself that no person adopted.
+def may_remove_auto_folder(source_type, props, sync_status, last_synced, *, edited, shared) -> bool:
+    """True only for a folder an older Kiro Crew registered and nobody touched since.
 
-    The retired marker with an active or paused status records adoption. At
-    ``pending_confirmation`` it can instead record the scan funnel's refusal,
-    or an adopted folder imported from another library. Only a scan here writes
-    ``last_synced``; an import leaves it NULL. Keep ambiguous imported content,
-    and remove a parked local row or an empty row. The ``agent`` aggregate is
-    excluded by type: it walks nothing.
+    Every condition must hold; any other row is kept, because a kept stray folder
+    costs one Remove click and a wrong delete cannot be undone:
+
+    - a walking source with ``auto_added: true`` (the ``agent`` aggregate walks
+      nothing and is excluded by type);
+    - parked by the scan funnel: ``pending_confirmation`` with the retired marker
+      (``_retire_one_in_txn`` writes both together) and no ``scan_paused`` key;
+    - synced on this machine (``last_synced`` set: an import never writes it);
+    - no item it owns was edited (*edited*: ``created_at <> updated_at``);
+    - nothing shared (*shared*): no item it owns is linked to another source and
+      it holds no location on an item another source owns.
+
+    The cleanup sweep passes facts read from the store and ``import_bundle`` passes
+    facts read from the bundle, so both apply this one rule.
     """
-    if source_type not in _WALKING_SOURCE_TYPES or not isinstance(props, dict):
-        return False
-    if props.get(AUTO_ADDED_PROP) is not True:
-        return False
-    if props.get(AUTO_REGISTRATION_RETIRED_PROP) is not True:
-        return True
-    return sync_status == "pending_confirmation" and (last_synced is not None or not has_items)
+    return (
+        source_type in _WALKING_SOURCE_TYPES
+        and isinstance(props, dict)
+        and props.get(AUTO_ADDED_PROP) is True
+        and sync_status == "pending_confirmation"
+        and props.get(AUTO_REGISTRATION_RETIRED_PROP) is True
+        and "scan_paused" not in props
+        and last_synced is not None
+        and not edited
+        and not shared
+    )
 
 
-# The ``maintenance_runs`` name of the one-time removal below.
-AUTO_FOLDER_REMOVAL_RUN = "remove_auto_registered_folders"
-
-
-def _row_is_unadopted_auto_folder(db, row) -> bool:
+def _may_remove_source_row(db, row) -> bool:
+    """:func:`may_remove_auto_folder` for a ``sources`` row, its facts read from *db*."""
     try:
         props = json.loads(row["properties"] or "{}")
     except (ValueError, TypeError, RecursionError):
         return False
-    provenance = db.execute(
-        "SELECT last_synced, (EXISTS(SELECT 1 FROM items WHERE source_id = sources.id) "
-        "OR EXISTS(SELECT 1 FROM source_locations WHERE source_id = sources.id)) "
-        "AS has_items FROM sources WHERE id = ?",
+    facts = db.execute(
+        "SELECT s.last_synced, "
+        "EXISTS(SELECT 1 FROM items i WHERE i.source_id = s.id "
+        "AND i.created_at <> i.updated_at) AS edited, "
+        "(EXISTS(SELECT 1 FROM source_locations l JOIN items i ON i.id = l.item_id "
+        "WHERE i.source_id = s.id AND l.source_id <> s.id) "
+        "OR EXISTS(SELECT 1 FROM source_locations l LEFT JOIN items i ON i.id = l.item_id "
+        "WHERE l.source_id = s.id AND i.source_id IS NOT s.id)) AS shared "
+        "FROM sources s WHERE s.id = ?",
         (row["id"],),
     ).fetchone()
-    return provenance is not None and is_unadopted_auto_folder(
+    return facts is not None and may_remove_auto_folder(
         row["source_type"],
         props,
         row["sync_status"],
-        provenance["last_synced"],
-        provenance["has_items"],
+        facts["last_synced"],
+        edited=bool(facts["edited"]),
+        shared=bool(facts["shared"]),
     )
 
 
 def remove_auto_registered_folders(self: KnowledgeStore) -> list[dict]:
-    """Delete, once per library, every folder an older Kiro Crew registered by itself.
+    """Delete every folder :func:`may_remove_auto_folder` allows.
 
-    Returns the sources it removed as ``{"id", "uri", "items"}`` dicts (``[]``
-    when the pass already ran or found nothing), so the caller can audit each.
-    The run is recorded only when every candidate was handled: a write lock it
-    could not take leaves the rest for the caller's next sweep. Each
-    row goes through :meth:`delete_source_cascade` with the predicate re-read
-    under the write lock, so a folder a person confirms while this runs is kept.
-    Files on disk are never touched.
+    Returns the sources it removed as ``{"id", "uri", "items"}`` dicts, so the
+    caller can audit each. Each row goes through :meth:`delete_source_cascade`
+    with the predicate re-read under the write lock, so a folder a person
+    confirms, pauses or edits while this runs is kept. Files on disk are never
+    touched. A write lock it cannot take leaves the rest for the next sweep.
 
-    Run once, not on every sweep: a bundle imported later lands every folder at
-    ``pending_confirmation`` with the marker it carried, so a folder the person
-    adopted on another machine would read as unadopted here. ``import_bundle``
-    drops a bundle's unadopted ones itself, at the boundary where it can still
-    read the status the bundle shipped.
+    The watcher runs it at the start of every sweep. An untouched auto row that is
+    still ``active`` is parked by that sweep's scan funnel and removed by the next.
 
     Synchronous and takes the write lock, so event-loop callers hand it to
     ``asyncio.to_thread``.
     """
-    try:
-        done = self.db.execute(
-            "SELECT 1 FROM maintenance_runs WHERE name = ?", (AUTO_FOLDER_REMOVAL_RUN,)
-        ).fetchone()
-    except sqlite3.OperationalError:
-        # No table: a read-only store on a file no writable open has migrated.
-        return []
-    if done:
-        return []
     placeholders = ",".join("?" for _ in _WALKING_SOURCE_TYPES)
+    # Narrows the read to the one status the predicate accepts; the predicate decides.
     rows = self.db.execute(
         "SELECT s.id, s.uri, s.source_type, s.properties, s.sync_status, "
         "(SELECT COUNT(*) FROM items i WHERE i.source_id = s.id) AS items "
-        f"FROM sources s WHERE s.source_type IN ({placeholders})",  # noqa: S608
+        f"FROM sources s WHERE s.source_type IN ({placeholders}) "  # noqa: S608
+        "AND s.sync_status = 'pending_confirmation'",
         _WALKING_SOURCE_TYPES,
     ).fetchall()
     removed: list[dict] = []
     try:
         for row in rows:
-            if not _row_is_unadopted_auto_folder(self.db, row):
+            if not _may_remove_source_row(self.db, row):
                 continue
             if self.delete_source_cascade(
-                row["id"], only_if=lambda current: _row_is_unadopted_auto_folder(self.db, current)
+                row["id"], only_if=lambda current: _may_remove_source_row(self.db, current)
             ):
                 removed.append({"id": row["id"], "uri": row["uri"], "items": row["items"]})
-        self.db.execute(
-            "INSERT OR IGNORE INTO maintenance_runs (name, done_at) VALUES (?, ?)",
-            (AUTO_FOLDER_REMOVAL_RUN, datetime.now().isoformat()),
-        )
-        self.db.commit()
     except sqlite3.OperationalError:
         logger.warning(
             "Could not finish removing folders an older Kiro Crew registered by itself "
