@@ -3055,11 +3055,13 @@ The owners, lowest layer first:
   gate and its audit, and the slot's derivation, dismissal and cache. The
   dashboard-user gate writes one `source_link_public_status` SEL row per change
   link (`allowed` or `denied`, deduplicated per link per 300 s), so only a pass a
-  non-owner dashboard user receives runs it: that user's slot list GET and
-  WebSocket connect snapshot, and the broadcast's dashboard-user view, which
-  `_do_slots_broadcast` builds only while a non-owner dashboard-user socket that
-  receives it is open (an app socket's filtered rows are the same from the bare
-  list). The owner-only crew-workers routes and a `slot_patch` row, which send no
+  non-owner dashboard user receives runs it: the broadcast's dashboard-user view,
+  which `_do_slots_broadcast` builds only while a non-owner dashboard-user socket
+  that receives it is open (an app socket's filtered rows are the same from the
+  bare list). The WebSocket connect and the slot list `GET` refuse a dashboard
+  session that is neither the owner nor a teammate, so neither builds that view
+  and no such socket opens.
+  The owner-only crew-workers routes and a `slot_patch` row, which send no
   source link, serialize the bare audience and write no such row
   (`test_source_link_audit_audience.py`).
 - `state_parts/slot_sidebar.py` — folder, pin, tags, colour and theme fields, and the
