@@ -7,7 +7,8 @@ owner approves it on the app's page, which records it beside the set. These test
 that base-shaped set, run the start's rewrite (``register_builtin_apps``'s own line), and
 check the app token and ``ctx.pods`` refuse both until the owner's approval admits them; a
 record that cannot be read holds them again, and a third-party app's install approval is
-left as it is.
+left as it is. A fresh install whose trust card listed both asks the owner once, on that
+card, and an update records no approval of its own.
 """
 
 from __future__ import annotations
@@ -18,7 +19,14 @@ import types
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
-from kiro_crew.apps import builtin_host_grants, manager, pods_grant, protected_app_state
+from kiro_crew.apps import (
+    builtin_host_grants,
+    builtin_owner_held,
+    manager,
+    official_catalog,
+    pods_grant,
+    protected_app_state,
+)
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.dashboard import token_auth
 
@@ -29,12 +37,12 @@ POD = pods_grant.GRANT_ENTRY
 CONSENT = {"api": [SHIPPED_API, HELD_API], "events": [], pods_grant.GRANT_FAMILY: [POD]}
 
 
-def _source(tmp_path):
-    src = tmp_path / "v1" / APP
+def _source(tmp_path, version: str = "1.0.0"):
+    src = tmp_path / f"v{version}" / APP
     src.mkdir(parents=True)
     manifest = {
         "name": APP,
-        "version": "1.0.0",
+        "version": version,
         "displayName": "Fixture Builtin",
         "description": "a pods grant and an api entry its host-grants row holds",
         "author": "tester",
@@ -44,9 +52,8 @@ def _source(tmp_path):
     return src
 
 
-@pytest.fixture
-def home(tmp_path, monkeypatch):
-    """APP installed under a fresh data home, its stored set approving all it declares."""
+def _empty_home(tmp_path, monkeypatch):
+    """A fresh data home with no app installed."""
     root = tmp_path / "kirocrew-home"
     root.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(root))
@@ -58,9 +65,20 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(token_auth, "_app_perms_denied", set())
     sink = types.SimpleNamespace(log_api_access=lambda **_kw: None)
     monkeypatch.setattr(token_auth, "_sel_fn", lambda: sink)
+    return root
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """APP installed under a fresh data home, its stored set approving all it declares."""
+    root = _empty_home(tmp_path, monkeypatch)
     assert manager.install_app(_source(tmp_path)).ok
     assert manager.enable_app(APP).ok
     return root
+
+
+def _record_path():
+    return protected_app_state.grants_path(APP).with_name(f"{APP}.owner-held.json")
 
 
 def _stored() -> dict:
@@ -148,7 +166,7 @@ def test_a_record_of_the_approval_that_cannot_be_read_holds_them_again(home, mon
     assert manager.enable_app(APP, grants_consent=CONSENT).ok
     assert pods_grant.PODS.approved(APP) is True
 
-    path = protected_app_state.grants_path(APP).with_name(f"{APP}.owner-held.json")
+    path = _record_path()
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "api": [HELD_API],
         pods_grant.GRANT_FAMILY: [POD],
@@ -167,3 +185,77 @@ def test_a_third_party_app_keeps_what_its_install_approved(home, monkeypatch) ->
     assert approved["api"] == [SHIPPED_API, HELD_API]
     assert approved[pods_grant.GRANT_FAMILY] == [POD]
     assert pods_grant.PODS.approved(APP) is True
+
+
+def test_a_fresh_install_whose_card_listed_them_asks_the_owner_once(tmp_path, monkeypatch) -> None:
+    """The trust card is the one ask: after it, nothing waits on the app's page."""
+    _empty_home(tmp_path, monkeypatch)
+    _ship_as_built_in(monkeypatch)
+    # The registry row the card rendered; the click sends back what the card listed.
+    row = {"manifest": {"permissions": {"api": [SHIPPED_API, HELD_API], "pods": True}}}
+    sent = {"api": [SHIPPED_API, HELD_API, "=/api/apps/other/run"], pods_grant.GRANT_FAMILY: [POD]}
+    shown = builtin_owner_held.card_consent(APP, row, sent)
+    assert shown == {pods_grant.GRANT_FAMILY: [POD], "api": [SHIPPED_API, HELD_API]}
+    # A record an earlier install under the name left does not count for this one.
+    stale = f"=/api/apps/{APP}/stale"
+    protected_app_state.add_owner_held_consent(APP, {"api": frozenset({stale})})
+
+    assert manager.install_app(_source(tmp_path), held_consent=shown).ok
+    assert manager.enable_app(APP).ok
+
+    assert json.loads(_record_path().read_text(encoding="utf-8")) == {
+        "api": [HELD_API],
+        pods_grant.GRANT_FAMILY: [POD],
+    }
+
+    approved = manager._read_approved_grants(APP)
+    assert approved["api"] == [SHIPPED_API, HELD_API]
+    assert approved[pods_grant.GRANT_FAMILY] == [POD]
+    held_back = manager._held_back_entries(approved, grant_source(manager.get_app_manifest(APP)))
+    assert not any(held_back.values())
+    assert _scope(HELD_API.removeprefix("=")) is None
+    assert pods_grant.PODS.approved(APP) is True
+
+
+def test_the_install_row_the_catalog_builds_lists_what_the_card_shows() -> None:
+    """The row ``card_consent`` reads is the catalog's own projection, not a hand-built one.
+
+    A Dev Fleet shaped catalog entry goes through ``official_catalog.inventory``, the
+    projection the install resolves through. Its own plain paths stay off the card and
+    out of the record; the exact relay entry, the host paths and ``pods`` are listed.
+    """
+    relay = "=/api/apps/dev-fleet/pod-relay"
+    own = ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*", "/api/apps/dev-fleet/pod-token"]
+    host = ["=/api/gateway/live-target", "/api/pods/host-sign-in/*", "=/api/apps"]
+    entry = {
+        "name": "dev-fleet",
+        "source": {"type": "git", "url": "https://github.com/org/dev-fleet", "ref": "a" * 40},
+        "version": "1.1.4",
+        "permissions": {"pods": True, "api": [*own, relay, *host]},
+    }
+    (row,) = official_catalog.inventory([entry])
+    assert row["manifest"]["permissions"]["pods"] is True
+
+    sent = {"api": [*own, relay, *host], pods_grant.GRANT_FAMILY: [POD]}
+    assert builtin_owner_held.card_consent("dev-fleet", row, sent) == {
+        pods_grant.GRANT_FAMILY: [POD],
+        "api": [relay, *host],
+    }
+    # The request only narrows: an entry the click did not send is not recorded.
+    assert builtin_owner_held.card_consent("dev-fleet", row, {"api": [relay]}) == {
+        pods_grant.GRANT_FAMILY: [],
+        "api": [relay],
+    }
+
+
+def test_an_update_leaves_an_entry_no_approval_recorded_waiting(
+    home, tmp_path, monkeypatch
+) -> None:
+    """An update is no approval of the owner's, so it records none."""
+    _ship_as_built_in(monkeypatch)
+    assert not _record_path().exists()
+
+    assert manager.update_app(_source(tmp_path, "1.1.0")).ok
+
+    _waiting()
+    assert not _record_path().exists()

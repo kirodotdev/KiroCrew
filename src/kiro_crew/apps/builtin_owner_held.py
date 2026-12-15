@@ -10,7 +10,9 @@ or a set that defers to the manifest fixed (``manager_records._freeze_declared``
 an adoption carries whatever the set holds (``builtin_adoption_baseline.no_copy_baseline``).
 
 So the owner's approval on the app's page also names each such entry in a record beside
-the set (``protected_app_state.add_owner_held_consent``), and every read of the set
+the set (``protected_app_state.add_owner_held_consent``), and so does a fresh install for
+the entries its trust card listed and the owner's click sent back (:func:`card_consent`),
+whose record replaces any earlier one under the name. Every read of the set
 (``manager_records._approved_grants``) counts one only where that record names it
 (:func:`without_unconsented`). Each entry another writer stored reads as waiting for the
 owner, and the next write of the set leaves it out. A record that cannot be read names
@@ -102,13 +104,19 @@ def without_unconsented(name: str, grants: dict[str, list[str]]) -> dict[str, li
 
 
 def record_consent(
-    name: str, approved: Mapping[str, Sequence[str]], shown: Mapping[str, object]
+    name: str,
+    approved: Mapping[str, Sequence[str]],
+    shown: Mapping[str, object],
+    *,
+    replace: bool = False,
 ) -> None:
     """Name each held entry of *approved* the owner was *shown* as their approval.
 
-    *approved* is the set the owner's approval on app *name*'s page stores, *shown* the
-    entries that page put in front of them. Raises ``OSError``/``ValueError`` when the
-    record cannot be written, so the approval is not saved.
+    *approved* is the set the owner's approval on app *name*'s page, or its install,
+    stores, *shown* the entries that page or the install's trust card put in front of
+    them. ``replace`` (a fresh install) makes those the whole record, so an earlier
+    install's approval does not count for this one. Raises ``OSError``/``ValueError``
+    when the record cannot be written, so the approval is not saved.
     """
     added: dict[str, frozenset[str]] = {}
     for family, entries in _held(name, approved).items():
@@ -116,5 +124,44 @@ def record_consent(
         names = {e for e in offered if isinstance(e, str)} if isinstance(offered, list) else set()
         if entries & names:
             added[family] = entries & names
-    if added:
-        protected_app_state.add_owner_held_consent(name, added)
+    if added or replace:
+        protected_app_state.add_owner_held_consent(name, added, replace=replace)
+
+
+def card_consent(name: str, row: Mapping[str, object], sent: object) -> dict[str, list[str]]:
+    """The ``pods`` and ``api`` entries registry *row*'s trust card listed that *sent* names.
+
+    *row* is the row the install resolved, whose ``manifest.permissions`` the card renders;
+    *sent* is the request's ``grantsConsent``, which can only narrow what the card lists.
+    The card lists ``pods`` as its one entry when the flag is ``true`` (``trustGrants``),
+    and each ``api`` entry but one of the app's own namespace written plain
+    (``hostApiPaths`` in ``TrustAppModal.tsx``), so an exact ``=`` entry of it is listed.
+    """
+    from kiro_crew.apps.pods_grant import GRANT_ENTRY  # noqa: PLC0415
+    from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS  # noqa: PLC0415
+
+    manifest = row.get("manifest")
+    permissions = manifest.get("permissions") if isinstance(manifest, Mapping) else None
+    if not isinstance(permissions, Mapping) or not isinstance(sent, Mapping):
+        return {}
+    own = (f"/apps/{name}", f"/api/apps/{name}")
+    api = permissions.get(API)
+    listed = {
+        PODS: [GRANT_ENTRY] if permissions.get(PODS) is True else [],
+        API: [
+            e.strip()
+            for e in (api if isinstance(api, list) else [])
+            if isinstance(e, str)
+            and e.strip()
+            and not any(e.strip() == b or e.strip().startswith(b + "/") for b in own)
+        ],
+    }
+    named = {
+        family: {e for e in entries if isinstance(e, str)}
+        for family, entries in sent.items()
+        if isinstance(entries, list)
+    }
+    return {
+        family: [e for e in entries if e in named.get(family, ())]
+        for family, entries in listed.items()
+    }

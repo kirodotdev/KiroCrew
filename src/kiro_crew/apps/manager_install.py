@@ -93,6 +93,8 @@ from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from kiro_crew.apps.backend_runtime.provisioning import _PinnedDir
     from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 
@@ -168,6 +170,7 @@ def install_app(
     market_source: str = "",
     source_commit: str = "",
     agent_tools_consent: list[str] | tuple[str, ...] = (),
+    held_consent: Mapping[str, list[str]] | None = None,
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -188,6 +191,11 @@ def install_app(
     listed. Only those the manifest declares are approved; every other declared
     tool waits for the owner on the app's page, so an install no card preceded
     approves none.
+
+    ``held_consent`` is the ``pods`` and ``api`` entries that card listed and the
+    owner's click sent back (``builtin_owner_held.card_consent``). A built-in's held
+    entries among them count as the owner's approval; with none, its held entries wait
+    for the owner on the app's page (``builtin_owner_held.record_consent``).
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -580,6 +588,11 @@ def install_app(
         declared = grant_source(manifest)
         grants = _consented_grant_entries(declared)
         grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.builtin_owner_held import record_consent
+
+        # Before the set, as the page's approval: only what this install's card listed.
+        record_consent(name, grants, held_consent or {}, replace=True)
         _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)

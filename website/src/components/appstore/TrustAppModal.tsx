@@ -547,6 +547,15 @@ export function hostApiPaths(name: string, api: unknown): string[] {
 }
 
 /**
+ * The `pods` and `api` entries this dialog lists for *permissions*, as an install it
+ * precedes sends them back (`grantsConsent`). The gateway counts a built-in's
+ * owner-held entry approved only where the row's dialog lists it and this names it.
+ */
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown } | undefined): Record<string, string[]> {
+  return { pods: permissions?.pods === true ? ['pinnedCheckouts'] : [], api: hostApiPaths(name, permissions?.api) }
+}
+
+/**
  * Whether a listed host path names the chat endpoints (`/api/chat` or a path below
  * it, plain or `=` exact), so the box can say in plain words what that reach is.
  */

@@ -13,8 +13,9 @@ file tools refuse (:mod:`kiro_crew.member_records`):
   ``app-grants/<app>.agent-tools-revoked.json`` names the ``agentTools`` the owner
   turned off on the app's page; only the owner's revoke and turn-on write it. And
   ``app-grants/<app>.owner-held.json`` names the entries of a built-in's set only its
-  owner approves that they approved on the app's page (``apps.builtin_owner_held``);
-  only that approval writes it.
+  owner approves that they approved on the install's trust card or the app's page
+  (``apps.builtin_owner_held``); only the owner's install consent or approval on the
+  app's page writes it.
 * ``app-disabled/<app>`` -- present while the owner's disable of the app stands. Every
   read of an app's ``installed.json`` reports the app disabled while it exists, whatever
   the file says; only the owner-authenticated enable and an uninstall remove it.
@@ -492,15 +493,22 @@ def read_owner_held_consent(app_name: str) -> dict[str, frozenset[str]]:
     }
 
 
-def add_owner_held_consent(app_name: str, entries: dict[str, frozenset[str]]) -> None:
+def add_owner_held_consent(
+    app_name: str, entries: dict[str, frozenset[str]], *, replace: bool = False
+) -> None:
     """Add *entries* to *app_name*'s owner-held approvals, under one lock.
 
-    Only the owner's approval on the app's page calls this. Raises ``OSError``/
-    ``ValueError`` when the record cannot be read or written.
+    ``replace`` makes them the whole record instead, and with none removes it: a fresh
+    install, which no earlier approval under the name covers. Only the owner's install
+    consent and approval on the app's page call this. Raises ``OSError``/``ValueError``
+    when the record cannot be read or written.
     """
     path = _owner_held_path(app_name)
+    if replace and not any(entries.values()):
+        path.unlink(missing_ok=True)
+        return
     with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
-        held = read_owner_held_consent(app_name)
+        held = {} if replace else read_owner_held_consent(app_name)
         merged = {
             f: sorted(held.get(f, frozenset()) | entries.get(f, frozenset()))
             for f in {*held, *entries}

@@ -10678,9 +10678,16 @@ with the rest of the copy, so the stored set alone cannot show the owner approve
 every read of a built-in's set (`manager_records._approved_grants`, for a name a pin row
 names or whose shipped row holds an entry) counts its `pods` entry and the `api` entries
 its row holds only where `member-records/app-grants/<app>.owner-held.json` names them
-(`builtin_owner_held.without_unconsented`), and only the owner's approval on the app's
-page writes that record (`enable_app(grants_consent=...)`, before the set). An entry a
-start, the carry from the app tree, a set that defers to the manifest, an adoption or a
+(`builtin_owner_held.without_unconsented`), and only the owner's install consent or
+approval on the app's page writes it, each before the set. Every install replaces any
+earlier record under the name (`install_app(held_consent=...)`). A fresh install from
+the registry install routes records the held entries the resolved row's trust card lists
+and the owner's click sent back (`grantsConsent`, `builtin_owner_held.card_consent`), so
+that card is the one ask; every other install (the default-apps pass, a local folder, a
+marketplace install, the CLI) records none. The page's approval adds to the record
+(`enable_app(grants_consent=...)`), and an update (a registry reinstall included), an
+external registration and an adoption leave it as it is. An entry a start, the carry
+from the app tree, a set that defers to the manifest, an update, an adoption or a
 downgraded build stored reads as waiting, the next write of the set leaves it out, and a
 record that cannot be read names nothing (`test_builtin_owner_held_upgrade.py`). An
 uninstall removes the record. Once the copy is gone
