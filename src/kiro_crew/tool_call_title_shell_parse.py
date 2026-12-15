@@ -755,12 +755,43 @@ def _find_excluded_tests(tail: list[str]) -> set[int]:
     return excluded
 
 
-def parse_find_query_and_path(tail: list[str]) -> tuple[str | None, str | None]:
-    path: str | None = None
-    for a in tail:
-        if not a.startswith("-") and a not in ("!", "(", ")"):
-            path = short_display_path(a)
+def _find_start_path(tail: list[str]) -> str | None:
+    """The first start path of a ``find`` command, or ``None`` when it gives none.
+
+    Start paths stand before the expression. The walk skips what may precede
+    them: ``-D`` and the debug option after it, ``-O`` with its level (``-O3``)
+    and any word made only of the letters ``H L P E X d s x`` (the symbolic-link
+    options, and the BSD and macOS options ``-E``, ``-X``, ``-d``, ``-s`` and
+    ``-x``, alone or bundled as ``-Ex``). ``-f``, alone or last in such a bundle
+    (``-Ef``), names a start path with the word after it. A ``--`` that follows
+    the options is stepped over. The word reached is the start path when it does
+    not begin with ``-`` and is not ``!``, ``(`` or ``)``; otherwise the command
+    has no start path and searches the current folder, so the word after a test
+    such as ``-type`` is never a folder.
+    """
+    i = 0
+    while i < len(tail):
+        a = tail[i]
+        if a == "-D":
+            i += 2
+        elif a.startswith("-O") and is_digits(a[2:]):
+            i += 1
+        elif len(a) > 1 and a.startswith("-") and all(c in "HLPEXdsx" for c in a[1:]):
+            i += 1
+        elif a.startswith("-") and a.endswith("f") and all(c in "HLPEXdsx" for c in a[1:-1]):
+            return tail[i + 1] if i + 1 < len(tail) else None
+        else:
             break
+    if i < len(tail) and tail[i] == "--":
+        i += 1
+    if i < len(tail) and not tail[i].startswith("-") and tail[i] not in ("!", "(", ")"):
+        return tail[i]
+    return None
+
+
+def parse_find_query_and_path(tail: list[str]) -> tuple[str | None, str | None]:
+    start = _find_start_path(tail)
+    path = short_display_path(start) if start is not None else None
     query: str | None = None
     excluded = _find_excluded_tests(tail)
     for i, a in enumerate(tail):
