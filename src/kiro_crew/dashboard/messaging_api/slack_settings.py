@@ -183,6 +183,13 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
         )
         return web.json_response({"error": msg}, status=status)
 
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.config.update")
+    if owner_denied is not None:
+        return owner_denied
+
     # Remote sessions are read-only: like /reveal, config writes are accepted
     # only from the machine running the gateway, so a remote or tunneled
     # session (even with a valid dashboard token) cannot alter Slack access
@@ -688,6 +695,13 @@ async def api_slack_reconnect(request: web.Request) -> web.Response:
             error=code,
         )
         return web.json_response({"error": msg, "code": code}, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.reconnect")
+    if owner_denied is not None:
+        return owner_denied
 
     if not is_direct_local_request(request):
         return _deny("read-only from remote sessions (local machine only)", "remote_read_only", 403)
