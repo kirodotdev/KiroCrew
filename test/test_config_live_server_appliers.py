@@ -82,6 +82,47 @@ class TestServerAppliers:
         assert state.push_refresh.call_count == 2, "an unrelated key pushes nothing"
 
     @pytest.mark.asyncio
+    async def test_new_local_preview_hostnames_restart_kiros_chromium(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Kiro's Chromium maps listed hostnames to loopback by launch flag, so only a new
+        browser sees a changed set: the applier stops the running one when the listed
+        names differ, and leaves it alone when only a port or a loopback entry changed,
+        or when it is the person's Chrome."""
+        from kiro_crew.browser_harness import supervisor as harness_supervisor
+
+        sup = SimpleNamespace(
+            runs_kiro_chromium=True, kiro_chromium_starting=False, stop_soon=MagicMock()
+        )
+        monkeypatch.setattr(harness_supervisor, "get_supervisor", lambda _home: sup)
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        apply = self._register(state)["browser.settings"].callback()
+        assert apply is not None
+        old = KiroCrewConfig()
+        new = KiroCrewConfig()
+        new.dashboard.browser_local_origins = ["new.example:3000", "localhost:5173"]
+        changed = frozenset({"dashboard.browser_local_origins"})
+
+        await apply(ConfigChange(old=old, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 1
+
+        ported = KiroCrewConfig()
+        ported.dashboard.browser_local_origins = ["new.example:4000", "127.0.0.1:8080"]
+        await apply(ConfigChange(old=new, new=ported, changed=changed))
+        assert sup.stop_soon.call_count == 1, "same names: no restart"
+
+        sup.runs_kiro_chromium = False  # a start a helper call runs itself, mid-start
+        sup.kiro_chromium_starting = True
+        await apply(ConfigChange(old=old, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 2, "a start under way is restarted too"
+
+        sup.kiro_chromium_starting = False  # the person's own browser carries no mapping
+        await apply(ConfigChange(old=old, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 2, "no Kiro Chromium: nothing to restart"
+
+    @pytest.mark.asyncio
     async def test_an_auto_update_switch_written_outside_the_dashboard_pushes_a_refresh(
         self, cfg_file: Path
     ) -> None:

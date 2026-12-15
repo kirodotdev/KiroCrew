@@ -246,6 +246,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # event, reopen, close): small fixed-shape bodies, so the route keeps a 4 KiB
     # cap of its own, well under the shared default.
     "handlers/browser_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
+    # The desktop live view's posts (visibility, ack): a session key, a client id
+    # and one flag or frame number, so the route caps the body at 4 KiB.
+    "handlers/computer_use_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
     # An app page's media button: a session key, an action and one number, so the
     # route caps the body at 1 KiB, well under the shared default.
     "handlers/browser_media.py::api_browser_media": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
@@ -521,6 +524,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # A server name and one client secret of at most 4096 characters, JSON-escaped.
+    "handlers/mcp_client_secret.py::_request": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     "handlers/mcp.py::api_mcp_toggle_tool": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle_all": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_remove": ("<default>", _BOUNDED_CONTROL_FIELDS),
@@ -551,6 +556,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/cron_lessons.py::api_lessons_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_lessons.py::api_lessons_delete": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_lessons.py::api_lessons_update": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "handlers/cron_lessons.py::api_lessons_trigger": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/agent_spec_pins.py::api_agent_spec_pin_write": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_board.py::api_cron_folders_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_board.py::api_cron_folders_update": ("<default>", _BOUNDED_CONTROL_FIELDS),

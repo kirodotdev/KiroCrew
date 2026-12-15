@@ -32,7 +32,6 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
 from kiro_crew.agent_discovery import list_agents
-from kiro_crew.autonudge import binding_key_for, structured_monitor_binding_key_for
 from kiro_crew.config.loader import (  # noqa: F401
     KiroCrewConfig,
     config_dir,
@@ -55,6 +54,7 @@ from kiro_crew.history import (  # noqa: F401
 # Bound on the facade for mcp_core_parts/history.py: unbound, the mirror would
 # serve these from outside its family (pinned by test_mcp_core_facade.py).
 from kiro_crew.history_search import (  # noqa: F401
+    find_spelling,
     fold_clusters,
     snippet_needle_tiers,
     tiered_first_hit,
@@ -150,6 +150,38 @@ _HANDLER_SURFACE = (
     time,
     vector_leg,
 )
+
+
+#: Names only the AutoNudge tools need -> the module that defines them. ``autonudge``
+#: loads the monitor stack (``irq``, the probes), which no other call reaches, so the
+#: server imports it on first use instead of at boot. ``mcp_core.<name>`` still reads them
+#: (the module ``__getattr__`` below), so a ``monkeypatch.setattr`` / ``mock.patch``
+#: through the facade works as before; this module's own code reads them through
+#: :func:`_on_first_use`, which looks in its globals first, so such a patch still wins.
+_ON_FIRST_USE: dict[str, str] = {
+    "binding_key_for": "kiro_crew.autonudge",
+    "structured_monitor_binding_key_for": "kiro_crew.autonudge",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Read a name of :data:`_ON_FIRST_USE` from its module, importing it on first use.
+
+    The value is then bound here, as the import on main bound it, so ``vars()``,
+    ``delattr`` and later patches see the module main had.
+    """
+    home = _ON_FIRST_USE.get(name)
+    if home is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_importlib.import_module(home), name)
+    globals()[name] = value
+    return value
+
+
+def _on_first_use(name: str) -> Any:
+    """*name* as this module binds it now (a patch through the facade), else from its home."""
+    namespace = globals()
+    return namespace[name] if name in namespace else __getattr__(name)
 
 
 # How often a sleeping `wait` polls /api/session-keepalive.
@@ -261,12 +293,12 @@ def _autonudge_binding_key(sk: str) -> str | None:
     Delegates to ``autonudge.binding_key_for`` so the MCP tool and the workflow
     ``ctx.nudge`` port share one definition of "nudge-able".
     """
-    return binding_key_for(sk)
+    return _on_first_use("binding_key_for")(sk)
 
 
 def _structured_monitor_binding_key(sk: str) -> str | None:
     """Map a session key only when structured wake delivery is supported."""
-    return structured_monitor_binding_key_for(sk)
+    return _on_first_use("structured_monitor_binding_key_for")(sk)
 
 
 def _artifact_ref_link(slug: str, name: str) -> str:
@@ -303,6 +335,10 @@ def _artifact_ref_link(slug: str, name: str) -> str:
     return f"[{label}](/artifacts/{safe_slug})"
 
 
+#: The artifact folder store's path separator: never a filesystem one.
+_FOLDER_PATH_SEP = "/"
+
+
 def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     """Resolve an artifact-folder reference (id or human path) to a folder id.
 
@@ -311,6 +347,14 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     by the rename/move/delete MCP tools, which must address an existing folder
     (no auto-create — that only happens on save/move to an artifact folder,
     handled server-side). Returns ``(folder_id, error)``; ``""`` = root.
+
+    A folder whose own name holds ``/`` (``"UI/UX"``) is listed with that
+    ``path``, which the walk splits: where the walk misses, the folder whose
+    listed ``path`` has the same segments is taken. The listing carries every
+    folder's full path, so a whole-path match is enough here; the store's
+    ``resolve_path`` also matches a leading part because it creates the rest.
+    The walk runs first, so a path that resolved by name still resolves the same
+    way.
     """
     ref = str(ref or "").strip()
     if not ref or ref.lower() == "root":
@@ -322,7 +366,7 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     by_id = {f.get("id"): f for f in folders if isinstance(f, dict) and f.get("id")}
     if ref in by_id:
         return ref, None
-    segments = [s.strip().lower() for s in ref.split("/") if s.strip()]
+    segments = [s.strip().lower() for s in ref.split(_FOLDER_PATH_SEP) if s.strip()]
     if not segments:
         return "", None
     parent = ""
@@ -338,6 +382,22 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
             None,
         )
         if match is None:
+            listed = next(
+                (
+                    f
+                    for f in folders
+                    if f.get("id")
+                    and [
+                        p.strip().lower()
+                        for p in str(f.get("path") or "").split(_FOLDER_PATH_SEP)
+                        if p.strip()
+                    ]
+                    == segments
+                ),
+                None,
+            )
+            if listed is not None:
+                return str(listed["id"]), None
             safe_ref, _ = redact_exfiltration_urls(ref)
             safe_ref, _ = redact_credentials(safe_ref)
             return "", f"folder not found: {safe_ref}"
@@ -699,9 +759,25 @@ for _owner in _OWNERS:
     _importlib.import_module(_owner)
 #: Name this module serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
+# The names read on first use are this module's own and no owner reads them, so they are
+# bound while the mirror takes its index: it files them as facade-only, and a patch of one
+# through the facade (and its undo) stays here instead of creating it in every owner. They
+# are unbound again at once, so the first read imports them through ``__getattr__``.
+globals().update(dict.fromkeys(_ON_FIRST_USE))
 _EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+for _first_use_name in _ON_FIRST_USE:
+    del globals()[_first_use_name]
+del _first_use_name
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
-__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+__all__ = sorted(
+    n for n in set(globals()) | set(_EXPORTS) | set(_ON_FIRST_USE) if not n.startswith("_")
+)
+
+if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
+    from kiro_crew.autonudge import (  # noqa: F401
+        binding_key_for,
+        structured_monitor_binding_key_for,
+    )
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_core_parts.crew import (  # noqa: F401

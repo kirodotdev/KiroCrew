@@ -23,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on
 
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.hooks as hooks_mod
@@ -48,6 +49,9 @@ def _passthrough_sandbox(_floor_monkeypatch):
     # code, not on the host's sandbox backend.
     _floor_monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     _floor_monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+    # Every built-in rule ships off; these cases are about an owner who turned the
+    # deny rules on, which is what a vetted hook then meets.
+    keystone_with_builtins_on(_floor_monkeypatch)
 
 
 @pytest.fixture

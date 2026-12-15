@@ -70,6 +70,9 @@ _DANGER_RE: Final = re.compile(
     r"\bauth\w*|\bpermission|\bowner gate\b)",
     re.IGNORECASE,
 )
+#: Typographic apostrophes, which models and smart-quote editors write, read as the
+#: straight one, so "Don\u2019t" is the word :data:`_SAFETY_RULE_RE` names as "Don't".
+_APOSTROPHES: Final = str.maketrans(dict.fromkeys("\u2018\u2019\u02bc", "'"))
 
 
 def is_safety_rule(value: object) -> bool:
@@ -82,6 +85,7 @@ def is_safety_rule(value: object) -> bool:
         clause = str(value.get("negative") or "")
     # Older consolidation wrote some rules as one snake_case token.
     rule, clause = rule.replace("_", " "), clause.replace("_", " ")
+    rule = rule.translate(_APOSTROPHES)
     return bool(_SAFETY_RULE_RE.search(rule) or _DANGER_RE.search(f"{rule}\n{clause}"))
 
 

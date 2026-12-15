@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         _cron_end_run_session,
         _cron_failure_attribution,
         _cron_note_released_session,
+        _cron_quiet_end,
         _cron_reclaimed_first_turn,
         _cron_stopped_early,
         _cron_stream_with_posttoken_resume,
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
         read_turn_model,
         rearm_reinjection,
         record_interaction_event,
+        reinjection_landed,
         rollback_skill_bodies,
         run_in_embed_pool,
         settle_turn,
@@ -156,6 +158,9 @@ async def _cron_run_single(
     # on_complete, as on the sequence's path (``cron_turn_sequence.py``).
     _needs_reinjection = False
     _turn_landed = False
+    # Whether its context is in the conversation, which a capped turn also
+    # counts as (``reinjection_landed``); the re-arms read it.
+    _reinjection_landed = False
     # Whether this run's stream returned. Once it has, a re-run's later error (its
     # delivery) is its own, and the frame that re-ran it charges it as such.
     _turn_returned = False
@@ -174,6 +179,8 @@ async def _cron_run_single(
         if getattr(ev, "text", "") == "completed":
             _box["completed"] = True
 
+    # The deny-rule refusals this run has not told the owner about yet.
+    _deny_hits: list[tuple[str, str, bool]] = []
     try:
         assert self.sessions is not None
         assert self.ctx_builder is not None
@@ -192,7 +199,8 @@ async def _cron_run_single(
         # a job without one keeps the cwd resolved above.
         from kiro_crew.cron_service.fields import cron_session_cwd
 
-        _single_cwd = await asyncio.to_thread(cron_session_cwd, job, _single_cwd)
+        # The directory of the job version the fire captured, which its waivers are for.
+        _single_cwd = await asyncio.to_thread(cron_session_cwd, cap.deny_view or job, _single_cwd)
         _dispatch_agent = _single_kagent or cron_agent or None
         # ── Missing-agent guard ──
         # A template name that resolves to no agent (renamed or uninstalled)
@@ -321,6 +329,13 @@ async def _cron_run_single(
             job, cron_execution, session_key, _dispatch_agent, _single_cwd, _single_crew
         )
         _acquired = True
+        # Read before the first-turn adjustment below: whether this acquire made
+        # the session, so a waiver reaches only a session launched as asked for.
+        from kiro_crew.dashboard import cron_deny_allow as _deny_allow
+
+        _waiver_cwd_ok = await asyncio.to_thread(
+            _deny_allow.session_launch_ok, client, _single_cwd, job, bool(is_new)
+        )
         # A backoff re-run on the session a transient error released before its
         # prompt went out still sends that session's first turn.
         is_new, _resumed = _cron_reclaimed_first_turn(job, session_key, is_new, _resumed)
@@ -340,12 +355,16 @@ async def _cron_run_single(
         )
 
         async def _reclaim() -> tuple[tuple[Any, bool, bool], Any]:
-            nonlocal _model_downgraded, _run_provider
+            nonlocal _model_downgraded, _run_provider, _waiver_cwd_ok
             got, fresh, resumed, downgraded, tok = await self._acquire_with_model_fallback(
                 job, cron_execution, session_key, _dispatch_agent, _single_cwd, _single_crew
             )
             _model_downgraded = _model_downgraded or downgraded
             _run_provider = got
+            # The waiver follows the runtime the turn runs on: the reclaimed one.
+            _waiver_cwd_ok = await asyncio.to_thread(
+                _deny_allow.session_launch_ok, got, _single_cwd, job, bool(fresh)
+            )
             return (got, fresh, resumed), tok.entry
 
         # A batch a person's turn projected with folder hooks is re-projected for
@@ -454,13 +473,25 @@ async def _cron_run_single(
         # ``cron_turn_sequence.py``. acp reports no duration, so this is the row's fallback.
         _turn_t0 = time.monotonic()
         _gate = _GateTally()
+        _gate.deny_hits = _deny_hits
+        # The deny rules the owner allowed for this job, and an allow-once (used up here).
+        from kiro_crew.dashboard import cron_deny_allow
+
+        # The bell is told as each refusal is recorded; the calls after the run
+        # tell the whole set again (the same keyed note) and post the channel line.
+        _gate.on_deny_hit_noted = lambda hit: cron_deny_allow.tell_refused_later(
+            self, job, [hit], channel=False
+        )
+        _deny_waivers = await asyncio.to_thread(cron_deny_allow.run_waivers, cap.deny_view)
         _directive_refusals: list[str] = []
+        _directives: set[str] = set()
         _prompt_dispatched = True
         result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
             client,
             full_message,
             job_name=job.name,
             directive_refusals=_directive_refusals,
+            directives_completed=_directives,
             on_resume=lambda: settle_turn(self.sessions, session_key),
             # The gate resolves this session's governance profile, as it does
             # for a chat turn, and refuses when it cannot evaluate. The agent is
@@ -508,6 +539,12 @@ async def _cron_run_single(
             on_compaction=_note_compaction,
             fallback_models=configured_fallback_chain(),
             spec_hooks=_hook_turn,
+            deny_waivers=(
+                cron_deny_allow.turn_waivers(_deny_waivers, cap.deny_view, job)
+                if _waiver_cwd_ok
+                else frozenset()
+            ),
+            on_deny_hit=_gate.note_deny_hit,
         )
         _turn_returned = True
 
@@ -515,6 +552,7 @@ async def _cron_run_single(
         # finally must NOT restore the re-injection flag -- only for a
         # succeeded stop reason.
         _turn_landed = stop_reason_landed(_turn_stop["reason"])
+        _reinjection_landed = reinjection_landed(_turn_stop["reason"])
         # A turn the engine stopped early returns its text as an answer; the run
         # failed. Its text stays the result, after the reason.
         _stopped_early = _cron_stopped_early(
@@ -638,10 +676,25 @@ async def _cron_run_single(
             await self._alert_cron_failure(job, job.last_error or _stopped_early)
         else:
             _gate_counted = _apply_gate_verdict(job, _gate)
+        # Its own task, so a deadline or Cancel from here on cannot lose it.
+        cron_deny_allow.tell_refused_later(self, job, _gate.deny_hits)
 
         # Session cleanup happens in finally block
         stored_result = await self._deliver_cron_agent_result(
-            job, session_key, client, result_text, rh, _ctx_reading, _turn_stats
+            job,
+            session_key,
+            client,
+            result_text,
+            rh,
+            _ctx_reading,
+            _turn_stats,
+            quiet_end=_cron_quiet_end(
+                empty_reply=_empty_reply,
+                directives=_directives,
+                tally=_gate,
+                stopped_early=_stopped_early,
+                directive_refusals=_directive_refusals,
+            ),
         )
         _result_delivered = True
         return stored_result
@@ -680,6 +733,14 @@ async def _cron_run_single(
                 ),
             )
             job._acp_retried = True  # type: ignore[attr-defined]
+            # Hold the key from the release below until the retry is done. A sub-agent
+            # completion waiting on it would otherwise claim it after the reset, find
+            # no session, start one with none of the job's agent, folder, model or
+            # env, and leave its result to the bell. The retry runs in this task, so
+            # its own claims pass the gap; every other claim waits for it.
+            _open_gap = getattr(self.sessions, "open_replay_gap", None)
+            if callable(_open_gap):
+                _open_gap(session_key)
             try:
                 if _acquired:
                     self.sessions.release(session_key)
@@ -722,6 +783,9 @@ async def _cron_run_single(
                 job._acp_retried = False  # type: ignore[attr-defined]
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
+                _close_gap = getattr(self.sessions, "close_replay_gap", None)
+                if callable(_close_gap):
+                    _close_gap(session_key)
         # ── Transient backend errors: retry the whole callback with ──
         # backoff instead of counting a failure. stream_and_collect's
         # in-stream retry only covers errors raised INSIDE the prompt
@@ -783,7 +847,7 @@ async def _cron_run_single(
                 self.sessions,
                 session_key,
                 consumed=_needs_reinjection,
-                landed=_turn_landed,
+                landed=_reinjection_landed,
             )
             # Same reason, for the build-time skill-body dedup: this
             # attempt recorded its injected bodies as sent, but a
@@ -841,6 +905,12 @@ async def _cron_run_single(
             raise _rerun_returned_exc
         raise
     finally:
+        # An allow-once the owner gave this run ends with it; a run cut short
+        # (deadline, cancel, failure) still tells the owner what was refused.
+        from kiro_crew.dashboard import cron_deny_allow as _cron_deny_allow
+
+        _cron_deny_allow.end_run(job.id)
+        _cron_deny_allow.tell_refused_later(self, job, _deny_hits)
         running_bot_turns.end(_bot_turn)  # first, so nothing below can skip it; never raises
         assert self.sessions is not None
         # Before the reset below: a turn that consumed the post-compaction
@@ -851,7 +921,7 @@ async def _cron_run_single(
             self.sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=_turn_compaction["completed"],
         )
         rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)

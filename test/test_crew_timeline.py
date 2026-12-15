@@ -107,24 +107,183 @@ def test_a_finished_timeline_ends_where_a_stopped_turn_ended_not_at_the_stop_row
     assert head["ended"] == _at(105) and head["elapsed_ms"] == 105_000
 
 
-def test_a_steer_row_left_from_a_stopped_turn_never_opens_the_next_one():
-    # Turn 1: opened at 0s, narration at 1s, a steer at 50s, stopped at 120s.
-    # Turn 2 opens at 130s and is still running at 160s.
+@pytest.mark.parametrize(
+    "steer",
+    [
+        _row("user", 50, "use main", steer=True, steerState="written", human=True),
+        _row("user", 50, "", steer=True, steerState="retracted", human=True),
+    ],
+    ids=["written", "retracted"],
+)
+def test_a_steer_row_left_from_a_stopped_turn_never_opens_the_next_one(steer):
+    # The chat writes a steer as a ``user`` row with ``meta.steer``. Turn 1: opened
+    # at 0s, narration at 1s, a steer at 50s, stopped at 120s. Turn 2 opens at
+    # 1800s and is still running at 1860s.
     lane = _lane(
         [
             _row("user", 0, "go"),
             _row("assistant", 1, "looking", turn_stats={"elapsed_ms": 120_000}),
-            _row("steer", 50, "use main"),
-            _row("user", 130, "again"),
+            steer,
+            _row("user", 1800, "again"),
         ],
-        now=160,
+        now=1860,
         running=True,
     )
     turns = [bar for bar in lane["segments"] if bar["kind"] == "turn"]
     assert [(bar["start"], bar["end"]) for bar in turns] == [
         (_at(0), _at(120)),
-        (_at(130), _at(160)),
+        (_at(1800), _at(1860)),
     ]
+
+
+def _turn_bars(lane: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return [
+        (bar["start"], bar["end"], bar["end_bound"])
+        for bar in lane["segments"]
+        if bar["kind"] == "turn"
+    ]
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        _row("nudge", 600, "patrol: check the ledger", nudge={"loop_id": "l1"}),
+        _row("subagent", 600, "sub-agent finished"),
+        _row("inject", 600, "nightly run", injectKind="cron", cronLabel="nightly"),
+        _row("inject", 600, "workflow step", injectKind="workflow"),
+        _row("inject", 600, "app message", injectKind="mcp_app"),
+        _row("inject", 600, "a job finished", injectKind="automation_notice"),
+    ],
+    ids=["nudge", "subagent", "inject-cron", "inject-workflow", "inject-app", "inject-notice"],
+)
+def test_a_running_turn_opened_by_a_wake_runs_from_that_row(opener):
+    # A wake, a sub-agent's completion or a dispatched inject opens a turn the way
+    # a person's message does: one finished turn (0..10s), then a wake at 600s
+    # whose turn still runs at 660s.
+    lane = _lane(
+        [
+            _row("user", 0, "go"),
+            _row("assistant", 10, "done", turn_stats={"elapsed_ms": 10_000}),
+            opener,
+        ],
+        now=660,
+        running=True,
+    )
+    assert _turn_bars(lane) == [(_at(0), _at(10), "recorded"), (_at(600), _at(660), "now")]
+
+
+def test_a_wake_opened_turn_stopped_after_its_narration_starts_at_the_wake():
+    lane = _lane(
+        [
+            _row("nudge", 600, "wake"),
+            _row("assistant", 601, "looking", turn_stats={"elapsed_ms": 120_000}),
+        ],
+        now=1000,
+    )
+    assert _turn_bars(lane) == [(_at(600), _at(720), "recorded")]
+
+
+def test_a_turn_that_left_no_reply_does_not_stretch_the_next_running_turn():
+    # A conductor turn at 0s ends on its tool calls (no reply row, so no stats);
+    # the session idles 30 minutes; the person's message at 1800s runs until now.
+    # The no-reply turn still draws no turn bar of its own.
+    lane = _lane(
+        [
+            _row("user", 0, "dispatch the fix"),
+            _row("tool", 5, "🔧 @kirocrew-work/work_dispatch", tool_call_id="d"),
+            _row("tool", 8, "🔧 @kirocrew-core/autonudge_stop", tool_call_id="s"),
+            _row("user", 1800, "status?"),
+        ],
+        now=1860,
+        running=True,
+    )
+    assert _turn_bars(lane) == [(_at(1800), _at(1860), "now")]
+
+
+@pytest.mark.parametrize(
+    "inside",
+    [
+        _row("inject", 30, "resume", injectKind="recovery"),
+        _row("inject", 30, "a note"),
+        _row("user", 30, "use main", steer=True, steerState="consumed", human=True),
+        _row("nudge", 30, "check CI", steer=True, steerState="consumed"),
+    ],
+    ids=["recovery-inject", "note-inject", "person-steer", "automation-steer"],
+)
+def test_a_row_that_continues_a_running_turn_keeps_its_start(inside):
+    lane = _lane([_row("user", 0, "go"), inside], now=90, running=True)
+    assert _turn_bars(lane) == [(_at(0), _at(90), "now")]
+
+
+def _waiting_send(seconds: float) -> dict[str, Any]:
+    return _row("user", seconds, "also this", queuedEntryId="q1", human=True)
+
+
+@pytest.mark.parametrize(
+    "rows, want",
+    [
+        # The turn above the waiting send still ends with its own stats.
+        (
+            [
+                _row("user", 0, "go"),
+                _waiting_send(10),
+                _row("assistant", 30, "done", turn_stats={"elapsed_ms": 30_000}),
+            ],
+            [(0, 30)],
+        ),
+        # The window starts after the turn's opener: the send still opens nothing.
+        (
+            [_waiting_send(10), _row("assistant", 30, "done", turn_stats={"elapsed_ms": 30_000})],
+            [(0, 30)],
+        ),
+        # A Stop put the turn's 20s on the narration before the send's row.
+        (
+            [
+                _row("user", 0, "go"),
+                _row("assistant", 1, "looking", turn_stats={"elapsed_ms": 20_000}),
+                _waiting_send(10),
+            ],
+            [(0, 20)],
+        ),
+    ],
+    ids=["finished", "window-starts-mid-turn", "stopped-turn"],
+)
+def test_a_bot_chats_waiting_send_written_mid_turn_opens_no_turn(rows, want):
+    # A Bot conversation writes a waiting send's row where the person sent it,
+    # inside the running turn, so it neither cuts that turn nor starts one there.
+    lane = _lane(rows, now=60, running=True)
+    assert _turn_bars(lane) == [(_at(start), _at(end), "recorded") for start, end in want]
+
+
+def test_the_waiting_send_key_is_the_one_the_bot_chat_writes():
+    from kiro_crew.dashboard.responsive_chat import QUEUED_ROW_META_KEY
+
+    assert crew_timeline._QUEUED_ROW_KEY == QUEUED_ROW_META_KEY
+
+
+def test_the_opener_roles_are_the_ones_the_chat_groups_turns_by():
+    from kiro_crew.dashboard.chat_handlers import _TURN_OPENER_ROLES
+
+    assert crew_timeline._TURN_OPENER_ROLES == _TURN_OPENER_ROLES
+
+
+@pytest.mark.parametrize(
+    "ended",
+    [
+        _row("error", 10, "backend went away"),
+        _row("assistant", 10, "done", turn_stats={"elapsed_ms": 10_000}),
+    ],
+    ids=["after-error", "after-reply"],
+)
+@pytest.mark.parametrize("kind", ["recovery", "user_replay"])
+def test_a_resume_after_the_turn_ended_runs_from_the_resume(ended, kind):
+    # The turn ended at 10s; a Resume at 600s dispatches a run that still goes at 660s.
+    lane = _lane(
+        [_row("user", 0, "go"), ended, _row("inject", 600, "resume", injectKind=kind)],
+        now=660,
+        running=True,
+    )
+    assert _turn_bars(lane)[-1] == (_at(600), _at(660), "now")
 
 
 def test_an_assistant_row_without_turn_stats_draws_no_turn():

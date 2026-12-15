@@ -66,9 +66,9 @@ if TYPE_CHECKING:
         _SHORT_SLOT_NAME_RE,
         _AppOwnedKeys,
         _app_search,
+        _detail_corpus_unreadable,
         _filed_in_folder,
         _guarded_tail_wanted,
-        _has_user_content,
         _is_machine_only_session,
         _is_user_listed_row,
         _mark_open_sessions,
@@ -160,6 +160,7 @@ if TYPE_CHECKING:
         _model_think_window,
         _note_tool_heartbeat,
         _provider_steer_stamp,
+        _refuse_override_answer,
         _resolve_app_approval,
         _service_wait_ping,
         _subagent_activity_at,
@@ -250,6 +251,7 @@ if TYPE_CHECKING:
     from kiro_crew.cron import CronStoreBusy  # noqa: F401
     from kiro_crew.cron import CronStoreUnreadable  # noqa: F401
     from kiro_crew.cron import cron_owner_matches  # noqa: F401
+    from kiro_crew.cron_service.identity import is_stateless_cron_run_key  # noqa: F401
     from kiro_crew.dashboard import directive_queue  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import effective_session_key  # noqa: F401
@@ -259,7 +261,10 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         require_owner_for_dashboard_caller,
     )
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS  # noqa: F401
     from kiro_crew.dashboard.interaction_coordinator import _slot_decision  # noqa: F401
+    from kiro_crew.dashboard.interaction_coordinator import is_override_record  # noqa: F401
+    from kiro_crew.dashboard.state import _displaying_slot  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.history import ConversationLog  # noqa: F401
     from kiro_crew.history import INCOGNITO_EXCLUDED_HEADER  # noqa: F401
@@ -274,6 +279,7 @@ if TYPE_CHECKING:
     from kiro_crew.history import transcript_stems  # noqa: F401
     from kiro_crew.history import transcript_withholds_derivation  # noqa: F401
     from kiro_crew.history_search import SearchRows  # noqa: F401
+    from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.history_search import search_candidate_cap  # noqa: F401
     from kiro_crew.history_search import search_coverage  # noqa: F401
     from kiro_crew.history_search import semantic_incomplete  # noqa: F401

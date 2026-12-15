@@ -169,7 +169,6 @@ _CONVERSATION_FIELD = "conversation"
 _EXTENDED_TEXT_FIELD = "extendedTextMessage"
 _TEXT_FIELD = "text"
 
-#: The caption field on a media submessage, where one exists.
 _CAPTION_FIELD = "caption"
 #: Document names, in preference order: ``fileName`` is what the sender's client
 #: sent, ``title`` is what WhatsApp shows when there is no filename.

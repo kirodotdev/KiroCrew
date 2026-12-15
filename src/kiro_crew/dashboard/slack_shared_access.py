@@ -71,9 +71,10 @@ async def _slack_identity() -> tuple[str, str]:
 
 
 def _web_client(token: str) -> Any:
-    from slack_sdk.web.async_client import AsyncWebClient
+    from kiro_crew.slack.web_api import async_web_client, relay_mode
 
-    return AsyncWebClient(token=token, timeout=10) if token else None
+    # Relay mode needs no bot token: the client calls the relay on the host token.
+    return async_web_client(token, timeout=10) if token or relay_mode() else None
 
 
 def _user_view(verdict: shared_access.Verdict) -> dict[str, Any]:

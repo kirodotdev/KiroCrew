@@ -682,7 +682,9 @@ on every route but the Terminal's (`/api/terminal…` and `/api/ws/terminal…`,
 `TERMINAL_PATH_PREFIXES`): Bots and their Dashboards, approval modes including Trust
 and YOLO, apps, updates, settings and the rest of the owner's dashboard. A
 teammate's dashboard socket is an owner socket, so it gets every owner frame, the
-agent's question cards included. `GET /api/terminal/sessions` answers a teammate
+agent's question cards and the Computer Use relay frames included. The one exception
+is the Computer Use live stream, which goes only to host-owner sockets
+(`deliver_ws_host_owners_bytes`, [computer-use spec](computer-use.md)). `GET /api/terminal/sessions` answers a teammate
 `{"enabled": false}`, so their tab hides the Terminal, and every other Terminal
 route refuses them with `owner_only`. A test fails when a Terminal route is
 registered outside those prefixes.
@@ -693,6 +695,9 @@ registered outside those prefixes.
 /api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
 at another checkout and restarts it there, choosing the code every person on the
 Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
+So are the Computer Use live stream's routes, `/api/computer-use/live/*`
+(`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
+scope it yet. A teammate keeps the Computer Use settings and the relay frames.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
@@ -783,8 +788,11 @@ through one stream redactor per slot or card instead, so a credential cut across
 slices is read whole (`redaction_audience.for_socket`); a card's stream is seeded
 from the card's text so far on a socket that joins while it runs, ends at its
 done frame, or at its slot's `chat_done` when it holds nothing, and a snapshot of the
-card leaves it running. A card whose text the socket withheld at the per-socket bound
-of streams stays withheld there until its done frame, which carries its result.
+card leaves it running. One join seeds at most 160 000 characters of running cards'
+text (`_MAX_SEED_CHARS_PER_JOIN`), so a join costs the loop some 50 ms however many
+cards run. A card whose text does not fit, or that the socket withheld at the
+per-socket bound of streams, stays withheld there until its done frame, which carries
+its result: the card and its snapshot still show, without its live text.
 The same edges hand a teammate the plain copy of a chat the host could not start
 for want of an OS sandbox, whatever the switch reads: no backend
 (`SandboxUnavailableError`) or a launcher that failed as the agent started
@@ -1750,6 +1758,10 @@ uses the manager's off-loop queued stop under its refill hold, and a finished
 A chat turn's work carries its accepted prompt and author as its payload
 (`admission_entry.CHAT_PROMPT_PAYLOAD_KEY`, `CHAT_AUTHOR_PAYLOAD_KEY`) until it ends;
 reconciliation reads it before the terminal write clears it and hands it to the note.
+When that read fails (`TaskStoreUnavailable`, or a stored value that is not JSON),
+the work still ends, its note carries no prompt, and
+`admission_settle.reconcile_payload` logs one WARNING naming the work id and the
+error class; work with no stored payload logs nothing.
 Notes wait until the startup restore has built its slots
 (`host_hooks.mark_sessions_restored`). A session no slot holds is opened from disk,
 so a session the crash left without an open-tab record can be opened; when it never
@@ -1872,6 +1884,39 @@ report, and forgets that on a session switch or remount: a restored draft counts
 only once the person edits it. A composer the page clears itself (a slash command
 or a knowledge search that takes the text) reports the draft empty. Nothing pushes
 the flag.
+
+An app page's `ChatEmbed` holds its draft as a kept draft (below) for its `slotKey`
+(`app-sdk/draftReport.useEmbedDraftPresence`), not through the activity reporter: the
+gateway keeps one activity entry per socket, and a chat page beside the embed shares
+the tab's socket, so two reporters would overwrite each other's draft flag. The hold
+lasts while the host page is shown (`useAppInfo().active`), the composer is not empty,
+and since the embed last switched to that slot the person changed the draft (typing, a
+picker, a follow-up option, undo or redo) or a failed send gave their text back, within
+the last 60 seconds. A send or a clear empties the composer and releases it, as do a
+slot switch, the host page hiding and unmount.
+
+A page can also keep drafts for sessions it is not showing, several per connection:
+the content-free `shared_crew.kept_draft` frame (`session_key`, `draft: open | empty`)
+goes to `presence.handle_kept_draft_frame` from a dashboard user's socket only, and
+`PresenceRegistry.keep_draft` holds it with no idle lapse until it is cleared, the
+socket goes, or `KEPT_DRAFT_MAX_SECONDS` (4 hours) pass since its last `open` frame;
+a new `open` frame restarts that window, so a page that never clears a draft cannot
+hold `hold_for_draft` sends forever. It is held even for a session the gateway has not opened, because a
+restarted gateway accepts sockets before its boot restore puts the slots back and the
+page sends its kept drafts once, on open; `draft_hold.draft_open_seconds` counts a
+draft only while its session is open. A connection keeps at most `MAX_KEPT_DRAFTS` (64) sessions. A kept
+draft counts in `draft_open_seconds` as one renewed just now, never past what its
+window has left. The browser's
+`sharedCrewSocket.keepDraft` counts holders per session, sends only the first hold
+and the last release, and sends every held session again when the socket reopens;
+the app SDK's `useDraftReport` releases its holds on unmount. A hold the registry
+refuses for a cap (`registry_full`) is answered on that socket alone with
+`shared_crew.kept_draft_refused` (`session_key`, `reason`). The browser marks the
+session refused, tells its holders (`useDraftReport(onRefused)`), and sends it again
+when the tab releases another kept draft, a holder reports it open again, or the
+socket reopens. While the embed holds a refused draft, `ChatEmbed` shows a
+`partial` `ErrorNotice` above the composer (`appSdk.chatEmbed.draft_hold_refused`,
+`sharedCrewSocket.keptDraftRefused`).
 
 `GET /api/chat/slots` reads it live into each row as `owner_drafting`. It is not
 on the pushed slot frames, which no lapse would refresh. An app or automation

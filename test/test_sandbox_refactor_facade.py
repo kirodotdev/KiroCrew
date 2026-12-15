@@ -207,6 +207,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
+        _linked_kiro_hook_files
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -256,6 +257,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _RUN_DIR_ARTIFACTS _DSH_GATE_ARTIFACT_PREFIX _DSH_PATCH_ARTIFACT_PREFIX
         _DSH_GATE_ARTIFACT_SUFFIXES _PI_GATE_DIR_ARTIFACTS _LEGACY_LAUNCHER_DIR
         _resolve_agent_executable _ssh_supports_accept_new _runtime_dir_is_durable
+        _SESSION_SERVICE_DIR_LEAVES _BUS_ADDRESS_ENV_KEYS _session_service_endpoints
+        _precreate_service_dir _SESSION_SERVICES_KEPT session_services_kept
         namespace_launcher_script_dir
         _ensure_run_dir _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
         _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script
@@ -305,7 +308,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _warn_first_party_unconfined_once _first_party_no_backend_passthrough
         CRON_SCRIPT_CHILD_ENV UnauditedSpawnRefused refuse_unaudited_on_dead_fs
         SandboxUnavailableError LAUNCHER_EXIT_PREFIXES _LAUNCHER_REFUSAL_RE launcher_refusal
-        _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE
+        _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE launcher_exit_line
         """.split()),
     "kiro_crew.sandbox_wrap": tuple("""
         _INHERITED_USERNS_FAILURE_ENV _read_inherited_userns_failure
@@ -341,6 +344,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _WINDOWS_INERT_RESOURCE_LIMIT_KEYS _WINDOWS_INERT_LIMITS_WARNED
         _warn_windows_inert_resource_limits_once apply_windows_resource_ceiling
         _SCOPE_UNIT_PREFIX _CLIENT_SCOPE_UNIT_PREFIX _SCOPE_UNIT_TOKEN_SAFE scope_unit_name
+        _SCOPE_OOM_POLICY_OK _SCOPE_OOM_POLICY_PROBED_AT _SCOPE_OOM_POLICY_RETRY_SECS
+        _SCOPE_OOM_POLICY_LOCK probe_scope_oom_policy _scope_oom_policy_props
         cgroup_scope_argv
         name_scope_unit _CGROUP_TOTAL_MEMORY_FRACTION _CGROUP_FALLBACK_MAX_TOTAL_MEMORY_MB
         _CGROUP_DEFAULT_MAX_TOTAL_TASKS _default_max_total_tasks _default_max_total_memory_mb

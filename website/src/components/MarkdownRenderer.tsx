@@ -12,6 +12,7 @@ import React, { createContext, useSyncExternalStore, useContext, memo, useEffect
 import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBound'
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
+import { propsEqualExceptRoster } from '../utils/sessionRoster'
 import ReactMarkdown from 'react-markdown'
 import type { Components, ExtraProps } from 'react-markdown'
 import remarkAutolinkRules from '../utils/remarkAutolinkRules'
@@ -25,7 +26,6 @@ import rehypeRaw from 'rehype-raw'
 import { rehypeKatexLazy, subscribeKatex, katexGeneration, mayHoldMath } from './markdown/lazyKatex'
 import type { PluggableList } from 'unified'
 import type { Element as HastElement } from 'hast'
-import '../utils/hljs'
 import { useBlockAssembler, maskInlineCode } from '../hooks/useBlockAssembler'
 import SegmentedControl from './SegmentedControl'
 import GoLink from '../guide/GoLink'
@@ -80,6 +80,7 @@ import {
   ParagraphNoticeSlotCtx,
   BasePathCtx,
   ChatProjectDirCtx,
+  GatewayPlatformCtx,
   PathActionCtx,
   PathProbeCtx,
   QuotedContentCtx,
@@ -90,6 +91,7 @@ import {
   type PathActions,
   type SessionActions,
 } from './markdown/contexts'
+import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
 import { artifactSlugFromHref, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
 import { dashboardPreviewRef, dashboardPreviewTargetFromHref } from '../utils/dashboardPreview'
 import { openInternalLink } from '../utils/internalNav'
@@ -102,7 +104,7 @@ import { MD_FLOW_ROOT_CLS, MD_PARAGRAPH_CLS } from './markdown/typography'
 import { InlineCode } from './markdown/InlineCode'
 import { MarkdownTable } from './markdown/MarkdownTable'
 import { ImgWithFallback, parentDirOf } from './markdown/ImgWithFallback'
-import { WINDOWS_ABS_PATH_RE } from '../utils/urlTransform'
+import { WINDOWS_ABS_PATH_RE, decodeLocalPath } from '../utils/urlTransform'
 import { DeferredMedia, MdSourceEl } from './markdown/remoteMedia'
 import { MermaidBlock } from './markdown/MermaidBlock'
 import { PlantUmlBlock } from './markdown/PlantUmlBlock'
@@ -217,11 +219,23 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   // directly in the home folder. null when no rooted document names itself, or
   // when this host has no open handler and so nothing could follow the link.
   const docDir = basePath && (actions.onFileOpen || actions.onFolderOpen) && (basePath.startsWith('/') || basePath.startsWith('~/') || WINDOWS_ABS_PATH_RE.test(basePath)) ? parentDirOf(basePath) : null
+  // A drive path (`C:/…`, or `C:\…` as micromark's `C:%5C…`) is the Windows
+  // form of a rooted `/…` link: the same probe and file-panel open.
+  // shortcut: in the backslash form CommonMark reads a backslash before ASCII
+  // punctuation as an escape, so `C:\me\.kiro\a.md` arrives as `C:\me.kiro\a.md`
+  // and the probe names a different path (`<…>` destinations unescape too).
+  // The forward-slash form has no such loss. Upgrade only if agents commonly
+  // emit backslash links into dot- or underscore-led folders: that needs a
+  // remark pass that reads the raw source offsets.
+  const driveHref = href ? decodeLocalPath(href) : ''
+  const isDriveLink = WINDOWS_ABS_PATH_RE.test(driveHref)
   if (href?.startsWith('/')) {
     try {
       const decodedHref = decodeURIComponent(href)
       if (!decodedHref.startsWith('//')) localHref = decodedHref
     } catch { /* keep it a normal link */ }
+  } else if (isDriveLink) {
+    localHref = driveHref
   } else if (href && !URL_SCHEME_RE.test(href) && !href.startsWith('#') && !href.startsWith('?')) {
     // A scheme-less, unrooted destination shaped like a path (`src/a.ts`,
     // `~/notes.md`) is the same file reference the inline chip resolves: the
@@ -266,7 +280,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   // Where the link goes, for the code spans in its label (`InsideLinkCtx`): a
   // scheme or a protocol-relative `//host` leaves the dashboard; anything else
   // is a local address.
-  const linkKind: InsideLink = href && (URL_SCHEME_RE.test(href) || href.startsWith('//')) ? 'external' : 'local'
+  const linkKind: InsideLink = href && !isDriveLink && (URL_SCHEME_RE.test(href) || href.startsWith('//')) ? 'external' : 'local'
   // Decoded but NOT narrowed to root-relative: the app mints its own share links
   // absolute, and the recognizer's origin check is what refuses a foreign one.
   let sessionCandidate: string | null = null
@@ -353,7 +367,9 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   // opens when the block closes.
   const probeable = !claimed
     && !!localHref
-    && !artifactSlugFromHref(localHref)
+    // `C:/artifacts/x` parses as scheme `c:` with path `/artifacts/x`, which is
+    // not an artifact route: a drive link is always a file reference.
+    && (isDriveLink || !artifactSlugFromHref(localHref))
     && !!(actions.onFileOpen || actions.onFolderOpen)
   const pathResolution = usePathResolution(localHref ?? '', probeEnabled && probeable)
   // A path-shaped link to a FILE (not a route, see `isFileLinkDest`) whose probe
@@ -572,7 +588,14 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
     <>
     {withPathMenu(<a
       {...sp(node)}
-      href={sessionHref ?? href}
+      // A drive path in the DOM would parse as a one-letter `c:` scheme, which
+      // a click the probe does not take (a modified click, a non-file answer)
+      // would hand to the OS as an external protocol. Rooting it on the
+      // dashboard origin gives it what an unopened `/home/…` link has: a
+      // same-origin address. With no file handler, a plain click opens a new
+      // dashboard tab at `/C:/…`; it never reaches the OS as a `c:` protocol.
+      // website/docs/frontend-conventions.md (URL sanitization) rests on this.
+      href={sessionHref ?? (isDriveLink ? `/${href}` : href)}
       // A `/chat?sid=` href is never a path, so the session branch wins outright.
       // One predicate gates the handler, because a link that RESOLVES necessarily
       // names a session too (shape or roster key) — so the two branches inside the handler
@@ -1083,6 +1106,8 @@ const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLin
     () => ({ enabled: !!unfurl && !sourcePos, live: !!live }),
     [unfurl, sourcePos, live],
   )
+  // One platform read per block, handed to its code spans (`GatewayPlatformCtx`).
+  const gatewayPlatform = useGatewayPlatform()
   // Strip any <mcwidget> or <tool_use> tags that leak through during
   // streaming transitions or when the agent emits protocol markup as text.
   // Both passes preserve mentions inside inline-code spans.
@@ -1147,7 +1172,9 @@ const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLin
   // block when a fence or widget after it is the stream's tail.
   return (
     <PathProbeCtx.Provider value={!typing}>
-      <LinkUnfurlCtx.Provider value={unfurlCtx}>{body}</LinkUnfurlCtx.Provider>
+      <GatewayPlatformCtx.Provider value={gatewayPlatform}>
+        <LinkUnfurlCtx.Provider value={unfurlCtx}>{body}</LinkUnfurlCtx.Provider>
+      </GatewayPlatformCtx.Provider>
     </PathProbeCtx.Provider>
   )
 })
@@ -1701,4 +1728,6 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
       </PathActionCtx.Provider>
     </div>
   )
-})
+// A sidebar change rebuilds the roster; only a renderer whose text names a
+// changed session has anything new to draw.
+}, (prev, next) => propsEqualExceptRoster(prev, next, [next.content]))

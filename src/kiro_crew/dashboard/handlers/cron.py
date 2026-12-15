@@ -137,11 +137,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_workspace_lessons,
         _parse_lesson_replaces,
         _prepare_member_lesson_store,
+        _stamp_agent_page,
         _surface_lesson_saved,
         _vector_tier_populated,
         api_lessons,
         api_lessons_create,
         api_lessons_delete,
+        api_lessons_trigger,
         api_lessons_update,
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401
@@ -209,6 +211,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         never_fires_warning,
         parse_time_string,
     )
+    from kiro_crew.cron_history import history_job_name  # noqa: F401
     from kiro_crew.cron_script import (  # noqa: F401
         _read_script_body,
         bump_grant_epoch,

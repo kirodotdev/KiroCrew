@@ -46,10 +46,20 @@ export interface KiroPrerequisiteStatus {
    * that serves Crew's own sign-in and nothing else until a sign-in lands.
    */
   lts_sign_in_only?: boolean
+  /**
+   * Set with `lts_sign_in_only` when the stored sign-in has lapsed: it is still
+   * stored, so the sign-in status reads as signed in and the form must open over it.
+   */
+  lts_sign_in_lapsed?: boolean
   /** Set with `lts_sign_in_only` once a sign-in landed: start Kiro Crew again. */
   lts_signed_in_restart?: boolean
   /** Set with `lts_signed_in_restart`: the command that starts Kiro Crew again. */
   lts_start_command?: string
+  /**
+   * Set with `lts_signed_in_restart` instead of `lts_start_command` in the
+   * desktop app, which starts Kiro Crew again itself.
+   */
+  lts_restarting?: boolean
   /**
    * True when the CLI binary is present and executable but could not be
    * VERIFIED because this host cannot build a sandbox (verification runs the
@@ -331,11 +341,9 @@ export interface KasLoginStatus {
 export interface KasLoginSourceAccount {
   /** Whether a sign-in is stored; `null` when the store could not be read. */
   stored: boolean | null
-  /** kiro-cli only: a session could run on the stored sign-in (LTS: its access token has not expired). */
-  usable?: boolean
-  /** The kind of account, in `kiro-cli whoami`'s spelling ('BuilderId', 'IamIdentityCenter', 'SocialGoogle'). */
+  /** kiro-cli only: the kind of account, in `kiro-cli whoami`'s spelling ('BuilderId', 'IamIdentityCenter', 'SocialGoogle'). */
   account_type?: string
-  /** Host of the sign-in portal, for an organisation sign-in that recorded one. */
+  /** kiro-cli only: host of the sign-in portal, for an organisation sign-in that recorded one. */
   portal_host?: string
   /** kiro-cli only, and only for the dashboard owner. */
   email?: string
@@ -351,10 +359,6 @@ export interface KasLoginSources {
   name_pending: boolean
   /** The read of kiro-cli's account name failed: the name is unknown, the sign-in is not. */
   name_unreadable: boolean
-  /** Whether the two stored sign-ins are one account; `null` when that cannot be told. */
-  same_account: boolean | null
-  /** Removing this app's own sign-in would put sessions on kiro-cli's. */
-  can_use_kiro_cli: boolean
   /**
    * The main harness is Kiro CLI (kiro-cli's own launch), which runs only on
    * kiro-cli's sign-in: this app's own is used by Kiro Agent alone. Absent from

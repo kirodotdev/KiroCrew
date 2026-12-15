@@ -49,6 +49,7 @@ MEMBER_RECORDS_LEAF = "member-records"
 #: ``member_space.DM_BINDINGS_DIR_NAME``, ``protected_app_state.APP_GRANTS_KIND``,
 #: ``protected_app_state.APP_DISABLED_KIND``, ``protected_app_state.APP_SECRETS_KIND``,
 #: ``protected_app_state.APP_CRONS_DELETED_KIND``, ``protected_app_state.APP_STARTUP_KIND``,
+#: ``protected_app_state.APP_TOKEN_FLOORS_KIND``,
 #: ``bot_grant_store.APP_BOT_GRANTS_KIND``, ``local_authorization.LOCAL_GRANTS_KIND``,
 #: ``protected_app_ui.APP_UI_KIND``, ``crew_api_approval_records.APPROVALS_KIND``,
 #: ``crew_api_response_records.RESPONSES_KIND``,
@@ -78,6 +79,7 @@ RECORD_KINDS: tuple[str, ...] = (
     "crew-api-idempotency",
     "app-slack-posts",
     "member-soul",
+    "app-token-floors",
 )
 
 #: The kinds the one-time move carries from ``trust/``: the ones an older build kept

@@ -307,8 +307,8 @@ _EXPECTED_ROUTED_JOBS = {
     ("main-ratchet-audit.yml", "report"),
     ("pages.yml", "build"),
     ("pages.yml", "deploy"),
-    # PR Size, PR Scope, Cross-Platform Portability and Screenshot Evidence:
-    # four read-only policies, one job, one fleet route. The licence gate keeps
+    # PR Size, PR Scope, Cross-Platform Portability, Spec Touch and Screenshot
+    # Evidence: read-only policies, one job, one fleet route. The licence gate keeps
     # its own job because it needs a write token.
     ("pr-policy.yml", "pr-policy"),
     ("dependency-review.yml", "license-gate"),
@@ -786,6 +786,23 @@ def test_new_test_stability_sets_each_legs_own_limit() -> None:
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes || 60 }}"
     caps = {leg["os"]: leg.get("timeout_minutes") for leg in job["strategy"]["matrix"]["include"]}
     assert caps == {"ubuntu-latest": 90, "windows-latest": 150}
+
+
+def test_new_test_stability_collects_its_files_without_the_sibling_walk() -> None:
+    """Each pass names its files on argv and loads ``scripts.explicit_file_targets``.
+
+    pytest walks ``test/`` once per file argument, so a few hundred files spend
+    most of a pass collecting; the plugin skips that walk and keeps argv's node
+    ids and order.
+    """
+    job = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))["jobs"][
+        "new-test-stability"
+    ]
+    run = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Run test files"))
+    (call,) = [line.strip() for line in run.splitlines() if line.strip().startswith("pytest ")]
+    assert call.startswith("pytest -p scripts.explicit_file_targets -q -n auto ")
+    assert '${TARGETS[@]+"${TARGETS[@]}"}' in run
+    assert "--file-shard-targets" not in run
 
 
 def _readiness_job() -> dict:

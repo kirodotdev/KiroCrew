@@ -1,13 +1,14 @@
 """Orphan pod homes and ``pod prune``.
 
-Listing them with their age; ``--older-than``; routing every prune delete through
-``stop_pod``; and never following a symlink or junction planted under the pod root. The
-fixtures come from ``pod_helpers.py``.
+Listing them with their age, in text and in the ``pod ls --json --orphans`` document;
+``--older-than``; routing every prune delete through ``stop_pod``; and never following a
+symlink or junction planted under the pod root. The fixtures come from ``pod_helpers.py``.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -21,11 +22,13 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
     _systemd_backend,
 )
 
-from kiro_crew import platform_compat
+from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.pod import cli as pod_cli
+from kiro_crew.pod import home_liveness, read_json
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.links import make_dir_link
 
 
 class TestOrphanHomes:
@@ -56,14 +59,24 @@ class TestOrphanHomes:
         assert "1 orphaned pod HOME(s)" in out
         assert "kirocrew pod down orphan" in out
 
+    @pytest.mark.parametrize("orphans", [None, False])
     def test_the_json_shape_stays_live_pods_only(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture,
+        orphans: bool | None,
     ) -> None:
-        """Three callers parse this array; orphans are human-output only."""
+        """Three callers parse this array, so orphans reach JSON only through --orphans."""
         c = self._plane(tmp_path, monkeypatch)
         monkeypatch.setattr(rt, "health", lambda cfg, name, port, timeout=3: 200)
-        pod_cli._ls(c, argparse.Namespace(json=True))
-        assert [r["name"] for r in json.loads(capsys.readouterr().out)] == ["running"]
+        args = argparse.Namespace(json=True)
+        if orphans is not None:
+            args.orphans = orphans
+        pod_cli._ls(c, args)
+        rows = json.loads(capsys.readouterr().out)
+        assert isinstance(rows, list)
+        assert [r["name"] for r in rows] == ["running"]
 
     def test_ls_shows_each_orphans_age(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
@@ -89,6 +102,149 @@ class TestOrphanHomes:
         out = capsys.readouterr().out
         assert "ghost" in out
         assert "age unknown" in out
+
+
+class TestOrphansJson:
+    """``pod ls --json --orphans``: the live rows unchanged, plus every home left behind."""
+
+    _START = 1_800_000_000.0
+
+    def _plane(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        c = PodConfig.load()
+        for n in ("orphan", "running", "stale"):
+            (c.pod_root / n).mkdir(parents=True)
+        (c.pod_root / ".e2e-artifacts").mkdir()  # dot dirs are not pods
+        monkeypatch.setattr(rt, "active_names", lambda cc: {"running"})
+        monkeypatch.setattr(rt, "health", lambda cfg, name, port, timeout=3: 200)
+        return c
+
+    def _document(self, c: PodConfig, capsys: pytest.CaptureFixture) -> dict:
+        pod_cli._ls(c, argparse.Namespace(json=True, orphans=True))
+        return json.loads(capsys.readouterr().out)
+
+    def test_the_document_carries_the_same_rows_and_each_orphan(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        c = self._plane(tmp_path, monkeypatch)
+        pod_cli._ls(c, argparse.Namespace(json=True))
+        bare = json.loads(capsys.readouterr().out)
+        doc = self._document(c, capsys)
+        assert set(doc) == {"pods", "orphans"}
+        assert doc["pods"] == bare
+        assert [(r["name"], r["home"], r["unused"]) for r in doc["orphans"]] == [
+            ("orphan", str(c.home_dir("orphan")), True),
+            ("stale", str(c.home_dir("stale")), True),
+        ]
+        assert all(set(r) == {"name", "home", "age", "unused"} for r in doc["orphans"])
+
+    def test_age_is_whole_seconds_since_the_last_activity(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """The age ``pod ls`` prints and ``prune --older-than`` measures, in seconds."""
+        c = self._plane(tmp_path, monkeypatch)
+        ManualClock(start=self._START).install(monkeypatch, read_json)
+        three_days = self._START - 3 * 86400
+        os.utime(c.pod_root / "orphan", (three_days, three_days))
+        # A log written an hour ago is the stale home's last activity, not its creation.
+        (c.pod_root / "stale" / "logs").mkdir()
+        os.utime(c.pod_root / "stale", (three_days, three_days))
+        an_hour = self._START - 3600
+        os.utime(c.pod_root / "stale" / "logs", (an_hour, an_hour))
+        ages = {r["name"]: r["age"] for r in self._document(c, capsys)["orphans"]}
+        assert ages == {"orphan": 3 * 86400, "stale": 3600}
+
+    def test_a_home_touched_after_now_is_zero_seconds_old(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        c = self._plane(tmp_path, monkeypatch)
+        ManualClock(start=self._START).install(monkeypatch, read_json)
+        later = self._START + 60
+        for n in ("orphan", "stale"):
+            os.utime(c.pod_root / n, (later, later))
+        assert [r["age"] for r in self._document(c, capsys)["orphans"]] == [0, 0]
+
+    def test_a_home_that_cannot_be_statted_has_no_age(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """Age is a hint on the read path: the row stays, with ``age`` null."""
+        c = self._plane(tmp_path, monkeypatch)
+
+        def _gone(cfg: PodConfig, name: str) -> float:
+            raise FileNotFoundError(2, "No such file or directory")
+
+        monkeypatch.setattr(read_json, "last_alive", _gone)
+        rows = self._document(c, capsys)["orphans"]
+        assert [(r["name"], r["age"]) for r in rows] == [("orphan", None), ("stale", None)]
+
+    def test_a_home_something_still_uses_is_listed_as_in_use(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """The text listing hides it, as ``pod prune`` would not reclaim it; JSON says why."""
+        c = self._plane(tmp_path, monkeypatch)
+        real_unused = home_liveness.unused
+        monkeypatch.setattr(
+            home_liveness,
+            "unused",
+            lambda homes: [h for h in real_unused(homes) if h.name != "stale"],
+        )
+        rows = self._document(c, capsys)["orphans"]
+        assert [(r["name"], r["unused"]) for r in rows] == [("orphan", True), ("stale", False)]
+        assert rt.orphan_homes(c) == ["orphan"]
+
+    def test_the_live_set_is_read_once_for_the_pods_and_the_homes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """One read, so a pod that stops mid-listing cannot be both a row and an orphan."""
+        c = self._plane(tmp_path, monkeypatch)
+        reads: list[str] = []
+        monkeypatch.setattr(rt, "active_names", lambda cc: reads.append("read") or {"running"})
+        doc = self._document(c, capsys)
+        assert reads == ["read"]
+        assert [r["name"] for r in doc["pods"]] == ["running"]
+        assert "running" not in [r["name"] for r in doc["orphans"]]
+
+    def test_a_missing_pod_root_has_no_orphans(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "never-created"))
+        monkeypatch.setattr(rt, "active_names", lambda cc: set())
+        assert self._document(PodConfig.load(), capsys) == {"pods": [], "orphans": []}
+
+    def test_a_pod_root_that_cannot_be_listed_refuses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """JSON refuses rather than print none for a root it could not look in.
+
+        ``orphan_homes`` keeps its quiet empty answer for the text listing and prune.
+        """
+        root = tmp_path / "pods"
+        root.write_text("not a directory", encoding="utf-8")
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(root))
+        monkeypatch.setattr(rt, "active_names", lambda cc: set())
+        c = PodConfig.load()
+        with pytest.raises(rt.PodError, match="cannot list the pod homes"):
+            pod_cli._ls(c, argparse.Namespace(json=True, orphans=True))
+        assert capsys.readouterr().out == ""
+        assert rt.orphan_homes(c) == []
+
+    def test_a_link_under_the_pod_root_is_never_an_orphan(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        c = self._plane(tmp_path, monkeypatch)
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        make_dir_link(c.pod_root / "linked", target)
+        names = [r["name"] for r in self._document(c, capsys)["orphans"]]
+        assert names == ["orphan", "stale"]
+
+    def test_the_parser_takes_the_flag(self) -> None:
+        from kiro_crew import cli_parser_admin
+
+        parser = argparse.ArgumentParser()
+        cli_parser_admin.register_pod_parser(parser.add_subparsers(dest="command"))
+        assert parser.parse_args(["pod", "ls", "--json", "--orphans"]).orphans is True
+        assert parser.parse_args(["pod", "ls", "--json"]).orphans is False
 
 
 class TestRelativeAge:
@@ -697,3 +853,92 @@ class TestOrphanJunctionSafety:
         assert len(calls) == 1, "a swapped link must stop the retry window at once"
         out = capsys.readouterr().out
         assert "junction" in out and "still writing" not in out
+
+
+class TestCleanupInternal:
+    """``kirocrew pod _cleanup <name>`` must serialize on the name lock and refuse live homes."""
+
+    @staticmethod
+    def _cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "env"))
+        monkeypatch.setattr(pod_cli, "_audit", lambda *a, **k: None)
+        return PodConfig.load()
+
+    def test_refuses_when_gateway_holds_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+        (home / "sessions.db").write_text("keep")
+
+        with gateway_lock.GatewayLock(home):
+            with pytest.raises(SystemExit) as exc:
+                pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+            assert exc.value.code == 1
+            assert (home / "sessions.db").exists()
+            err = capsys.readouterr().err
+            assert "gateway.lock" in err and "NOT deleted" in err
+
+        with pytest.raises(SystemExit) as exc_after:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert exc_after.value.code == 0
+        assert not home.exists()
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "1 process(es) hold files under it (pid 99999)",
+            "whether a gateway still serves it cannot be determined (probe failed)",
+        ],
+    )
+    def test_refuses_when_reclaim_blocker_reports_open_process_or_probe_failure(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture,
+        reason: str,
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+        (home / "config.json").write_text("{}")
+        monkeypatch.setattr(home_liveness, "reclaim_blocker", lambda h, links: reason)
+
+        with pytest.raises(SystemExit) as exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert exc.value.code == 1
+        assert (home / "config.json").exists()
+        err = capsys.readouterr().err
+        assert reason in err and "NOT deleted" in err
+
+    def test_takes_pod_name_mutex_after_validating_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+
+        seen: list[str] = []
+        real_mutex = rt.pod_name_mutex
+
+        @contextlib.contextmanager
+        def _spy_mutex(cfg: PodConfig, name: str):
+            seen.append(name)
+            with real_mutex(cfg, name):
+                yield
+
+        monkeypatch.setattr(rt, "pod_name_mutex", _spy_mutex)
+
+        with pytest.raises(SystemExit) as ok_exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert ok_exc.value.code == 0
+        assert seen == ["demo"]
+        assert not home.exists()
+
+        seen.clear()
+        with pytest.raises(SystemExit) as bad_exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="../escape"))
+        assert bad_exc.value.code == 2
+        assert seen == []

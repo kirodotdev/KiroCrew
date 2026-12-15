@@ -323,6 +323,26 @@
       }
     },
     {
+      "name": "kirocrew.approval_mode.turns",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "mode": {
+          "values": [
+            "approve_for_me",
+            "normal",
+            "other",
+            "trust",
+            "trust_reads",
+            "yolo"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.artifact.created",
       "kind": "counter",
       "unit": "1",
@@ -402,6 +422,7 @@
             "completion_evidence_unavailable",
             "consecutive_failures",
             "cycle_cap",
+            "interrupted_cycle",
             "invalid_monitor_record",
             "manual",
             "model_refused",
@@ -421,6 +442,7 @@
             "token_budget",
             "unspecified",
             "unsupported_monitor_version",
+            "unverified_row",
             "user_stop",
             "verdict_stall"
           ]
@@ -1503,6 +1525,40 @@
       }
     },
     {
+      "name": "kirocrew.tips.context_pick",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "placement": {
+          "values": [
+            "card",
+            "other",
+            "thinking"
+          ]
+        },
+        "result": {
+          "values": [
+            "matched",
+            "no_match",
+            "other"
+          ]
+        },
+        "signal": {
+          "values": [
+            "first_use",
+            "none",
+            "not_used",
+            "other",
+            "rate_limited",
+            "turn_draft"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.tips.feedback",
       "kind": "counter",
       "unit": "1",
@@ -1526,6 +1582,13 @@
         "Feature": {
           "values": [
             "tips"
+          ]
+        },
+        "pick": {
+          "values": [
+            "context",
+            "other",
+            "rotation"
           ]
         },
         "source": {

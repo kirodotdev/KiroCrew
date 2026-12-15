@@ -298,7 +298,6 @@ def _jira_linked_changes(fields: dict[str, Any], base_url: str) -> list[dict[str
         if not issue_key or issue_key in seen:
             continue
         seen.add(issue_key)
-        # Derive browse URL from base_url
         url = f"{base_url}/browse/{issue_key}"
         # Extract state from statusCategory
         status_obj = projection._as_dict(
@@ -565,7 +564,6 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
     category_key = str(status_category.get("key") or "").lower()
     state = "closed" if category_key == "done" else "open"
 
-    # Resolution as state reason
     resolution = fields.get("resolution")
     state_reason = ""
     if isinstance(resolution, dict):
@@ -575,7 +573,6 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
     reporter = projection._as_dict(fields.get("reporter"))
     author = str(reporter.get("displayName") or reporter.get("name") or "")
 
-    # Assignee
     assignee_obj = fields.get("assignee")
     assignees: list[str] = []
     if isinstance(assignee_obj, dict):
@@ -583,7 +580,6 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
         if name:
             assignees.append(name)
 
-    # Labels
     _raw_labels = fields.get("labels")
     raw_labels: list[Any] = _raw_labels if isinstance(_raw_labels, list) else []
     labels = [{"name": str(lbl), "color": "", "description": ""} for lbl in raw_labels if lbl]
@@ -602,7 +598,6 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
         if tname:
             labels.insert(0, {"name": tname, "color": "0052cc", "description": ""})
 
-    # Comments
     comment_obj = fields.get("comment") or {}
     read_comments = projection._as_list(
         comment_obj.get("comments") if isinstance(comment_obj, dict) else []

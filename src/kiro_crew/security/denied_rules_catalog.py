@@ -1465,6 +1465,45 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         ),
     ),
     DeniedCommandRule(
+        id="self-protection-grants-approve-argv",
+        # Companion to the ``self-protection-grants-approve`` argv floor (no catalog
+        # row) for an INTERPRETER payload that spawns the CLI through a library call,
+        # which that floor never reads as a shell command; modelled on
+        # ``credential-exfil-kirocrew-token-argv``:
+        # (a) the words as adjacent QUOTED argv elements, (b) the words in one quoted
+        # string handed to a call that executes it.  The separator class and the sink
+        # list are that rule's, for the same reasons (a regex literal and prose stay
+        # unmatched).  Both are matched in code (``denied_rules_tables._grants_argv_hit``),
+        # not by a regex: as regexes, (a)'s two gaps and (b)'s three backtracked
+        # polynomially on a long run of their own words (a 6 KB payload took seconds,
+        # 20 KB minutes), and a length cap on a gap let a padded payload through.  The
+        # code reads each quoted span once.  So the pattern below never matches: it is
+        # the row's identity (refusals, SEL, the golden fixture, pins), and the row's
+        # ``_DenyMatcher`` and the interpreter copy in ``deny_gate`` call the code.  It
+        # spells ``crew`` because every hit of the code does, which is what lets
+        # ``deny_gate`` skip the interpreter copy for a text without it.
+        # This row is in the interpreter set (``_INTERPRETER_RULE_IDS``), so it is also
+        # matched against the copy of the text with adjacent string literals joined, a
+        # ``%`` format applied and simple name bindings inlined.  On Windows the
+        # host-process check accepts every caller
+        # (``member_memory_auth._verified_host_process``), so the floor and this row
+        # are the stop there.
+        pattern=(
+            "[^\\s\\S]self-protection-grants-approve-argv is matched in code; "
+            "every hit spells crew"
+        ),
+        category="self-protection",
+        description=(
+            "Blocks an interpreter payload that runs 'kirocrew grants approve' or 'kirocrew "
+            "grants resume' through a library call rather than as a shell command -- the "
+            "CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in "
+            "`python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or "
+            "all three in one quoted string handed to a call that executes it (an "
+            '`os.system` call given "kirocrew grants approve greq_1"). A quoted string with '
+            "no executing call (a regex literal, prose) is not matched."
+        ),
+    ),
+    DeniedCommandRule(
         id="self-protection-kill",
         # Scoped to the KILL TARGET, not to co-occurrence anywhere in the command.
         # The alternation is wrapped in a non-capturing group deliberately: a

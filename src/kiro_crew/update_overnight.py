@@ -14,29 +14,35 @@ What counts as waiting, one derivation per install route:
 - a version the edition's own restart path reaches
   (``GatewayLifecycleProvider.overnight_target``).
 
-Nothing here arms an update or runs an installer, so every gate on those paths
-(the host step-up, a channel move, a source override, a policy that manages the
-host) is untouched: such installs only show the badge. A git checkout and a
+Nothing here runs an installer: the one arm it sets (``relaunch_first``) is
+installed by the next start's own boot apply, with that path's checks, and is
+taken back when its restart does not run. So every gate on those paths (the
+host step-up, a channel move, a source override, a policy that manages the host)
+is untouched: such installs only show the badge. A git checkout and a
 gateway the desktop app hosts are never restarted here.
 
-The restart runs at the night's time whether or not work is running (the
-maintainer's ruling: the resume carries the work). It gives running work a
-bounded grace (``GRACE_SECS``) to settle, then restarts through the in-app
-restart with ``force=True``: the pause, the inbound callback drain and the fence
+The restart runs at the night's time whether or not work is running, and waits
+for nothing (the maintainer's ruling: the resume
+carries the work). It restarts through the in-app restart with ``force=True``: the pause, the inbound callback drain and the fence
 still run, every chat with a running turn is recorded (``restart_resume``) and
 the next start resumes those chats, running turns in the order their runs
 started, with history, YOLO and chat trust back. A turn cut while it waited on an
-approval asks again when it resumes. Sub-agent runs it cut are recorded for the
-next start too (``subagent_restart_resume``).
+approval asks again when it resumes, and so does a chat whose turn an update cut
+earlier by removing the folder this process runs from (``restart_resume.
+cut_by_removed_install``). Sub-agent runs it cut are recorded for the next start
+too (``subagent_restart_resume``). Work no record resumes (a channel thread no
+chat page holds, a workflow run, a script cron) is cut and counted in the log.
 
 A gateway a service or the launcher started through the stable link
 (``crew-venv-current``) cannot build beside itself, so its night arms the update
 (``relaunch_first``) and restarts once; the next start applies it before it serves
-anything (``update_boot_apply``).
+anything (``update_boot_apply``). A headless Windows desktop install does the
+same: its next start hands the signed installer to the silent helper, which
+installs it and starts the gateway again.
 
 At most one restart onto an update a night, recorded in ``overnight_update.json`` in the data
-home; a restart that came back on the old version marks that version, which this
-cycle never tries again, and leaves one bell entry. A refusal (the launcher or
+home; a restart that came back on the old version marks that version and leaves
+one bell entry, and the next night tries it again. A refusal (the launcher or
 the interpreter is gone, another restart is under way) ends the night.
 config.json is never left locked: nothing here writes it, and a lock a writer
 holds is an fd the exec closes.
@@ -45,6 +51,7 @@ holds is an fd the exec closes.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import random
@@ -63,13 +70,23 @@ WINDOW_END_HOUR = 6
 JITTER_MAX_SECS = 20 * 60
 #: The longest single sleep, so a suspend, a clock jump or a zone change is seen.
 _MAX_SLEEP_SECS = 15 * 60
-#: The checkpoint grace: how long the restart waits for running work to settle
-#: before it cuts it, and how often it looks.
-GRACE_SECS = 60.0
-_GRACE_POLL_SECS = 5.0
 #: The record of the last overnight restart, in the data home.
 RECORD_FILE = "overnight_update.json"
 _MAX_FAILED_VERSIONS = 20
+#: How often a night that found nothing looks again, until the window ends: an
+#: install manager may install the update after the night's first look (Builder
+#: Toolbox's sweep, say, at 01:46). The look reads files only (no update check).
+RECHECK_SECS = 15 * 60
+
+
+def look_again_tonight(outcome: str) -> bool:
+    """Whether a night that ended with *outcome* looks again later in its window.
+
+    Only a night that found nothing to restart onto, or whose update moved under
+    it: every other end (a restart, the switch off, a refusal, a closed window,
+    the night already spent) stands for the night.
+    """
+    return outcome.startswith("nothing") or outcome == "changed"
 
 
 def _wall() -> float:
@@ -136,8 +153,10 @@ def jitter_secs() -> float:
     """This host's delay after midnight, in ``[0, JITTER_MAX_SECS)``. BLOCKING (one small read).
 
     Seeded from the install id, so one host keeps one delay and hosts spread out.
-    Read each time rather than cached: it is one file read a wake, and a cache
-    would carry one data home's id into another.
+    An install that never minted one (telemetry off) seeds from its host name and
+    data home instead, so those hosts spread out too. Read each time rather than
+    cached: it is one file read a wake, and a cache would carry one data home's id
+    into another.
     """
     from kiro_crew.beacon import install_id
 
@@ -145,6 +164,15 @@ def jitter_secs() -> float:
         seed = install_id(create=False)
     except Exception:
         seed = ""
+    if not seed:
+        import socket
+
+        from kiro_crew.config.paths import config_dir
+
+        try:
+            seed = f"{socket.gethostname()}:{config_dir()}"
+        except Exception:
+            seed = ""
     return _seeded_random(seed).random() * JITTER_MAX_SECS
 
 
@@ -245,12 +273,13 @@ def applies() -> bool:
 
     The Update overnight switch is usable wherever this is True, even when the
     core's own update effect only notifies: a managed venv that installs
-    unattended, or an edition whose own restart path does
+    unattended, a headless Windows desktop install (:func:`_desktop_installs`),
+    or an edition whose own restart path does
     (``GatewayLifecycleProvider.overnight_supported``). A git checkout, pip and
     pipx answer False.
     """
     try:
-        if _wheel_installs():
+        if _wheel_installs() or _desktop_installs():
             return True
     except Exception:
         # A route answer, not a page: an effect that cannot be derived only
@@ -298,8 +327,8 @@ def note_boot(running: str) -> str:
 
     Returns the version that restart failed to bring in (the process came back
     on the version it left), else ``""``. That version is kept in the record's
-    ``failed`` list, which the cycle never tries again; a person's own restart or
-    Update brings it in.
+    ``failed`` list, which the About page and the bell entry read; the next night
+    tries it again, and a person's own restart or Update brings it in sooner.
     """
     record = read_record()
     target, source = record.get("to"), record.get("from")
@@ -398,6 +427,11 @@ def relaunch_first(running: str) -> str:
     update (``update_next_start``) and restarts once: the next start applies it
     before it serves or resumes anything (``update_boot_apply``), so the night
     cuts the running work once, not twice.
+
+    A headless Windows desktop install (:func:`_desktop_installs`) takes the
+    same arm and restart: its installer replaces the files the gateway runs
+    from, so the next start hands it to the silent helper, which installs it and
+    starts the gateway again.
     """
     from kiro_crew.dashboard.handlers.updates_verdict import _update_info
     from kiro_crew.platform import wheel_apply
@@ -405,9 +439,28 @@ def relaunch_first(running: str) -> str:
     version = str(_update_info.get("latest_version") or "")
     if not version or version == running or not _offered_now(version):
         return ""
+    if _desktop_installs():
+        # While the desktop app runs it owns the install, and the boot hand-off
+        # would only keep the arm waiting: a restart then brings nothing in.
+        from kiro_crew.platform.desktop_installer_update import desktop_app_running
+
+        return "" if desktop_app_running() else version
     if not _wheel_installs():
         return ""
-    return version if wheel_apply.relaunch_before_apply() else ""
+    if not wheel_apply.relaunch_before_apply():
+        return ""
+    # The scheduler leaves a build that would detach the sandbox's userns
+    # AppArmor profile to the operator (``update_apply``); the night must not
+    # arm it either, or the boot apply would promote it unattended.
+    from kiro_crew.platform.wheel_engine import WheelUpdateError
+
+    try:
+        if wheel_apply.userns_reattach_needed(version):
+            return ""
+    except WheelUpdateError:
+        # A version no tree can be named for: nothing to arm.
+        return ""
+    return version
 
 
 def _wheel_installs() -> bool:
@@ -428,6 +481,33 @@ def _wheel_installs() -> bool:
     # Below the policy floor the effect is mandatory whatever `unattended_apply`
     # says, so the night still asks the policy before restarting onto it.
     return effect.effect == update_capability.AUTO_EFFECT_MANDATORY and unattended_apply_allowed()
+
+
+def _desktop_installs() -> bool:
+    """Whether the night may update this headless Windows desktop install. BLOCKING.
+
+    The Windows desktop bundle with no desktop app hosting its gateway and no
+    policy provider owning its updates, on the official update source (an
+    overridden one needs the host's own ``kirocrew update``), where the policy
+    allows unattended applies and the install's own checks pass
+    (``local_checks``: an all-users install under an account that is not an
+    administrator, for one, could never install it). Its next start verifies the
+    signed installer and runs it silently (``update_boot_apply``), the path a
+    person's restart takes.
+    """
+    import kiro_crew
+    from kiro_crew.platform import desktop_installer_update as desktop
+    from kiro_crew.platform.update_governance import unattended_apply_allowed
+    from kiro_crew.update_boot_apply import _headless_desktop
+
+    if not (_headless_desktop() and not desktop.source_overridden() and unattended_apply_allowed()):
+        return False
+    try:
+        desktop.local_checks(kiro_crew.__version__)
+    except desktop.DesktopUpdateError as exc:
+        logger.debug("overnight update: this desktop install cannot update unattended: %s", exc)
+        return False
+    return True
 
 
 def _census(state: Any) -> Any:
@@ -459,25 +539,32 @@ def _night_key(window_end: float) -> str:
     return datetime.fromtimestamp(window_end, tz=zone).date().isoformat()
 
 
-def _unresumable_count(unresumable: Callable[[], int] | None) -> int:
-    """How many running turns the restart could not resume; an error counts as one."""
+async def _unresumable_count(unresumable: Callable[[], Any] | None) -> int:
+    """How much running work the restart could not resume; an error counts as one.
+
+    *unresumable* answers an int or an awaitable of one (the gateway's count
+    reads run folders off the loop).
+    """
     if unresumable is None:
         return 0
     try:
-        return max(0, int(unresumable()))
+        answer = unresumable()
+        if inspect.isawaitable(answer):
+            answer = await answer
+        return max(0, int(answer))
     except Exception:
-        logger.warning("overnight update: the channel turn count failed", exc_info=True)
+        logger.warning("overnight update: the unresumable work count failed", exc_info=True)
         return 1
 
 
 async def run_night(
-    state: Any, *, deadline: float, unresumable: Callable[[], int] | None = None
+    state: Any, *, deadline: float, unresumable: Callable[[], Any] | None = None
 ) -> str:
     """The night's restart, after the coordinator's check; returns what it did.
 
     *deadline* is the window's end, epoch seconds. *unresumable* counts the
     running turns no restart record covers (channel threads with no chat page);
-    the restart waits for them, unlike for the work it resumes.
+    the restart logs that count and does not wait for them.
     """
     import kiro_crew
     from kiro_crew import update_boot_apply
@@ -491,14 +578,15 @@ async def run_night(
     version = await asyncio.to_thread(waiting_version, running)
     record = await asyncio.to_thread(read_record)
     night = _night_key(deadline)
-    # A gateway that runs through the stable link cannot build beside itself
+    # A gateway that runs through the stable link cannot build beside itself, and
+    # a headless Windows desktop install cannot replace the files it runs from
     # (``relaunch_first``): its one restart arms the update, and the next start
-    # builds and execs it before it serves or resumes anything.
+    # installs it before it serves or resumes anything.
     relaunch = False
     target = version
     if not version:
         pending = await asyncio.to_thread(relaunch_first, running)
-        if pending and pending not in _failed(record):
+        if pending:
             relaunch = True
             target = pending
         else:
@@ -507,9 +595,6 @@ async def run_night(
             note = update_restart_ready.current()
             # Says whether an update was found but nothing staged, the case a person asks about.
             return f"nothing (ready: {note.reason if note else 'none'})"
-    elif version in _failed(record):
-        logger.info("overnight update: %s did not come in last time; left to a person", version)
-        return "failed_before"
     # One restart a night. A record an older build wrote for its same-version
     # relaunch (``relaunched``) did not spend it.
     if record.get("night") == night and not record.get("relaunched"):
@@ -524,59 +609,52 @@ async def run_night(
         return "refused"
     if relaunch:
         logger.warning(
-            "overnight update: restarting onto %s; this gateway runs through the stable "
-            "link, so the next start builds it before it serves",
+            "overnight update: restarting onto %s; the next start installs it before it serves",
             target,
         )
     else:
         logger.info("overnight update: restarting onto %s", version)
-    # The checkpoint grace: a tool call, a config write or an approval answered
-    # just now gets a bounded moment to land before the restart cuts the turn.
-    grace_end = _wall() + GRACE_SECS
+    # No wait (the maintainer's ruling): the restart runs at its scheduled time,
+    # whatever is running, and the resume carries the work it cuts.
     reason = _busy(state)
-    while reason and _wall() < grace_end:
-        if shutdown_event.is_set():
-            return "shutdown"
-        await _sleep(min(_GRACE_POLL_SECS, max(0.0, grace_end - _wall())))
-        reason = _busy(state)
     if shutdown_event.is_set():
         return "shutdown"
-    # Work nothing would resume (a Slack thread nobody opened here, a workflow
-    # run, a script cron; ``unresumable``) would be cut for good, so the restart
-    # waits for that alone, up to the window's end, and tries the next night.
-    while _unresumable_count(unresumable) and _wall() < deadline:
-        if shutdown_event.is_set():
-            return "shutdown"
-        await _sleep(min(_GRACE_POLL_SECS, max(0.0, deadline - _wall())))
-    if _unresumable_count(unresumable):
-        logger.warning(
-            "overnight update: work the restart cannot resume is still running; "
-            "trying the next night"
-        )
-        return "channel_turns"
     # Read again at the point of no return: the switch may have been turned off
-    # during the check, the staging build or the grace, and a wake late in the
+    # during the check or the staging build, and a wake late in the
     # window may have run past its end while they ran.
     if not await asyncio.to_thread(overnight_enabled):
         return "off"
     if _wall() >= deadline:
         return "window_closed"
     # The zone in force now decides, not the one the night started in: a
-    # timezone changed during the check, the staging or the waits moves the window.
+    # timezone changed during the check or the staging moves the window.
     _name, zone = overnight_zone()
     if not _inside_window(_wall(), zone):
         logger.info("overnight update: it is not night in the configured timezone now")
         return "window_closed"
-    # The offer may have moved during the grace (a channel switch, a newer
+    # The offer may have moved during these checks (a channel switch, a newer
     # release): restart only onto what is still eligible now.
     now_target = await asyncio.to_thread(relaunch_first if relaunch else waiting_version, running)
     if now_target != target:
-        logger.info("overnight update: the update changed during the grace; not restarting")
+        logger.info("overnight update: the update changed during the checks; not restarting")
         return "changed"
-    if reason:
-        logger.info(
-            "overnight update: work still running (%s); it resumes after the restart", reason
-        )
+    # Close admission BEFORE the last census, so work nothing resumes (a workflow
+    # run, a script cron) cannot start between that census and the restart. The
+    # forced admission skips only the busy judgement; its pause, drain and fence
+    # still run. Unwired only where no orchestrator runs.
+    held = False
+    admit = getattr(state, "_restart_admission", None)
+    if callable(admit):
+        admission = admit(force=True)
+        if inspect.isawaitable(admission):
+            admission = await admission
+        if getattr(admission, "admitted", None) is False:
+            logger.info("overnight update: the restart was not admitted (%s)", admission.reason)
+            await asyncio.to_thread(
+                _write_record, {"night": night, "at": _wall(), "failed": _failed(record)}
+            )
+            return "refused"
+        held = getattr(admission, "admitted", None) is True
     attempt: dict[str, Any] = {
         "night": night,
         "from": running,
@@ -584,30 +662,114 @@ async def run_night(
         "at": _wall(),
         "failed": _failed(record),
     }
-    armed_at: float | None = None
-    if relaunch:
+    spent: dict[str, Any] = {"night": night, "at": attempt["at"], "failed": _failed(record)}
+    # Filled on the worker thread, so a cancel that lands while the arm is being
+    # written still learns the stamp the take-back below needs.
+    taken: dict[str, float] = {}
+
+    def _arm() -> bool:
+        """Whether *target* is armed now, by this night or already by a person."""
         from kiro_crew import update_next_start
 
-        armed_at = (await asyncio.to_thread(update_next_start.arm, target)).armed_at
-    await asyncio.to_thread(_write_record, attempt)
-    # Forced: the restart does not wait for running turns. It still takes the
-    # pause, drains the inbound callbacks and fences them, then records every chat
-    # it cuts (``restart_resume``), which the next start resumes. An exec ends this
-    # task with the process.
-    if await updates._restart_gateway(state, force=True):
+        own = update_next_start.arm_if_unarmed(target)
+        if own is not None:
+            taken["armed_at"] = own.armed_at
+            return True
+        # A person's arm stands. Theirs to keep: the night never stamps or drops
+        # it, and restarts onto it only when it names this same version.
+        return update_next_start.read().armed_version == target
+
+    commits = update_ownership.restart_commit_count()
+    handed = False
+    written = False
+    restarted = False
+    try:
+        # Inside the try: a cancel while this counts must reopen the admission too.
+        # Work no record resumes (a Slack thread nobody opened here, a workflow
+        # run, a script cron) is cut; it is counted for the log, never waited on.
+        lost = await _unresumable_count(unresumable)
+        if lost:
+            logger.warning(
+                "overnight update: restarting with %d running item(s) no restart record resumes",
+                lost,
+            )
+        if reason:
+            logger.info(
+                "overnight update: work still running (%s); it resumes after the restart", reason
+            )
+        if relaunch and not await _to_end(asyncio.to_thread(_arm)):
+            logger.info("overnight update: another version is armed; left to a person")
+            return "armed"
+        written = True
+        await _to_end(asyncio.to_thread(_write_record, attempt))
+        # Forced: the restart does not wait for running turns. It still takes the
+        # pause, drains the inbound callbacks and fences them, then records every
+        # chat it cuts (``restart_resume``), which the next start resumes. An exec
+        # ends this task with the process. From here it owns the admission: it
+        # reopens it when it stops short.
+        handed = True
+        restarted = await updates._restart_gateway(state, force=True, admission_held=held)
+    finally:
+        # A restart past its point of no return (it closed the sessions) leaves its
+        # arm and attempt to the next start. One that never got there, refused or
+        # cancelled, takes them back, so a later start a person makes neither
+        # installs an update nobody restarted for nor reads the attempt as a failed
+        # install of its version.
+        try:
+            if not restarted and update_ownership.restart_commit_count() == commits:
+                await _to_end(_take_back(state, taken.get("armed_at"), spent if written else None))
+        finally:
+            # Not handed to the restart: the admission is still this night's.
+            if held and not handed:
+                await _to_end(updates._release_admission(state))
+    if restarted:
         return "restarted"
-    # It did not run (another restart under way, the drain timed out): no attempt
-    # to settle at the next start, and the night is spent. The arm it set is taken
-    # back, so a later start a person makes does not install it unasked.
+    logger.warning("overnight update: the restart was refused; trying the next night")
+    return "refused"
+
+
+async def _to_end(work: Any) -> Any:
+    """Await *work* to its end even when this task is cancelled meanwhile, then re-raise the cancel.
+
+    For the writes a stopped night must not leave half done: a cancel that lands
+    while one runs on a worker thread would otherwise return before it lands, and
+    the take-back that follows would read the state from before it.
+    """
+    task = asyncio.ensure_future(work)
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            if task.done():
+                raise
+            cancelled = True
+        except BaseException as exc:
+            # The work failed while a cancel waited: the cancel still wins, so the
+            # coordinator stops instead of logging the failure and looping on.
+            if cancelled:
+                raise asyncio.CancelledError() from exc
+            raise
+    if cancelled:
+        raise asyncio.CancelledError()
+    return result
+
+
+async def _take_back(state: Any, armed_at: float | None, spent: dict[str, Any] | None) -> None:
+    """Undo a night whose restart did not run: drop its own arm, record the night as spent."""
     if armed_at is not None:
         from kiro_crew import update_next_start
 
-        await asyncio.to_thread(update_next_start.disarm, armed_at)
-    await asyncio.to_thread(
-        _write_record, {"night": night, "at": _wall(), "failed": _failed(record)}
-    )
-    logger.warning("overnight update: the restart was refused; trying the next night")
-    return "refused"
+        try:
+            await asyncio.to_thread(update_next_start.disarm, armed_at)
+        except Exception:
+            logger.warning("overnight update: the arm could not be taken back", exc_info=True)
+    if spent is not None:
+        try:
+            await asyncio.to_thread(_write_record, spent)
+        except Exception:
+            logger.warning("overnight update: the record could not be written", exc_info=True)
 
 
 async def settle_last_night(state: Any) -> str:
@@ -625,6 +787,7 @@ async def settle_last_night(state: Any) -> str:
                 f"Kiro Crew {lost} was not installed overnight",
                 "The overnight restart came back on the version it left. Restart Kiro Crew "
                 "yourself, or update from Settings > About.",
+                i18n={"id": "overnight_update_not_installed", "params": {"version": lost}},
             )
         except Exception:
             logger.debug("overnight update: bell entry failed", exc_info=True)

@@ -214,7 +214,7 @@ def parse_tasks(text: str) -> list[Task]:
 
     try:
         parsed: Any = json.loads(text)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         parsed = _extract_json_of_type(text, (dict, list), prefer=_plan_shaped)
         if parsed is None:
             # Bound the payload: an uncapped ERROR record would evict the
@@ -715,8 +715,19 @@ def decompose_yaml(yaml_content: str) -> list[Task]:
         raise ImportError(
             "PyYAML is required for YAML workflow decomposition: pip install PyYAML"
         ) from exc
+    from kiro_crew.yaml_safe import NestingCappedSafeLoader
+
+    # The capped loader refuses a plan nested past the cap as a YAMLError, so
+    # the parse never reaches the recursion limit, where a finalizer the
+    # garbage collector runs fails for lack of stack.
+    # Building the loader runs the reader's printable check, so it sits inside
+    # the handler too.
     try:
-        wf = _yaml.safe_load(yaml_content)
+        loader = NestingCappedSafeLoader(yaml_content)
+        try:
+            wf = loader.get_single_data()
+        finally:
+            loader.dispose()
     except _yaml.YAMLError as exc:
         raise ValueError(f"YAML is not parseable: {exc}") from exc
     if not wf or not isinstance(wf, dict) or "agents" not in wf:

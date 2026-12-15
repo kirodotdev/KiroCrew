@@ -190,7 +190,10 @@ queue card at the head of the target's queue, unless it was already handed to
 the harness, so a restart never runs it twice. While
 `agent.peer_steer_loss_recovery` is off, a held peer steer injected into a Claude
 Code, Codex, Goose, Pi or OpenCode turn can still be dropped by that harness; its
-sender is told it may not have run and the receipt reads `unconfirmed@<time>`. A
+sender is told it may not have run and the receipt reads `unconfirmed@<time>`.
+Such a steer is not queued either: the send reply and the `session_status` row
+both say to check the target with `session_read_message` and send it again if
+the target did not act on it. A
 steer sent while the target's turn is ending is queued
 for its next turn, not held, and so is a steer to a target whose harness cannot
 take one. `steer` is ignored on an idle target, because
@@ -531,7 +534,7 @@ and mirrored sessions are refused.
 
 ### `crew_list`
 
-Takes one optional argument, `logins` (boolean). Advertised only while `work_ledger.remote_dispatch` is on, and open only to the owner's own conductor-mode chat, the same caller rules as `crew=` on the session tools. It lists every remote crew registered on this hub: its id and name, its connection state, its version and whether it matches this hub's major.minor, and, for a connected crew whose version matches, the crew's headroom snapshot (free memory and disk, load per CPU, posture), its own count of open hub workers (`open_workers`), the open bindings this hub holds on it (`bound_here`), its tags (the operator's `work_ledger.remote_dispatch_tags`, the names `requires.tags` matches; a tag that is not 1-32 of `a-z0-9_-`, starting with a letter or digit, with a letter is dropped), and its agent and model names. With `logins: true` it also shows each crew's login states, the ones `requires.logins` matches: `gh`, `glab` or `az`, each `valid`, `expired` or `unknown` (still checking); any other name or word is dropped, so no account or token is shown. Logins are opt-in because each crew runs its login checks first, waiting up to a few seconds; a plain call never waits on them. A crew too old to report logins shows `logins` in `unread`. It lists at most 32 crews and counts the rest. A crew that is not connected is listed but not read. A read that failed is named in `unread`; a slow model catalog costs only the agent and model names, never the version gate or the headroom. It reads what placement and the crew window's header already read; it writes nothing.
+Takes two optional arguments, `logins` and `mcp` (booleans). Advertised only while `work_ledger.remote_dispatch` is on, and open only to the owner's own conductor-mode chat, the same caller rules as `crew=` on the session tools. It lists every remote crew registered on this hub: its id and name, its connection state, its version and whether it matches this hub's major.minor, and, for a connected crew whose version matches, the crew's headroom snapshot (free memory and disk, load per CPU, posture), its own count of open hub workers (`open_workers`), the open bindings this hub holds on it (`bound_here`), its tags (the operator's `work_ledger.remote_dispatch_tags`, the names `requires.tags` matches; a tag that is not 1-32 of `a-z0-9_-`, starting with a letter or digit, with a letter is dropped), its agent and model names, and the names of the crew user's own skills (`skills`: none built in or added by an app) and switched-on MCP servers (`mcp`: none of Kiro Crew's own or an app's), at most 500 per list with the rest counted (`skills_omitted`, `mcp_servers_omitted`); names only, so no path, URL, command or setting leaves the crew. With `logins: true` it also shows each crew's login states, the ones `requires.logins` matches: `gh`, `glab` or `az`, each `valid`, `expired` or `unknown` (still checking); any other name or word is dropped, so no account or token is shown. Logins are opt-in because each crew runs its login checks first, waiting up to a few seconds; a plain call never waits on them. A crew too old to report logins shows `logins` in `unread`. With `mcp: true` each MCP server also shows `connected`, `failed` (its check failed or it needs a sign-in) or `unknown` (not checked under its current settings); a crew whose last check is over 10 minutes old checks again first, waiting up to a few seconds; a check that takes longer finishes for the next call. A crew too old to report skills or MCP servers shows `skills` and `mcp_servers` in `unread`, and one that cannot read its skill catalog yet shows `skills` there. It lists at most 32 crews and counts the rest. A crew that is not connected is listed but not read. A read that failed is named in `unread`; a slow model catalog costs only the agent and model names, never the version gate or the headroom. It reads what placement and the crew window's header already read; it writes nothing. The one thing it starts on a crew is, with `mcp: true`, the same MCP check the crew's MCP Servers page runs.
 
 ### `worker_capabilities`
 
@@ -1339,7 +1342,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `delivery_timeout` | One target exceeded its per-delivery bound, so the broadcast cancelled that call and continued. Re-send only when the row says the steer await was never entered (the hand-over was not reached). Inside or after the steer await the outcome is unknown: do not re-send. Pending or queued text may still run: never re-send. An unavailable original slot means the outcome is unknown and the row advises neither action. No case claims delivery or certain execution |
 | `caller_unidentified` | The calling session could not be resolved from the connection, so nothing was done |
 | `caller_changed_mid_read` | session_status: the calling session moved workspace while its roster was read. Call again |
-| `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt; the refusal names which fact withheld the exemption. After a gateway restart, send one message in that DM first |
+| `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt, and so is a dashboard chat whose Slack link is a thread the gateway itself opened in the owner's Slack DM; the refusal names which fact withheld the exemption. After a gateway restart, send one message in the Discord or Telegram DM first |
 | `memory_delegation_denied` | HTTP 403: session_create named a Bot's agent the caller may not bind (a cron, a fenced deputy, a peer member, a member thread on the shared store naming a member with private memory). The member's memory binding cannot be changed in Settings. Re-send with `agent_kind: "template"` to run that name's shared template on your own memory (a `kirocrew-worker` needs no memory of its own), or ask the owner to make the create from their own tab. The tool reply says the same |
 | `agent_kind_requires_agent` | `agent_kind` was given without `agent`. The namespace qualifies an explicit selection, not an inherited caller agent |
 | `invalid_agent_kind` | `agent_kind` is not `template`, the one value it takes |
@@ -1394,6 +1397,14 @@ DM whose mirror points anywhere else gets no exemption. Right after a gateway
 restart the DM's origin is not on record yet: send one message in the DM, then
 retry.
 
+Slack gets the same exemption in one case: a dashboard chat whose Slack link is
+a new thread the gateway itself opened in the owner's Slack DM. The gateway
+opens such a thread when `slack.auto_link_sessions` links a chat on its first
+message, or when you use Connect to Slack without choosing a channel. The
+exemption holds only while that link stands. A link made before the upgrade, a
+link to an existing thread, a channel thread, or any relink is not exempt. To
+get the exemption, start a new chat or reconnect the chat in your Slack DM.
+
 ### Switches and ceilings
 
 | Knob | Default | Effect |
@@ -1427,7 +1438,9 @@ sessions open past the limit is refused with `bot_worker_cap_reached` (HTTP
 `spawn_sub_agents` are not counted: `agent.max_subagents` bounds them (a spawn
 past it waits in the queue), and so does the spawn depth limit. A session keeps
 its seat until it is closed, even after its work is done: close one that has
-finished (`session_close`), then try again.
+finished (`session_close`), then try again. If more sessions are already open
+than the limit allows (for example, it was lowered while they were open), the
+refusal says how many to close.
 
 ## Combining two chats
 

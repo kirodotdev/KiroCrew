@@ -130,8 +130,10 @@ from kiro_crew.messaging.renderer import (
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
 from kiro_crew.messaging.session_resume import persisted_session_agent, resumed_bot_allocation
 from kiro_crew.messaging.turn_bracket import consume_reinjection  # noqa: F401 (re-exported)
+from kiro_crew.messaging.turn_bracket import driver_reinjection_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import driver_turn_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rearm_reinjection  # noqa: F401 (re-exported)
+from kiro_crew.messaging.turn_bracket import reinjection_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rollback_skill_bodies  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import stop_reason_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import TurnBracket, typed_text_span
@@ -529,6 +531,7 @@ class ChannelTurns:
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
         quick_prompts: bool = True,
+        honor_auto_approve: bool = True,
     ) -> TurnOutcome:
         """Answer *text* from *asker*, rendering into *renderer*.
 
@@ -542,6 +545,8 @@ class ChannelTurns:
         *text*: a turn Kiro Crew generated names the words its sender wrote.
         *quick_prompts* off sends a leading quick-prompt token as written: a
         tapped chat option passes it, because the model wrote that label.
+        *honor_auto_approve* is :attr:`ChannelTurn.honor_auto_approve`: off for a
+        sender the channel admits but does not treat as its owner.
 
         Every classified ending returns a :class:`TurnOutcome`. Once the turn body
         is entered only ``CancelledError`` propagates, after the turn is finalized --
@@ -582,6 +587,7 @@ class ChannelTurns:
             monitor=monitor,
             skill_trigger_text=skill_trigger_text,
             quick_prompts=quick_prompts,
+            honor_auto_approve=honor_auto_approve,
         )
 
     def _opens_crew_log(self, asker: Asker) -> bool:
@@ -1320,6 +1326,9 @@ class ChannelTurns:
                     retry_guard if retry_guard is not None else renderer,
                     approval_mode=approval_mode,
                     decider=decider,
+                    # The process-wide YOLO grant channels honour (``PROCESS_GRANT``).
+                    # A monitor wake has nobody watching: it runs as before, audited.
+                    soft_confirm_yolo=_channel_yolo if monitor is None else None,
                     auto_approve_session=auto_approve_session if honor_auto_approve else None,
                     deny_all_tools=deny_all_tools,
                     auto_approve_tool=(
@@ -1961,3 +1970,11 @@ _EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+
+
+def _channel_yolo() -> bool:
+    """Whether YOLO answers a channel turn's approvals: the process-wide grant, as
+    ``dispatch_contract.PROCESS_GRANT`` reads it."""
+    from kiro_crew.safety_override import safety_override as _override
+
+    return _override().is_active()

@@ -7,6 +7,8 @@ import { ZOOM_STEP } from './graphTabConfig'
 export const THUMB = 'inline-flex h-11 w-11 items-center justify-center rounded-md p-0'
 /** A touch screen's graph control: 40 px square, touching its neighbour in its group. */
 export const ROW_BUTTON = 'inline-flex h-10 w-10 items-center justify-center rounded-md p-0'
+/** A disabled button's look (IconButton's own `disabled:` classes), kept focusable. */
+const OFF = 'opacity-30 cursor-not-allowed hover:bg-transparent hover:text-muted active:scale-100'
 
 /**
  * The graph's controls at its bottom right: the select switch, fit, zoom in and
@@ -21,8 +23,11 @@ export const ROW_BUTTON = 'inline-flex h-10 w-10 items-center justify-center rou
  * each a 40 px target touching its neighbour, so no point between two buttons of a
  * group is not a button.
  * `CONTROLS_BOX` is the room each takes.
+ * At the fit view zoom out is drawn disabled and does nothing: the graph zooms out no
+ * further. It stays focusable (aria-disabled, not disabled), so a keyboard press that
+ * reaches the end keeps its place.
  */
-export function GraphViewControls({ select, touch = false, onFit, onZoom }: {
+export function GraphViewControls({ select, touch = false, onFit, onZoom, outOff = false }: {
   /** The select switch. */
   select: { on: boolean; toggle: () => void; describedBy?: string }
   /** A touch screen: 40 px targets, the two groups in one row. */
@@ -30,6 +35,8 @@ export function GraphViewControls({ select, touch = false, onFit, onZoom }: {
   onFit: () => void
   /** Zoom by this factor (above 1 zooms out). */
   onZoom: (factor: number) => void
+  /** At the fit view: zoom out is disabled. */
+  outOff?: boolean
 }) {
   const thumb = touch ? ROW_BUTTON : undefined
   const glyph = touch ? 18 : 16
@@ -38,7 +45,8 @@ export function GraphViewControls({ select, touch = false, onFit, onZoom }: {
     className={[thumb, 'transition-none', select.on ? on : ''].filter(Boolean).join(' ')}><SquareDashed size={glyph} aria-hidden="true" /></IconButton>
   const fit = <IconButton aria-label={i18nT('pages.overview.memoryGraphTab.fit_view')} aria-keyshortcuts="0" onClick={onFit} className={thumb}><Maximize2 size={glyph} aria-hidden="true" /></IconButton>
   const zoomIn = <IconButton aria-label={i18nT('components.canvas.zoom_in')} aria-keyshortcuts="+" onClick={() => onZoom(1 / ZOOM_STEP)} className={thumb}><Plus size={glyph} aria-hidden="true" /></IconButton>
-  const zoomOut = <IconButton aria-label={i18nT('components.canvas.zoom_out')} aria-keyshortcuts="-" onClick={() => onZoom(ZOOM_STEP)} className={thumb}><Minus size={glyph} aria-hidden="true" /></IconButton>
+  const zoomOut = <IconButton aria-label={i18nT('components.canvas.zoom_out')} aria-keyshortcuts="-" aria-disabled={outOff || undefined} onClick={() => { if (!outOff) onZoom(ZOOM_STEP) }}
+    className={[thumb, outOff ? OFF : ''].filter(Boolean).join(' ')}><Minus size={glyph} aria-hidden="true" /></IconButton>
   if (touch) return <div className="absolute bottom-2 right-2 flex flex-row gap-2">
     <IconButtonGroup className="flex-row gap-0 p-0">{toggle}{fit}</IconButtonGroup>
     <IconButtonGroup className="flex-row gap-0 p-0">{zoomOut}{zoomIn}</IconButtonGroup>

@@ -534,15 +534,37 @@ class TestLiveSessionFollowsDefaultChange:
         assert slot.model == ""
 
     @pytest.mark.asyncio
-    async def test_unknown_stamp_is_left_alone(self, tmp_path, _runner_config):
-        """A session that recorded no selection is not reset on a guess."""
+    async def test_a_session_started_on_auto_resets_onto_the_default(
+        self, tmp_path, _runner_config
+    ):
+        """A Default Model set since the session started on Auto reaches it."""
         _runner_config(_config(tmp_path))
         state = self._live_state(tmp_path, "")
         slot = _slot()
 
         await _drive(state, slot)
 
-        assert "dashboard:chat-cov-1" not in self._reset_keys(state)
+        assert "dashboard:chat-cov-1" in self._reset_keys(state)
+        assert _session_model(state) == GLOBAL_DEFAULT
+        assert slot.model == ""
+
+    @pytest.mark.asyncio
+    async def test_a_session_started_on_auto_resets_onto_the_bot_model(
+        self, tmp_path, _runner_config
+    ):
+        """A model given to the Bot since the session started on Auto reaches it."""
+        cfg = _config(tmp_path, crew_model=CREW_PIN)
+        _runner_config(cfg)
+        await asyncio.to_thread(_grant_researcher, cfg)
+        state = self._live_state(tmp_path, "")
+        slot = _slot()
+        slot.agent = "researcher"
+
+        await _drive(state, slot)
+
+        assert "dashboard:chat-cov-1" in self._reset_keys(state)
+        assert _session_model(state) == CREW_PIN
+        assert slot.model == ""
 
 
 class TestInheritingSlotStaysUnpinned:

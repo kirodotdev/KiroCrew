@@ -1395,10 +1395,23 @@ class CCWorker(Worker):
         if reader is not None:
             reader.cancel()
         if proc is not None:
+            started = time.monotonic()
+            outcome = ""
             try:
                 await platform_compat.kill_and_reap(proc)
-            except Exception:
+            except Exception as exc:
+                outcome = f"error:{type(exc).__name__}"
                 logger.debug("CCWorker shutdown error", exc_info=True)
+            # One line per stop, success included: it is what a leftover kiro-cli
+            # is matched against.
+            outcome = outcome or ("exited" if proc.returncode is not None else "still_running")
+            logger.log(
+                logging.WARNING if outcome == "still_running" else logging.DEBUG,
+                "child stop: what=knowledge_worker pid=%s outcome=%s waited=%.1fs",
+                getattr(proc, "pid", None),
+                outcome,
+                time.monotonic() - started,
+            )
 
     def is_alive(self) -> bool:
         # A reader that ended leaves nothing to deliver a reply, even while the

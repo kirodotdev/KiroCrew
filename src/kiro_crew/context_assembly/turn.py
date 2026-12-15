@@ -110,6 +110,7 @@ def post_compaction_parts(
     query_text: str = "",
     steering_off: frozenset[str] = frozenset(),
     soul_voice: bool = False,
+    auto_language: str = "",
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -184,6 +185,7 @@ def post_compaction_parts(
         _sections._build_response_preferences_section(
             load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
             soul_voice=soul_voice,
+            auto_language=auto_language,
         )
         if _sections._response_preferences_apply(session_key or "", runtime_source)
         else ""
@@ -644,6 +646,8 @@ def steering_parts(
         steering_off=steering_off,
         loads_project_memory=context_provider is not None
         and bool(context_provider.loads_project_memory),
+        # A provider with no record (one that predates it) leaves the folder to decide.
+        local_memory_held=getattr(context_provider, "local_memory_held", None),
     )
     if _steering_ctx:
         parts.append(
@@ -1097,6 +1101,7 @@ def interactive_guidance(
     minimal_context: bool,
     producer_is_user_facing: bool = False,
     conductor_thread: bool = False,
+    project: str | None = None,
 ) -> list[str]:
     """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
 
@@ -1112,6 +1117,9 @@ def interactive_guidance(
     *conductor_thread* says the session conducts a Slack Conductor thread: the
     guidance then carries that surface's patrol-reply rule
     (``spec_prompts._CONDUCTOR_THREAD_REPLY``), so it survives a compaction.
+
+    *project* is the session's workspace root, where a conductor's project worker
+    guidance files are read from (``worker_guidance.conductor_note``).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1169,6 +1177,14 @@ def interactive_guidance(
                 _grill = guidance_for(agent, current_config)
                 if _grill:
                     _interactive_guidance.append(_grill)
+                # The worker guidance files a conductor may pick from: only while
+                # the ``conductor_worker_guidance`` preview is on and at least one
+                # file is usable. Off, nothing is read or added.
+                from kiro_crew.worker_guidance import conductor_note
+
+                _worker_guidance = conductor_note(agent, project)
+                if _worker_guidance:
+                    _interactive_guidance.append(_worker_guidance)
             _interactive_guidance.append(
                 "\n\n(The ask_question tool shows a dashboard card and BLOCKS until the "
                 "user responds; the answers are its tool result. "

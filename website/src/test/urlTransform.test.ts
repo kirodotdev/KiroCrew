@@ -64,8 +64,16 @@ describe('urlTransform', () => {
       expect(urlTransform(url, 'src')).toBe(url)
     })
 
-    it('still strips a drive path on href (links keep the strict default)', () => {
-      expect(urlTransform('C:/Users/me/doc.html', 'href')).toBe('')
+    it('passes a drive path through for a link href, slash or encoded backslash', () => {
+      expect(urlTransform('C:/Users/me/doc.html', 'href')).toBe('C:/Users/me/doc.html')
+      expect(urlTransform('C:%5CUsers%5Cme%5Cdoc.html', 'href')).toBe('C:%5CUsers%5Cme%5Cdoc.html')
+    })
+
+    it('still strips other schemes on href', () => {
+      expect(urlTransform('javascript:alert(1)', 'href')).toBe('')
+      expect(urlTransform('file:///C:/Users/me/doc.html', 'href')).toBe('')
+      expect(urlTransform('c:foo', 'href')).toBe('')
+      expect(urlTransform('js://payload', 'href')).toBe('')
     })
 
     it('still strips a drive path when no key is given', () => {

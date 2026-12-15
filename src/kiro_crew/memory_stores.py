@@ -721,9 +721,12 @@ def require_memory_store(store: str, *, config=None, require_directory: bool = T
     """Validate a declared store and its exact persisted database identity."""
     validate_memory_store_name(store)
     if config is None:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        config = KiroCrewConfig.load()
+        # The whole-tree entry the context builders share: only ``memory_stores`` and
+        # ``agents`` are read below, and nothing here writes to the config.
+        config = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     if store == DEFAULT_MEMORY_STORE:
         return store
     record = config.memory_stores.get(store)

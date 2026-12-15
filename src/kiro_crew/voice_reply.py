@@ -347,6 +347,24 @@ _MARKDOWN_LINK_RE = re.compile(rf"\[([^\[\]]+)\]\({md_link_destination('[^()]')}
 #: A bare link in a reply, as the spoken text replaces it.
 _BARE_LINK_RE = re.compile(r"https?://\S+")
 
+#: A ``` run and the next ``` after it, as the spoken text reads a code block.
+_BACKTICK_BLOCK_RE = re.compile(r"```[\s\S]*?```")
+
+#: A fenced code block, as the spoken text replaces it. A fence of four or more
+#: backticks opened at a line start after at most three spaces, with no backtick
+#: after its info string, closes only on a whole run at least as long as its
+#: opener, so a ```` block holding a ``` one is one block, as the chat draws it.
+#: A run is compared only where it starts, which keeps the scan linear. The
+#: opener's line must end in a newline: the sentence stream strips each sentence
+#: again, and a sentence holds none. Any other ``` run closes on the next ```,
+#: and so does a long fence that never closes (no ``close``), which
+#: :func:`strip_markdown` reads again with :data:`_BACKTICK_BLOCK_RE`.
+_CODE_FENCE_RE = re.compile(
+    r"^ {0,3}(?P<ticks>`{4,})[^\n`]*\n[\s\S]*?(?:(?P<close>(?<!`)(?P=ticks)`*)|\Z)"
+    r"|" + _BACKTICK_BLOCK_RE.pattern,
+    re.MULTILINE,
+)
+
 
 def _speak_links(text: str) -> str:
     """*text* with every bare link replaced by the spoken word for one.
@@ -375,7 +393,13 @@ def strip_markdown(text: str) -> str:
             return " (diff block) "
         return " (code block) "
 
-    t = re.sub(r"```[\s\S]*?```", _code_block, t)
+    def _fence(m):
+        if m.group("ticks") and m.group("close") is None:
+            # A long fence that never closes is read as any other ``` run is.
+            return _BACKTICK_BLOCK_RE.sub(_code_block, m.group(0))
+        return _code_block(m)
+
+    t = _CODE_FENCE_RE.sub(_fence, t)
     # Remove HTML/XML tags and their content for block-level elements
     t = re.sub(r"<mcwidget[^>]*>[\s\S]*?</mcwidget>", " (widget) ", t)
     # Strip RECOGNIZED control-tag comments (keep-visible, deliver
@@ -1262,32 +1286,15 @@ async def _synthesize_polly(
                 # timeout — and a caller cancellation (client disconnect)
                 # arrives here as CancelledError, as do interpreter-exit
                 # signals such as KeyboardInterrupt — but none of them
-                # terminate the child: kill it explicitly to avoid a hung
-                # ``aws polly`` process consuming resources after we exit.
-                # Temp-file discard is owned by the ``finally`` invariant
-                # below.
+                # terminate the child: kill its whole tree explicitly (a
+                # Windows ``aws.cmd`` launcher's CLI child holds the pipes) to
+                # avoid a hung ``aws polly`` process consuming resources after
+                # we exit. Temp-file discard is owned by the ``finally``
+                # invariant below.
                 timed_out = isinstance(exc, asyncio.TimeoutError)
                 if timed_out:
                     logger.error("Polly timed out after 30s; killing subprocess")
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-                # Reap via communicate(), not wait(): wait_for already
-                # cancelled the pipe readers, so a killed child blocked on a
-                # full PIPE would never be drained and wait() would hang.
-                try:
-                    await proc.communicate()
-                except Exception:
-                    logger.debug("polly wait after kill failed", exc_info=True)
-                except BaseException:
-                    # A repeat cancellation can land on the reap await. When we
-                    # are already propagating (non-timeout path) swallow it so
-                    # the ORIGINAL exception is the one that propagates; on the
-                    # timeout path it is a genuinely new cancellation, so let
-                    # it out.
-                    if timed_out:
-                        raise
+                await _kill_and_reap(proc, timed_out=timed_out)
                 if not timed_out:
                     raise  # cancellation/interrupt must propagate to the caller
                 return None

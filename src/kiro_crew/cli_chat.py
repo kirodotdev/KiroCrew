@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from kiro_crew.acp._dispatch import is_shell_kind
@@ -17,18 +17,22 @@ from kiro_crew.acp.client import AcpError, AcpTimeoutError
 from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     AcpRuntimeError,
+    RefusalHopText,
     continue_timed_out_calls,
     is_sandbox_init_failure,
 )
 from kiro_crew.agent_sdk.host_auth import for_terminal
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, ChatTurnFailed
+from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY as _CLI_SESSION_KEY
+from kiro_crew.cli_chat_run_session import bind_run_session, release_run_session, run_session_key
 from kiro_crew.cli_chat_runs import ChatRun, note_turn, start_run
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import (
     CONTEXT_WARN_MARGIN_PCT,
     DEFAULT_MODEL,
     ConfigReadError,
+    _session_work_dir,
     build_provider_factory,
     config_path,
     crew_autocompact_pct,
@@ -69,6 +73,7 @@ from kiro_crew.platform.context import redact_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_TEXT_CHUNK,
@@ -90,17 +95,26 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Session key this surface presents everywhere it is identified: to the
-#: provider factory, to the PreToolUse gate, and to the SEL audit log. It is the
-#: value ``sel._infer_source`` and ``validation`` already recognise as the CLI,
-#: so the three must not drift apart.
-_CLI_SESSION_KEY = "cli_chat"
-
 #: The ACP runtime's canonical identity when no agent is configured.  The
 #: provider normalizes an empty agent to this name; the governance gate must see
 #: the same value so a task-bound ``kirocrew`` profile cannot be skipped merely
 #: because the CLI relied on the provider's default.
 _DEFAULT_KIRO_AGENT = "kirocrew"
+
+#: Said on stderr when a refusal hop takes the refused model's text out of the reply,
+#: which the terminal already shows, and when no model answered after it.
+REFUSAL_HOP_NOTE = (
+    "↪ The model refused; the text above is not part of the answer. Asking another model."
+)
+REFUSAL_KEPT_NOTE = "↪ No other model answered; the text above is the reply."
+
+
+def _restream(result: ChatResult, text: str) -> QuotedDirectiveFilter:
+    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it."""
+    quoted = QuotedDirectiveFilter()
+    result.parts[:] = [quoted.feed(text)]
+    return quoted
+
 
 #: The audit ``source`` ``_CLI_SESSION_KEY`` maps to. Passed explicitly so a
 #: record is attributed to the CLI even if the key ever gains a suffix.
@@ -410,11 +424,15 @@ async def _chat(
             if result is not None:
                 raise result.fail(BACKEND, str(exc)) from None
             sys.exit(1)
+    session_key = run_session_key(crew_agent, memory_store)
     provider: LLMProvider = build_provider_factory(cfg)(
-        _CLI_SESSION_KEY,
+        session_key,
         agent=kiro_agent,
         crew_agent=crew_agent,
         channel_id=channel_id,
+        # Named, not derived from the key: a Bot run's own key would otherwise move
+        # the chat into a new directory per run. Every run shares this one.
+        cwd=str(_session_work_dir(_CLI_SESSION_KEY)),
         # A member's session takes ``--model`` first, then the member's pin, as a
         # dashboard session does; a plain kiro agent keeps the global model path.
         model_override=(model or member_model or None) if crew_agent else None,
@@ -438,13 +456,15 @@ async def _chat(
     # Built once per process, not per request: a permission request must not
     # depend on a config read succeeding while the turn is parked.
     gate = _build_tool_gate(agent_name or "", kiro_agent)
+    if session_key != _CLI_SESSION_KEY:
+        gate = replace(gate, session_key=session_key)
     # Imported here so the other CLI commands do not pay for the context stack.
     from kiro_crew.cli_chat_context import build_cli_session_context
 
     context = await build_cli_session_context(
         hooks=gate.hooks,
         bot_name=cfg.agent.bot_name,
-        session_key=_CLI_SESSION_KEY,
+        session_key=session_key,
         agent=kiro_agent,
         memory_store=memory_store,
     )
@@ -463,6 +483,14 @@ async def _chat(
     # runs on a worker thread; the sweep never raises by contract, and a file
     # under the cap costs one ``stat`` and creates nothing.
     await asyncio.to_thread(rotate_shell_audit_log, data_home())
+    if crew_agent and session_key != _CLI_SESSION_KEY:
+        try:
+            await asyncio.to_thread(bind_run_session, cfg, crew_agent, session_key)
+        except ValueError as exc:
+            print(f"\n❌ {safe_terminal_line(str(exc))}", file=sys.stderr)
+            if result is not None:
+                raise result.fail(BACKEND, str(exc)) from None
+            sys.exit(1)
     # A permission prompt cancelled at the terminal raises through the turn by
     # design (the request is deliberately left unanswered, see
     # `_answer_permission`), so the teardown belongs in `finally` rather than on
@@ -512,6 +540,8 @@ async def _chat(
             # still open, avoiding "Event loop is closed" noise on exit. Nested
             # so a raising shutdown cannot skip it.
             gc.collect()
+            if session_key != _CLI_SESSION_KEY:
+                await asyncio.to_thread(release_run_session, session_key)
 
 
 def _run_chat(
@@ -1542,7 +1572,9 @@ async def _send_and_print(
         message,
         new_session=new_session,
     )
-    reply: list[str] = []
+    # The reply as the model wrote it, with a refusal hop's refused text cut
+    # (``RefusalHopText``): what the Stop hook reads and ``--json`` hands over.
+    reply, refusal = "", RefusalHopText()
     # ``o`` replies the backend could not take mid-turn. Sent as the next message
     # once this turn ends, so what the person typed still reaches the agent.
     undelivered: list[str] = []
@@ -1562,8 +1594,20 @@ async def _send_and_print(
         async for event in continue_timed_out_calls(
             lambda prompt: drop_echo(provider.stream(prompt)), message
         ):
+            before = reply
+            reply = refusal.fold(event, reply)
+            if len(reply) != len(before) and event.kind in (EVENT_MODEL_FALLBACK, EVENT_COMPLETE):
+                # A refusal hop cut the refused text, or a refusal terminal put it back.
+                if result is not None:
+                    quoted = _restream(result, reply)
+                elif event.kind == EVENT_MODEL_FALLBACK:
+                    # Printed already, so it is ended where it stands and called out.
+                    print(quoted.flush(), flush=True)
+                    print(REFUSAL_HOP_NOTE, file=sys.stderr)
+                else:
+                    print(REFUSAL_KEPT_NOTE, file=sys.stderr)
             if event.kind == EVENT_TEXT_CHUNK:
-                reply.append(event.text)
+                reply += event.text
                 if result is not None and is_tool_interrupted_marker(event.text):
                     result.note_interrupted()
                 emit(quoted.feed(event.text))
@@ -1599,7 +1643,7 @@ async def _send_and_print(
                 if unfinished is not None:
                     raise unfinished
                 if hooks is not None:
-                    await stop(hooks, "".join(reply), str(event.stop_reason or ""))
+                    await stop(hooks, reply, str(event.stop_reason or ""))
                 break
         if result is None:
             print(quoted.flush())  # a stream that ended without a complete event, and the newline

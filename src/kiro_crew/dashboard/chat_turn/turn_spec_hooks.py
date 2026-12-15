@@ -9,7 +9,7 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_files import is_kirocrew_default_agent
+from kiro_crew.agent_files import is_kirocrew_default_agent, is_owned_agent_name
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
 from kiro_crew.agent_sdk.kas_engine import (
     discards_mcp_oauth,
@@ -100,7 +100,10 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
     )
     from kiro_crew.dashboard.chat_turn.builtin_tools_notice import _notice_unapplied_builtin_tools
-    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
+        _credential_tool_hint_for,
+        _redact_display_text,
+    )
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
     from kiro_crew.dashboard.chat_turn.recipient import (
@@ -115,7 +118,6 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
-        _credential_tool_hint_for,
         _owed_refusal_reasons,
         _project_hook_files_unreadable_block,
         _spec_confirm_hooks_notice,
@@ -488,6 +490,12 @@ _PROJECT_HOOK_WHEN = {
     HOOK_EVENT_PRE_TOOL_USE: "before a tool runs",
     HOOK_EVENT_POST_TOOL_USE: "after a tool runs",
     HOOK_EVENT_STOP: "when a turn ends",
+    # Claude Code's own hook events, which a folder's .claude settings name.
+    "SessionStart": "when a session starts",
+    "SessionEnd": "when a session ends",
+    "SubagentStop": "when a sub-agent finishes",
+    "Notification": "when Claude Code sends a notification",
+    "PreCompact": "before the chat is shortened to fit",
 }
 
 
@@ -973,11 +981,13 @@ async def _notice_unread_steering(
     Only a custom agent: Crew's steering load serves the default agent alone. On
     Claude Code, Codex, OpenCode and Pi it sends the default agent's entries and steering trees
     itself, and elsewhere folder steering or member essentials can carry them, so
-    a row there could claim a loss that did not happen. Best-effort: a spec that
-    cannot be read renders no row rather than failing the turn.
+    a row there could claim a loss that did not happen. An agent Crew writes itself
+    (the team lead, the conductors) is not custom either: its spec is regenerated on
+    every boot, so the person reading the row could not act on it. Best-effort: a
+    spec that cannot be read renders no row rather than failing the turn.
     """
     agent = session_agent(client, agent)
-    if not agent or is_kirocrew_default_agent(agent):
+    if not agent or is_kirocrew_default_agent(agent) or is_owned_agent_name(agent):
         return
     project = spec_project_dir(client)
     try:
@@ -1187,6 +1197,7 @@ async def _fire(
             extra_hooks=turn._spec_hooks,
             extra_hooks_cwd=turn._spec_hooks_cwd,
             extra_hooks_tool_names=_spec_tool_names,
+            extra_hooks_tool_id=tool_id or None,
             tool_match_names=_match_names,
             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
             session_model=_model,

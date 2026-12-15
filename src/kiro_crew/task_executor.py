@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.mcp_problems import (
     UNATTENDED_MCP_WAIT_SECS,
     missing_mcp_notice,
     session_mcp_problems,
+    session_mcp_report_blank,
     wait_for_declared_mcp,
 )
 from kiro_crew.agent_sdk.spec_hooks import (
@@ -86,6 +87,7 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_models import (
@@ -174,6 +176,11 @@ def _step_mcp_problems(provider: object) -> str:
         if problems and never_reported
         else problems or never_reported
     )
+
+
+def _held_mcp_reading(provider: object, held: str) -> str:
+    """The step's MCP line as its report reads now, or *held* once a reset blanked it."""
+    return held if session_mcp_report_blank(provider) else _step_mcp_problems(provider)
 
 
 async def _reset_session_quietly(sessions: "SessionManager", session_key: str) -> None:
@@ -428,7 +435,7 @@ async def execute_single_task(
         elif not review_ok:
             if committed and run.branch_name:
                 try:
-                    await git_coord.revert_step(run)
+                    await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
             task.status = TaskStatus.FAILED
@@ -679,6 +686,10 @@ async def execute_task(
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
     recoveries = 0
+    # The shared-death streak stands in for ``recoveries`` and must share its
+    # lifecycle: a re-run or resume of this step reuses the session key, so a
+    # streak a given-up attempt left would otherwise spend the fresh budget.
+    runtime_death.clear_shared_deaths(session_key)
     compactions = 0
     stop_recoveries = 0
     dependency_waits = 0
@@ -773,10 +784,10 @@ async def execute_task(
         # survives the loop, so reading it directly would attribute this
         # attempt's death to a runtime it never used.
         _turn_provider: object | None = None
-        # This attempt's MCP problem line as read when its session opened. The
-        # failure handlers reset the session before the finally runs, and a
-        # reset replaces the provider's report with an empty one.
-        _mcp_at_open = ""
+        # This attempt's MCP problem line as last read from a live report: at
+        # the open, and again by each handler before its reset, which replaces
+        # the provider's report with a blank one before the finally runs.
+        _mcp_held = ""
         try:
             from kiro_crew.context import inherit_session_memory
 
@@ -809,7 +820,7 @@ async def execute_task(
                 # first prompt waits (bounded) for the agent spec's servers.
                 await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
                 own_switch = ""  # the grant stamp: a new session runs the step's own agent
-            _mcp_at_open = _step_mcp_problems(client)
+            _mcp_held = _step_mcp_problems(client)
 
             task_prompt = await build_task_prompt(run, task, attempt, work_dir)
             if ctx:
@@ -1055,6 +1066,7 @@ async def execute_task(
                 logger.debug("usage row (taskrunner) persist failed", exc_info=True)
 
         except AcpProcessDied as _died_exc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             # Whose failure was this? A task runs its sub-agents on its own
             # runtime, so a death here can be a process event several accounts
             # witnessed rather than this task's fault -- and MAX_RECOVERIES then
@@ -1137,6 +1149,7 @@ async def execute_task(
             continue
 
         except _ContextOverflow as cof:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             if _attempt_emitted:
                 # The compaction can end in a session reset, after which the step
                 # prompt is restated on a fresh session: the same hazard as a
@@ -1194,6 +1207,7 @@ async def execute_task(
         except asyncio.CancelledError:
             raise
         except _TurnNotCompleted as tnc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             # ``task.result`` already carries the flagged partial (set before
             # the classifier ran); every branch below preserves it.
             task.error = str(tnc)
@@ -1324,6 +1338,7 @@ async def execute_task(
             task.status = TaskStatus.FAILED
             return False
         except Exception as exc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             task.error = str(exc)
             logger.warning("Task %d attempt %d failed: %s", task.index, attempt, exc)
             await sessions.record_failure(session_key)
@@ -1416,10 +1431,11 @@ async def execute_task(
             rollback_skill_bodies(ctx, session_key, landed=_turn_landed)
             # Read before release: the report lives on this attempt's session,
             # and a frame that landed mid-turn makes this reading the fuller
-            # one. A failure handler that already reset the session leaves it
-            # empty, so the reading taken at open stands in. Operator-only (log
+            # one, clean when a server came up during the step. A handler's
+            # reset (a failure's or a compaction's) leaves the report blank, and
+            # then the reading it took just before stands in. Operator-only (log
             # + dashboard notification), never fed back into a prompt.
-            mcp_problems = _step_mcp_problems(_turn_provider) or _mcp_at_open
+            mcp_problems = _held_mcp_reading(_turn_provider, _mcp_held)
             if _acquired:
                 sessions.release(session_key)
             if mcp_problems and mcp_problems != mcp_noticed:
@@ -1664,7 +1680,7 @@ async def self_review(
         diff = ""
         if run.branch_name:
             try:
-                diff = await git_coord.get_step_diff(run)
+                diff = await git_coord.get_step_diff(run, task)
             except Exception:
                 pass
 
@@ -1758,6 +1774,10 @@ async def self_review(
             run.memory.blockers.append(f"Task {task.index} review: {issue}")
             return False
         return True
+    except TaskSessionModelError as exc:
+        task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
+        logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
+        return False
     except Exception:
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
@@ -1782,16 +1802,19 @@ async def _reap_process_group(proc: asyncio.subprocess.Process) -> None:
     pump — would orphan processes that keep holding CPU/memory/file handles and
     locks, accumulating across runs.
 
-    Routed through :mod:`platform_compat` so the tree kill is portable:
-    ``killpg(getpgid)`` on POSIX (with the shim's broadcast-guard against
-    signalling pgid<=1 / our own group) and ``taskkill /T /F`` on Windows.
-    Sends SIGTERM to the tree, waits briefly, then escalates to SIGKILL; both
-    signal calls tolerate an already-exited target.
+    POSIX: :func:`platform_compat.terminate_and_reap` sends SIGTERM to the
+    group, waits up to the grace for it to empty, then sends SIGKILL to the
+    group id it read while the leader was alive. Resolving the group from the
+    pid again would fail once the leader has exited, and skip the SIGKILL for
+    a member that ignores SIGTERM. Windows: ``taskkill /T /F`` on the tree.
     """
     if proc.returncode is not None:
         return
     pid = proc.pid
     if pid is None:
+        return
+    if platform_compat.IS_POSIX:
+        await platform_compat.terminate_and_reap(proc, grace=_TEST_KILL_GRACE)
         return
     try:
         await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)

@@ -103,9 +103,10 @@ from kiro_crew.acp.kas_settings_mcp import (
     declared_servers,
     excluded_whole,
     include_mcp_json,
+    inherited_servers,
     stamp_settings_mcp,
 )
-from kiro_crew.acp.kas_shell_refused import shell_refused_notice
+from kiro_crew.acp.kas_shell_refused import shell_refused_notice, worker_shell_refused_notice
 from kiro_crew.acp.kas_spec_carry import use_aws_notice
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
 from kiro_crew.acp.kas_steering import inheritance_off_notice, with_kas_steering
@@ -489,7 +490,7 @@ class KasHarness(MembershipHarness):
                 )
 
         if not preview_failed:
-            # Rule 1b: a packaged build prefers Crew's engine (``kas_build_default``).
+            # Rule 1b: the build prefers Crew's engine (``kas_build_default``).
             plan = await kas_build_default.build_default_plan(self, ctx)
             if plan is not None:
                 return plan
@@ -1060,6 +1061,8 @@ class KasHarness(MembershipHarness):
                 from kiro_crew.template_mcp_additions import merge_at_spawn
 
                 spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
+                # No file to name: the app's line names the app instead.
+                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
             else:
                 kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
                 read_from: list[Path] = []
@@ -1112,6 +1115,9 @@ class KasHarness(MembershipHarness):
                     # Refused, never the bare base: what could not be read may
                     # hold the crewmate's own limits.
                     raise AcpAgentUnavailable(str(exc), agent=agent) from exc
+                spec_notices.extend(
+                    n for n in (worker_shell_refused_notice(spec, session_key),) if n
+                )
             else:
                 from kiro_crew.bot_chat_app_tools import carries_app_tools
 
@@ -1192,8 +1198,8 @@ class KasHarness(MembershipHarness):
             elif agent == Path(LITE_AGENT_FILENAME).stem:
                 # The background helper mounts nothing, so every stub its spec does
                 # not mount unmuted is withdrawn: its stubs are looked up by name
-                # from the file on disk, which may carry an injection the spec sent
-                # leaves out (``resolve_projected_spec``). Judged against the names
+                # from the file on disk, which may carry an entry the spec sent, Crew's
+                # own template, leaves out (``resolve_projected_spec``). Judged against the names
                 # ``session/new`` carries when the caller captured them.
                 if worker_stub_names is not None:
                     stubbed = worker_stub_names
@@ -1499,7 +1505,15 @@ class KasHarness(MembershipHarness):
                 withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
                 shipped_helper_parent=helper_parent,
-                mcp_prereg_clients=kas_client_secret.declared_clients(built, agent, prereg_clients),
+                mcp_prereg_clients=await asyncio.to_thread(
+                    kas_client_secret.declared_clients,
+                    built,
+                    agent,
+                    prereg_clients,
+                    kas_client_secret.stored_secret_reader(engine_features),
+                    lambda entry: inherited_servers(entry, session_cwd or work_dir),
+                    kas_client_secret.row_issuer,
+                ),
             )
         except ForkGovernanceUnresolved as exc:
             raise AcpRuntimeError(str(exc)) from exc

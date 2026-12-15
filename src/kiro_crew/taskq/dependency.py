@@ -588,8 +588,9 @@ class DependencyCoordinator:
         the answer needs the loop. So the refusal lands HERE, one tick later, on a
         waiter its own caller already popped: without the requeue the row is never
         woken and no schedule holds it, so the live run sits on a resume event that
-        nothing will set until its deadline cancels it. Requeueing is the same
-        answer the inline arm reaches by testing the boolean, one tick later.
+        nothing will set until its deadline cancels it. The inline arm needs no
+        requeue: it tests the boolean in the same tick, and a ``False`` takes the
+        row path in :meth:`_wake_one` or the drop in :meth:`_wake_rowless`.
         """
         try:
             if bool(self._wake_through(task_id, generation)):  # type: ignore[misc]
@@ -1171,28 +1172,28 @@ class DependencyCoordinator:
         reason = f"dependency {sched.scope} retry ({sched.phase}, attempt {sched.attempts})"
         if self._wake_through is not None:
             delegated = False
-            if callbacks is not None:
-                if (task_id, generation) in live_waiters:
-                    from functools import partial
-
-                    # The deferred seam cannot answer here, so its refusal is
-                    # handled where it arrives: the caller already popped this
-                    # waiter, and a `False` (the manager does not own the run, or
-                    # the resume was refused) or a raise would otherwise leave the
-                    # row unwoken with nobody holding it -- the run then waits on
-                    # a resume event until its deadline cancels it. `_requeue_waiter`
-                    # is what the INLINE arm gets for free by testing the boolean.
-                    callbacks.append(
-                        partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
-                    )
-                    delegated = True
-            else:
+            if callbacks is None:
                 try:
                     delegated = bool(self._wake_through(task_id, generation))
                 except Exception:  # noqa: BLE001 - a broken seam falls back to the row path
                     logger.debug(
                         "dependency wake_through seam failed for %s", task_id, exc_info=True
                     )
+            elif (task_id, generation) in live_waiters:
+                from functools import partial
+
+                # The deferred seam cannot answer here, so its refusal is
+                # handled where it arrives: the caller already popped this
+                # waiter, and a `False` (the manager does not own the run, or
+                # the resume was refused) or a raise would otherwise leave the
+                # row unwoken with nobody holding it -- the run then waits on
+                # a resume event until its deadline cancels it. The INLINE arm
+                # needs no requeue: a `False` or a raise there falls through to
+                # the row path below in the same tick.
+                callbacks.append(
+                    partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
+                )
+                delegated = True
             if delegated:
                 # A live run owns this wake: admission writes ``wake_wait``
                 # under the run's generation when the lane slot is granted,
@@ -1275,15 +1276,7 @@ class DependencyCoordinator:
         """:meth:`_wake_one` for a waiter no row holds: its live run takes the wake,
         or nobody does (an ended run drops it). Nothing is written either way."""
         if self._wake_through is not None:
-            if callbacks is not None:
-                if (task_id, generation) in live_waiters:
-                    from functools import partial
-
-                    callbacks.append(
-                        partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
-                    )
-                    return True
-            else:
+            if callbacks is None:
                 try:
                     if bool(self._wake_through(task_id, generation)):
                         return True
@@ -1291,6 +1284,13 @@ class DependencyCoordinator:
                     logger.debug(
                         "dependency wake_through seam failed for %s", task_id, exc_info=True
                     )
+            elif (task_id, generation) in live_waiters:
+                from functools import partial
+
+                callbacks.append(
+                    partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
+                )
+                return True
         logger.info("dependency coordinator: %s has no row or live run; dropped", task_id)
         self._drop_waiter(task_id, sched.scope)
         return False

@@ -53,6 +53,7 @@ import { cardDataKey } from './cardDataKey'
 import {
   registryListingFailureMessage, registryRefreshFailureMessage,
 } from '../../components/appstore/registryRefreshMessage'
+import { getRegistryFetchNoticeFooter } from '../../components/appstore/registryFetchNoticeFooter'
 
 /**
  * Which app in a featured card has an action in flight, or null.
@@ -324,6 +325,10 @@ function DiscoverPageBody() {
     registryListingFailureMessage(registryFetchFailures ?? []),
   ].filter(Boolean).join('\n')
   const showFetchNotice = fetchNotice !== '' && fetchNotice !== dismissedFetchNotice
+  // An edition's own line under the notice (registryFetchNoticeFooter), inside it
+  // so it closes and returns with it. None in the stock build.
+  const fetchNoticeFooter = getRegistryFetchNoticeFooter()
+  const FetchNoticeFooter = fetchNoticeFooter?.component
   const handleRefresh = async () => {
     if (refreshing || !connected) return
     setRefreshing(true)
@@ -567,6 +572,11 @@ function DiscoverPageBody() {
             onDismiss={() => setDismissedFetchNotice(fetchNotice)}
             className="mb-4 animate-rise"
             testId="registry-fetch-notice"
+            footer={fetchNoticeFooter && FetchNoticeFooter ? (
+              <ErrorBoundary scope={`registry-fetch-notice-footer:${fetchNoticeFooter.id}`} fallback={null}>
+                <FetchNoticeFooter failures={registryFetchFailures ?? []} />
+              </ErrorBoundary>
+            ) : undefined}
           />
         )}
         <StatusNotice

@@ -37,7 +37,7 @@ conduct, bounded so neither protection is given up:
   bounded by reach instead, below.
 * **Audience.** ONE read of the slot's outbound binding must name exactly the
   channel's own room and nothing else, and the channel must be confirmed as not
-  shared beyond this workspace (:mod:`kiro_crew.slack.code_channels.audience`);
+  shared with another organisation (:mod:`kiro_crew.slack.code_channels.audience`);
   the admission recorded for the publisher is built from that read.
 * **Reach.** The slot is creator-fenced (:func:`is_code_channel_slot` feeds
   ``_caller_is_ownership_fenced``), only the verbs in
@@ -261,6 +261,12 @@ def _recorded_senders(slot: Any) -> tuple[frozenset[str], bool]:
     return frozenset(entry[1]), entry[2]
 
 
+def others_wrote(slot: Any) -> bool:
+    """Whether Slack text from anyone but the owner, or from an unnamed author, reached *slot*."""
+    authors, unnamed = _recorded_senders(slot)
+    return unnamed or any(not _is_owner(author) for author in authors)
+
+
 def forget_senders() -> None:
     """Drop every record (tests)."""
     with _senders_lock:
@@ -367,7 +373,7 @@ THREAD_PRIVACY_UNREAD_REFUSAL = (
 #: Whether the channel is shared is not freshly on record (no reading, or one older
 #: than ``audience.READING_TTL_SECS``); a read was just started, so it passes.
 AUDIENCE_UNREAD_REFUSAL = (
-    "whether the code channel is shared outside this workspace is not "
+    "whether the code channel is shared with another organisation is not "
     "freshly on record -- it is being checked now, so retry in a moment"
 )
 
@@ -464,7 +470,7 @@ def _audience_refusal(binding: Any, read: tuple[Any, str, str] | None) -> str:
 
 
 def _channel_state_refusal(binding: Any) -> str:
-    """Archived (stamped, fenced or in Slack's fresh reading), Stop-fenced, workspace not admitted, or shared beyond the workspace."""
+    """Archived (stamped, fenced or in Slack's fresh reading), Stop-fenced, workspace not admitted, or shared with another organisation."""
     try:
         from kiro_crew.slack.code_channels import audience, surface
         from kiro_crew.slack.code_channels.store import ROOM_IM
@@ -503,7 +509,7 @@ def _channel_state_refusal(binding: Any) -> str:
         # was offline, when no event reached this process to stamp it.
         return "the code channel is archived"
     if shared:
-        return "the code channel is shared outside this workspace (Slack Connect)"
+        return "the code channel is shared with another organisation (Slack Connect)"
     return ""
 
 

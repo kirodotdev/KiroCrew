@@ -175,14 +175,27 @@ class DeferredTool:
         :meth:`on_settled` was handed.
 
         ``written`` is True only when the whole frame reached the client's own pipe:
-        False on a torn write, and always False on a pooled backend, whose broker
-        relay confirms nothing. Mark a result delivered here, and only on True.
+        False on a torn write, and never True on a pooled backend, whose broker
+        relay confirms nothing (its whole write runs :meth:`on_relayed` instead).
+        Mark a result delivered here, and only on True.
 
         Runs on the driver's thread with the caller identity installed and blocks
         it, so send at most one short request. Calls that end any other way
         (cancelled, refused, failed) never hear this.
         """
         return None
+
+    def on_relayed(self, text: str) -> None:
+        """Hook run once instead of :meth:`on_answered` when a pooled backend wrote
+        the whole frame into the MCP broker's connection; ``text`` is the text the
+        frame carried.
+
+        The frame has not reached kiro-cli yet, so this is not ``written``. A call
+        may send a relayed mark here, which the gateway holds until the parent
+        turn's own outcome confirms it. The default is the answer a pooled write
+        has always had: :meth:`on_answered` with False.
+        """
+        self.on_answered(False)
 
 
 def drive_deferred(deferred: DeferredTool, *, clock: Any = time) -> str:
@@ -240,6 +253,9 @@ class _MappedDeferred(DeferredTool):
 
     def on_answered(self, written: bool) -> None:
         self._inner.on_answered(written)
+
+    def on_relayed(self, text: str) -> None:
+        self._inner.on_relayed(text)
 
 
 #: How often the loop reports in-flight deferred ids while any exist
@@ -654,3 +670,6 @@ class _AuditedDeferred(DeferredTool):
 
     def on_answered(self, written: bool) -> None:
         self._inner.on_answered(written)
+
+    def on_relayed(self, text: str) -> None:
+        self._inner.on_relayed(text)

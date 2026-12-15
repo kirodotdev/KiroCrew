@@ -3,8 +3,9 @@
 ``get_episodic_list`` pages the active episodes for the dashboard with an optional literal
 text and tag search (a member store lists them from ``memory_items`` with their carve
 columns). ``list_by_facets`` and ``count_by_facet`` page and count a crew store's carve and
-refuse a V1 store (``_require_facets``), and ``memory_stats`` reports the row counts the
-dashboard shows. Every read goes through the store's locked fetch helpers.
+refuse a V1 store (``_require_facets``), ``attach_export_facets`` copies a named V1
+store's facets onto the rows its export read, and ``memory_stats`` reports the row counts
+the dashboard shows. Every read goes through the store's locked fetch helpers.
 
 ``get_episodic_list`` names ``memory_items``, a relation only the crew lineage has, which
 the composition contract keeps out of ``vector_memory_runtime``, so the module lives beside
@@ -146,6 +147,33 @@ def count_by_facet(
     self._require_facets()
     sql, params = memory_schema.facet_count_query(group_by, filters or {}, kind)
     return {str(row["value"]): int(row["total"]) for row in self._fetch_all_locked(sql, params)}
+
+
+def attach_export_facets(
+    self: VectorMemoryStore, semantic: list[dict], episodic: list[dict]
+) -> None:
+    """Copy each live row's carve facets, in place, onto the rows a named V1 store's export read.
+
+    A named V1 store is on the crew lineage and its writers stamp facets, but the export
+    reads its rows through the compatibility views, which omit every facet column. One
+    statement reads them all; facts match by key and episodes by id. A V2 store's export
+    rows come from ``memory_items`` with their facets already, and a v1-lineage file has
+    none, so both are left as they are.
+    """
+    if self._lineage != memory_schema.LINEAGE_CREW or self.algorithm_version == "v2":
+        return
+    by_key: dict[str | None, dict] = {}
+    by_id: dict[str | None, dict] = {}
+    for row in self._fetch_all_locked(memory_schema.LIVE_FACETS_SQL):
+        facets = {name: row[name] for name in memory_schema.FACET_NAMES}
+        if row["kind"] == memory_schema.KIND_EPISODE:
+            by_id[row["id"]] = facets
+        else:
+            by_key[row["key"]] = facets
+    for entry in semantic:
+        entry.update(by_key.get(entry.get("key"), {}))
+    for entry in episodic:
+        entry.update(by_id.get(entry.get("id"), {}))
 
 
 def memory_stats(self: VectorMemoryStore) -> dict:

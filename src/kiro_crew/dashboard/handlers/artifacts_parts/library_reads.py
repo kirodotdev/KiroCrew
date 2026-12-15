@@ -45,6 +45,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _run_off_loop,
     logger,
 )
+from kiro_crew.dashboard.state import _normalize_slot_key
 from kiro_crew.executors import discovery_executor
 
 
@@ -371,6 +372,13 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
         touched_by_any = await _chat_folder_session_names(
             request.app.get("state"), request.query.get("chat_folder") or ""
         )
+    elif touched_by and (state := request.app.get("state")) is not None:
+        # A tab whose turns run on a linked session (a scheduled job's
+        # ``cron-<id>`` tab runs on ``cron:<id>``) saves and reads under that
+        # key, so the tab's scope names both.
+        slot = state.get_slot(_normalize_slot_key(touched_by))
+        if linked := getattr(slot, "linked_session_key", ""):
+            touched_by_any, touched_by = {touched_by, linked}, None
     try:
         store = get_default_store()
         # The listing reads one meta.json per artifact through the store's

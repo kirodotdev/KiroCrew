@@ -28,6 +28,7 @@ import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
 from kiro_crew import llm_helpers, security
@@ -80,7 +81,7 @@ async def _resolve(
             provider,  # type: ignore[arg-type]
             _event(tool_input, title, is_shell=is_shell),
             ToolApprovalPolicy.AUTO_APPROVE,
-            hooks,
+            manager_with_builtins_on() if hooks is None else hooks,
         )
     return approved, provider, rows
 

@@ -446,6 +446,19 @@ class BrowserConfig:
             "document, not what is inside frames. Off by default.",
         ),
     )
+    task_judge: bool = field(
+        default=False,
+        metadata=_meta(
+            "Judge fast loops and keep site notes",
+            "When the browser's fast loop (`reflex`) ends, the decision model also "
+            "judges whether the goal was reached, whether the site blocked the "
+            "automated browser, and why it failed. Up to five short notes per site "
+            "about steps that failed or did nothing are kept on this computer, and "
+            "the next fast loop or page open on that site gets them. Notes never hold "
+            "the goal, typed values, links, e-mail addresses or long numbers. Works "
+            "only while the decision model may help the browser. Off by default.",
+        ),
+    )
     local_network_access: bool = field(
         default=True,
         metadata=_meta(
@@ -511,6 +524,7 @@ class BrowserConfig:
             choice=_validated_choice(reader.get("choice")),
             isolation=_validated_isolation(reader.get("isolation")),
             report_changes=reader.read("report_changes", _safe_bool),
+            task_judge=reader.read("task_judge", _safe_bool),
             # ``_coerce_bool`` with an OFF fallback, as ``auto_update`` does: a
             # hand-written ``"false"`` must stay off, and a value nobody can
             # read must not widen what pages reach. Only an ABSENT key is on.

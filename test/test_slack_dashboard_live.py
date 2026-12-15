@@ -37,7 +37,9 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.slack import renderer as slack_renderer
 from kiro_crew.slack import transport_dispatch
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
 
 golden = importlib.import_module("test_slack_golden_transcript")
@@ -311,7 +313,13 @@ def test_a_step_pull_leaves_the_full_pass_its_watermark(harness: Any) -> None:
     assert slot._channel_window_mtime == 123.0
 
 
-def test_slack_sees_the_same_calls_with_or_without_a_tab(harness: Any) -> None:
+def test_slack_sees_the_same_calls_with_or_without_a_tab(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, manual_clock: ManualClock
+) -> None:
+    # The step title and the footer print how long the step and the turn took, so
+    # a run a second slower on a busy runner would differ there alone. Both runs
+    # read one frozen clock, and the comparison is left with the calls themselves.
+    manual_clock.install(monkeypatch, slack_renderer)
     h = harness
     without = golden.RecordingSlackClient()
     _run(h, golden.ScriptedProvider(_script()), without, with_dashboard=False)

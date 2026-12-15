@@ -13,6 +13,7 @@ import functools
 
 import pytest
 
+from kiro_crew.artifact_store.rules import MAX_NAME_LEN
 from kiro_crew.mcp_tools import build_tool_list
 from kiro_crew.validation import (
     MCP_CORE_SCHEMAS,
@@ -26,6 +27,7 @@ from kiro_crew.validation import (
 _FIELDS = [
     ("route_crew", "task", {}),
     ("register_hook", "context_summary", {"hook_id": "review:pr-1"}),
+    ("send_message", "text", {}),
     ("file_send", "description", {"path": "/tmp/report.txt"}),
     ("artifact_post_comment", "text", {"slug": "report"}),
     ("artifact_reply_comment", "text", {"slug": "report", "parent_id": "c1"}),
@@ -34,6 +36,8 @@ _FIELDS = [
     ("workflow_run", "input", {"workflow": "saved-flow"}),
     ("artifact_save", "description", {"name": "Report", "content": "<p>x</p>"}),
     ("artifact_update", "description", {"slug": "report"}),
+    ("artifact_save", "name", {"content": "<p>x</p>"}),
+    ("artifact_update", "name", {"slug": "report"}),
 ]
 
 
@@ -76,3 +80,8 @@ def test_the_served_bound_is_the_one_the_validator_refuses_past(tool, field, oth
     ):
         assert not _refused(lambda: check(arguments(0)))
         assert _refused(lambda: check(arguments(1)))
+
+
+@pytest.mark.parametrize("tool", ["artifact_save", "artifact_update"])
+def test_the_name_bound_is_the_one_the_artifact_store_refuses_past(tool) -> None:
+    assert _validator_bound(tool, "name") == MAX_NAME_LEN
