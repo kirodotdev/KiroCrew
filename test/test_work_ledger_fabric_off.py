@@ -144,3 +144,36 @@ def test_on_again_a_cap_set_on_survives_an_off_write_and_an_off_cap_wins(monkeyp
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     record = wl.read_conductor(CONDUCTOR)
     assert record is not None and record.concurrency_cap == 20
+
+
+#: A goal header main b355acc73b7 wrote, and the same header after main's
+#: ``goal`` write with ``concurrency_cap=20`` (both taken from main once).
+_MAIN_HEADER = (
+    b'{\n  "concurrency_cap": 8,\n  "created_at": "2026-12-01T00:00:00+00:00",\n'
+    b'  "created_total": 0,\n  "depth": 0,\n  "generation": "7757152974eafdcb",\n'
+    b'  "goal": "g",\n  "goal_id": "40a09e23603f1c80",\n  "goal_items_base": 0,\n'
+    b'  "goal_version": 1,\n  "parent_item": null,\n  "recorded_at": "",\n'
+    b'  "round": 0,\n  "round_started_at": "2026-12-01T00:00:00+00:00",\n'
+    b'  "schema": 1,\n  "slot_key": "chat-1-conductor"\n}\n'
+)
+_MAIN_HEADER_CAP_20 = _MAIN_HEADER.replace(
+    b'"concurrency_cap": 8', b'"concurrency_cap": 20'
+).replace(b'"goal_version": 1', b'"goal_version": 2')
+
+
+@pytest.mark.parametrize(
+    "cap,expected",
+    [
+        (20, _MAIN_HEADER_CAP_20),
+        (8, _MAIN_HEADER.replace(b'"goal_version": 1', b'"goal_version": 2')),
+    ],
+)
+def test_off_a_goal_write_of_a_main_header_writes_mains_bytes(monkeypatch, cap, expected):
+    """The whole header, not one key: off, the kept cap (R2) adds nothing to a header
+    main wrote."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
+    path = wl.conductor_dir(CONDUCTOR) / "conductor.json"
+    path.write_bytes(_MAIN_HEADER)
+    wl.apply_conductor_action(CONDUCTOR, "goal", concurrency_cap=cap)
+    assert path.read_bytes() == expected
