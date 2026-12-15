@@ -20,6 +20,7 @@ import { scanTexts, MAX_SCAN_SUBJECT, type FromWorker, type ToWorker } from './t
 import { resolveLinkPreviews } from './linkPreviewRegistry'
 import { registerAutolinkRules, resetAutolinkRulesForTest } from '../utils/autolinkRules'
 import { framesIn, fromFrame, installFrameWindows, sentTo } from '../test/LinkPreviewFramesTestUtils'
+import { LONG_PRESS_MS, LONG_PRESS_SLOP_PX } from '../hooks/useLongPressReorder'
 
 installFrameWindows()
 
@@ -466,6 +467,102 @@ describe('textPatterns: hover', () => {
     expect(show).toMatchObject({ text: 'alice@', rect: { left: expect.any(Number), top: expect.any(Number) } })
     expect(show && 'url' in show).toBe(false)
     expect(Object.values(show ?? {}).some((v) => v instanceof Node)).toBe(false)
+  })
+
+  const touch = { pointerType: 'touch' }
+  /** A finger's tap on `el`, as a phone reports it: over, down, up, out. */
+  async function tap(el: HTMLElement) {
+    fireEvent.pointerOver(el, touch)
+    fireEvent.pointerDown(el, touch)
+    fireEvent.pointerUp(el, touch)
+    fireEvent.pointerOut(el, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    for (const f of framesIn()) fromFrame(f, 'ready')
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+  }
+  async function spanFor(content: string) {
+    await mountLayer([app([PERSON])])
+    await waitFor(() => expect(hasTextPatterns()).toBe(true), { timeout: 5000 })
+    const { container } = render(<MarkdownRenderer textPreviews content={content} />)
+    await settle()
+    return container
+  }
+
+  it('on touch a tap opens the card at once, and lifting the finger does not close it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const container = await spanFor('ping alice@ now')
+    await tap(container.querySelector('[data-link-preview-text]') as HTMLElement)
+    const [frame] = framesIn()
+    expect(sentTo(frame).map((m) => m.type).filter((t) => t === 'show' || t === 'leave')).toEqual(['show'])
+    expect(sentTo(frame).find((m) => m.type === 'show')).toMatchObject({ text: 'alice@' })
+  })
+
+  it('on touch a second tap on the span, or a tap anywhere else, closes the card', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const container = await spanFor('ping alice@ now')
+    const span = container.querySelector('[data-link-preview-text]') as HTMLElement
+    await tap(span)
+    const [frame] = framesIn()
+    await tap(span)
+    expect(sentTo(frame).map((m) => m.type).filter((t) => t === 'show' || t === 'leave')).toEqual(['show', 'leave'])
+    await tap(span)
+    await tap(container.querySelector('[data-message-body]') as HTMLElement)
+    expect(sentTo(frame).map((m) => m.type).filter((t) => t === 'show' || t === 'leave')).toEqual(['show', 'leave', 'show', 'leave'])
+  })
+
+  const showsAndLeaves = (frame: HTMLIFrameElement) => sentTo(frame).map((m) => m.type).filter((t) => t === 'show' || t === 'leave')
+
+  it('on touch a drag or a long-press is not a tap', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const container = await spanFor('ping alice@ now')
+    const span = container.querySelector('[data-link-preview-text]') as HTMLElement
+    // A drawer swipe that starts on the span: the page does not scroll, so it ends in pointerup.
+    fireEvent.pointerDown(span, { ...touch, clientX: 10, clientY: 10 })
+    fireEvent.pointerUp(span, { ...touch, clientX: 10 + LONG_PRESS_SLOP_PX * 4, clientY: 10 })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(framesIn()).toEqual([])
+    fireEvent.pointerDown(span, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(LONG_PRESS_MS) })
+    fireEvent.pointerUp(span, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(framesIn()).toEqual([])
+    await tap(span)
+    expect(showsAndLeaves(framesIn()[0])).toEqual(['show'])
+  })
+
+  it("on touch Retry on the failure card is not undone by the finger lifting off it, and the app's card then stays", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const container = await spanFor('ping alice@ now')
+    const span = container.querySelector('[data-link-preview-text]') as HTMLElement
+    fireEvent.pointerDown(span, touch)
+    fireEvent.pointerUp(span, touch)
+    fireEvent.pointerOut(span, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const [first] = framesIn()
+    await act(async () => { fromFrame(first, 'failed', { message: 'boom' }) })
+    const retry = document.querySelector<HTMLButtonElement>('[data-testid="link-preview-retry"]')
+    if (!retry) throw new Error('no Retry')
+    // A tap on Retry in the order a phone sends it: the finger leaves the card before the click.
+    fireEvent.pointerDown(retry, touch)
+    fireEvent.pointerUp(retry, touch)
+    fireEvent.pointerOut(retry, { ...touch, relatedTarget: null })
+    await act(async () => { fireEvent.click(retry) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(document.querySelector('[data-testid="link-preview-failed"]')).not.toBeNull()
+    const second = framesIn().find((f) => f !== first)
+    if (!second) throw new Error('no second frame')
+    fromFrame(second, 'ready')
+    await waitFor(() => expect(document.querySelector('[data-testid="link-preview-failed"]')).toBeNull())
+    expect(showsAndLeaves(second)).toEqual(['show'])
+  })
+
+  it('on touch a hover alone never opens a card', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const container = await spanFor('ping alice@ now')
+    fireEvent.pointerOver(container.querySelector('[data-link-preview-text]') as HTMLElement, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(framesIn()).toEqual([])
   })
 
   it('the span goes to the app whose pattern matched, even when another app claims the same host first', async () => {
