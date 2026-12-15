@@ -1862,6 +1862,26 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
 
+      # Real jj for test/test_jj_repo.py, which skips its real-jj tests without it.
+      # To bump, print both from https://github.com/jj-vcs/jj/releases/latest with the
+      # command below, then drop the leading v and the sha256: prefix:
+      # gh api repos/jj-vcs/jj/releases/latest --jq '.tag_name, (.assets[] | select(.name | endswith("x86_64-unknown-linux-musl.tar.gz")) | .digest)'
+      - &install-jj
+        name: Install jj
+        env:
+          JJ_VERSION: "0.48.0"
+          JJ_SHA256: "8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e"
+        run: |
+          set -euo pipefail
+          asset="jj-v${JJ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$RUNNER_TEMP/$asset" \
+            "https://github.com/jj-vcs/jj/releases/download/v${JJ_VERSION}/${asset}"
+          echo "${JJ_SHA256}  $RUNNER_TEMP/$asset" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/jj-bin"
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/jj-bin" ./jj
+          rm -f "$RUNNER_TEMP/$asset"
+          echo "$RUNNER_TEMP/jj-bin" >> "$GITHUB_PATH"
+
       # Setup/install stays under the runner identity. Select test scope also
       # stays there because it writes the runner-owned GITHUB_OUTPUT file.
       - uses: ./.github/actions/run-as-runner
@@ -1954,6 +1974,11 @@ jobs:
         env:
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
         run: python3 scripts/ci_main_red_skip.py summary
+
+      # Fails here, instead of the jj tests skipping, if the tests' user cannot run jj.
+      - name: Check the tests' user can run jj
+        shell: /usr/local/bin/ci-shell {0}
+        run: jj --version
 
       - name: List the files this pull request changed
         # For the shard retry, as in backend-test-windows: a failed test in one
@@ -3510,6 +3535,9 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop]" --group dev
 
+      - *install-jj
+      - run: jj --version
+
       - name: Install connected-computer confinement runtime
         # Use the Ubuntu bubblewrap package, as the review sandbox bootstrap does.
         run: |
@@ -3577,6 +3605,7 @@ jobs:
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
             test/test_sandbox_session_bus_real_sandbox.py \
             test/test_desktop_peer_real_userns.py \
+            test/test_jj_repo.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \

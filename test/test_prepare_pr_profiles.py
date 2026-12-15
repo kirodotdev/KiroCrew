@@ -610,6 +610,7 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         "python3": "covered by the scripts/ scan and the scoped-test gate, which "
         "runs pytest (or falls back to the full suite)",
         "unshare": "namespace wrapper around the backend test gate",
+        "jj": "checks the jj that test/test_jj_repo.py's real-jj tests need runs; setup, not a gate",
         # node runs two kinds of step: the diagnostic blob-reconcile step in
         # frontend-coverage-merge (always exits 0, never a gate) and the
         # bundle-size gate. The latter IS a gate and is carried in gates[]
