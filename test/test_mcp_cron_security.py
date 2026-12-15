@@ -1059,10 +1059,12 @@ def test_brace_scan_cost_is_bounded_and_refuses_rather_than_hangs():
     run: the step budget below `_CRON_MAX_COMMAND_SCAN`, the length ceiling above it.
     """
 
+    # perf_counter, not monotonic: both arms are divided below, and Windows'
+    # monotonic steps 15.625 ms, which quantizes the ratio of two short spans.
     def timed(cmd: str) -> tuple[float, str | None]:
-        began = time.monotonic()
+        began = time.perf_counter()
         verdict = _vet_shell_command(cmd)
-        return time.monotonic() - began, verdict
+        return time.perf_counter() - began, verdict
 
     # Both UNDER `_CRON_MAX_COMMAND_SCAN`, so both are decided by the step budget rather
     # than by length. The small arm must still be big enough to EXHAUST that budget: the
@@ -1098,12 +1100,15 @@ def test_glob_matching_cost_is_bounded():
     ``security.is_sensitive_bash_command`` takes ~184s on a 100k-character command.
     """
 
+    # perf_counter, not monotonic: Windows' monotonic steps 15.625 ms, so the small
+    # arm reads 0 and the 5 ms floor below is a third of a tick, while the huge arm
+    # can read a tick or more.
     def timed(cmd: str) -> float:
         best = float("inf")
         for _ in range(3):
-            began = time.monotonic()
+            began = time.perf_counter()
             _glob_could_reach_credentials(cmd)
-            best = min(best, time.monotonic() - began)
+            best = min(best, time.perf_counter() - began)
         return best
 
     # 100x the metacharacters must not cost meaningfully more: past the word
