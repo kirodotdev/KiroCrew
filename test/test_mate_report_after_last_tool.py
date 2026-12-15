@@ -63,7 +63,7 @@ async def _wake_reply(events: list[AcpEvent], monkeypatch) -> tuple[Any, bool]:
     monkeypatch.setattr(
         chat_runner,
         "_note_mate_wakes",
-        lambda _st, _s, reply, *, quiet_end: seen.append((reply, quiet_end)),
+        lambda _st, _s, reply, *, quiet_end, answered=False: seen.append((reply, quiet_end)),
     )
     await run_turn(TurnScript(events=events, message="do the task", user_row=False))
     [only] = seen

@@ -163,8 +163,6 @@ async def api_work_report(request: web.Request) -> web.Response:
 
 async def _work_report(request: web.Request) -> web.Response:
     """:func:`api_work_report` for one post, run once per ``request_id``."""
-    # Read before the commit, so it precedes any work-ledger wake this report causes.
-    started = time.monotonic()
     key, refusal = await _caller_key(request, "work_report")
     if refusal is not None:
         return refusal
@@ -336,6 +334,9 @@ async def _work_report(request: web.Request) -> web.Response:
                 return _refuse_503("ledger_write_failed", "ledger write failed; try again")
 
             item = result["item"]
+            # After the store commit, which every ledger read sees, and before the
+            # crew-log entry whose fold is what wakes the conductor.
+            committed_at = time.monotonic()
             board = await asyncio.to_thread(work_ledger.read_conductor, conductor_key)
             established, board = await _board_header(conductor_key, board)
             if not established:
@@ -469,7 +470,7 @@ async def _work_report(request: web.Request) -> web.Response:
             # A Bot's worker: the wake that delivers this report covers its turn's report.
             from kiro_crew.dashboard import mate_thread_wakes
 
-            mate_thread_wakes.note_ledger_report(state, caller, item.item_id, started)
+            mate_thread_wakes.note_ledger_report(state, caller, item.item_id, committed_at)
             await asyncio.to_thread(work_ledger.clear_undelivered, caller)
             return web.json_response(
                 {"ok": True, "item_id": item.item_id, "status": item.status, "round": item.round}

@@ -6462,17 +6462,22 @@ with an empty `_turn_full_reply_text`, carried as `_TurnOutcome.quiet_end`)
 records no report and wakes nobody, and a report already pending for that worker
 stays as it was. One worker event wakes the Bot once: a worker turn that filed a
 `work_report` carries that report's item and time (`note_ledger_report`, read
-before the commit, so it precedes any wake the report causes), and the flush
-drops it when a `[work-ledger wake]` report brief naming that item
-(`ledger_wake.report_wake_items`; a stall, recheck or undelivered brief names
-none) reached a turn of the Bot's thread that got to the model after it. The fire
-path notes the wake on both of its routes, a started turn and a steer
-(`note_ledger_wake`), and the thread's next turn end marks it seen, or forgets it
-when that turn never reached the model (`_land_ledger_wakes`). A report that
-names a missing capability or a server the worker could not use still goes, since
-the wake carries neither, and so does the worker's next turn when it files no
-report. Held in memory: after a restart the report goes as before. The opposite
-order, a report delivered before its wake, is not deduplicated. The check reads the turn's whole reply, because a tool call
+right after the store commit, which every ledger read sees, and before the
+crew-log entry whose fold wakes the conductor), and the flush drops it when a
+`[work-ledger wake]` report brief naming that item (`ledger_wake.report_wake_items`;
+a stall, recheck or undelivered brief names none) started a turn of the Bot's
+thread after that time and the model answered that turn, so its ledger reads saw
+the report. The fire path notes the wake only on a started turn
+(`note_ledger_wake`): a steered wake can be dropped by a force-stop or requeued
+before the model reads it, so it covers nothing. The thread's next turn end marks
+the wake seen when the turn reached the provider and the model wrote text or
+called a tool (`queue_cycle._model_answered`), and forgets it otherwise
+(`_land_ledger_wakes`). A report that names a missing capability or a server the
+worker could not use still goes, since the wake carries neither, and so does the
+worker's next turn when it files no report. A dropped report also drops any text
+the worker wrote after its `work_report` in that turn; the ledger holds the
+report itself. Held in memory: after a restart the report goes as before. The
+opposite order, a report delivered before its wake, is not deduplicated. The check reads the turn's whole reply, because a tool call
 flushes the text before it out of the trailing segment: a worker that writes and
 then calls `nothing_to_do` still reports, as does an empty reply without
 `nothing_to_do` (`worker_report.no_reply`). For the same reason the report

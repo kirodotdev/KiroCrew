@@ -744,6 +744,15 @@ def _mate_report_text(outcome: "_TurnOutcome | None") -> str | None:
     return outcome.last_answer or reply
 
 
+def _model_answered(turn_exit: "_TurnExit") -> bool:
+    """Whether the model answered the turn: it reached the provider and wrote or called."""
+    outcome = turn_exit.outcome
+    if not turn_exit.reached_provider or outcome is None:
+        return False
+    reply = strip_steering_markers(outcome.nudge_facts.get("reply_text") or "").strip()
+    return bool(outcome.nudge_facts.get("tool_calls") or reply or outcome.last_answer)
+
+
 class _TurnExit:
     """How one ``_run_chat`` call ends.
 
@@ -951,6 +960,7 @@ async def _end_turn_tail(
             slot,
             _mate_report_text(outcome),
             quiet_end=outcome.quiet_end if outcome else False,
+            answered=_model_answered(turn_exit),
         )
         # A crewmate session owed a reload onto an updated spec while it was busy.
         from kiro_crew.dashboard.crewmate_worker_reload import note_turn_end

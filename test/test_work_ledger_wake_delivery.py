@@ -669,8 +669,12 @@ class TestTheNudgeTurnCarriesTheWake:
         ), "both have to come before the standing patrol instruction"
 
     @pytest.mark.asyncio
-    async def test_both_routes_tell_the_bots_thread_which_wake_it_got(self):
-        """So the worker's ``[Worker report]`` for the same report costs no second turn."""
+    async def test_a_started_wake_turn_is_noted_and_a_steer_is_not(self):
+        """So the worker's ``[Worker report]`` for the same report costs no second turn.
+
+        A steer is not noted: it can be dropped (a force-stop clears pending steers)
+        or requeued before the model reads it.
+        """
         wake = ledger_wake.wake_turn_text("[work-ledger wake] item=it_1 status=done")
         for running in (False, True):
             orch = _orchestrator()
@@ -688,7 +692,10 @@ class TestTheNudgeTurnCarriesTheWake:
                 patch("kiro_crew.dashboard.mate_thread_wakes.note_ledger_wake") as noted,
             ):
                 assert await orch._fire_dashboard_nudge(_ledger_loop()) is True
-            noted.assert_called_once_with(orch.dashboard_state, CONDUCTOR, wake)
+            if running:
+                noted.assert_not_called()
+            else:
+                noted.assert_called_once_with(orch.dashboard_state, CONDUCTOR, wake)
 
     @pytest.mark.asyncio
     async def test_a_cycle_with_nothing_owed_delivers_the_body_it_always_did(self):

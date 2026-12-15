@@ -492,7 +492,7 @@ async def test_a_session_send_to_a_non_waiting_item_does_not_stamp(tmp_path, mon
 
 @pytest.mark.asyncio
 async def test_a_landed_report_is_noted_for_the_bots_worker_report(tmp_path, monkeypatch):
-    """The time is read before the commit, so a wake the report causes comes after it."""
+    """The time is read after the store commit, so a turn started later reads the report."""
     from kiro_crew.dashboard import mate_thread_wakes
 
     item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, [])

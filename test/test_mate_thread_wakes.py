@@ -484,7 +484,7 @@ def test_every_top_level_turn_end_reaches_the_wake_path(tmp_path, monkeypatch):
     monkeypatch.setattr(
         cr,
         "_note_mate_wakes",
-        lambda st, s, reply, *, quiet_end: seen.append((s.key, reply, quiet_end)),
+        lambda st, s, reply, *, quiet_end, answered=False: seen.append((s.key, reply, quiet_end)),
     )
     monkeypatch.setattr(cr, "_hand_off_queue", AsyncMock())
     monkeypatch.setattr(cr, "_consume_pending_reset", AsyncMock(return_value=False))
@@ -1196,6 +1196,7 @@ async def _wake_turn_then_report(
     wake: str = _WAKE,
     reported_after_wake: bool = False,
     wake_reply: str | None = "Accepted it_1.",
+    answered: bool = True,
     reply: str = "Done: PR #12 is open with green checks.",
 ) -> None:
     """The order a Bot sees: the worker's ``work_report``, the ledger wake's turn, the
@@ -1210,7 +1211,7 @@ async def _wake_turn_then_report(
     wakes.note_turn_end(state, worker, reply)
     await asyncio.sleep(0)  # flake-ok: a single loop step, not a timing barrier
     # The wake turn's own tail runs before its task completes.
-    wakes.note_turn_end(state, mate, wake_reply)
+    wakes.note_turn_end(state, mate, wake_reply, answered=answered)
     turn.set_result(None)
     await _settle(state)
 
@@ -1254,7 +1255,7 @@ async def test_a_wake_whose_turn_never_reached_the_model_covers_nothing(dispatch
     mate, worker = _crewmate(), _worker()
     state = _State(mate, worker)
 
-    await _wake_turn_then_report(state, mate, worker, wake_reply=None)
+    await _wake_turn_then_report(state, mate, worker, wake_reply=None, answered=False)
 
     assert [key for key, _ in dispatched] == [mate.key]
 
@@ -1315,7 +1316,7 @@ async def test_only_the_covered_worker_is_dropped_from_a_shared_wake(dispatched)
     wakes.note_turn_end(state, worker, "Done: PR #12.")
     wakes.note_turn_end(state, other, "Found two more failing tests.")
     await asyncio.sleep(0)  # flake-ok: a single loop step, not a timing barrier
-    wakes.note_turn_end(state, mate, "Accepted it_1.")
+    wakes.note_turn_end(state, mate, "Accepted it_1.", answered=True)
     turn.set_result(None)
     await _settle(state)
 
@@ -1339,3 +1340,34 @@ def test_report_wake_items_names_only_report_briefs():
     )
     assert ledger_wake.report_wake_items(ledger_wake.wake_turn_text(text)) == ("it_1", "it_5")
     assert ledger_wake.report_wake_items("") == ()
+
+
+@pytest.mark.asyncio
+async def test_a_wake_turn_the_model_never_answered_covers_nothing(dispatched):
+    """A turn that ended with reply text "" but no model answer (a gate refused it,
+    or the provider failed before the first token) is not a delivered wake."""
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    await _wake_turn_then_report(state, mate, worker, wake_reply="", answered=False)
+
+    assert [key for key, _ in dispatched] == [mate.key]
+
+
+def _exit(*, reached: bool, tool_calls: int = 0, reply: str = "", last: str = ""):
+    from kiro_crew.dashboard.chat_turn import queue_cycle
+
+    turn_exit = queue_cycle._TurnExit()
+    turn_exit.reached_provider = reached
+    turn_exit.outcome = SimpleNamespace(
+        nudge_facts={"tool_calls": tool_calls, "reply_text": reply}, last_answer=last
+    )
+    return queue_cycle._model_answered(turn_exit)
+
+
+def test_only_a_turn_the_model_answered_counts_as_answered():
+    assert _exit(reached=True, tool_calls=1)
+    assert _exit(reached=True, reply="Accepted it_1.")
+    assert _exit(reached=True, last="Accepted it_1.")
+    assert not _exit(reached=True)
+    assert not _exit(reached=False, tool_calls=3, reply="text")

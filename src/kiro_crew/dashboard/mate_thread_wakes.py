@@ -639,7 +639,7 @@ def _state_dict(state: Any, name: str) -> dict[str, Any]:
 
 def note_ledger_report(state: Any, worker_key: str, item_id: str, at: float) -> None:
     """Worker *worker_key* filed a ``work_report`` on *item_id*; *at* is ``time.monotonic()``
-    read before the report was committed, so it precedes any wake the report causes.
+    read right after the store commit, so a turn started after it reads that report.
 
     Its turn end tags its report with it (:func:`note_turn_end`).
     """
@@ -648,10 +648,10 @@ def note_ledger_report(state: Any, worker_key: str, item_id: str, at: float) -> 
 
 
 def note_ledger_wake(state: Any, thread_key: str, text: str) -> None:
-    """A ``[work-ledger wake]`` carrying *text* reached crewmate thread *thread_key*'s model turn.
+    """A turn carrying ``[work-ledger wake]`` *text* started on crewmate thread *thread_key*.
 
-    Held until that turn ends; a turn that reached the model marks each item its
-    report briefs name as seen then (:func:`_land_ledger_wakes`).
+    Held until that turn ends; a turn the model answered marks each item its
+    report briefs name as seen at its start (:func:`_land_ledger_wakes`).
     """
     from kiro_crew.ledger_wake import report_wake_items
 
@@ -664,10 +664,10 @@ def note_ledger_wake(state: Any, thread_key: str, text: str) -> None:
         _bounded(sent, item_id, now)
 
 
-def _land_ledger_wakes(state: Any, thread_key: str, reached_model: bool) -> None:
-    """Thread *thread_key*'s turn ended: the wakes it carried are seen, if it reached the model."""
+def _land_ledger_wakes(state: Any, thread_key: str, answered: bool) -> None:
+    """Thread *thread_key*'s turn ended: the wakes it carried are seen, if the model answered it."""
     sent = _state_dict(state, "_mate_ledger_wakes_sent").pop(thread_key, None)
-    if not sent or not reached_model:
+    if not sent or not answered:
         return
     seen = _state_dict(state, "_mate_ledger_seen").setdefault(thread_key, {})
     for item_id, at in sent.items():
@@ -678,7 +678,8 @@ def _seen_by_ledger_wake(state: Any, thread_key: str, report: dict[str, Any]) ->
     """Whether *report* only repeats a ``[work-ledger wake]`` this thread's Bot already had.
 
     True when the worker's turn filed a ``work_report`` and a wake naming that item
-    reached a turn of this thread that got to the model after the report. A report
+    started a turn of this thread after the report's commit, and the model answered
+    that turn, so its ledger reads saw the report. A report
     that names a capability gap or a server the worker could not use stays: the
     wake carries neither.
     """
@@ -1096,7 +1097,12 @@ def provider_mcp_payload(provider: Any) -> dict[str, Any] | None:
 
 
 def note_turn_end(
-    state: Any, slot: Any, reply_text: str | None, *, quiet_end: bool = False
+    state: Any,
+    slot: Any,
+    reply_text: str | None,
+    *,
+    quiet_end: bool = False,
+    answered: bool = False,
 ) -> None:
     """Called once at the end of every top-level turn. Never raises.
 
@@ -1106,7 +1112,9 @@ def note_turn_end(
     ending a turn that wrote no reply text: a quiet cycle, which reports nothing
     either and leaves a report already pending as it was. A
     crewmate thread's own turn end schedules the delivery of anything still
-    pending for it.
+    pending for it. *answered* says the turn reached the provider and the model
+    wrote text or called a tool, which is what lets a work-ledger wake it carried
+    cover a report (:func:`_land_ledger_wakes`).
     """
     try:
         from kiro_crew.messaging.driver import strip_steering_markers
@@ -1127,7 +1135,7 @@ def note_turn_end(
                 ledger=ledger,
             )
         elif is_crewmate_thread(slot):
-            _land_ledger_wakes(state, slot.key, reply_text is not None)
+            _land_ledger_wakes(state, slot.key, answered)
             if (
                 _pending(state).get(slot.key)
                 or app_wakes(state).get(slot.key)

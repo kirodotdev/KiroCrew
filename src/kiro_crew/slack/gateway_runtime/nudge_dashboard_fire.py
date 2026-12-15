@@ -363,7 +363,6 @@ async def _fire_dashboard_nudge(
     # multi-kilobyte instruction payload behind a turn would stack identical
     # copies and blow out the context window.
     if _wake_text and await self._steer_work_ledger_wake(loop, slot, _wake_text):
-        self._note_ledger_wake(slot, _wake_text)
         # DISPATCHED, because the news reached a model turn: that is what the
         # fire exists to do, and the loop must not re-owe a wake it has
         # delivered. It also charges the cycle, which is the honest direction
@@ -697,10 +696,11 @@ async def _start_dashboard_wake_turn(
 
 
 def _note_ledger_wake(self: GatewayOrchestrator, slot: Any, text: str) -> None:
-    """Tell a Bot's thread which items a delivered work-ledger wake named.
+    """Tell a Bot's thread which items the wake turn just started on it named.
 
     So the ``[Worker report]`` for the same report costs no second turn
-    (``mate_thread_wakes.note_ledger_wake``). Never raises: the wake is delivered.
+    (``mate_thread_wakes.note_ledger_wake``). A steered wake is not noted: a steer
+    can be dropped or requeued before the model reads it. Never raises.
     """
     from kiro_crew.dashboard import mate_thread_wakes
 
