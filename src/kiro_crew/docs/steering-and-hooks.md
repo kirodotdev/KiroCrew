@@ -365,7 +365,11 @@ other; single quotes group nothing under `cmd.exe`.
 Both platforms get `KIROCREW_HOOK_EVENT` and `KIROCREW_HOOK_CONTEXT` in the
 environment, and the hook-event JSON on stdin. `KIROCREW_HOOK_CONTEXT` is capped
 at 500 characters on every event. Read the full text from stdin instead: `prompt`
-on `UserPromptSubmit`, `assistant_text` on `Stop`. On `PostToolUse`,
+on `UserPromptSubmit`, `assistant_text` on `Stop`. On Windows, also keep
+`%KIROCREW_HOOK_CONTEXT%` out of the command line and out of any `.bat` or
+`.cmd` file: cmd.exe puts the value into the line before it parses the line,
+so a `&` or a `"` in the event's text would be read as part of the command. A
+Python or PowerShell script the command starts reads stdin as data. On `PostToolUse`,
 `tool_response.output` holds at most the first 2,000 characters of the redacted
 tool output: `truncated` says whether it was cut, and `output_length` is the
 length of the text it was cut from, which is no more than about 8,000 for a tool
