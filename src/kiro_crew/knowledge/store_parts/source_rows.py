@@ -100,7 +100,8 @@ def _row_is_unadopted_auto_folder(db, row) -> bool:
     except (ValueError, TypeError, RecursionError):
         return False
     provenance = db.execute(
-        "SELECT last_synced, EXISTS(SELECT 1 FROM items WHERE source_id = sources.id) "
+        "SELECT last_synced, (EXISTS(SELECT 1 FROM items WHERE source_id = sources.id) "
+        "OR EXISTS(SELECT 1 FROM source_locations WHERE source_id = sources.id)) "
         "AS has_items FROM sources WHERE id = ?",
         (row["id"],),
     ).fetchone()

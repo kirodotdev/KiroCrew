@@ -79,6 +79,36 @@ class TestRemoveAutoRegisteredFolders:
         assert store.get_item(imported_item) is not None
         assert store.get_item(local_item) is None
 
+    @pytest.mark.parametrize("adopted_first", [True, False])
+    def test_imported_folder_keeps_location_only_content(self, store, adopted_first):
+        rows = (
+            ("adopted", RETIRED, "pending_confirmation"),
+            ("auto", AUTO, "active"),
+        )
+        if not adopted_first:
+            rows = rows[::-1]
+        sources = {
+            name: _add(store, f"/tmp/{name}", props, status=status) for name, props, status in rows
+        }
+        adopted, auto = sources["adopted"], sources["auto"]
+        item_id = _item(store, auto, "locationneedle")
+        store.add_source_location(item_id, adopted)
+        assert store.get_source_by_uri("/tmp/adopted")["last_synced"] is None
+        assert [
+            row[0]
+            for row in store.db.execute(
+                "SELECT id FROM sources WHERE source_type IN (?, ?)",
+                ("local_folder", "obsidian_vault"),
+            )
+        ] == list(sources.values())
+
+        removed = store.remove_auto_registered_folders()
+
+        assert {row["id"] for row in removed} == {auto}
+        assert _ids(store) == {adopted}
+        assert store.get_item(item_id)["source_id"] == adopted
+        assert {row["id"] for row in store.search_items_fts("locationneedle")} == {item_id}
+
     def test_imported_content_is_rechecked_under_the_lock(self, store):
         sid = _add(store, "/tmp/rechecked", RETIRED, status="pending_confirmation")
         store.merge_source_properties(sid, last_synced="2026-01-01T00:00:00")
@@ -184,6 +214,36 @@ class TestImportDropsUnadoptedAutoFolders:
         assert store.get_item(items[1]["id"]) is None
         assert store.remove_auto_registered_folders() == []
         assert store.get_item(items[0]["id"]) is not None
+
+    def test_import_keeps_adopted_folder_with_location_only_content(self, store):
+        auto, adopted, item_id = (str(uuid4()) for _ in range(3))
+        bundle = {
+            "sources": [
+                self._source(adopted, "/tmp/adopted", RETIRED, "pending_confirmation"),
+                self._source(auto, "/tmp/auto", AUTO, "active"),
+            ],
+            "items": [
+                {
+                    "id": item_id,
+                    "title": "locationneedle",
+                    "content": "shared document body",
+                    "item_type": "document",
+                    "source_id": auto,
+                }
+            ],
+            "source_locations": [{"id": str(uuid4()), "item_id": item_id, "source_id": adopted}],
+        }
+
+        result = store.import_bundle(bundle)
+
+        assert result["auto_sources_dropped"] == 1
+        assert result["items_imported"] == 1
+        assert _ids(store) == {adopted}
+        assert store.get_source_by_uri("/tmp/adopted")["sync_status"] == "pending_confirmation"
+        assert store.get_item(item_id)["source_id"] == adopted
+        assert {row["id"] for row in store.search_items_fts("locationneedle")} == {item_id}
+        assert store.remove_auto_registered_folders() == []
+        assert store.get_item(item_id)["source_id"] == adopted
 
     def test_shared_item_survives_under_a_kept_source_and_is_searchable(self, store):
         auto, kept, bound, item_id = (str(uuid4()) for _ in range(4))

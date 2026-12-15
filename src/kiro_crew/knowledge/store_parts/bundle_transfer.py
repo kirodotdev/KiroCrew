@@ -386,9 +386,10 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
     dropped_auto_source_ids: set[str] = set()
     refused_item_ids: set[str] = set()
     item_source_ids = {
-        item["source_id"]
-        for item in bundle.get("items", [])
-        if isinstance(item.get("source_id"), str)
+        row["source_id"]
+        for rows in (bundle.get("items", []), bundle.get("source_locations", []))
+        for row in rows
+        if isinstance(row.get("source_id"), str)
     }
     now = datetime.now().isoformat()
     # A bundle names its sources by the ids the EXPORTING store minted, and
