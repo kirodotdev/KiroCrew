@@ -423,10 +423,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason: "TagListEditor's internal draft input — part of a composite the extractor indexes whole",
   },
   'SlackSharedAccess.tsx': {
-    counts: { Input: 1 },
+    counts: { Input: 2 },
     reason:
       'the member-ID draft input of the People with access list: an input to the Add ' +
-      'action, whose list (slack.shared_access.user_ids) is indexed through the section',
+      'action, whose list (slack.shared_access.user_ids) is indexed through the section; ' +
+      'and the name field rendered once per listed person, a field of that person\'s ' +
+      'record saved by its own route, not a config path',
   },
   'SsmInvite.tsx': {
     counts: { Input: 1 },

@@ -79,6 +79,33 @@ def _forget_chat_turn_event_writes():
 
 
 @per_test_guard
+def _forget_chat_list_event_books():
+    """Start and end each test with no chat list book, served state,
+    pending compare or started turn (``crew_api_chat_list_events``).
+
+    Each is keyed weakly by a state or slot object, but a state a module-scoped
+    fixture keeps across tests would carry an earlier test's book (read from that
+    test's data home) into a later one. Read from ``sys.modules``, so the floor does
+    not import the module.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_list_events")
+        if module is not None:
+            module._BOOKS.clear()
+            module._WAITING.clear()
+            module._SERVED.clear()
+            module._SOON.clear()
+            module._STARTED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_creator_titles():
     """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
 

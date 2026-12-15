@@ -25,7 +25,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import cron_script
-from kiro_crew.cron_service.model import CronJob
+from kiro_crew.cron_service.model import DENY_ALLOW_EPOCH_PREFIX, DENY_ALLOW_GEN_PREFIX, CronJob
 from kiro_crew.cron_service.store import CronStoreUnreadable
 
 if TYPE_CHECKING:
@@ -392,6 +392,13 @@ def _bump_grant_epochs_for(self: CronService, removed_ids: set[str]) -> None:
     for j in self._jobs:
         if j.id in removed_ids and (j.secret_env or j.secret_env_pin or j.id in epoch_ids):
             cron_script.bump_grant_epoch(j.id)
+        # The job's allowed deny rules are pinned the same way, under their own key.
+        # A plain bump could land on a minted generation, so it moves to a fresh one.
+        allow_keys = {f"{DENY_ALLOW_EPOCH_PREFIX}{j.id}", f"{DENY_ALLOW_GEN_PREFIX}{j.id}"}
+        if j.id in removed_ids and (j.deny_rule_allows_pin or allow_keys & epoch_ids):
+            from kiro_crew.dashboard.cron_deny_allow import kill_allows
+
+            kill_allows(j.id)
 
 
 def _stamp_released_app_origin(job: CronJob, maker_jobs: list[CronJob]) -> None:

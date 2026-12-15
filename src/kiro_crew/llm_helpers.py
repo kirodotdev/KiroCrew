@@ -266,6 +266,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         resolve_billing_stats,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        EVENT_SUBAGENT_ACTIVITY,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         STOP_RECOVERY_MAX_RETRIES,

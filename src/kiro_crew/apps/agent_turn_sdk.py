@@ -1029,9 +1029,11 @@ class AgentTurnSDK:
         agent, which has no tools and a cheaper model than the interactive
         default, and every tool request is rejected even if one were offered. It
         is released and destroyed afterwards, so no ``kiro-cli`` child outlives
-        the call. *label* is 1 to 32 of ``a-z 0-9 _ -``, starting with a letter
-        or digit; anything else is :class:`ValueError`. The spawn ceiling is asked
-        about ``kirocrew-lite``, and the session's recorded agent checked, as for
+        the call. *prompt* is sent as text only: it is the app's own composition,
+        quoting what the app was handed, so a picture path in it stays a path.
+        *label* is 1 to 32 of ``a-z 0-9 _ -``, starting with a letter or digit;
+        anything else is :class:`ValueError`. The spawn ceiling is asked about
+        ``kirocrew-lite``, and the session's recorded agent checked, as for
         :meth:`run`. That agent is the SDK's, not one the app names, so it is not
         held to the own-agent rule; the session opens in the template namespace
         (``crew_agent=""``) as :meth:`run`'s does.
@@ -1062,7 +1064,10 @@ class AgentTurnSDK:
             )
             await self._require_recorded_agent(sessions, key, _ONESHOT_AGENT, own_only=False)
             reply = await stream_and_collect(
-                provider, prompt, approval_policy=ToolApprovalPolicy.REJECT_ALL
+                provider,
+                prompt,
+                approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                allow_image=False,
             )
             return await redacted_for_app_off_loop(reply)
 

@@ -1943,7 +1943,7 @@ prompt and never while a turn holds the lock, the marked client is replaced
 through the disposed-session path (`acp/relaunch_reload.py`): the old process is
 killed, the new one launches with a freshly written `--mcp-config`, and
 `session/load` of the same id brings the conversation back. Measured on Strands
-CLI 0.6.0: `test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl` (an
+CLI 0.7.0: `test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl` (an
 added server's tool offered and called, the earlier turns kept) and
 `mcp-relaunch-remove-live.jsonl` (a withdrawn server's tool no longer offered).
 The launch clears the mark right before it reads the spec, so a client still
@@ -2761,8 +2761,14 @@ looked up by full path only in the absolute entries of the server env's `PATH`
 (`PATHEXT` still applies), because a bare-name `shutil.which` and
 `CreateProcess` both try the current directory first. A name found nowhere
 starts nothing: the launcher exits unstartable and the fallback raises
-`FileNotFoundError`. A command with a directory part is used as given, and
-POSIX keeps `os.execvpe`. Before starting the child, both put their own process
+`FileNotFoundError`. A command with a directory part starts its `PATHEXT` match
+when one exists (`shutil.which` on the path, as cmd.exe does: `CreateProcess`
+adds no extension to a path), else the path as given, and POSIX keeps
+`os.execvpe`. The pooled backend spawn (`backend.spawn_backend`, except for a
+managed control plane, which starts the binary the daemon attested) and the
+dashboard probe start an absolute command through the same helper on Windows,
+so a launcher `srv` with `srv.exe` beside it starts `srv.exe` on every launch
+path. Before starting the child, the two launchers put their own process
 in an anonymous Windows job with kill-on-close
 (`kas_env_shim.windows_bind_children_to_self`), so a launcher that is
 terminated without cleanup takes its server's whole tree with it instead of
@@ -6626,7 +6632,9 @@ never unfiles a session or lifts a subfolder: the endpoint reads the mark, count
 archived sessions, then re-checks the mark, subfolders and live slots in
 the same locked folder-store step that removes the row. A slot PATCH and a child
 create both re-check the folder under that lock, so neither can slip between the
-check and the removal. One seam stays open: a session filed and then closed while
+check and the removal. While the session store cannot be listed in full, the
+archived sessions are unknown, so the delete keeps the folder and answers 503
+`history_unreadable`. One seam stays open: a session filed and then closed while
 the archive scan runs is in neither store at the locked check, so the delete
 proceeds and that archived transcript keeps the gone folder's id. Every reader
 already renders such a session as unfiled, which is the same state the person's
@@ -7057,9 +7065,11 @@ Two details keep that binding sound (`mcp_gateway/daemon/identity.py`). The regi
 path asks for the token's binding exactly once, after its last await and immediately
 before it indexes the connection, so a claim cannot bind between the answer and the
 index that lets the claim land. And a binding records the start token of the runtime
-PID its claim named; register snapshots the start token of every PID it indexes, and
-resolves the binding only when the two do not definitely differ. A mismatch means
-the OS recycled the PID for another process. A missing start token never denies.
+PID its claim named; register snapshots the start token of every PID it indexes. A
+binding that carries a start token resolves only when the snapshot holds the same one:
+a different token means the OS recycled the PID for another process, and a snapshot
+that could not be read cannot rule that out, so both deny. A binding with no start
+token checks the PID alone.
 
 **A token nothing has claimed is refused, not resolved.** A binding outranks both
 process-tree sources at register time, and where no claim has named the token yet

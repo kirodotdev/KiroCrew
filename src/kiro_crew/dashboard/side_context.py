@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kiro_crew.dashboard.chat_regenerate import _opens_wake_turn, _turn_opening_inject_kind
+from kiro_crew.dashboard.chat_regenerate import opens_turn_without_person
 from kiro_crew.dashboard.side_prompts import (
     build_side_format_prompt,
     build_side_system_prompt,
@@ -35,12 +35,12 @@ _MAX_PARENT_AUTOMATION_CHARS = _MAX_PARENT_SNAPSHOT_CHARS // 4
 
 def _automation_lines(rows: list[dict], room: int) -> list[tuple[int, str]]:
     """The ``(index, line)`` of the newest rows that opened a turn without the person,
-    as regenerate tells them (``_opens_wake_turn``, ``_turn_opening_inject_kind``), that
+    as regenerate tells them (``opens_turn_without_person``), that
     fit *room* with a newline each, redacted as an assistant row is. The first that does
     not fit ends the walk, so every older one gives way."""
     lines: list[tuple[int, str]] = []
     for index, row in reversed(list(enumerate(rows))):
-        if _opens_wake_turn(row) or _turn_opening_inject_kind(row) is not None:
+        if opens_turn_without_person(row):
             text = (row.get("content", "") or "")[:_PARENT_LINE_TRUNCATE]
             text, _ = redact_exfiltration_urls(text)
             line = f"Automation: {redact_credentials(text)[0]}"

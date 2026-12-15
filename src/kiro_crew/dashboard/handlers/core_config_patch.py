@@ -822,10 +822,12 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 "session_environments.boxd_profiles",
             ):
                 # A list may not drop the profile the saved default names: every
-                # new chat would then run locally, and the next whole save fail.
-                _check_default_profile_is_saved(
-                    {**section, parts[-1]: value}, section.get("default_profile")
-                )
+                # new chat would then run locally, and the next whole save fail. A
+                # default that names no saved profile has none to drop; it is
+                # dropped below, as by every other write to the section.
+                default = section.get("default_profile")
+                if default and isinstance(default, str) and default in _profile_ids(section):
+                    _check_default_profile_is_saved({**section, parts[-1]: value}, default)
             if path_key in DASHBOARD_KEYED_ENV_MAPS:
                 # A keyed change, merged under the lock with the map saved now.
                 stored = merge_env_patch(section.get(parts[-1]), value)

@@ -1039,6 +1039,7 @@ async def _consolidate(
         # absent from this consolidation prompt's keys.
 
         from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE, drop_unwritten_names
+        from kiro_crew.consolidation_semantic_shape import value_from_value_json
         from kiro_crew.memory_extraction_guidance import configured_guidance_block
 
         numbered = "\n\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
@@ -1128,12 +1129,11 @@ async def _consolidate(
                 return _CONSOLIDATION_REFUSED
             return None
 
-        # A ``lesson.*`` key the model placed in the ``semantic`` array is moved
-        # to ``lessons`` here, once, on the shared result -- before it branches
-        # to the V1 (_write_structured_memory / _save_lessons) and V2
-        # (apply_consolidation) write paths -- so a misfiled lesson gets the
-        # lessons path's dedup and checks instead of a duplicate semantic row.
-        # A new name fact no user turn of the span holds is dropped for both paths.
+        # Once on the shared result, before it branches to the V1 and V2 (apply_consolidation)
+        # write paths: a fact sent as ``value_json`` is read as its ``value``; a misfiled
+        # ``lesson.*`` item moves to ``lessons`` for that path's dedup instead of a duplicate
+        # semantic row; a new name fact no user turn of the span holds is dropped.
+        result = value_from_value_json(result, self._logger)
         result = _reroute_lesson_semantic_keys(result, self._logger)
         held = frozenset(semantic_snapshot) if has_vector else frozenset()
         result = drop_unwritten_names(result, _prompt_rows(chunk), self._logger, held)
@@ -1530,7 +1530,7 @@ async def _consolidate(
 
             def _record_fact_origin() -> None:
                 with self._publication_hold_checked(key, commit_state) as publication:
-                    if _fact_gate.record_fact_origin_gate(fact_store, fact_origin, session_key=key):
+                    if _fact_gate.record_fact_origin_gate(fact_store, fact_origin):
                         publication.mark_committed()
 
             await _run_in_memory_background_pool(_record_fact_origin)

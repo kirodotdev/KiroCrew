@@ -251,6 +251,14 @@ def register(app: web.Application) -> None:
     # The setup document behind the first-use dialog: same trust model, owner only.
     app.router.add_get("/api/computer-use/setup", handlers.api_computer_use_setup_get)
     app.router.add_post("/api/computer-use/setup", handlers.api_computer_use_setup_post)
+    # The owner's live stream of the window the agent drives: the machine owner's
+    # alone, refused to teammates by path (``handlers/computer_use_live.py``). The hub
+    # sends only to host-owner sockets and stops with the app.
+    app.router.add_post(
+        "/api/computer-use/live/visibility", handlers.api_computer_use_live_visibility
+    )
+    app.router.add_post("/api/computer-use/live/ack", handlers.api_computer_use_live_ack)
+    handlers.bind_computer_use_live_hub(app)
 
     # Paid-AWS-service consent (Settings > Voice). Browser-called and
     # cookie-authed like the computer-use pair above, and for the same reason:

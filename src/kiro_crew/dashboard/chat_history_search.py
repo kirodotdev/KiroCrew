@@ -56,6 +56,7 @@ from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
     iter_local_refs,
     local_destination,
+    strip_url_syntax,
 )
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
@@ -282,11 +283,14 @@ def row_videos(msg: dict, files: list[str]) -> list[str]:
     content = msg.get("content")
     if msg.get("role") in _ROLES and isinstance(content, str) and "![" in content:
         try:
-            videos.extend(
-                ref.dest
-                for ref in iter_local_refs(content)
-                if _ext(ref.dest) in _VIDEO_EXTS and ref.dest not in videos
-            )
+            # Compared by the path each reference names, not its text: `<a#b.mp4>`
+            # and a bare `a#b.mp4` are equal strings that name different files.
+            named = set(videos)
+            for ref in iter_local_refs(content):
+                path = strip_url_syntax(ref.dest)
+                if _ext(ref.dest) in _VIDEO_EXTS and path not in named:
+                    named.add(path)
+                    videos.append(ref.dest)
         except Exception:
             logger.debug("history search: video scan failed", exc_info=True)
     return videos
