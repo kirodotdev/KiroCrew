@@ -295,11 +295,6 @@ async def api_skills_discover(request: web.Request) -> web.Response:
         # different key than installing would create.
         slug = _install_slug(registry.get(provider_id), r.id, r.id or r.name)
         expected_key = f"{provider_id}/{slug}" if slug and provider_id else ""
-        if expected_key and expected_key not in local_keys:
-            # Installed before the provider named its own keys: still installed.
-            legacy = _legacy_slug(registry.get(provider_id), r.id)
-            if legacy and f"{provider_id}/{legacy}" in local_keys:
-                expected_key = f"{provider_id}/{legacy}"
         installed = bool(r.installed or (expected_key and expected_key in local_keys))
         # All provider-sourced fields are attacker-controllable -- redact
         # before surfacing. Benign ids (owner/repo/slug) pass unchanged;
@@ -549,24 +544,15 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
     # Conflict check BEFORE the (slow) provider fetch: if the target skill
     # already exists locally, require an explicit overwrite flag so the UI
     # can prompt the user instead of silently clobbering local edits.
+    key = f"{provider_name}/{slug}"
     state = request.app["state"]
     skills = _get_skills(state)
+    existing_dir = _skills_dir() / key
 
-    def _exists(candidate: str) -> bool:
-        return (_skills_dir() / candidate).exists() or skills.load_skill(candidate) is not None
+    def _check_exists() -> bool:
+        return existing_dir.exists() or skills.load_skill(key) is not None
 
-    legacy = "" if custom_name else _legacy_slug(provider, skill_id)
-    if legacy and legacy != slug and _SAFE_SLUG_RE.match(legacy):
-        # An install made under the provider's earlier key is still that skill's
-        # install: Reinstall updates it in place instead of adding a second copy.
-        def _prefer_legacy() -> bool:
-            return not _exists(f"{provider_name}/{slug}") and _exists(f"{provider_name}/{legacy}")
-
-        if await asyncio.to_thread(_prefer_legacy):
-            slug = legacy
-    key = f"{provider_name}/{slug}"
-
-    already_exists = await asyncio.to_thread(_exists, key)
+    already_exists = await asyncio.to_thread(_check_exists)
     if already_exists and not overwrite:
         # Permission decision: refuse to clobber an existing install
         # without explicit user consent -- audit the denial.
@@ -928,21 +914,6 @@ def _install_slug(provider: SkillProvider | None, skill_id: str, fallback: str) 
             exc_info=True,
         )
     return _slugify(supplied or fallback)
-
-
-def _legacy_slug(provider: SkillProvider | None, skill_id: str) -> str:
-    """The slug an install used before the provider named its own keys, or "".
-
-    Optional ``legacy_install_slug`` hook, guarded like ``_install_slug``: a
-    provider that omits it, or raises, has no legacy key.
-    """
-    try:
-        method = getattr(provider, "legacy_install_slug", None)
-        raw = method(skill_id) if callable(method) else ""
-    except Exception:
-        logger.warning("Provider legacy_install_slug failed", exc_info=True)
-        return ""
-    return _slugify(raw) if isinstance(raw, str) else ""
 
 
 def _display_name(registry: ProviderRegistry, provider_name: str) -> str:

@@ -109,10 +109,6 @@ class SkillsShProvider:
         label = label.strip("-._")[:_KEY_LABEL_CHARS].strip("-._")
         return f"{label}-{digest}" if label else digest
 
-    def legacy_install_slug(self, skill_id: str) -> str:
-        """The key installs used before ``install_slug`` existed (the handler's default)."""
-        return skill_id
-
     @property
     def display_name(self) -> str:
         return "skills.sh"

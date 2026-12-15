@@ -213,12 +213,6 @@ class SkillProvider(Protocol):
     #     install overwrites the other skill. The returned value is still
     #     slugified and still validated as a single safe path segment, so this
     #     names a key, it does not widen what a key may be.
-    #
-    # ``legacy_install_slug(skill_id) -> str``
-    #     The key installs used before this provider supplied ``install_slug``.
-    #     When no install exists under the new key but one exists under this one,
-    #     the handler treats the skill as installed there, so an earlier install
-    #     is updated in place instead of duplicated.
 
 
 class ProviderRegistry:
