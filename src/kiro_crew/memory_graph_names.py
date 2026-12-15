@@ -144,12 +144,16 @@ def known_names(db_path: Path) -> set[str]:
 def looks_like_handle(term: str, names: AbstractSet[str] = frozenset()) -> bool:
     """True for a term that names a person, an account or a code rather than a
     subject: no vowel (``pmm``), any digit (``cr3119``, ``v2``), a short all-caps
-    code (``SDO``), or a known bot or person name."""
+    code (``SDO``), or a known bot or person name. The vowel test is an English
+    one, so only a word :func:`_held_to_vowels` picks is held to it; a word with
+    no letter at all (an emoji, a run of punctuation) still has no vowel."""
     for word in re.split(r"[\s_.-]+", term):
         if not word:
             continue
         low = word.lower()
-        if low in names or _DIGIT.search(word) or not _VOWEL.search(word):
+        if low in names or _DIGIT.search(word):
+            return True
+        if _held_to_vowels(word) and not _VOWEL.search(word):
             return True
         if word.isupper() and len(word) <= 4:
             return True
@@ -218,6 +222,19 @@ def _spelling(word: str) -> list[str]:
 
 def _is_latin_letter(ch: str) -> bool:
     return unicodedata.name(ch, "").startswith("LATIN ")
+
+
+def _held_to_vowels(word: str) -> bool:
+    """True for a word the English vowel test can judge: an ``@handle`` (with a
+    fullwidth ``＠`` too), or a word whose spelling letters (:func:`_spelling`)
+    are all in A-Z or mix A-Z with another script (``pmmй``). A word in one
+    script with a letter outside A-Z (``für``, ``развертывание``, ``デプロイ``)
+    is not held to it. The test itself reads the word as written, so a fullwidth
+    ``ｐｍｍ`` is a handle as ``pmm`` is."""
+    letters = _spelling(word)
+    if unicodedata.normalize("NFKC", word).startswith("@") or all(ch.isascii() for ch in letters):
+        return True
+    return any(ch.isascii() for ch in letters) and not all(map(_is_latin_letter, letters))
 
 
 def _is_latin(word: str) -> bool:

@@ -2747,9 +2747,12 @@ at least 15% of its rows' text repeats (whole words in the Latin script, since
 the stop words are English ones), scored by class-based TF-IDF (how many
 of the cluster's rows carry a term, against how many across all clusters), tags
 weighted 3 times a phrase. A term with a digit (an id, a hash, a PR number) is
-never a name; one that looks like a handle (no vowel, a short all-caps code) or
-names a person (a bot that keeps a store beside this one, an `@handle`, a
-capitalised word before a reporting verb such as "Ray decided") is pushed down
+never a name; one that looks like a handle (no vowel, a short all-caps code; a
+word in one script with a letter outside A-Z, such as `развертывание` or `für`,
+is not held to the vowel test, but a fullwidth `ｐｍｍ`, whose letters fold to
+A-Z, is) or names a person (a bot that keeps a store beside this one, an
+`@handle`, a capitalised word before a reporting verb such as "Ray decided") is
+pushed down
 to a tenth. When even the best term scores under 0.04, the topic takes the
 first three meaningful words of the nearest-to-centre row that gives a title.
 A term never starts or ends with a function word, an adverb or a verb fragment
