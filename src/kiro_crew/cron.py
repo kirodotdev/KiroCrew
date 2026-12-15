@@ -119,6 +119,7 @@ from kiro_crew.cron_service.identity import (  # noqa: F401 -- re-exported
     resolve_cron_memory,
 )
 from kiro_crew.cron_service.model import (  # noqa: F401 -- re-exported
+    _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_THRESHOLD,
     _JOB_TIMEOUT_SECS,
     CronJob,
