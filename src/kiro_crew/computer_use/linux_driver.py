@@ -23,9 +23,9 @@ How each verb is delivered, and what it never does:
   (``GrabFocus``, which GTK 3 answers by raising the field's window) and reports
   it (``DriverResult.took_focus``).
 * **A coordinate click or drag is posted** to the app's own X window
-  (``SendEvent``), so the pointer does not move either. X11 cannot confirm a
-  posted event arrived, and some toolkits ignore posted events, so the result
-  says to check.
+  (``SendEvent``), so the pointer does not move either. Some toolkits ignore
+  posted events, which the result says, and X11 cannot confirm one arrived,
+  which its Effect line says.
 * **The real pointer moves only for ``global``**, the method the model must
   name; ``auto`` never resolves onto it.
 * **Keystrokes XTest must deliver take keyboard focus first** and verify it.
