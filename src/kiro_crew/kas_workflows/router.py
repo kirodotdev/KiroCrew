@@ -156,6 +156,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     _tool_call_text,
     session_binding,
 )
+from kiro_crew.kas_workflows.router_dashboard_hooks import dashboard_hooks
 from kiro_crew.kas_workflows.step_identity import StepToolCalls
 from kiro_crew.kas_workflows.step_transcripts import StepTranscripts
 
@@ -1901,65 +1902,6 @@ def install_dashboard_hooks(hooks: DashboardHooks | None) -> None:
     _HOOKS = hooks
     if _ROUTER is not None:
         _ROUTER.set_dashboard_hooks(hooks)
-
-
-def dashboard_hooks(state: Any) -> DashboardHooks:
-    """The hooks a dashboard *state* gives the router: bell notes and marker rows.
-
-    - A held step ask becomes one ``system.approval`` note (critical, never
-      muted) that opens its chat; once the ask is gone the note is marked read.
-    - A run's outcome and its steps' notes become one ``notice`` row each in
-      the run's chat, when that chat is open.
-    - A channel-started run's note that wakes no turn sets that chat's
-      ``_others_wrote``, when that chat is open.
-    """
-    from urllib.parse import quote
-
-    def notify(key: str, slot_key: str, title: str, body: str, meta: Mapping[str, Any]) -> None:
-        state.notify(
-            "approval",
-            title,
-            body,
-            meta={**dict(meta), "slot": slot_key, "kas_ask": key},
-            url=f"/chat?slot={quote(slot_key, safe='')}",
-            channel="system.approval",
-            publisher_session=slot_key,
-        )
-
-    def retire(key: str) -> None:
-        stamps = [
-            note.get("ts")
-            for note in list(getattr(state, "_notification_log", []) or [])
-            if note.get("kas_ask") == key and not note.get("acked")
-        ]
-        for ts in stamps:
-            if isinstance(ts, str) and ts:
-                try:
-                    asyncio.get_running_loop().create_task(state.ack_notification(ts))
-                except RuntimeError:  # no loop: nothing is watching the bell either
-                    return
-
-    def append_marker(slot_key: str, content: str, meta: Mapping[str, Any]) -> bool:
-        slot = state.get_slot(slot_key)
-        if slot is None:
-            return False
-        from kiro_crew.dashboard.state import append_and_surface
-
-        append_and_surface(state, slot, "notice", content, "msg msg-info", meta=dict(meta))
-        return True
-
-    def mark_others_wrote(slot_key: str) -> None:
-        slot = state.get_slot(slot_key)
-        if slot is not None:
-            # Its sub-agents and later background turns get no YOLO answer after this.
-            slot._others_wrote = True
-
-    return DashboardHooks(
-        notify=notify,
-        retire=retire,
-        append_marker=append_marker,
-        mark_others_wrote=mark_others_wrote,
-    )
 
 
 def install_turn_starter(starter: TurnStarter | None) -> None:
