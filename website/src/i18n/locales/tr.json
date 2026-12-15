@@ -12269,13 +12269,6 @@
         "worked_through_step_with_messages_one": "{{count}} adım tamamlandı ({{messages}} dahil)",
         "worked_through_step_with_messages_other": "{{count}} adım tamamlandı ({{messages}} dahil)"
       },
-      "turnClock": {
-        "dismiss_offer": "Bir daha önerme",
-        "load_failed": "Çalışma süresi yüklenemedi. Ağ geçidi bağlantısını denetleyip yeniden deneyin.",
-        "notify_offer": "Bitince bana bildir",
-        "notify_offer_hint": "Siz bu pencereden uzaktayken bir sohbet bittiğinde masaüstü bildirimi gösterir.",
-        "running_for": "Çalışma süresi: {{elapsed}}"
-      },
       "userMessage": {
         "cancel": "İptal",
         "cancel_esc": "İptal (Esc)",

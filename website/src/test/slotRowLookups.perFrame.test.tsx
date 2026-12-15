@@ -12,7 +12,6 @@ import type { ReactNode } from 'react'
 import { createTestStore } from './helpers'
 import McpLoadingBar from '../pages/chat/McpLoadingBar'
 import TaskProgressBar from '../pages/chat/TaskProgressBar'
-import TurnClock from '../pages/chat/TurnClock'
 import { useCrewRoot } from '../components/crew/useCrewRoot'
 import { useRunInTerminalConfig } from '../pages/chat/page/panelTabs'
 import dashboardReducer from '../store/dashboardSlice'
@@ -66,7 +65,6 @@ describe('row lookups on a streamed frame', () => {
       <QueryClientProvider client={qc}><Provider store={store}>
         <McpLoadingBar slot={OPEN} />
         <TaskProgressBar slot={OPEN} />
-        <TurnClock slot={OPEN} />
         <CrewRootProbe />
       </Provider></QueryClientProvider>,
     )

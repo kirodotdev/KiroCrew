@@ -321,13 +321,12 @@ function renderChatPage(messages: ChatMessage[], opts: RenderOpts = {}) {
 
 let fetchMock: ReturnType<typeof vi.fn>
 
-// ChatPage lazy-loads these three parts. A chunk's first load is a transform that can
+// ChatPage lazy-loads these two parts. A chunk's first load is a transform that can
 // outlast the test that asked for it, and its late resolve is an update outside act in
 // whichever test is running then. Loaded once here, a part resolves within a few ticks;
 // a test whose first wait passes at once settles them inside act with this same call.
 const loadLazyParts = () => Promise.all([
   import('../pages/chat/page/UnrestoredTabsNotice'),
-  import('../pages/chat/TurnClock'),
   import('../pages/chat/ThinkingTip'),
 ])
 beforeAll(async () => { await loadLazyParts() })
