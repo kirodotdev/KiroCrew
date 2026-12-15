@@ -22,6 +22,7 @@ from kiro_crew.tool_call_title_shell_parse import (
     ENV_ASSIGN_RE,
     ToolAction,
     _at,
+    _split_at_double_dash,
     _split_value_bundles,
     awk_data_file_operand,
     cd_target,
@@ -138,6 +139,174 @@ GIT_SUB_FLAGS_WITH_VALS = [
     "-o",
     "--origin",
 ]
+# ``git ls-files`` options whose value is the next word; a value is not the folder
+# listed. ``--abbrev`` is not here: git takes its value only when attached.
+_GIT_LS_FILES_VALUE_FLAGS = (
+    "-x",
+    "--exclude",
+    "-X",
+    "--exclude-from",
+    "--exclude-per-directory",
+    "--with-tree",
+    "--format",
+    "--pathspec-from-file",
+)
+# The same for the other list commands. An option that takes its value only when
+# attached is not here (``ls --hyperlink``, ``ls --classify``, ``du --time``): the
+# word after it is a path. Nor is ``eza --icons``, whose value is optional: the eza
+# releases that take the next word as that value only when it is ``always``,
+# ``auto`` or ``never`` list ``src`` for ``eza --icons src``. Nor is ``ls -T``,
+# which takes a tab size on GNU and no value on BSD and macOS (``ls -lT src``), nor
+# ``tree -o FILE``: skipping its value would hide the file it writes.
+_LS_VALUE_FLAGS = (
+    "-I",
+    "--ignore",
+    "--hide",
+    "-w",
+    "--width",
+    "--tabsize",
+    "--block-size",
+    "--format",
+    "--sort",
+    "--time",
+    "--time-style",
+    "--indicator-style",
+    "--color",
+    "--quoting-style",
+)
+_EZA_VALUE_FLAGS = (
+    "-I",
+    "--ignore-glob",
+    "-L",
+    "--level",
+    "-s",
+    "--sort",
+    "-t",
+    "--time",
+    "--time-style",
+    "-w",
+    "--width",
+    "--color",
+    "--color-scale-mode",
+    "--colour-scale-mode",
+)
+_TREE_VALUE_FLAGS = (
+    "-L",
+    "-P",
+    "-I",
+    "-H",
+    "-T",
+    "--charset",
+    "--filelimit",
+    "--sort",
+    "--timefmt",
+    "--gitfile",
+    "--infofile",
+    "--hintro",
+    "--houtro",
+    "--scheme",
+    "--authority",
+    "--compress",
+)
+_DU_VALUE_FLAGS = (
+    "-d",
+    "--max-depth",
+    "-B",
+    "--block-size",
+    "-t",
+    "--threshold",
+    "--exclude",
+    "-X",
+    "--exclude-from",
+    "--files0-from",
+    "--time-style",
+    "-I",
+)
+# Options of ag, ack and pt that take the next word as their value. `ag` and `ack` take
+# the next word of `-A`, `-B` and `-C` (and `ack -p`) only when it is a number, so a table of
+# options that always take the next word cannot hold them: `ag -C TODO src` searches `TODO`.
+# `ack --match` takes the pattern itself as its value, and `ag --filename-pattern` the
+# file-name pattern searched for. The value of `--pager` on `ag` and `ack` is a command, not
+# a search word.
+_AG_VALUE_FLAGS = (
+    "-G",
+    "-g",
+    "--file-search-regex",
+    "--ignore-dir",
+    "--ignore-file",
+    "--path-to-ignore",
+    "--ackmate-dir-filter",
+    "--color-line-number",
+    "--color-match",
+    "--color-path",
+    "--depth",
+    "--ignore",
+    "-m",
+    "--max-count",
+    "-p",
+    "-W",
+    "--width",
+    "--workers",
+)
+_ACK_VALUE_FLAGS = (
+    "-G",
+    "-g",
+    "--file-search-regex",
+    "--ignore-dir",
+    "--ignore-file",
+    "--path-to-ignore",
+    "--type-add",
+    "--type-set",
+    "--type-del",
+    "--and",
+    "--or",
+    "--not",
+    "--color-match",
+    "--color-filename",
+    "--color-colno",
+    "--color-lineno",
+    "--files-from",
+    "--ignore-directory",
+    "--noignore-directory",
+    "--noignore-dir",
+    "-m",
+    "--max-count",
+    "--output",
+    "--range-start",
+    "--range-end",
+    "-t",
+    "--type",
+    "-T",
+    "--ackrc",
+)
+_PT_VALUE_FLAGS = (
+    "-G",
+    "-g",
+    "--file-search-regex",
+    "--ignore-dir",
+    "--ignore-file",
+    "--path-to-ignore",
+    "--color-line-number",
+    "--color-path",
+    "--color-match",
+    "-A",
+    "--after",
+    "-B",
+    "--before",
+    "-C",
+    "--context",
+    "-o",
+    "--output-encode",
+    "--ignore",
+    "--vcs-ignore",
+    "--file-search-regexp",
+    "--depth",
+)
+_SEARCH_TOOL_VALUE_FLAGS = {
+    "ag": _AG_VALUE_FLAGS,
+    "ack": _ACK_VALUE_FLAGS,
+    "pt": _PT_VALUE_FLAGS,
+}
 GIT_REF_PREFIX_RE = re.compile(r"^(origin|upstream|refs)/")
 NODE_PMS = frozenset(["npm", "pnpm", "yarn", "bun"])
 LINTERS = frozenset(
@@ -365,9 +534,7 @@ def classify_git(tokens: list[str]) -> ToolAction:
         a = parse_grep_like(sub_tail)
         return unknown(tokens) if a["type"] == "unknown" else a
     if sub == "ls-files":
-        p = first_non_flag_operand(
-            sub_tail, ["--exclude", "--exclude-from", "--pathspec-from-file"]
-        )
+        p = first_non_flag_operand(sub_tail, list(_GIT_LS_FILES_VALUE_FLAGS))
         return list_action(short_display_path(p) if p else None)
     if sub not in GIT_SUBCOMMANDS:
         return unknown(tokens)
@@ -613,6 +780,23 @@ _RG_VALUE_FLAGS = (
 )
 
 
+def _rg_pattern_option(words: list[str]) -> int:
+    """Index of the first ``-e`` or ``--regexp`` that is an option, else ``-1``.
+
+    The word after a value option is that option's value, so the ``-e`` of
+    ``-g -e`` is a glob.
+    """
+    is_value = False
+    for i, a in enumerate(words):
+        if is_value:
+            is_value = False
+        elif a in ("-e", "--regexp"):
+            return i
+        else:
+            is_value = a in _RG_VALUE_FLAGS
+    return -1
+
+
 def summarize_segment(segment: list[str], single: bool) -> ToolAction:
     """Classify one pipeline segment. ``single`` is True when the whole script
     is this one segment (gates the Print rule: a chained ``echo`` is noise, a
@@ -627,38 +811,33 @@ def summarize_segment(segment: list[str], single: bool) -> ToolAction:
     )
     head, tail = tokens[0], tokens[1:]
     if head in ("ls", "eza", "exa"):
-        flags = (
-            ["-I", "-w", "--block-size", "--format", "--time-style", "--color", "--quoting-style"]
-            if head == "ls"
-            else ["-I", "--ignore-glob", "--color", "--sort", "--time-style", "--time"]
-        )
-        p = first_non_flag_operand(tail, flags)
+        flags = _LS_VALUE_FLAGS if head == "ls" else _EZA_VALUE_FLAGS
+        p = first_non_flag_operand(tail, list(flags))
         return list_action(short_display_path(p) if p else None)
     if head == "tree":
-        p = first_non_flag_operand(tail, ["-L", "-P", "-I", "--charset", "--filelimit", "--sort"])
+        p = first_non_flag_operand(tail, list(_TREE_VALUE_FLAGS))
         return list_action(short_display_path(p) if p else None)
     if head == "du":
-        p = first_non_flag_operand(
-            tail, ["-d", "--max-depth", "-B", "--block-size", "--exclude", "--time-style"]
-        )
+        p = first_non_flag_operand(tail, list(_DU_VALUE_FLAGS))
         return list_action(short_display_path(p) if p else None)
     if head in ("rg", "rga", "ripgrep-all"):
         # ``--pre <cmd>`` runs a command over every file; the search title would hide it.
         if rg_has_preprocessor(tail):
             return unknown(tokens)
-        # Read before the words are written apart: a pattern spelled ``-e--files``
-        # is one word here, so it is not taken for the option that lists files.
-        has_files = "--files" in tail
+        # The words after ``--`` are operands whatever they look like: they are kept
+        # whole and are never read as options.
+        tail, operands = _split_at_double_dash(tail, _RG_VALUE_FLAGS)
         # ``-nC 3`` reads as ``-n -C 3``, and ``-ne PATTERN`` as ``-n -e PATTERN``.
         tail = _split_value_bundles(tail, _RG_VALUE_FLAGS)
-        non_flags = [
-            a for a in skip_flag_values(tail, list(_RG_VALUE_FLAGS)) if not a.startswith("-")
-        ]
+        words = skip_flag_values(tail, list(_RG_VALUE_FLAGS))
+        # ``--files`` as an option's value (``-e --files``) is a pattern, not the option.
+        has_files = "--files" in words
+        non_flags = [a for a in words if not a.startswith("-")] + operands
         if has_files:
             first = _at(non_flags, 0)
             return list_action(short_display_path(first) if first else None)
         # ``-e PATTERN`` is the pattern; otherwise the first operand is.
-        e_idx = next((i for i, a in enumerate(tail) if a in ("-e", "--regexp")), -1)
+        e_idx = _rg_pattern_option(tail)
         query = _at(tail, e_idx + 1) if e_idx >= 0 else _at(non_flags, 0)
         path = _at(non_flags, 0) if e_idx >= 0 else _at(non_flags, 1)
         return search_action(query, short_display_path(path) if path else None, tokens)
@@ -695,19 +874,13 @@ def summarize_segment(segment: list[str], single: bool) -> ToolAction:
         a = parse_grep_like(tail)
         return unknown(tokens) if a["type"] == "unknown" else a
     if head in ("ag", "ack", "pt"):
+        value_flags = _SEARCH_TOOL_VALUE_FLAGS[head]
+        # `-g` searches file names for its value, so a bundle that ends in `g` stays whole
+        # and the word after it is read as what is searched for (`ag -ig readme src`).
+        bundled = tuple(f for f in value_flags if f != "-g")
         non_flags = [
             a
-            for a in skip_flag_values(
-                tail,
-                [
-                    "-G",
-                    "-g",
-                    "--file-search-regex",
-                    "--ignore-dir",
-                    "--ignore-file",
-                    "--path-to-ignore",
-                ],
-            )
+            for a in skip_flag_values(_split_value_bundles(tail, bundled), list(value_flags))
             if not a.startswith("-")
         ]
         second = _at(non_flags, 1)

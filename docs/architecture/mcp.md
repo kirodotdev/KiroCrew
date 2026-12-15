@@ -113,8 +113,17 @@ Onto that base:
    step 4. Every other key on the entry is the user's and survives by omission,
    `autoApprove` included.
    Reconciling retires the name, so a lower-priority scope cannot reconcile it
-   again. `url` and `headers` are NOT reconciled — see the fallback's as-a-unit
-   rule below. A stdio entry's `command`, `args` and `env` ARE, as one unit: the
+   again. `url` and `headers` are reconciled only with the rest of the launch, on
+   an entry stamped `x-kirocrew-copied` (below): when the source or the copy is
+   remote (`mcp_cleanup.mcp_entry_is_remote`), that copy takes the source's
+   `command`, `args`, `env`, `url`, `headers`, `type` and OAuth client (`oauth`,
+   `oauthScopes`) as a fresh copy would, and loses the ones the source no longer
+   declares, with the rebuild's own withheld mute (`x-kirocrew-withheld`), which the
+   pass then decides afresh (`mcp_cleanup.adopt_copied_launch`). An unstamped entry
+   (one the user wrote into the spec) keeps its own launch: a `url` never displaces
+   its `command`. Neither does a name whose launch the `~/.kiro/crew/mcp.json` store
+   declares: step 4 decides it.
+   A stdio entry's `command`, `args` and `env` are reconciled as one unit: the
    three are written for one program. A source naming the program the entry
    already runs (the discovery module's `_commands_diverged`, which reads the
    entry's resolved `/…/bin/npx` as the source's bare `npx`) keeps the resolved
@@ -168,9 +177,10 @@ Onto that base:
    one the store has since dropped is removed, so a tool switched back on in the
    MCP tab is on for the agent again. A store entry declaring a server under a
    name without a `/` that no app and no scope global declares (a stub that only
-   turns tools off declares nothing) has its `command`, `args` and `env` projected
-   the same way: deleting the last argument or variable in the MCP tab's editor,
-   or switching to another program or to a URL, reaches the agent too. A name
+   turns tools off declares nothing) has its `command`, `args`, `env`, `url` and
+   `headers` projected the same way: deleting the last argument or variable in the
+   MCP tab's editor, or switching to another program, to a URL or back to a
+   command, reaches the agent too. A name
    with a `/` whose launch was edited is mounted afresh instead (*A raw store
    key adopts its own rendering* below).
    Edition-supplied names are skipped, and so is every name in a pass where a
@@ -224,7 +234,8 @@ an absent file and a readable `{}` (the store Kiro Crew seeds) declare none
 store name is removed the same way once that store entry no longer launches what
 the entry launches (*A raw store key adopts its own rendering* below). The stamp
 only ever lets the
-rebuild remove an entry: one the user wrote (a hand edit, `kiro-cli mcp add
+rebuild remove an entry or give it the launch a global now declares (step 2):
+one the user wrote (a hand edit, `kiro-cli mcp add
 --agent kirocrew`) carries none and stays, and so does a copy an older build made,
 a slashed name's mount included (a raw key folding onto equal entries leaves the
 one it keeps without the stamp when any of them lacks it). A copy from a seam-contributed provider global is not
@@ -1942,7 +1953,7 @@ prompt and never while a turn holds the lock, the marked client is replaced
 through the disposed-session path (`acp/relaunch_reload.py`): the old process is
 killed, the new one launches with a freshly written `--mcp-config`, and
 `session/load` of the same id brings the conversation back. Measured on Strands
-CLI 0.6.0: `test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl` (an
+CLI 0.7.0: `test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl` (an
 added server's tool offered and called, the earlier turns kept) and
 `mcp-relaunch-remove-live.jsonl` (a withdrawn server's tool no longer offered).
 The launch clears the mark right before it reads the spec, so a client still
@@ -2760,8 +2771,14 @@ looked up by full path only in the absolute entries of the server env's `PATH`
 (`PATHEXT` still applies), because a bare-name `shutil.which` and
 `CreateProcess` both try the current directory first. A name found nowhere
 starts nothing: the launcher exits unstartable and the fallback raises
-`FileNotFoundError`. A command with a directory part is used as given, and
-POSIX keeps `os.execvpe`. Before starting the child, both put their own process
+`FileNotFoundError`. A command with a directory part starts its `PATHEXT` match
+when one exists (`shutil.which` on the path, as cmd.exe does: `CreateProcess`
+adds no extension to a path), else the path as given, and POSIX keeps
+`os.execvpe`. The pooled backend spawn (`backend.spawn_backend`, except for a
+managed control plane, which starts the binary the daemon attested) and the
+dashboard probe start an absolute command through the same helper on Windows,
+so a launcher `srv` with `srv.exe` beside it starts `srv.exe` on every launch
+path. Before starting the child, the two launchers put their own process
 in an anonymous Windows job with kill-on-close
 (`kas_env_shim.windows_bind_children_to_self`), so a launcher that is
 terminated without cleanup takes its server's whole tree with it instead of
@@ -6608,7 +6625,9 @@ never unfiles a session or lifts a subfolder: the endpoint reads the mark, count
 archived sessions, then re-checks the mark, subfolders and live slots in
 the same locked folder-store step that removes the row. A slot PATCH and a child
 create both re-check the folder under that lock, so neither can slip between the
-check and the removal. One seam stays open: a session filed and then closed while
+check and the removal. While the session store cannot be listed in full, the
+archived sessions are unknown, so the delete keeps the folder and answers 503
+`history_unreadable`. One seam stays open: a session filed and then closed while
 the archive scan runs is in neither store at the locked check, so the delete
 proceeds and that archived transcript keeps the gone folder's id. Every reader
 already renders such a session as unfiled, which is the same state the person's
@@ -6967,10 +6986,12 @@ parent's tree. `mcp_core.py` offers two resolvers (both defined in
   it through the same `host_pid_is_shared` read, an unsigned denies-only read:
   the var is stamped once per runtime and inherited by every MCP child, so on a
   multi-session runtime it names one tenant and cannot say which is calling), or
-  a `KIROCREW_HOST_PID` lookup whose HMAC sidecar verifies against the
-  keystone-protected `sel_hmac.key`. It deliberately **drops** the `/proc`
-  ancestor walk and the bare `session_pid_<pid>.txt` fallback: the `.txt` file is
-  agent-writable and therefore forgeable, and a sub-agent walking ancestors from
+  a `KIROCREW_HOST_PID` lookup whose HMAC sidecar verifies against
+  `sel_hmac.key`. That MAC holds against the agent's file tools, which cannot
+  read the key, and not against a sandboxed shell: the leaf is `VISIBLE`, with
+  no OS fence, the residual `AGENTS.md` carries. It deliberately **drops** the
+  `/proc` ancestor walk and the bare `session_pid_<pid>.txt` fallback: the
+  `.txt` file is agent-writable and therefore forgeable, and a sub-agent walking ancestors from
   its own MCP child resolves to its **parent** slot, which would let it mutate
   the wrong conversation.
 - `_resolve_session_key()` (lenient, still walks ancestors) is only for read-only
@@ -7035,13 +7056,26 @@ daemon's owning gateway (or its exec successor), which is how a
 resource-subscription holder registers. A `recaller` frame is held to the same
 rule: its key is adopted only when the peer walk resolves the same session.
 
+That walk proves the process chain, not the mapping it finds on it. It reads
+`session_pid_<pid>.txt` without checking the signature (the lenient read in
+`peer_resolve`, kept for warm-pool and tokenless compatibility), and the
+mapping directory is same-uid writable, so a tokenless stub's injected caller
+is only as sound as that unsigned file. Switching the walk to the signed read
+would not close this alone, because the key that signs mappings,
+`sel_hmac.key`, is `VISIBLE` inside the sandbox too. The remedy is the one
+`AGENTS.md` names: move the in-sandbox readers of that key behind the gateway
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)) so the leaf can
+become `HIDDEN`, then have the daemon's walk use the signed read.
+
 Two details keep that binding sound (`mcp_gateway/daemon/identity.py`). The register
 path asks for the token's binding exactly once, after its last await and immediately
 before it indexes the connection, so a claim cannot bind between the answer and the
 index that lets the claim land. And a binding records the start token of the runtime
-PID its claim named; register snapshots the start token of every PID it indexes, and
-resolves the binding only when the two do not definitely differ. A mismatch means
-the OS recycled the PID for another process. A missing start token never denies.
+PID its claim named; register snapshots the start token of every PID it indexes. A
+binding that carries a start token resolves only when the snapshot holds the same one:
+a different token means the OS recycled the PID for another process, and a snapshot
+that could not be read cannot rule that out, so both deny. A binding with no start
+token checks the PID alone.
 
 **A token nothing has claimed is refused, not resolved.** A binding outranks both
 process-tree sources at register time, and where no claim has named the token yet

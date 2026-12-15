@@ -536,8 +536,8 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.6.0 over strands-harness 0.6.0 /
-# strands-agents 1.67.0, the release the captures (``test/fixtures/acp_frames/strands/``)
+# VERIFIED RANGE: @strands-agents/cli 0.7.0 over strands-harness 0.7.0 /
+# strands-agents 1.69.0, the release the captures (``test/fixtures/acp_frames/strands/``)
 # were taken on.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
@@ -1079,6 +1079,17 @@ def kiro_cli_offers_kas() -> bool:
     return _kiro_cli_offers_kas
 
 
+def kiro_cli_kas_started() -> bool:
+    """Whether this process recorded one v3 start this host's kiro-cli did not refuse.
+
+    The fact itself, read apart from :data:`KIRO_SELECTION_BACKEND`, which an edition
+    may point elsewhere: for an edition's background backend policy
+    (``kiro_crew.background_backend``), which decides on this fact rather than on the
+    chats' remap.
+    """
+    return _kiro_cli_kas_started
+
+
 def kiro_cli_pick_verdict_open() -> bool:
     """Whether a Kiro CLI pick could still move onto KAS: no v3 start confirmed, KAS still selectable.
 
@@ -1452,6 +1463,7 @@ from kiro_crew.agent_sdk.backends_launch import (  # noqa: E402,F401 - re-export
     CODEX_CLI_UNRESOLVED,
     COPILOT_VERIFIED_VERSION,
     NODE_ADAPTER_ENTRY_SEGMENTS,
+    STRANDS_AGENTS_REQUIREMENT,
     STRANDS_NODE_FLOOR,
     STRANDS_PYTHON_CRT_REQUIREMENT,
     STRANDS_PYTHON_REQUIREMENT,

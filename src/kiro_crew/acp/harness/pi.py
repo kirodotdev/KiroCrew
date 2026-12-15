@@ -150,6 +150,13 @@ _PI_MANIFEST_SEARCH_DEPTH = 4
 # the dispatch parser accepts only envelopes this session's own extension wrote.
 _ENV_PI_GATE_SESSION = "KIROCREW_PI_GATE_SESSION"
 
+# Windows: the folder the ``.cmd`` launcher changes into before it runs pi
+# (:func:`_pi_launch_dir`). cmd.exe cannot keep a network (UNC) folder as its
+# current directory, so it starts in the Windows directory instead. Read from the
+# environment rather than written into the shared launcher, which cmd decodes in
+# the OEM page: an environment value reaches cmd whole.
+_ENV_PI_LAUNCH_DIR = "KIROCREW_PI_LAUNCH_DIR"
+
 # Names the per-session MCP handoff file in the child's environment. The PATH
 # travels in the environment, never the servers: an element's ``env`` can carry a
 # credential, and the agent's own shell tool prints this process's environment.
@@ -597,12 +604,32 @@ def _pi_gate_launcher_body(pi_bin: str, extension_path: str, program: tuple[str,
     shell for exactly that extension. *program*, when given, is what runs in place
     of *pi_bin* -- ``(node, pi's script)`` when pi's shebang would find a Node below
     pi's floor (:func:`~kiro_crew.acp.harness.pi_node.choose_pi_node`, POSIX only).
+    The ``.cmd`` first changes into the folder ``KIROCREW_PI_LAUNCH_DIR`` names, when
+    the environment sets one (:func:`_pi_launch_dir`).
     """
     if platform_compat.IS_WINDOWS:
         pi_lit, ext_lit = _pi_cmd_literal(pi_bin), _pi_cmd_literal(extension_path)
-        return f'@echo off\r\n"{pi_lit}" %* {_PI_EXTENSION_FLAG} "{ext_lit}"\r\n'
+        cd = f'if defined {_ENV_PI_LAUNCH_DIR} cd /d "%{_ENV_PI_LAUNCH_DIR}%"\r\n'
+        return f'@echo off\r\n{cd}"{pi_lit}" %* {_PI_EXTENSION_FLAG} "{ext_lit}"\r\n'
     run = " ".join(shlex.quote(part) for part in (program or (pi_bin,)))
     return f'#!/bin/sh\nexec {run} "$@" {_PI_EXTENSION_FLAG} {shlex.quote(extension_path)}\n'
+
+
+def _pi_launch_dir(work_dir: str) -> str:
+    """The drive-letter spelling of a network (UNC) *work_dir*, or ``""``.
+
+    Windows only. A drive letter of this logon session already linked to the
+    network name the folder lies under names the same folder over the same
+    connection, so the launcher starts pi there and nothing is mapped. With no such
+    letter pi starts where cmd.exe falls back to, as before.
+
+    Blocking (reads the drive table); callers run it off the loop.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return ""
+    from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+    return _drive_spelling(work_dir) or ""
 
 
 def _pi_gate_launcher_encoding() -> str:
@@ -883,6 +910,7 @@ def _verify_pi_gate(
     extension_path: str,
     *,
     worker: bool = False,
+    launch_dir: str = "",
 ) -> tuple[str, str]:
     """Ask the harness's own command registry whether Crew's gate extension loaded.
 
@@ -931,6 +959,10 @@ def _verify_pi_gate(
     env.pop(_ENV_PI_MCP_GRANT_ONLY, None)
     if worker:
         env[_ENV_PI_MCP_GRANT_ONLY] = "1"
+    # And starts pi in the folder its session will (*launch_dir*).
+    env.pop(_ENV_PI_LAUNCH_DIR, None)
+    if launch_dir:
+        env[_ENV_PI_LAUNCH_DIR] = launch_dir
     try:
         # In its own process group, so a timeout ends everything the probe started.
         completed = platform_compat.run_killing_tree_on_timeout(
@@ -996,6 +1028,8 @@ class PiLaunch(ProcessAdapter):
         self._steer: PiSteerChannel | None = None
         self._session: ProcessSession | None = None
         self._worker = False
+        # The folder the Windows launcher starts pi in (:func:`_pi_launch_dir`).
+        self._launch_dir = ""
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Refuse or mask, resolve both components, check pi's version, seal and verify the gate."""
@@ -1119,6 +1153,7 @@ class PiLaunch(ProcessAdapter):
         self._launcher = await asyncio.to_thread(
             _ensure_pi_gate_launcher, pi_bin, extension_path, node_choice.argv
         )
+        self._launch_dir = await asyncio.to_thread(_pi_launch_dir, session._spawn_work_dir)
         # Wrapped in the SAME sandbox with the SAME credential mask as the session
         # spawn, for the same reason the opencode read-back is: this child is the
         # agent itself, loading extensions out of the operator's own directories,
@@ -1139,6 +1174,7 @@ class PiLaunch(ProcessAdapter):
                 readback_argv,
                 extension_path,
                 worker=self._worker,
+                launch_dir=self._launch_dir,
             )
         finally:
             if readback_cleanup:
@@ -1190,6 +1226,9 @@ class PiLaunch(ProcessAdapter):
             env.pop(_ENV_PI_MCP_GRANT_ONLY, None)
             if self._worker:
                 env[_ENV_PI_MCP_GRANT_ONLY] = "1"
+            env.pop(_ENV_PI_LAUNCH_DIR, None)
+            if self._launch_dir:
+                env[_ENV_PI_LAUNCH_DIR] = self._launch_dir
             if self._mcp_handoff:
                 env[_ENV_PI_MCP_HANDOFF] = self._mcp_handoff
                 env[_ENV_PI_MCP_KEY] = self._mcp_key.hex()

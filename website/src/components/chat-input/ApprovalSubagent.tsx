@@ -27,3 +27,15 @@ export function ApprovalSubagentTask({ task }: { task: string }) {
     </p>
   )
 }
+
+/** The sentence a held spawn's prompt carries (`approvalSpawnReason`), whole, on its
+ *  own line under the bar's label and controls. Plain text; nothing when the prompt
+ *  carries none. */
+export function ApprovalSpawnReason({ reason }: { reason: string }) {
+  if (!reason) return null
+  return (
+    <p className="m-0 px-3.5 pb-2 -mt-1 text-[12px] leading-5 text-warn min-w-0 break-words" data-testid="approval-spawn-reason">
+      {reason}
+    </p>
+  )
+}

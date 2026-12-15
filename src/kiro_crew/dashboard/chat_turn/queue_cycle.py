@@ -815,6 +815,16 @@ def _end_browser_live_turn(slot: _ChatSlot) -> None:
         logger.debug("browser live turn_ended failed", exc_info=True)
 
 
+def _end_computer_use_live_turn(slot: _ChatSlot) -> None:
+    """End the turn the Computer Use live stream reads, so the stream stops with it."""
+    try:
+        from kiro_crew.computer_use.live_source import driving
+
+        driving().turn_ended(slot.key)
+    except Exception:  # noqa: BLE001 - the stream never fails the turn's hand-off
+        logger.debug("computer use live turn_ended failed", exc_info=True)
+
+
 async def _end_turn_tail(
     state: DashboardState,
     slot: _ChatSlot,
@@ -922,6 +932,7 @@ async def _end_turn_tail(
         slot._wait_state = None
         slot._end_wait_request = None
         slot._wait_contested = False
+        slot._wait_queue_seen = frozenset()
         # Record this turn's auth outcome so the orchestrator _stage_loop, which
         # runs stages as separate _run_chat calls, can mirror this same "hold
         # the queue for post-login resume" guard on its end-of-plan handoff.
@@ -941,6 +952,9 @@ async def _end_turn_tail(
     # refused: it ran nothing, so it ended no turn.
     if not turn_exit.monitor_wake or turn_exit.reached_provider or turn_exit.depth == 0:
         _end_browser_live_turn(slot)
+        # The Computer Use live stream reads the same end: a session drives only
+        # while its turn is open.
+        _end_computer_use_live_turn(slot)
     # A monitor wake ends its turn too, once it reached the provider: a wake its
     # gates refused ran nothing and must not replace a report already pending.
     if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
@@ -985,9 +999,21 @@ async def _end_turn_tail(
         # Queued here, in turn order, and written off the loop: turn N's event is
         # on the Crew API's streams before turn N+1's, and nothing here can stop
         # the hand-off below.
+        # It first opens a chat the list events have not opened yet.
         from kiro_crew.dashboard import crew_api_chat_turn_events
 
         crew_api_chat_turn_events.publish_chat_turn_end(state, slot, turn_exit.turn_no, result)
+        # The chat's own stream: ``message.created`` when the turn wrote a reply,
+        # then ``turn.completed``, after the instance stream's end on the same chain.
+        from kiro_crew.dashboard import crew_api_chat_events
+
+        crew_api_chat_events.turn_ended(
+            state,
+            slot,
+            turn_exit.turn_no,
+            result,
+            replied=bool((_mate_report_text(turn_exit.outcome) or "").strip()),
+        )
     await _hand_off_queue(
         state,
         slot,

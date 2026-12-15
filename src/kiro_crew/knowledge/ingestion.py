@@ -1871,6 +1871,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _init_rebuild_total,
         _select_active_rebuild_job,
         _stamp_embed_attempt,
+        _utc_instant,
         _write_item_embedding,
         count_stale_items,
         rebuild_embeddings,
@@ -1878,7 +1879,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from datetime import timedelta  # noqa: F401
+    from datetime import timedelta, timezone  # noqa: F401
 
     from kiro_crew.embeddings import (  # noqa: F401
         PRIORITY_BULK,

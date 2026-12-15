@@ -168,13 +168,17 @@ export interface RemoteControlState {
   running: boolean
   /** Not connected yet but on its way (starting, or waiting for a host token): no restart needed. */
   connecting?: boolean
-  /** On, but this gateway runs no relay client (turned on since it started): only a restart connects it. */
+  /** On, but this gateway runs no relay client (turned on since it started), or config names
+   *  changed lease settings that pass the relay's settings check while its relay runs but is not
+   *  connected, or after a start its lease settings refused: only a restart connects it. */
   restart_needed?: boolean
   /** A personal Crew on only by default that cannot host yet: nothing is connected. */
   cannot_host_yet?: boolean
   relayed?: boolean
   /** Why config keeps a requested relay from starting, in plain words; absent otherwise. */
   problem?: string
+  /** Why the relay stopped and does not retry, as the Tunnel tile says it; absent otherwise. */
+  stop_reason?: string
 }
 
 export function createRemoteAccessEndpoints({ get, post, put, j }: ClientTransport) {

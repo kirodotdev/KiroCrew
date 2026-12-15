@@ -54,6 +54,25 @@ walks every dashboard symbol and pins each direct or shared-helper reader by
 `(module, symbol)` to the predicate it uses; the same census enumerates every
 non-null `slot.task` publisher so a new unguarded admission site fails the test.
 
+Continue's guard (`_has_conversation`, whose rows rule is
+`state_parts/transcript_rows.holds_conversation`) also counts a window that holds
+tool rows but no floor when rows older than the window exist (`_disk_older_count`
+or `_disk_older_durable_count`, read after the window so a lazy window has loaded
+them). A turn of 499 or more tool rows pushes its own request out of the 500-row
+window, and `is_turn_interrupted` still reads a trailing error row there as an
+interruption, so the bulk Resume offers the chat. An error row or notices alone
+over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
+same guard and reads that request from the saved rows off the loop
+(`card_send.older_request_is_card`) only for its Dashboard-card mark, which the
+continuation keeps. On a window with no floor, a request the read does not find
+(a heartbeat prompt opened the turn, or the request is more than
+`PROMPT_ABOVE_SCAN_ROWS` rows up) is taken as a card's, so the continuation never
+gets a person's authority the request may not have had. When the read fails or an
+older-row count moved before the guard runs, the window alone decides. The slot
+row carries the guard's answer as `has_conversation`, which
+`selectContinuable` takes when the rows the tab loaded hold no floor, and the bulk
+Resume's notice gives `slot_empty` a sentence of its own.
+
 A dashboard turn also says which Bot it runs as. Once `_turn_admit` has settled the
 turn's execution (after the memory mode is tightened), it calls
 `running_bot_turns.begin(turn, execution)`, and the `finally` of `_run_chat` calls
@@ -1077,10 +1096,19 @@ if needed — no compaction, since background tasks are stateless:
   `recycle_background()` counts the turn itself (`check_context_usage` is a
   chat-turn hook and never advances `_bg`), and the log names the backstop rather
   than the percentage that did not trigger it.
-- Process-tree RSS at or over `session.watchdog_rss_max_mb` → recycle. When
+- Process-tree RSS grown over `session.watchdog_rss_max_mb` → recycle. When
   that knob is 0 (which turns the chat-session sweep off) or above
   `BACKGROUND_RSS_FALLBACK_MB` (1536 MiB, below the 4096 default), the ceiling
-  is that fallback, so this runtime keeps its own lower bound either way.
+  is that fallback, so this runtime keeps its own lower bound either way. The
+  reading is judged by the rule the chat-session sweep uses
+  (`session_rss_rebound.judge_rss_reading`, with footprints kept in
+  `BackgroundRuntimeState`): a runtime first read over the ceiling, as a
+  harness that launches the user's MCP servers is, is held at the footprint
+  its second reading takes and recycled only past twice that; one read under
+  the ceiling is recycled at its next crossing. The readings come as each turn
+  ends, so the second one is taken no sooner than `RSS_SETTLE_SECS` after the
+  first. A replacement is a new process and takes its own footprint; no
+  recycle record is kept, so the rebound rule never applies here.
 - Below thresholds → no-op (session stays warm)
 
 Callers: heartbeat callback, taskrunner lesson extraction, `background_turn()`,
@@ -1099,8 +1127,47 @@ that cannot swap in place recycles here as before.
 
 ### Multiplexed _bg runtime
 
-`get_bg_session()` acquires a `_bg` handle, dispatching by `agent.acp_backend`
-and returning `AcpSessionHandle | _ProviderBgSession`. Dispatch is via
+`get_bg_session()` acquires a `_bg` handle, dispatching by the background
+backend (`_configured_bg_backend_raw()`) and returning
+`AcpSessionHandle | _ProviderBgSession`.
+
+**The background backend.** It is `agent.acp_backend` as loaded, the backend
+chats resolve to, unless an edition registered a background backend policy
+(`background_backend.register_background_backend_policy`, resolved by
+`background_backend_for`). The public core registers none, so here background
+turns always follow chats: a stored Kiro CLI pick moves both onto KAS together once
+kiro-cli's v3 engine started (`kiro_cli_pick_backend`). A policy is asked with the
+chats' backend and the `agent` section; the first that answers (or raises) decides.
+Its answer counts only when it is in `selectable_backends()` and on the same side of
+the shared-runtime set (`ACP_BACKENDS_ACP_RUNTIME & ACP_BACKENDS_SESSION_EVICTION`)
+as the chats' backend, so `_bg_backend_supports_runtime()` never changes: task-run
+steps (`session_allocation`), the boot start of the background session
+(`session_pool`) and the cold model probe keep their path. An unusable answer, or a
+policy that raises, keeps the chats' backend and is logged once per change. A policy
+is asked on every background acquire, some under `_bg_runtime_lock`, so it must be
+cheap and pure. Every reader of the background backend follows the answer: besides
+those below, the knowledge pool's KAS path (`knowledge/llm_pool._session_path_serves`,
+which reuses the shared runtime when it runs KAS), the cold model probe (it probes
+only the backend the shared runtime runs), the user rate-limit pause and the tier
+(`_configured_bg_tier`).
+`agent_sdk.backends.kiro_cli_kas_started()` is the read-only fact such a policy may
+decide on: the one v3 start the KAS floor recorded, read apart from
+`KIRO_SELECTION_BACKEND`. The shared `_bg` runtime, the pre-spawn spec read and the
+stale-backend retire read the background backend through
+`_configured_bg_backend_raw()`; a factory-built background session (`_consolidate`,
+a member consolidation key, the provider-backed `_bg` entry) gets it as
+`backend_override` (`_bg_backend_override()`, `None` when it equals the setting),
+which still crosses the one selection gate (harness parity H3). The zero-tool checks
+key on the backend the session actually got, so they are unchanged. A background session keeps the backend it was created on for its whole life: the
+record holds that `backend_override` (`_ensure_background_single` records it for the
+`_bg` entry, `get_or_create` for the others), `recycle_background` builds its
+replacement with it, and every successor the allocation builds from the record (a
+sandbox-tier re-claim, a compaction restart, a rescued respawn, a reset) carries it
+through `allocation_identity`. Known limit: a claim does not compare a live
+session's backend with the override it asks for, so a policy whose answer changes
+moves a key only once that key's session is gone (closed, evicted, or the shared
+`_bg` runtime retired on a backend change). The post-start zero-tool check runs on
+every session as on any other. Dispatch is via
 `_bg_backend_supports_runtime()` — positive membership in
 `_bg_runtime_backends()` — the intersection of `ACP_BACKENDS_ACP_RUNTIME`,
 `ACP_BACKENDS_SESSION_EVICTION` and `selectable_backends()` — never an
@@ -2349,7 +2416,13 @@ against sweep completeness, and are torn down at `close_all`.
     `/compact`. Like that restart, it
     is first held by `_await_cotenants` while session-sharing sub-agents run on
     the parent's process; the hold's waiting notices and stop reason do not call
-    it a failed compaction, since this arm attempts none. The arm falls THROUGH
+    it a failed compaction, since this arm attempts none. A force Stop that lands
+    during the hold makes either restart stale, and the compaction settles
+    `cancelled` (cooldown, no recycle). Every failure arm that writes the
+    reinjection mark (the failed in-place `/compact`, before its restart or KAS's
+    failure verdict, and claude's timed-out `/compact`) reads the Stop again once
+    the write returns, so a Stop that lands during the write settles `cancelled`
+    as well. The arm falls THROUGH
     the gate rung rather than returning from it, so `unconfirmed`, `in_progress`
     and `cooldown` still run first — an ambiguous reading must not spend a
     recycle.
@@ -2507,7 +2580,11 @@ against sweep completeness, and are torn down at `close_all`.
   the last dispatched turn, passive traffic alone no longer prevents expiration
   on the next sweep. This bounds retention because frames can come from a
   looping backend and do not establish finite work. The runtime stamps with
-  `time.monotonic()` in `acp/runtime_reader_loop.py`; the sweep reads
+  `time.monotonic()` in `acp/runtime_reader_loop.py`, but not for a re-sent
+  state frame (`session_frame_queue.is_resent_state`: a KAS `_kiro/mcp/status`,
+  `_kiro/tools/didChange`, `config_option_update` or `context_usage`
+  `session_info_update`), which the engine sends to idle sessions whenever
+  anything changes; the sweep reads
   `CleanupDeps.monotonic` (`session_cleanup.py`), which
   `session_parts/sweeps.py` wires to the same clock.
   Providers without a numeric
@@ -5673,17 +5750,31 @@ so absence clears it.
   Nothing in the
   process visits that slot again, the same position the held `/note` lines are in.
 - Bounds: `MAX_DURABLE_QUEUE_ENTRIES` entries and `MAX_DURABLE_QUEUE_BYTES` of
-  serialized value, admitted front-first because the front runs first. An
-  over-budget prompt is DROPPED, never truncated — a shortened prompt replayed
-  as the user's own words is worse than one reported as not carried. The SAME
-  two ceilings gate the restore, costed against the SAME key projection, because
-  the writer's bounds bound only what this gateway wrote and the line can be
-  edited outside it, while whatever the restore admits is retained live and
-  re-serialized by every later save. The projection matters: the restore adds
-  `kind: ""` to keep a restored entry out of the system-injection paths, and
-  billing itself for that key would make the reader's budget the smaller of the
-  two, so a queue written just under the ceiling would drop its tail on the way
-  back in — losing a prompt that WAS durably written.
+  serialized value, admitted front-first because the front runs first. The byte
+  budget is `TRANSCRIPT_HEADER_MAX_BYTES` less 16 KiB, because the value rides the
+  one metadata line that export, pins and `/note` read only up to that ceiling: it
+  keeps the queue ALONE under the ceiling, with 16 KiB left for the line's other
+  fields and a pin, the reserve the in-flight prompt copy (`turn_in_flight_prompt`)
+  also keeps. The two fields together, or a queue with large pins, can still pass
+  the ceiling while they last, which the readers refuse (fail closed) until enough
+  of those fields clears. A prompt past the budget is
+  reported (the accept warning, the card's label) rather than written past the
+  ceiling. An over-budget prompt is DROPPED, never truncated — a shortened
+  prompt replayed as the user's own words is worse than one reported as not
+  carried. The restore keeps the same count cap and the wider
+  `MAX_RESTORED_QUEUE_BYTES` byte ceiling, costed against the same key
+  projection, because the writer's bounds bound only what this gateway wrote and
+  the line can be edited outside it, while whatever the restore admits is
+  retained live and re-serialized by every later save. It is wider because a
+  line can carry a queue saved under a larger budget: an entry past the writer's
+  budget comes back live, its card marked as not surviving a restart, and the
+  restore leaves the slot owing the save that keeps what fits
+  (`restored_queue_signature`), so the first flush writes it. The projection
+  matters: the restore adds `kind: ""` to keep a restored entry out of the
+  system-injection paths, and billing itself for that key would make the
+  reader's budget the smaller of the two, so a queue written just under the
+  restore's ceiling would drop its tail on the way back in — losing a prompt that
+  WAS durably written.
   `MAX_DURABLE_QUEUE_SCAN` bounds how much of the raw value is INSPECTED, which
   the retention cap does not: the apply phase reading it is loop-affine, so a
   hand-edited line must not buy startup work proportional to its own length.
@@ -6745,8 +6836,8 @@ a trust root on its own; publication therefore also writes a
   sibling's key out of the roster and declare it. A pid demonstrably hosting
   several sessions therefore also requires an `X-Session-Token` resolving to
   exactly the declared key (`dashboard/token_auth_callers.py`); the token's MAC uses the
-  agent-unreadable SEL trust root and names one session, which the kernel's
-  proof of the PROCESS cannot do on a shared runtime. A 1:1 pid requires no
+  SEL trust root (refused to the file tools, `VISIBLE` to a sandboxed shell) and
+  names one session, which the kernel's proof of the PROCESS cannot do on a shared runtime. A 1:1 pid requires no
   token: only one session lives there, so there is no other identity to mistake
   it for. Both admitted paths record which roster shape they judged, so the SEL
   trail distinguishes a declaration checked against a full membership from one

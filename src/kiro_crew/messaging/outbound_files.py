@@ -99,6 +99,7 @@ import ntpath
 import os
 import re
 import string
+import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -526,6 +527,61 @@ def angle_wrap_close(markup: str, start: int, limit: int) -> int:
     return -1
 
 
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+
+
+def _has_url_scheme(dest: str) -> bool:
+    """Whether *dest* opens with a URL scheme (``https:``, ``file:``, ``data:``).
+
+    A Windows drive letter is a path, so a scheme here is at least two characters.
+    Read with one ``partition`` rather than a regex, so its cost stays linear in
+    a destination the model wrote.
+    """
+    scheme, colon, _ = dest.partition(":")
+    return (
+        bool(colon)
+        and len(scheme) >= 2
+        and scheme[0].isascii()
+        and scheme[0].isalpha()
+        and all(char in _SCHEME_CHARS for char in scheme)
+    )
+
+
+_PERCENT_ESCAPE_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+
+
+class _WrappedPath(str):
+    """A local path read from inside a ``<...>`` wrap, already decoded.
+
+    Every writer of a picture destination wraps a path holding ``#``, ``?`` or
+    ``%`` and writes ``%`` as ``%25`` inside the wrap (``mdImageDest`` in
+    ``website/src/utils/fileTokens.ts``, ``chat_attachments._encode_destination``),
+    and the dashboard reads such a wrap as the whole path. So
+    :func:`strip_url_syntax` keeps its ``#`` and ``?``: in a wrapped path they are
+    folder or file name characters, never a query or fragment.
+    """
+
+    __slots__ = ()
+
+
+def _percent_decode(dest: str) -> str:
+    """*dest* percent-decoded once, or as written when that is not valid encoding.
+
+    Mirrors the dashboard's ``decodeLocalPath``: a ``%`` not followed by two hex
+    digits, bytes that are not UTF-8, or a decoded control character keep the
+    raw form rather than a guess at it.
+    """
+    if "%" not in dest or _PERCENT_ESCAPE_RE.search(dest):
+        return dest
+    try:
+        decoded = urllib.parse.unquote(dest, errors="strict")
+    except UnicodeDecodeError:
+        return dest
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return dest
+    return decoded
+
+
 def _finish_destination(raw: str, escaped: set[int] | frozenset[int] = frozenset()) -> str | None:
     """Strip the optional ``<...>`` wrapper or trailing ``"title"`` from *raw*.
 
@@ -550,6 +606,8 @@ def _finish_destination(raw: str, escaped: set[int] | frozenset[int] = frozenset
         if end == -1:
             return None  # unterminated -- don't guess at the path
         dest = dest[1:end].strip()
+        if not _has_url_scheme(dest):
+            dest = _WrappedPath(_percent_decode(dest))
     # Bare destination: a `"title"` suffix is separated by whitespace, so the path
     # ends at the first space.
     elif " " in dest or "\t" in dest:
@@ -823,6 +881,8 @@ def strip_url_syntax(raw_dest: str) -> str:
 
     Drops anything after ``?`` or ``#`` -- a local path has no query or fragment,
     so those would be taken for part of the filename -- and unwraps ``file://``.
+    A path read from a ``<...>`` wrap (:class:`_WrappedPath`) is already the
+    whole path and is returned unchanged.
 
     A Windows extended-length path (``\\?\C:\...``, or the share spelling
     ``\\?\UNC\server\share``) is returned unchanged: its ``?`` belongs to the
@@ -831,7 +891,7 @@ def strip_url_syntax(raw_dest: str) -> str:
     device and object-namespace spellings are refused and a drive-local path is
     not. Mirrors the fold in ``hooks.validate_file_path``.
     """
-    if raw_dest.startswith(_EXTENDED_LENGTH_PREFIX):
+    if raw_dest.startswith(_EXTENDED_LENGTH_PREFIX) or isinstance(raw_dest, _WrappedPath):
         return raw_dest
     clean = raw_dest.split("?", 1)[0].split("#", 1)[0]
     if clean.startswith("file://"):
@@ -850,6 +910,19 @@ def local_destination(raw_dest: str) -> Path | None:
     """
     try:
         clean = strip_url_syntax(raw_dest)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return local_path(clean)
+
+
+def local_path(clean: str) -> Path | None:
+    """Resolve a raw filesystem path to an absolute local path, or ``None``.
+
+    The checks of :func:`local_destination` without its markdown reading. A path
+    a record stores as a path (an attachment list, a sent file's record) has no
+    query or fragment, so its ``#`` and ``?`` are name characters and stay.
+    """
+    try:
         if os.name == "nt" and is_unc_shape(clean) and not unc_probe_allowed(clean):
             return None
         path = Path(clean).expanduser()
@@ -1248,7 +1321,8 @@ class LocalRef:
     #: Character span of the whole ``![alt](dest)`` markup.
     start: int
     end: int
-    #: The destination as written, escapes intact.
+    #: The destination as the reader resolved it: unescaped, and percent-decoded
+    #: when it was wrapped in ``<...>``.
     dest: str
     #: The alt text, unescaped and stripped.
     alt: str

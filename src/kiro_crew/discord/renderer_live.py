@@ -21,10 +21,10 @@ from kiro_crew.discord.renderer_text import (
     _strip_steering,
     _transform_buries_refs,
 )
-from kiro_crew.messaging.renderer import split_options_trailer
+from kiro_crew.messaging.renderer import split_options_trailer, take_back_buffered
 from kiro_crew.messaging.status_reactions import PHASE_THINKING
 from kiro_crew.messaging.steer_ack import find_steering_acks
-from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
+from kiro_crew.messaging.tables import TABLE_POLICY_CARDS, trailing_run_stays_open
 
 if TYPE_CHECKING:
     from kiro_crew.discord.renderer import DiscordRenderer
@@ -36,12 +36,18 @@ async def on_text_chunk(self: DiscordRenderer, text: str) -> None:
     # (no-op when show_thinking is off or nothing accumulated).
     await self._flush_thinking()
     self._buf.append(text)
-    self._delivery_text = None
     self._tool = ""  # text resumed -> drop the transient tool footer
     # 1) Rotate to a fresh message at each COMPLETE [STEERING …] marker.
     await self._rotate_at_markers()
     # 1b) Materialize the pending chip once real post-steer text exists.
     self._materialize_chip()
+    # A pending segment shows nothing, and a chunk that adds only table rows keeps
+    # it pending (an over-cap segment only grows), so the whole buffer is
+    # re-rendered only for a chunk that can end the run.
+    if self._table_pending:
+        canonical = "".join(self._buf)
+        if trailing_run_stays_open(canonical, len(canonical) - len(text)):
+            return
     # 1c) Convert finished tables before anything measures the segment.
     await self._convert_tables(final=False)
     # A valid trailing table may still receive rows. Splitting or displaying
@@ -52,6 +58,23 @@ async def on_text_chunk(self: DiscordRenderer, text: str) -> None:
         await self._rotate_on_length()
         # 3) Live-stream the current segment (throttled in-place edit).
         await self._stream_live()
+
+
+async def on_refusal_hop(self: DiscordRenderer, text: str) -> bool:
+    """Take the refused text off the live segment; the next frame or seal shows the rest.
+
+    Only while it is all in the open segment: a run a rotation already sealed is on
+    a message of its own and stays. An empty segment sends no frame, so the live
+    bubble keeps the refused text until the fallback's answer replaces it, or the
+    final placeholder does.
+    """
+    if not take_back_buffered(self._buf, text):
+        return False
+    self._delivery_text = None
+    await self._convert_tables(final=False)
+    if not self._table_pending:
+        await self._stream_live(force=True)
+    return True
 
 
 def _render_tables_for_delivery(self: DiscordRenderer, raw: str, *, final: bool) -> str:

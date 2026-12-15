@@ -344,14 +344,19 @@ def window_is_layered(hwnd: int) -> bool:
     return bool(style & WS_EX_LAYERED)
 
 
-def window_responds(hwnd: int) -> bool:
-    """Whether *hwnd*'s thread answers a ``WM_NULL`` within :data:`RESPONSE_PROBE_MS`.
+def window_responds(hwnd: int, *, timeout_ms: int = RESPONSE_PROBE_MS) -> bool:
+    """Whether *hwnd*'s thread answers a ``WM_NULL`` within *timeout_ms*.
+
+    *timeout_ms* defaults to :data:`RESPONSE_PROBE_MS`, the bound the checks before a
+    walk, a lookup or ``PrintWindow`` wait. A caller with a shorter budget passes its
+    own: the live stream's check before a frame waits
+    ``live_capture_windows.LIVE_RESPONSE_TIMEOUT_MS``.
 
     ``WM_NULL`` does nothing, so the only thing the reply says is that the thread is
     reading its messages, and a thread that is not would hold any UI Automation walk
     or ``PrintWindow`` sent to the window. ``SMTO_ABORTIFHUNG`` returns at once for a
-    thread the system already counts as hung, and the bound, the UI Automation
-    connection timeout, covers one that has only just stopped.
+    thread the system already counts as hung, and the bound covers one that has only
+    just stopped.
 
     Only a thread that did not answer answers False, and the caller then refuses the
     call before it sends anything. ``SendMessageTimeoutW`` returns 0 both when it gets
@@ -370,9 +375,10 @@ def window_responds(hwnd: int) -> bool:
 
     It is a check before a call and nothing else: a reply says the thread read one
     message, not that an earlier call into the window did anything, so it is never read
-    as an action's Effect and never as evidence that an action landed. Its two callers
-    are the checks before a walk or lookup (``snapshot_windows._answering``) and before
-    ``PrintWindow`` (``capture_windows._capture_in_scope``).
+    as an action's Effect and never as evidence that an action landed. Its callers are
+    the checks before a walk or lookup (``snapshot_windows._answering``), before
+    ``PrintWindow`` (``capture_windows._capture_in_scope``) and before a live frame
+    (``live_capture_windows.live_frame``).
 
     ``IsHungAppWindow`` is not used: it only reports a thread that has not read a
     message for five seconds, so it misses a window that stopped a moment ago, and the
@@ -387,7 +393,7 @@ def window_responds(hwnd: int) -> bool:
         0,
         0,
         SMTO_ABORTIFHUNG | SMTO_BLOCK,
-        RESPONSE_PROBE_MS,
+        timeout_ms,
         ctypes.byref(reply),
     )
     if answered:
@@ -397,7 +403,7 @@ def window_responds(hwnd: int) -> bool:
         logger.debug(
             "window 0x%X did not answer WM_NULL within %d ms (GetLastError=%d)",
             int(hwnd),
-            RESPONSE_PROBE_MS,
+            timeout_ms,
             error,
         )
         return False

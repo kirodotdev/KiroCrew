@@ -396,7 +396,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_attach_turn_stats",
             "function",
-            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0, first_visible_ms: 'int' = 0) -> 'bool'",
         ),
         (
             "_context_usage_payload",
@@ -677,15 +677,12 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_RESUME_PREFETCH_MAX_LIVE", "value", "int"),
         ("_RESERVED", "value", "object"),
         ("_entry_arm_generation", "function", "(value: 'object') -> 'float'"),
-        ("_prewarm_allowance", "function", "() -> 'int'"),
-        ("_prewarm_start_allowance", "function", "() -> 'int'"),
         ("prewarms_beyond", "function", "(allowance: 'int') -> 'bool'"),
         (
             "trim_prefetches_for_pressure",
             "async function",
             "(sessions: 'Any', allowance: 'int') -> 'int'",
         ),
-        ("_pressure_hold_blocks_prewarm", "function", "(state: \"'DashboardState'\") -> 'bool'"),
         (
             "_evict_prefetches_beyond",
             "async function",
@@ -737,6 +734,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "function",
             "(state: \"'DashboardState'\") -> \"'list[asyncio.Task[None]]'\"",
         ),
+    ),
+    "prewarm_allowance": (
+        ("_prewarm_allowance", "function", "() -> 'int'"),
+        ("_prewarm_start_allowance", "function", "() -> 'int'"),
+        ("_pressure_hold_blocks_prewarm", "function", "(state: \"'DashboardState'\") -> 'bool'"),
     ),
     "prompt_assembly": (
         ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),

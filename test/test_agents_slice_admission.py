@@ -236,7 +236,7 @@ class TestAdmissionSeesTheSlice:
         mp.setattr(sa.platform_compat, "IS_MACOS", False, raising=False)
         mp.setattr(sa.platform_compat, "IS_WINDOWS", False, raising=False)
         mp.setattr(sa, "check_memory_available", _ample_host_clamped_by_the_cgroup)
-        mp.setattr(sa, "_container_cgroup_available_gb", lambda: -1.0)
+        mp.setattr(sa, "_container_cgroup_available_gb", lambda **_: -1.0)
         # A pressured probe reads the slice's ceiling files; keep it off the
         # machine's own slice.
         mp.setattr(sb, "_USER_MANAGER_CGROUP_BASE", str(tmp_path / "no-slice"))
@@ -294,7 +294,7 @@ class TestAgentCeilingAttribution:
             encoding="utf-8",
         )
         mp = _floor_monkeypatch
-        mp.setattr(sa, "_container_cgroup_available_gb", lambda: -1.0)  # a bare host
+        mp.setattr(sa, "_container_cgroup_available_gb", lambda **_: -1.0)  # a bare host
         mp.setattr(sb, "_USER_MANAGER_CGROUP_BASE", str(tmp_path))
         mp.setattr(rs.platform_compat, "host_available_mib", lambda: 165 * 1024)
 
@@ -316,7 +316,7 @@ class TestAgentCeilingAttribution:
 
     def test_container_tighter_than_the_slice_is_not(self, monkeypatch):
         monkeypatch.setattr(sa, "_agents_slice_available_gb", lambda: 3.0)
-        monkeypatch.setattr(sa, "_container_cgroup_available_gb", lambda: 1.0)
+        monkeypatch.setattr(sa, "_container_cgroup_available_gb", lambda **_: 1.0)
         assert rs._read_agent_ceiling() is None
 
     def test_an_unreadable_host_figure_is_not_attributed(self, monkeypatch):

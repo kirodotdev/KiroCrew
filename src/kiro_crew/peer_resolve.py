@@ -3,11 +3,14 @@
 A local peer that connected over an ``AF_UNIX`` socket has a kernel-reported
 PID (``SO_PEERCRED`` on Linux, ``LOCAL_PEERPID`` on macOS — see
 :mod:`kiro_crew.mcp_gateway.socketsec`). Walking that PID's */proc* ancestry
-and looking for the gateway-published ``session_pid_<pid>.txt`` mapping yields
-a session identity the CALLER cannot forge: the pidfile is written by the
-gateway on session claim, and the walk runs in the SERVER's PID namespace, so
+in the SERVER's PID namespace yields a process chain the CALLER cannot forge:
 a same-uid process cannot substitute an attacker-chosen ancestry the way it
-can substitute an env var or an HTTP header.
+can substitute an env var or an HTTP header. The ``session_pid_<pid>.txt``
+mapping the walk looks up along that chain is weaker. The gateway publishes
+it on session claim, but it sits in ``config_dir()``, which is same-uid
+writable, so a bare ``.txt`` says only what a local process wrote there;
+``signed_only=True`` accepts a mapping only when its HMAC sidecar verifies
+(see :func:`resolve_peer_identity`).
 
 Two consumers share this single walk:
 
@@ -234,15 +237,23 @@ def resolve_peer_identity(
 
     ``signed_only=True`` additionally requires each mapping's HMAC sidecar to
     verify (:func:`~kiro_crew.session_pid_sig.verify_session_pid`, pid bound
-    into the MAC, keyed by the agent-unreadable SEL trust root). REQUIRED for
+    into the MAC, keyed by a subkey of the SEL trust root). REQUIRED for
     any AUTHORIZATION use of the result: the bare ``.txt`` is same-uid
     agent-writable, so an unsigned mapping proves only what a local process
     chose to write — an attacker planting ``session_pid_<own_pid>.txt`` with
     a victim's key would otherwise turn kernel peer attestation into a
-    self-serve identity oracle. gatewayd's stub-registration walk stays
-    lenient (``False``): there the result only ATTRIBUTES a stub for
-    claim-indexing, and warm-pool mappings may legitimately predate the SEL
-    key.
+    self-serve identity oracle. The MAC is only as strong as that key, and
+    ``trust/sel_hmac.key`` is ``VISIBLE`` inside the sandbox, with no OS
+    fence (the residual ``AGENTS.md`` carries): the agent's file tools
+    cannot read it, a sandboxed shell can.
+
+    gatewayd's stub-registration walk stays lenient (``False``), and for a
+    stub that registered with no session token its result is that stub's
+    identity: the resolved key becomes the caller gatewayd injects into the
+    stub's forwarded calls (``session_key`` only, with empty principal and
+    channel) until a claim re-targets or clears it. It is kept lenient for
+    warm-pool and tokenless compatibility; a warm-pool mapping may predate
+    the SEL key.
 
     :func:`resolve_peer_tenancy` is the same walk with the recorded membership
     attached, for a consumer that must verify a DECLARED key on a shared pid

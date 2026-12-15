@@ -33,7 +33,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "1.0.0a0"
+__version__ = "1.0.0a1"
 
 if TYPE_CHECKING:
     from ._crew import AsyncCrew, Crew

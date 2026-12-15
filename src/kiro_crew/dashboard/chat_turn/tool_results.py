@@ -1001,6 +1001,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # The spec's own hooks match a tool in kiro-cli's names, which KAS's
         # call title is not; the id the turn learned for the call names it.
         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
+        _post_input = turn._pending_tool_inputs.pop(event.tool_call_id, None)
         try:
             from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
@@ -1021,6 +1022,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 turn,
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=_tool_name,
+                tool_input=_post_input,
                 tool_response=bounded_hook_output(_redacted_out),
                 extra_hooks_tool_response=spec_hook_output(_spec_out, _spec_cut),
                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
@@ -1096,6 +1098,8 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
             turn,
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=_raw,
+            # What the call's permission request gave its PreToolUse, if it raised one.
+            tool_input=turn._pending_tool_inputs.pop(event.tool_call_id, None),
             tool_response=bounded_hook_output(_output),
             extra_hooks_tool_response=spec_hook_output(_spec_output, event.hook_tool_output_cut),
             tool_id=(_named.tool_id or None) if _named else None,

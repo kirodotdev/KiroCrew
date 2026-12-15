@@ -365,7 +365,11 @@ other; single quotes group nothing under `cmd.exe`.
 Both platforms get `KIROCREW_HOOK_EVENT` and `KIROCREW_HOOK_CONTEXT` in the
 environment, and the hook-event JSON on stdin. `KIROCREW_HOOK_CONTEXT` is capped
 at 500 characters on every event. Read the full text from stdin instead: `prompt`
-on `UserPromptSubmit`, `assistant_text` on `Stop`. On `PostToolUse`,
+on `UserPromptSubmit`, `assistant_text` on `Stop`. On Windows, also keep
+`%KIROCREW_HOOK_CONTEXT%` out of the command line and out of any `.bat` or
+`.cmd` file: cmd.exe puts the value into the line before it parses the line,
+so a `&` or a `"` in the event's text would be read as part of the command. A
+Python or PowerShell script the command starts reads stdin as data. On `PostToolUse`,
 `tool_response.output` holds at most the first 2,000 characters of the redacted
 tool output: `truncated` says whether it was cut, and `output_length` is the
 length of the text it was cut from, which is no more than about 8,000 for a tool
@@ -390,6 +394,13 @@ them with a default: `session_key` is the firing session's own key (a dashboard
 chat, a channel thread); `subagent_id` and `parent_session_key` appear only on
 an event a spawned subagent fired. To tell a person's turn from a subagent's,
 check for `subagent_id`, not `parent_session_key`.
+
+On `PostToolUse`, `tool_input` is the input the call's `PreToolUse` gets, masked
+the same way, so a hook can tell which file or command a result belongs to. A call
+that raised no `PreToolUse`, such as one the agent ran without asking on KAS, gets
+the input a `PreToolUse` for it would have got. When the `PreToolUse` payload has no
+`tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
+carries it only when that call asked for permission.
 
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was

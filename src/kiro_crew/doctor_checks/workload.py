@@ -99,7 +99,7 @@ def _doctor_task_store(issues: list[str]) -> None:
     artifacts, not a diagnostic's.
     """
     from kiro_crew.config.paths import data_home
-    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable
+    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, journal_network_fs
 
     path = TaskStore.default_path(data_home())
     # A quarantined copy beside the live file is the boot-time verdict that the
@@ -117,7 +117,9 @@ def _doctor_task_store(issues: list[str]) -> None:
         )
     if not path.exists():
         return
-    store = TaskStore(path, diagnostic=True)
+    # A forced key skips the detection, and the diagnostic open then keeps the file's mode.
+    key = cli_doctor.KiroCrewConfig.load().agent.task_store_journal_mode
+    store = TaskStore(path, network_fs=journal_network_fs(key), diagnostic=True)
     stranded: list[Any] = []
     stranded_unread = ""
     try:

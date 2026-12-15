@@ -1066,6 +1066,22 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value, never text written in the chat.",
     ),
     (
+        "Crew API chat items",
+        "dashboard/crew_api_chat_items.py",
+        "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
+        "the machine owner, user text included. It passes the exfiltration-URL scanner, "
+        "then the credential scanner.",
+    ),
+    (
+        "Crew API knowledge search",
+        "dashboard/crew_api_knowledge.py",
+        "The title and snippet of each row served by POST /v1/crew/knowledge/search, to "
+        "the owner and to an app that holds knowledge.read and knowledge:read, pass the "
+        "knowledge redactor (exfiltration URLs, then credentials) before the snippet is "
+        "cut to its length cap. The score is a number and source_id an id; the query is "
+        "never logged or audited.",
+    ),
+    (
         "A conductor mode root's worker list and timeline",
         "dashboard/handlers/crew_workers.py",
         "The side panel's worker cards (a closed worker's saved title, the ledger "

@@ -30,6 +30,7 @@ from kiro_crew.messaging.renderer import (
     count_redaction_tags,
     redaction_notice,
     render_options_as_text,
+    take_back_buffered,
 )
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.sel import sel
@@ -115,6 +116,10 @@ class WeixinRenderer(Renderer):
     async def retract_text(self) -> None:
         # Nothing is sent before ``on_done`` (iLink cannot edit), so nothing was shown.
         self._buf.clear()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        # The refused text is still in the buffer, unsent.
+        return take_back_buffered(self._buf, text)
 
     async def on_steer_consumed(self, summary: str = "") -> None:
         """Record that kiro-cli folded a mid-turn steer, for an in-answer receipt.

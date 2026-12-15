@@ -53,6 +53,8 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     ".ssh",
     ".gnupg",
     ".gpg",
+    # GnuPG for Windows' default home, ``%APPDATA%\gnupg``.
+    "AppData/Roaming/gnupg",
     ".config/gcloud",
     ".azure",
     ".docker/config.json",
@@ -727,6 +729,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # directly.
     "update-staging",
     "import-staging",
+    # The in-app update's pending approval nonce (``update_stepup``), masked the same way.
+    "update-approval",
     # Mediated-secret owner-signed egress policy: writable, it would let an agent try
     # to authorize its own origin. Only the gateway and owner CLI open it, directly.
     "secret-request-policy",

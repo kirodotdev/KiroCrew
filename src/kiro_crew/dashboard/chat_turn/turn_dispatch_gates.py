@@ -375,6 +375,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             # kept output: a fresh session's on this mark, a resumed one's on the
             # re-injection its claim set (_turn_admit).
             state.sessions.mark_agent_spawn_context_owed(session_key)
+        # The output goes with this prompt (a command goes bare), so a retry's rewind
+        # that drops the prompt owes it to the re-send (_discard_unanswered_attempt).
+        turn._agent_spawn_context_sent = bool(spawn_injected) and not (
+            turn._kas_observe or is_slash
+        )
     elif (
         _sends_prompt
         and _crew_fires_agent_spawn(client)
@@ -390,12 +395,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         # kiro-cli runs the spec's hooks itself and sends the agentSpawn output
         # with every request. Where Crew fires the hook instead, the output lives
         # only in the history, which a compaction summarized away. Send the kept
-        # output once more, on this first turn after it, unrun; and on the first
-        # prompt after a first claim that ran the hooks and sent nothing.
+        # output once more, on this first turn after it, unrun; on the first
+        # prompt after a first claim that ran the hooks and sent nothing; and on
+        # the re-send of a prompt that sent it and that a retry's rewind dropped.
         read_kept = getattr(state.sessions, "agent_spawn_context", None)
         kept = read_kept(session_key) if callable(read_kept) else ()
         spawn_injected = list(kept) if isinstance(kept, tuple) else []
-        turn._agent_spawn_context_resent = True
+        turn._agent_spawn_context_sent = True
     else:
         spawn_injected = []
 
@@ -1147,6 +1153,16 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # And the cycle has a provider-backed reply to title and summarize.
     turn_exit.reached_provider = True
     turn_exit.turn_no = _crew_log_turn_no
+    # The Crew API's ``chat.turn.started``, for the turn ``chat.turn.completed``
+    # will end: queued in order, written off the loop, no suspension point. Imported
+    # here: this function runs on ``chat_runner``'s globals.
+    from kiro_crew.dashboard import crew_api_chat_list_events
+
+    crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
+    # And the chat's own stream's ``turn.started``, when a caller opened it.
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    crew_api_chat_events.turn_started(turn.state, slot, _crew_log_turn_no)
     # The turn's first model call, opened only once the turn is AUTHORIZED and
     # immediately before the stream. Written any earlier, every refused
     # dispatch would leave a step/started for a model call that never ran and

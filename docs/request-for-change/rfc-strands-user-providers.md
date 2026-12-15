@@ -1,12 +1,12 @@
 ---
 title: A user provider list on the Strands harness — own keys and base URLs, many providers, switch per chat
-status: draft
+status: in-progress
 author: iamwhatever
 created: 2026-12-14
 last-audited: 2026-12-14
 audited-at: 72ed34965c
-doc-pr: null
-implementation-prs: []
+doc-pr: 52937
+implementation-prs: [52974, 52984]
 tracking-issues: [1693]
 supersedes: []
 superseded-by: []
@@ -14,10 +14,12 @@ superseded-by: []
 
 # RFC: A user provider list on the Strands harness — own keys and base URLs, many providers, switch per chat
 
-**Status:** draft. Nothing built. Measured against `main` at `72ed34965c`; paths are under
-`src/kiro_crew/` unless they start with `docs/`, `test/`, `website/` or `.github/`. Upstream code was
-read in `@strands-agents/cli` 0.6.0 and 0.7.0, `strands-harness` 0.6.0 and 0.7.0, `strands-agents`
-1.69.0 and `anthropic` 2.20.0. `gate` means
+**Status:** in progress: accepted 2026-12-14 (merged in #52937). PR1a (#52974, the 0.7.0 pins) and
+PR1 (#52984, the engine side driven by `agent.strands_env`) are on main; PR2 onward
+(`agent.strands_providers` and its settings card) is not. Measured
+against `main` at `72ed34965c`; paths are under `src/kiro_crew/` unless they start with `docs/`,
+`test/`, `website/` or `.github/`. Upstream code was read in `@strands-agents/cli` 0.6.0 and 0.7.0,
+`strands-harness` 0.6.0 and 0.7.0, `strands-agents` 1.69.0 and `anthropic` 2.20.0. `gate` means
 `agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py`.
 
 This RFC replaces the route of

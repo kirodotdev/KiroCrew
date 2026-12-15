@@ -90,19 +90,38 @@ GIT_OUTPUT_CONFIG = (
     "diff.renameLimit=1000",
     "diff.suppressBlankEmpty=false",
     "i18n.logOutputEncoding=UTF-8",
+    "log.follow=false",
     "log.showSignature=false",
     "status.renames=true",
     "status.renameLimit=1000",
 )
 _PINNED = tuple(part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting))
+#: Variables that point git at another repository, index or object store, as a hook
+#: or launcher exports them for its own checkout; git here reads the one it runs in.
+_RELOCATION_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
 
 
 def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) -> list[str] | None:
     """What the merge commit at HEAD changes against its first parent, or None.
 
-    Git runs in *cwd* with *env* (the process's own when None).
+    Git runs in *cwd* with *env* (the process's own when None), less any variable
+    that relocates the repository or traces into the stdout read.
     """
-    child_env = dict(env) if env is not None else None
+    child_env = {
+        k: v
+        for k, v in (os.environ if env is None else env).items()
+        if k not in _RELOCATION_VARS and not k.startswith("GIT_TRACE")
+    }
     try:
         for parent in ("HEAD^1", "HEAD^2"):
             known = subprocess.run(
@@ -124,7 +143,7 @@ def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) 
         # text mode turns a CR inside a name into a newline.
         out = subprocess.run(
             ["git", *_PINNED, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
-            + ["--name-only", "-z", "HEAD^1", "HEAD"],
+            + ["--ignore-submodules=none", "--name-only", "-z", "HEAD^1", "HEAD"],
             capture_output=True,
             timeout=60,
             check=True,

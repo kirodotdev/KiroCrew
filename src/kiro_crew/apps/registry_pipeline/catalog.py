@@ -70,6 +70,8 @@ from kiro_crew.apps.registry_pipeline.sources import (
 )
 from kiro_crew.apps.registry_pipeline.store_art import (
     _PREWARM_ROW_FIELDS,
+    _clear_clone_failure,
+    _clone_failure_path,
     _prewarm_owner_tier_store_assets,
     _slim_prewarm_row,
 )
@@ -755,7 +757,9 @@ def _is_prerelease(version: str) -> bool:
     return bool(release and version[release.end() :].split("+", 1)[0])
 
 
-async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
+async def refresh_registries(
+    repo: str | None = None, *, retry_clone_failures: bool = True
+) -> dict[str, Any]:
     """Refetch external-registry caches (fetch-then-swap) and re-warm.
 
     For every configured registry (or just the one whose ``.repo`` matches
@@ -781,6 +785,13 @@ async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
     It also forgets every remembered ssh sign-in refusal, so the listing it ends
     with asks a destination again wherever this refresh expired a row's
     failed-fetch marker; a registry it did not refetch keeps its markers.
+
+    With *retry_clone_failures* (the default, for a refresh a person asks for) it
+    also removes, best-effort as the expiry is, the clone-failure record of each
+    row whose caches it expires, so this refresh's prewarm, or a later one that
+    reaches a row its batch does not, clones the row again instead of backing
+    it off for the rest of ``_CLONE_FAILURE_BACKOFF``. The automatic update check
+    passes False and keeps the backoff, as the listing's own index fetch does.
     """
     _SSH_SIGN_IN_REFUSED.clear()
     registries = await asyncio.to_thread(_effective_registries)
@@ -854,8 +865,11 @@ async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
         # branch/repo changed in the new index expires the old coordinates'
         # cache (via the prior row) as well as priming a miss for the new ones.
         # Each row's failed-fetch marker is expired with it, so a refresh
-        # retries a source whose last listing fetch failed.
+        # retries a source whose last listing fetch failed. Its clone-failure
+        # record dates itself in its body, so it is removed instead (one row per
+        # record, since the prior and fresh rows usually share coordinates).
         expire_paths: set[Path] = set()
+        backed_off: dict[Path, dict[str, Any]] = {}
         for e in (prior or []) + entries:
             if not isinstance(e, dict):
                 continue
@@ -864,8 +878,12 @@ async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
                 expire_paths.add(_manifest_cache_path(e))
                 expire_paths.add(_installed_manifest_cache_path(e))
                 expire_paths.add(_manifest_negative_cache_path(e))
+                if retry_clone_failures:
+                    backed_off.setdefault(_clone_failure_path(e), e)
         for cache_path in expire_paths:
             await asyncio.to_thread(_expire_cache_file, cache_path)
+        for e in backed_off.values():
+            await asyncio.to_thread(_clear_clone_failure, e)
         # Prewarmed after the loop, and AFTER this expiry, so an owner-tier
         # registry's rows come back warm from this refresh instead of bare: the
         # expiry above would otherwise discard the manifests the prewarm writes.

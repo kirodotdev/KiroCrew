@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from source_corpus import parsed_candidates
 
-from kiro_crew import acp_backends, kiro_cli_bundle, security
+from kiro_crew import acp_backends, identity_stores, kiro_cli_bundle, security
 from kiro_crew.acp import types as acp_types
 from kiro_crew.agent_sdk import host_auth, native_allow_stores, tool_gate
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
@@ -307,7 +307,9 @@ def test_the_override_pairing_is_the_declaration_projection() -> None:
     floor fences and the same variable the resolver reads -- it was a third
     hand-maintained copy of both."""
     assert security_paths._OVERRIDE_ANCHORED_LEAVES == (
-        host_auth.override_anchored_leaves() + native_allow_stores.override_anchored_leaves()
+        host_auth.override_anchored_leaves()
+        + native_allow_stores.override_anchored_leaves()
+        + identity_stores.override_anchored_leaves()
     )
     assert security._OVERRIDE_ANCHORED_LEAVES is security_paths._OVERRIDE_ANCHORED_LEAVES
     assert security_paths._OVERRIDE_ANCHORED_LEAVES, "no leaf is override-anchored; vacuous"

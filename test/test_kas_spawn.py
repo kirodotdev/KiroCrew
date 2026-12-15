@@ -481,6 +481,40 @@ class TestSandboxClassification:
         assert captured["is_kiro_cli"] is True
 
 
+class TestLaunchView:
+    """Only a kiro-cli spawn prepares the launch view that adds the default agent's
+    steering and ``AGENTS.md`` entries when the workspace inherits kiro-cli's default
+    resources, so reading inheritance as on adds a KAS session nothing."""
+
+    class _Abort(Exception):
+        """Stops ``spawn`` at the sandbox call so no child is ever executed."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("backend", "prepares"), [(ACP_BACKEND_KAS, 0), (ACP_BACKEND_KIRO, 1)])
+    async def test_only_a_kiro_cli_spawn_prepares_the_view(
+        self, kas_stub, tmp_path, monkeypatch, backend, prepares
+    ):
+        prepared: list[object] = []
+
+        async def fake_bin(*, environ=None, home=None):
+            return "/usr/bin/kiro-cli"
+
+        def fake_wrap(argv, **kwargs):
+            raise self._Abort
+
+        monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+        monkeypatch.setattr("kiro_crew.agent.ensure_agent_materialized", lambda _agent: None)
+        monkeypatch.setattr(
+            "kiro_crew.acp.skill_projection.prepare_native_skill_projection",
+            lambda work_dir, **_kw: prepared.append(work_dir),
+        )
+        runtime = AcpRuntime(work_dir=tmp_path / "w", sandbox_mode="off", acp_backend=backend)
+        with patch("kiro_crew.acp.runtime.wrap_argv", side_effect=fake_wrap):
+            with pytest.raises(self._Abort):
+                await runtime.spawn()
+        assert len(prepared) == prepares
+
+
 class TestCapabilities:
     @pytest.mark.parametrize(
         (),

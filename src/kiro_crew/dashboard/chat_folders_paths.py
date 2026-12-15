@@ -12,6 +12,7 @@ import asyncio
 import logging
 import ntpath
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +23,45 @@ from kiro_crew.dashboard.folder_ownership import _folder_owner_app
 from kiro_crew.folder_steering import crosses_memory_silo, memory_silo_fence
 from kiro_crew.hooks import is_unc_shape, unc_probe_allowed, validate_file_path
 from kiro_crew.sandbox import voice_runtime_workspace_conflict
+from kiro_crew.sandbox_probe import is_wsl
 from kiro_crew.security import canonical_path_refusal, is_unverifiable_path_refusal
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
+
+_WSL_SHARE = re.compile(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(\\.*)?", re.IGNORECASE)
+_DRIVE = re.compile(r"([A-Za-z]):(\\.*)?")
+
+
+def wsl_spelling_hint(raw: str) -> str:
+    """The sentence that names the Linux spelling of a Windows-spelled *raw*, or "".
+
+    Only on a gateway running inside WSL, where a person picking a folder in the
+    Windows browser naturally pastes ``\\\\wsl.localhost\\<distro>\\...``,
+    ``\\\\wsl$\\<distro>\\...`` or ``D:\\...``. Lexical: nothing is resolved or
+    accepted here, the caller still refuses the text, and the person retries with
+    the spelling named. A share of another distro names no folder this gateway
+    can see, so it gets no hint.
+    """
+    if not raw or not is_wsl():
+        return ""
+    text = raw.strip().replace("/", "\\")
+    share = _WSL_SHARE.fullmatch(text)
+    if share:
+        distro = os.environ.get("WSL_DISTRO_NAME", "")
+        if distro and share.group(1).casefold() != distro.casefold():
+            return ""
+        linux = (share.group(2) or "\\").replace("\\", "/")
+    else:
+        drive = _DRIVE.fullmatch(text)
+        if not drive:
+            return ""
+        # shortcut: assumes WSL's default automount root /mnt; read the root from
+        # /etc/wsl.conf when a person reports a custom one.
+        rest = (drive.group(2) or "").replace("\\", "/")
+        linux = f"/mnt/{drive.group(1).lower()}{rest}"
+    linux = linux.rstrip("/") or "/"
+    return f"This gateway runs inside WSL, so use the folder's Linux spelling: {linux}"
 
 
 def _sensitive_refusal(resolved: str, *, operation: str, field: str) -> str | None:
@@ -90,13 +126,20 @@ def _share_of(raw: str) -> str:
 def _mapped_shares() -> frozenset[str]:
     """The case-folded ``\\\\server\\share`` of every drive letter mapped to a share.
 
+    A drive linked below a share's top folder counts as that share.
+    """
+    return frozenset(_share_of(remote) for remote in _mapped_drives().values())
+
+
+def _mapped_drives() -> dict[str, str]:
+    """Each drive letter (``Z:``) linked to a network name, and that name.
+
     Windows only. ``WNetGetConnectionW`` reads the name each drive letter of this
     logon session is linked to (a remembered drive that is not connected answers an
-    error, not a reconnect); a drive linked below a share's top folder counts as that
-    share. Unreadable: none.
+    error, not a reconnect). Unreadable: none.
     """
     if os.name != "nt":
-        return frozenset()
+        return {}
     try:
         import ctypes
         from ctypes import wintypes
@@ -105,16 +148,40 @@ def _mapped_shares() -> frozenset[str]:
         get = mpr.WNetGetConnectionW
         get.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
         get.restype = wintypes.DWORD
-        shares = set()
+        drives = {}
         for root in getattr(os, "listdrives")():
             size = wintypes.DWORD(1024)
             remote = ctypes.create_unicode_buffer(size.value)
             if get(root[:2], remote, ctypes.byref(size)) == 0 and remote.value:
-                shares.add(_share_of(remote.value))
-        return frozenset(shares)
+                drives[root[:2]] = remote.value
+        return drives
     except Exception:  # noqa: BLE001 - an unreadable table maps nothing
         logger.debug("chat folders: mapped drives unreadable", exc_info=True)
-        return frozenset()
+        return {}
+
+
+def _drive_spelling(raw: str) -> str | None:
+    """*raw* spelled with the drive letter whose network name it lies under, else ``None``.
+
+    That spelling names the same file over the connection the drive letter already
+    holds, so a check that refuses a share's spelling judges it as the path a person
+    types with that letter. Whole components are compared after ``normpath``, so a
+    ``..`` cannot step out of the folder the drive is linked to.
+    """
+    if not is_unc_shape(raw):
+        return None
+    if raw[:8].upper() == "\\\\?\\UNC\\":
+        raw = "\\\\" + raw[8:]
+    try:
+        parts = ntpath.normpath(raw).rstrip("\\").split("\\")
+    except ValueError:  # a NUL byte in the path
+        return None
+    for drive, remote in _mapped_drives().items():
+        linked = ntpath.normpath(remote).rstrip("\\").split("\\")
+        head = parts[: len(linked)]
+        if [ntpath.normcase(p) for p in head] == [ntpath.normcase(p) for p in linked]:
+            return drive + "\\" + "\\".join(parts[len(linked) :])
+    return None
 
 
 def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
@@ -126,8 +193,9 @@ def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
     """
     if not raw:
         return "", None
+    hint = wsl_spelling_hint(raw)
     if not os.path.isabs(raw) and not raw.startswith("~"):
-        return "", "Project directory must be an absolute path"
+        return "", _with_hint("Project directory must be an absolute path", hint)
     try:
         resolved = os.path.realpath(os.path.expanduser(raw))
     except ValueError:  # a NUL byte or a lone surrogate in the path
@@ -136,8 +204,13 @@ def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
     if err:
         return "", err
     if not os.path.isdir(resolved):
-        return "", "Project directory must be an existing directory"
+        return "", _with_hint("Project directory must be an existing directory", hint)
     return resolved, None
+
+
+def _with_hint(refusal: str, hint: str) -> str:
+    """*refusal*, followed by *hint* as its own sentence when there is one."""
+    return f"{refusal}. {hint}" if hint else refusal
 
 
 def _folder_project_overlap_denied(resolved: str) -> str | None:

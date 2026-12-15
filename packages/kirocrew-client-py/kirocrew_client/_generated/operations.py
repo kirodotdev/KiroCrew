@@ -236,6 +236,16 @@ OPERATIONS: dict[str, Operation] = {
     "list_chats": Operation(
         "listChats", "get_v1_crew_chats", "GET", "/v1/crew/chats", "public", "1b", "available", None
     ),
+    "list_chat_items": Operation(
+        "listChatItems",
+        "get_v1_crew_chats_chat_id_items",
+        "GET",
+        "/v1/crew/chats/{chat_id}/items",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "list_events": Operation(
         "listEvents",
         "get_v1_crew_events",
@@ -261,6 +271,26 @@ OPERATIONS: dict[str, Operation] = {
     ),
     "get_info": Operation(
         "getInfo", "get_v1_crew_info", "GET", "/v1/crew/info", "public", "1a", "available", None
+    ),
+    "search_knowledge": Operation(
+        "searchKnowledge",
+        "post_v1_crew_knowledge_search",
+        "POST",
+        "/v1/crew/knowledge/search",
+        "public",
+        "2",
+        "available",
+        None,
+    ),
+    "create_notification": Operation(
+        "createNotification",
+        "post_v1_crew_notifications",
+        "POST",
+        "/v1/crew/notifications",
+        "public",
+        "1b",
+        "available",
+        None,
     ),
     "list_owner_approvals": Operation(
         "listOwnerApprovals",
@@ -342,6 +372,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "create_owner_entry_grant": Operation(
+        "createOwnerEntryGrant",
+        "post_v1_crew_owner_grants",
+        "POST",
+        "/v1/crew/owner/grants",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "update_owner_grant": Operation(
         "updateOwnerGrant",
         "patch_v1_crew_owner_grants_grant_id",
@@ -369,6 +409,16 @@ OPERATIONS: dict[str, Operation] = {
         "/v1/crew/owner/grants/{grant_id}/resume",
         "owner",
         "2",
+        "available",
+        None,
+    ),
+    "create_entry_token": Operation(
+        "createEntryToken",
+        "post_v1_crew_token",
+        "POST",
+        "/v1/crew/token",
+        "public",
+        "1b",
         "available",
         None,
     ),
@@ -1164,12 +1214,51 @@ def list_chats(
     return result
 
 
+def list_chat_items(
+    t: Transport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    after: str | None = None,
+    limit: int | None = None,
+    order: Literal["asc", "desc"] | None = None,
+) -> m.ChatItemList:
+    """Read one chat's messages, paged
+
+    Amendment, 2026-12-15, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. The chat's tool calls and approvals (function_call, mcp_call and mcp_approval_request) are not listed yet; a later amendment adds them (#53322). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While work holds the chat (a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue) the answer is 409 chat_busy with Retry-After: 5, and the reader reads again after chat.turn.completed: the transcript does not record which rows a finished turn wrote, so none is listed while a turn may still be writing. Once the chat is idle every message is listed. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow.
+    """
+    result: m.ChatItemList = t.call(
+        "GET",
+        "/v1/crew/chats/{chat_id}/items",
+        path_params={"chat_id": chat_id},
+        query={"after": after, "limit": limit, "order": order},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatItemList},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 def list_events(
     t: Transport,
     *,
     crew_api_version: str | None = None,
     x_request_id: str | None = None,
     conversation: str | None = None,
+    chat: str | None = None,
     bot: list[str] | None = None,
     since: int | None = None,
     limit: int | None = None,
@@ -1178,7 +1267,7 @@ def list_events(
 ) -> m.EventPage:
     """In-instance event stream (conversation stream or instance stream)
 
-    Filtered by the scopes held: conversations:read receives events of this grant's conversations; instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake receives the Bot events of the turns this grant woke; chats:list receives chat.turn.completed for the chats GET /v1/crew/chats lists to this grant. A credential receives each class it holds a scope for; with none of them, 403 insufficient_scope. With Accept: text/event-stream the answer is SSE: each message's id: is the seq and event: is the type, and a comment line every 15 seconds keeps an idle connection alive. Otherwise the answer is paged JSON. An event is stored before it is sent; a slow client is disconnected instead of losing events. One user, one crew and one grant may hold at most 10 concurrent streams in total, and refreshing the access token does not reset the count; the whole crew also has a ceiling, crew_api.max_event_streams (configurable, default 100). Past either, 429 concurrency_limit. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. When since is older than the oldest retained event, 410 resync_required with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant. Served so far: the conversation stream as paged JSON, with `since`, `limit` and `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created, approval.requested, approval.decided and turn.completed, to the machine owner and to a local app credential, each for the conversations it started itself (an app: the ones its grant opened; any other conversation is 404); and the instance stream, in both forms: to the machine owner, with the events conversation.created, conversation.deleted, grant.revoked and chat.turn.completed; to a local app credential whose grant holds chats:list, its own grant's stream, with chat.turn.completed for the chats GET /v1/crew/chats lists to it, as the chat turn event delivery amendments, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12, say. Not served yet: the other instance events on an app's own instance stream; the `bot` parameter is not read; the other event types are not sent; the event retention setting and the instance ceiling on concurrent streams are not built. The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the owner's own wakes on the owner's stream, and a grant's wakes on its own stream, served to a local app credential whose token holds bots:wake. Amendments, 2026-11-27, accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation's `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation's events are kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a conversation made before the gateway served this operation has no earlier events. (3) message.created is sent when its turn ends, for each item of the turn that the history then lists, because a running turn is not in the history. (4) approval.requested and approval.decided are sent for a tool approval that a turn `POST /v1/responses` runs in the conversation waits on, not for one a background run asks for. approval.requested carries `approval_id` and no `tool` or `reason`: the gateway keeps neither on disk, and an event is stored before it is sent. It is sent once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`, `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while it waited reads denied, a turn cancelled while it waited reads expired with turn_cancelled, and approval.decided carries that reason, and there is no `decided_by`. It is sent once the ending of the approval is stored; an ending that cannot be stored is not announced and leaves the stream broken, as in (5). No approval.decided is sent after its turn's turn.completed, nor for an approval the gateway's stop cut, which also reads expired with reason gateway_restart after the restart. (5) An event that cannot be stored never changes its turn. The stream is then broken: every request that names `since` is 410 resync_required, with the newest `seq` that is stored as `latest_seq`, until the stream can be read and written whole again. The gateway then stores a gap in the stream, numbered one above its newest `seq`, and a `since` below a gap is 410 resync_required; no number is given to a gap from memory. A stream that cannot be read is 503 instance_unavailable. A stream file that cannot be believed is replaced by one gap above the highest `seq` it names, wherever in the file. A gateway that stops while a turn of a conversation is running leaves that stream broken for the gateway that starts next, because the end of the turn was not stored. When no note that a stream is broken can be stored, it is held in memory and a gateway restart forgets it. A stream that has reached its size limit drops its oldest events to store a new one, and a `since` that would pass over a dropped event is 410 resync_required, with the oldest kept `seq` as `oldest_seq`; a `since` of the newest dropped `seq` passes over no dropped event. (6) A `since` past the newest `seq` is 410 resync_required. (7) A `since`, `limit` or `wait` outside what the parameters allow is 400 invalid_request; the 400 and 422 responses are part of this amendment. (8) At most 10 requests wait (`wait`) at once, the number this operation proposes for one user's streams; one more is 429 concurrency_limit with `limit: event_streams`. Amendments, 2026-12-04, proposed: (1) The answer is SSE when the `Accept` request header names `text/event-stream`, whatever else it names; there is no query parameter for it. On SSE, `limit` and `wait` are checked as for paged JSON and not used. A browser's `EventSource` cannot send an `Authorization` header; a client that holds a bearer credential reads the stream with `fetch`, which can, and sends `Last-Event-ID` itself on reconnect. (2) The `Last-Event-ID` request header is read on SSE alone. When it is sent and not empty it is the cursor, in place of `since`; an empty one counts as not sent. A value that is not a whole number of 0 or more is 400 invalid_request; a value that cannot be continued from is 410 resync_required, as for `since`. (3) An SSE stream opens with one frame that holds only `id:`, the cursor it starts from: the one sent, or the newest `seq` when none was sent. It sets the client's last event id and is no event. (4) When an open SSE stream can no longer be continued from the last `seq` it sent (the stream broke, or a full stream dropped events not yet sent), it sends one `event: error` frame with no `id:`, whose `data:` is the error body of 410 resync_required with `oldest_seq` and `latest_seq`, and closes. A reconnect is then answered 410. In a browser, `EventSource` also fires its own `error` event, with no `data`, on the same listener when a connection drops or a reconnect is refused; a client tells this frame from it by `data` being present. After the 410, `EventSource` stops reconnecting. (5) An SSE stream ends when the client leaves, when the gateway stops, when its conversation is deleted (a reconnect is then 404), when the client stops reading for 120 seconds (the gateway's deadline for any SSE write), and when the credential it was opened with is no longer valid (signed out, expired or revoked) or, for an app credential, when the owner has paused its grant. No frame is sent after the check fails, and the reconnect is 401, or 403 grant_paused for a paused grant. That credential is checked again no later than 15 seconds (the keepalive interval) after the last check, except while one write is blocked on a client that reads slowly, which can last up to 120 seconds, or one read of the stream's record is in progress; so such a stream ends at most 15 seconds after the write or read in progress ends, and sends no frame after the check fails, and the reconnect is 401. A request admitted without a credential of its own (the owner's implicit local session, and an admission that publishes none, such as the tailnet direct listener and the Kiro relay) has nothing to check again, and its stream keeps the behaviour that admission has on every other route: it ends when the client leaves or stops reading for 120 seconds, when the gateway stops, and when its conversation is deleted. (6) SSE streams and `wait` requests are counted together: at most 10 at once, the number (8) applies to waits; one more is 429 concurrency_limit with `limit: event_streams` and `Retry-After: 1`, before any frame is sent. The instance ceiling `crew_api.max_event_streams` is not built. (7) Each event is one `data:` line of JSON in which every control character and every character outside ASCII is escaped, so no text an event carries can end its line or start another frame; `id:` and `event:` hold only the `seq` and the event type. Instance stream amendments, 2026-12-04, proposed: (1) The instance stream (a request with no `conversation`) is served to the machine owner alone. The owner's instance stream is numbered from 1 on its own and holds every instance event of this Kiro Crew, whichever grant or conversation it is about. A grant's own instance stream, numbered for that grant alone, is not served yet: an app credential that sends no `conversation` is answered 403 owner_only before anything is read. (2) The instance stream holds conversation.created when a conversation is made, by `POST /v1/conversations` or by a `POST /v1/responses` turn that starts one; conversation.deleted when `DELETE /v1/conversations/{conversation_id}` removes one; and grant.revoked when a grant made through local authorization is revoked, by the owner, by the app at `/oauth/revoke`, or by the gateway when an authorization code or a rotated-out refresh token is used again. A conversation removed because its retention is over and a grant that expires send no event. grant.revoked follows the stored record: it is sent when a call stores the grant as revoked, and not when the call stores nothing, because the grant was already revoked or is past its expiry (the owner's revoke of a grant past its expiry is 404, and a token the app presents for one drops the grant from the record). conversation.updated, notice and bot.reply are not sent; bot.turn.completed is sent as POST /v1/crew/bots/{bot_id}/wake says. (3) conversation.created and conversation.deleted carry the conversation's id as `conversation` and an empty `data`: no title, model or metadata; read the conversation for those. grant.revoked carries a null `conversation` and `data` with `grant_id` alone: no reason and not the app's name. `response` is null on every instance event. (4) An instance event is stored after the change it reports is stored, and never for a change that was not stored. Revoking a grant that is already revoked sends none, and a retried `POST /v1/conversations` answered from its `Idempotency-Key` sends none. When the event cannot be stored the change stands and the instance stream is broken, as (5) of the amendments of 2026-11-27 says for a conversation stream; a change that fails after its record may already be stored breaks the stream too. A gateway that stops between a change and its event, with or without its shutdown step, leaves the instance stream broken for the gateway that starts next. The limit: when the stream's open marker cannot be stored, a gateway that stops between a change and its event forgets the event, and a loss that cannot be stored either is held in memory at most, until the stream is next written whole or the gateway stops. A power loss can also undo a conversation's creation or deletion whose directory could not be synced, while its event stays. (5) The instance stream is kept with no time limit and holds at most 8 MiB, the limit of a conversation stream; when full it drops its oldest events as a full conversation stream does, and a `since` that would pass over a dropped event is 410 resync_required. After a 410 on the instance stream, read `GET /v1/conversations` and `GET /v1/crew/owner/grants`, then continue from `latest_seq`. (6) The instance stream is served as paged JSON and as SSE with the same parameters, cursor rules and ending as a conversation stream, except that no conversation can be deleted under it. Instance streams count toward the same 10 as conversation streams and `wait` requests. Amendments, 2026-12-09, proposed: (1) The 10 of (8) and of the 2026-12-04 amendment (6) are counted for each caller on its own: the machine owner, and each grant, whichever of its tokens it uses. One caller's streams and waits never make another's request 429. The instance ceiling is not built. (2) A `wait` request of an app credential checks the credential again before it answers. A grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events. (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope there, whatever other scope it holds. Chat turn event delivery amendments, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12; they replace the 2026-12-04 instance stream amendment (1) where it says the instance stream is served to the machine owner alone: (1) An app credential reads its own grant's instance stream with no `conversation` when its grant holds chats:list. The stream is numbered for that grant alone. A credential that does not hold chats:list is answered 403 insufficient_scope there, whatever other scope it holds. (2) chat.turn.completed is written to the stream of every grant that may list the chat when the turn ends, and to the machine owner's stream. A grant that is paused when the turn ends is not sent it; after a resume, the app reads GET /v1/crew/chats. (3) `data.turn` is the turn's number in the chat's own log. It increases with each turn of a chat and is not consecutive: a turn that wrote more rows moves it further, so a client does no arithmetic on it. A turn that regenerates an earlier reply carries the number of the turn it repeats. (4) A turn of POST /v1/responses or POST /v1/chat/completions sends turn.completed on its conversation stream and never chat.turn.completed. (5) Two kinds of stop can leave a turn's event unwritten, and in both the readers are told. A gateway that stops without its shutdown step, after it opened a reader's instance stream, leaves that stream broken for the gateway that starts next; the gateway opens the owner's stream and that of every grant that may list chats soon after it starts, a grant's when the grant is made, and each stream before it writes a turn's event there. A shutdown that cannot write a queued event within its wait (at most 1 second) leaves the same streams broken. In both cases, from the first read after the restart, a cursor older than the stop is answered 410 resync_required, until the reader reads GET /v1/crew/chats again and continues from `latest_seq`. So a turn that ended just before such a stop, whose event was never written, is not missed. A turn that ends after the shutdown step began counts as one the shutdown cut off (item 5 of the chat turn events amendment): its event may be missing, and a client reads GET /v1/crew/chats again when its stream reconnects. (6) While the gateway cannot read its grant record, a grant's instance stream is not written and the grant is not told: a turn that ends then reaches the owner's stream alone. Once the record can be read again, an app that needs certainty reads GET /v1/crew/chats. (7) The gateway checks that a chat is still open when its turn ends, and then writes the event. A chat closed between that check and the write can still be named by that one event, so a client ignores a chat.turn.completed whose `chat` is not in its latest read of GET /v1/crew/chats, or reads the list again. (8) A grant's instance stream is deleted after the grant is revoked, and after an expired grant is dropped from the grant record, which happens when the gateway next writes that record or starts. The grant's credential is refused from then on, so no reader can read the stream again. Amendments, 2026-12-14, proposed: (1) On an instance stream, a page whose `has_more` is false holds every event after `since` that the credential is sent, up to `latest_seq`, so a client continues from `latest_seq`. (2) On SSE, when the gateway reads past the last event it sent over events the credential is not sent, it sends one frame that holds only `id:`, the last `seq` it read; it sets the client's last event id and is no event.
+    Filtered by the scopes held: conversations:read receives events of this grant's conversations; instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake receives the Bot events of the turns this grant woke; chats:list receives chat.turn.completed for the chats GET /v1/crew/chats lists to this grant. A credential receives each class it holds a scope for; with none of them, 403 insufficient_scope. With Accept: text/event-stream the answer is SSE: each message's id: is the seq and event: is the type, and a comment line every 15 seconds keeps an idle connection alive. Otherwise the answer is paged JSON. An event is stored before it is sent; a slow client is disconnected instead of losing events. One user, one crew and one grant may hold at most 10 concurrent streams in total, and refreshing the access token does not reset the count; the whole crew also has a ceiling, crew_api.max_event_streams (configurable, default 100). Past either, 429 concurrency_limit. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. When since is older than the oldest retained event, 410 resync_required with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant. Served so far: the conversation stream as paged JSON, with `since`, `limit` and `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created, approval.requested, approval.decided and turn.completed, to the machine owner and to a local app credential, each for the conversations it started itself (an app: the ones its grant opened; any other conversation is 404); and the instance stream, in both forms: to the machine owner, with the events conversation.created, conversation.deleted, grant.revoked and chat.turn.completed; to a local app credential whose grant holds chats:list, its own grant's stream, with chat.turn.completed for the chats GET /v1/crew/chats lists to it, as the chat turn event delivery amendments, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12, say. Not served yet: the other instance events on an app's own instance stream; the `bot` parameter is not read; the other event types are not sent; the event retention setting and the instance ceiling on concurrent streams are not built. The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the owner's own wakes on the owner's stream, and a grant's wakes on its own stream, served to a local app credential whose token holds bots:wake. Amendments, 2026-11-27, accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation's `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation's events are kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a conversation made before the gateway served this operation has no earlier events. (3) message.created is sent when its turn ends, for each item of the turn that the history then lists, because a running turn is not in the history. (4) approval.requested and approval.decided are sent for a tool approval that a turn `POST /v1/responses` runs in the conversation waits on, not for one a background run asks for. approval.requested carries `approval_id` and no `tool` or `reason`: the gateway keeps neither on disk, and an event is stored before it is sent. It is sent once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`, `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while it waited reads denied, a turn cancelled while it waited reads expired with turn_cancelled, and approval.decided carries that reason, and there is no `decided_by`. It is sent once the ending of the approval is stored; an ending that cannot be stored is not announced and leaves the stream broken, as in (5). No approval.decided is sent after its turn's turn.completed, nor for an approval the gateway's stop cut, which also reads expired with reason gateway_restart after the restart. (5) An event that cannot be stored never changes its turn. The stream is then broken: every request that names `since` is 410 resync_required, with the newest `seq` that is stored as `latest_seq`, until the stream can be read and written whole again. The gateway then stores a gap in the stream, numbered one above its newest `seq`, and a `since` below a gap is 410 resync_required; no number is given to a gap from memory. A stream that cannot be read is 503 instance_unavailable. A stream file that cannot be believed is replaced by one gap above the highest `seq` it names, wherever in the file. A gateway that stops while a turn of a conversation is running leaves that stream broken for the gateway that starts next, because the end of the turn was not stored. When no note that a stream is broken can be stored, it is held in memory and a gateway restart forgets it. A stream that has reached its size limit drops its oldest events to store a new one, and a `since` that would pass over a dropped event is 410 resync_required, with the oldest kept `seq` as `oldest_seq`; a `since` of the newest dropped `seq` passes over no dropped event. (6) A `since` past the newest `seq` is 410 resync_required. (7) A `since`, `limit` or `wait` outside what the parameters allow is 400 invalid_request; the 400 and 422 responses are part of this amendment. (8) At most 10 requests wait (`wait`) at once, the number this operation proposes for one user's streams; one more is 429 concurrency_limit with `limit: event_streams`. Amendments, 2026-12-04, proposed: (1) The answer is SSE when the `Accept` request header names `text/event-stream`, whatever else it names; there is no query parameter for it. On SSE, `limit` and `wait` are checked as for paged JSON and not used. A browser's `EventSource` cannot send an `Authorization` header; a client that holds a bearer credential reads the stream with `fetch`, which can, and sends `Last-Event-ID` itself on reconnect. (2) The `Last-Event-ID` request header is read on SSE alone. When it is sent and not empty it is the cursor, in place of `since`; an empty one counts as not sent. A value that is not a whole number of 0 or more is 400 invalid_request; a value that cannot be continued from is 410 resync_required, as for `since`. (3) An SSE stream opens with one frame that holds only `id:`, the cursor it starts from: the one sent, or the newest `seq` when none was sent. It sets the client's last event id and is no event. (4) When an open SSE stream can no longer be continued from the last `seq` it sent (the stream broke, or a full stream dropped events not yet sent), it sends one `event: error` frame with no `id:`, whose `data:` is the error body of 410 resync_required with `oldest_seq` and `latest_seq`, and closes. A reconnect is then answered 410. In a browser, `EventSource` also fires its own `error` event, with no `data`, on the same listener when a connection drops or a reconnect is refused; a client tells this frame from it by `data` being present. After the 410, `EventSource` stops reconnecting. (5) An SSE stream ends when the client leaves, when the gateway stops, when its conversation is deleted (a reconnect is then 404), when the client stops reading for 120 seconds (the gateway's deadline for any SSE write), and when the credential it was opened with is no longer valid (signed out, expired or revoked) or, for an app credential, when the owner has paused its grant. No frame is sent after the check fails, and the reconnect is 401, or 403 grant_paused for a paused grant. That credential is checked again no later than 15 seconds (the keepalive interval) after the last check, except while one write is blocked on a client that reads slowly, which can last up to 120 seconds, or one read of the stream's record is in progress; so such a stream ends at most 15 seconds after the write or read in progress ends, and sends no frame after the check fails, and the reconnect is 401. A request admitted without a credential of its own (the owner's implicit local session, and an admission that publishes none, such as the tailnet direct listener and the Kiro relay) has nothing to check again, and its stream keeps the behaviour that admission has on every other route: it ends when the client leaves or stops reading for 120 seconds, when the gateway stops, and when its conversation is deleted. (6) SSE streams and `wait` requests are counted together: at most 10 at once, the number (8) applies to waits; one more is 429 concurrency_limit with `limit: event_streams` and `Retry-After: 1`, before any frame is sent. The instance ceiling `crew_api.max_event_streams` is not built. (7) Each event is one `data:` line of JSON in which every control character and every character outside ASCII is escaped, so no text an event carries can end its line or start another frame; `id:` and `event:` hold only the `seq` and the event type. Instance stream amendments, 2026-12-04, proposed: (1) The instance stream (a request with no `conversation`) is served to the machine owner alone. The owner's instance stream is numbered from 1 on its own and holds every instance event of this Kiro Crew, whichever grant or conversation it is about. A grant's own instance stream, numbered for that grant alone, is not served yet: an app credential that sends no `conversation` is answered 403 owner_only before anything is read. (2) The instance stream holds conversation.created when a conversation is made, by `POST /v1/conversations` or by a `POST /v1/responses` turn that starts one; conversation.deleted when `DELETE /v1/conversations/{conversation_id}` removes one; and grant.revoked when a grant made through local authorization is revoked, by the owner, by the app at `/oauth/revoke`, or by the gateway when an authorization code or a rotated-out refresh token is used again. A conversation removed because its retention is over and a grant that expires send no event. grant.revoked follows the stored record: it is sent when a call stores the grant as revoked, and not when the call stores nothing, because the grant was already revoked or is past its expiry (the owner's revoke of a grant past its expiry is 404, and a token the app presents for one drops the grant from the record). conversation.updated, notice and bot.reply are not sent; bot.turn.completed is sent as POST /v1/crew/bots/{bot_id}/wake says. (3) conversation.created and conversation.deleted carry the conversation's id as `conversation` and an empty `data`: no title, model or metadata; read the conversation for those. grant.revoked carries a null `conversation` and `data` with `grant_id` alone: no reason and not the app's name. `response` is null on every instance event. (4) An instance event is stored after the change it reports is stored, and never for a change that was not stored. Revoking a grant that is already revoked sends none, and a retried `POST /v1/conversations` answered from its `Idempotency-Key` sends none. When the event cannot be stored the change stands and the instance stream is broken, as (5) of the amendments of 2026-11-27 says for a conversation stream; a change that fails after its record may already be stored breaks the stream too. A gateway that stops between a change and its event, with or without its shutdown step, leaves the instance stream broken for the gateway that starts next. The limit: when the stream's open marker cannot be stored, a gateway that stops between a change and its event forgets the event, and a loss that cannot be stored either is held in memory at most, until the stream is next written whole or the gateway stops. A power loss can also undo a conversation's creation or deletion whose directory could not be synced, while its event stays. (5) The instance stream is kept with no time limit and holds at most 8 MiB, the limit of a conversation stream; when full it drops its oldest events as a full conversation stream does, and a `since` that would pass over a dropped event is 410 resync_required. After a 410 on the instance stream, read `GET /v1/conversations` and `GET /v1/crew/owner/grants`, then continue from `latest_seq`. (6) The instance stream is served as paged JSON and as SSE with the same parameters, cursor rules and ending as a conversation stream, except that no conversation can be deleted under it. Instance streams count toward the same 10 as conversation streams and `wait` requests. Amendments, 2026-12-09, proposed: (1) The 10 of (8) and of the 2026-12-04 amendment (6) are counted for each caller on its own: the machine owner, and each grant, whichever of its tokens it uses. One caller's streams and waits never make another's request 429. The instance ceiling is not built. (2) A `wait` request of an app credential checks the credential again before it answers. A grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events. (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope there, whatever other scope it holds. Chat turn event delivery amendments, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12; they replace the 2026-12-04 instance stream amendment (1) where it says the instance stream is served to the machine owner alone: (1) An app credential reads its own grant's instance stream with no `conversation` when its grant holds chats:list. The stream is numbered for that grant alone. A credential that does not hold chats:list is answered 403 insufficient_scope there, whatever other scope it holds. (2) chat.turn.completed is written to the stream of every grant that may list the chat when the turn ends, and to the machine owner's stream. A grant that is paused when the turn ends is not sent it; after a resume, the app reads GET /v1/crew/chats. (3) `data.turn` is the turn's number in the chat's own log. It increases with each turn of a chat and is not consecutive: a turn that wrote more rows moves it further, so a client does no arithmetic on it. A turn that regenerates an earlier reply carries the number of the turn it repeats. (4) A turn of POST /v1/responses or POST /v1/chat/completions sends turn.completed on its conversation stream and never chat.turn.completed. (5) Two kinds of stop can leave a turn's event unwritten, and in both the readers are told. A gateway that stops without its shutdown step, after it opened a reader's instance stream, leaves that stream broken for the gateway that starts next; the gateway opens the owner's stream and that of every grant that may list chats soon after it starts, a grant's when the grant is made, and each stream before it writes a turn's event there. A shutdown that cannot write a queued event within its wait (at most 1 second) leaves the same streams broken. In both cases, from the first read after the restart, a cursor older than the stop is answered 410 resync_required, until the reader reads GET /v1/crew/chats again and continues from `latest_seq`. So a turn that ended just before such a stop, whose event was never written, is not missed. A turn that ends after the shutdown step began counts as one the shutdown cut off (item 5 of the chat turn events amendment): its event may be missing, and a client reads GET /v1/crew/chats again when its stream reconnects. (6) While the gateway cannot read its grant record, a grant's instance stream is not written and the grant is not told: a turn that ends then reaches the owner's stream alone. Once the record can be read again, an app that needs certainty reads GET /v1/crew/chats. (7) The gateway checks that a chat is still open when its turn ends, and then writes the event. A chat closed between that check and the write can still be named by that one event, so a client ignores a chat.turn.completed whose `chat` is not in its latest read of GET /v1/crew/chats, or reads the list again. (8) A grant's instance stream is deleted after the grant is revoked, and after an expired grant is dropped from the grant record, which happens when the gateway next writes that record or starts. The grant's credential is refused from then on, so no reader can read the stream again. Amendments, 2026-12-14, proposed: (1) On an instance stream, a page whose `has_more` is false holds every event after `since` that the credential is sent, up to `latest_seq`, so a client continues from `latest_seq`. (2) On SSE, when the gateway reads past the last event it sent over events the credential is not sent, it sends one frame that holds only `id:`, the last `seq` it read; it sets the client's last event id and is no event. Chat list events amendment, 2026-12-14, proposed: (1) Four more events are sent on the instance stream for the user's dashboard chats, to the readers and under the rule of chat.turn.completed: chat.created when a chat the list shows opens or comes into the list, chat.closed when it closes or leaves the list, chat.updated when a field of its row in GET /v1/crew/chats changes, and chat.turn.started when a turn opens in the chat's crew log. Each carries `chat`; chat.created and chat.updated also carry `status`, the row's status now; chat.updated also carries `changed`, the names of the fields that changed, in the row's order; chat.turn.started also carries `turn`, the number chat.turn.completed carries for the same turn. None carries a title, message text, tool, model or person. (2) A grant whose rows carry no titles is not told of a change of `title` alone, and its `changed` never names `title`. (3) While a chat's status is `running`, a change of `last_activity_at` alone sends no event; the chat's next event names it in `changed`. (4) The gateway compares each list it sends the dashboard with the rows it last reported, so a burst of changes between two lists is reported once, and the events of one chat are in the order the changes were seen. (5) A gateway that stops with its shutdown step keeps the rows it last reported. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned; a gateway that stops without that step leaves the streams to resync, as (5) of the chat turn event delivery amendments says. (6) A client applies these events to its copy of the list: chat.created creates or replaces the chat by chat id, chat.updated sets its status, and chat.closed removes it. After a 410 it reads GET /v1/crew/chats and continues from `latest_seq`. (7) Served on both forms of the instance stream, to the machine owner and to a local app credential whose grant holds chats:list. Chat event stream amendment, 2026-12-15, proposed: (1) With `?chat={chat_id}`, GET /v1/crew/events answers the stream of one dashboard chat: turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided and turn.completed, under the cursor rules of a conversation stream. It serves the machine owner alone until a scope for reading chats exists: an app credential gets 403 owner_only whatever its scopes, and a request that names a chat and a conversation is 400. A chat's stream starts the first time a caller opens it and is kept while the chat is open, at most 8 MiB; a cursor from before its start is 410. A chat the list does not show to the caller is answered as an unknown id, 404. (2) Each event carries `turn`, the crew-log turn number chat.turn.started and chat.turn.completed carry, and ids and state words only: `tool_call_id` for a tool, `completed` and `total` for a plan, `approval_id` and a state for an approval, `role` for a message, `result` for a turn's end; `conversation` and `response` are null. approval.decided carries no `turn`, and neither does a plan.updated sent while no turn runs. A tool's name, arguments and output, a plan's items and a message's text are read from the chat's items. (3) tool.called is sent once per tool call, and tool.completed once, when the call ends. message.created is sent when a turn's reply is in the chat's items, before turn.completed. (4) A turn that joins a running turn (a steer) sends no event of its own; a turn refused before it reaches the agent sends neither turn.started nor turn.completed. (5) An approval's end is sent when the gateway's approval record stores it; an approval that was waiting when the gateway stopped sends no approval.decided, and the stream reads as broken (410) on the next start. (6) At most 64 events wait to be written; past that, events are dropped and every open chat stream answers 410, at the overflow's start and again at its end.
     """
     result: m.EventPage = t.call(
         "GET",
@@ -1186,6 +1275,7 @@ def list_events(
         path_params={},
         query={
             "conversation": conversation,
+            "chat": chat,
             "bot": bot,
             "since": since,
             "limit": limit,
@@ -1279,6 +1369,84 @@ def get_info(
         auth=["bearer"],
         ok={200: m.InstanceInfo},
         errors={401: m.Error, 403: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def search_knowledge(
+    t: Transport,
+    body: m.KnowledgeSearchRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.KnowledgeResult:
+    """Knowledge base search (off by default)
+
+    Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. The route has no per-grant rate limit yet, so an app that holds the scope can cause that spend on every call; the consent text for knowledge:read says so.
+    """
+    result: m.KnowledgeResult = t.call(
+        "POST",
+        "/v1/crew/knowledge/search",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.KnowledgeResult},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            413: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_notification(
+    t: Transport,
+    body: m.CreateNotificationRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.Notification:
+    """Send the user a notification
+
+    Needs the entitlement notifications.send; in phase 1 a local-development entitlement is enough. Each grant sends at most 10 per hour by default, and the user can change it through notify_per_hour of PATCH /v1/crew/owner/grants/{id}. Past the limit, 429 notification_limited with Retry-After. Proposed, 2026-12-15. (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement notifications.send and the scope notifications:send; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) The note goes to the dashboard bell only, on one channel for every app (system.crew_api) that the owner can mute; it is labelled with the app name the owner saw when giving consent, which the app cannot change. Every note stacks with its own sender's notes, and a group_key subdivides only those. (3) notify_per_hour is not served yet, so every grant keeps the default of 10 an hour, and the owner's own calls are not counted. A note that was refused does not count. (4) A body field the request does not name, an empty title, a title over 500 or a body over 20000 characters, a priority other than default or passive, and a conversation that is not a conv_ id of the caller's own conversation are 400 invalid_request with param naming the field; an unknown conversation and another caller's answer alike. A body over its size bound, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (5) Idempotency-Key is honoured, so a retry with the same key answers the first note and sends none. (6) No route reads a note back to an app. (7) A note is answered 201 only once it is written to the notification log; when that write fails the answer is 503 instance_unavailable and is not kept for its Idempotency-Key.
+    """
+    result: m.Notification = t.call(
+        "POST",
+        "/v1/crew/notifications",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.Notification},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            413: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
     )
     return result
 
@@ -1514,6 +1682,32 @@ def list_owner_grants(
     return result
 
 
+def create_owner_entry_grant(
+    t: Transport,
+    body: m.CreateEntryGrantRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.EntryGrantCreated:
+    """Make an entry grant for an app on another machine
+
+    Proposed amendment, 2026-12-14. The host owner gives an app that reaches this gateway through its entry port a grant of kind `entry`: its scopes, its Bots and its expiry (`expires_in_days`, 90 when left out, at most 365; both numbers are proposals). The answer carries the grant, its `client_id` and its `client_secret`; the gateway keeps only a digest of the secret, so it is shown once. The app trades them at POST /v1/crew/token for an access token. The grant is listed, paused, resumed and revoked like any other. No entitlement is given to an entry grant. Through the entry port this route is 403 like every Owner route.
+    """
+    result: m.EntryGrantCreated = t.call(
+        "POST",
+        "/v1/crew/owner/grants",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.EntryGrantCreated},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
 def update_owner_grant(
     t: Transport,
     grant_id: str,
@@ -1606,6 +1800,40 @@ def resume_owner_grant(
             403: m.Error,
             404: m.Error,
             409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_entry_token(
+    t: Transport,
+    body: m.EntryTokenRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.EntryToken:
+    """Trade an entry grant's client id and secret for an access token
+
+    Proposed amendment, 2026-12-14. Takes no bearer on the entry port, and is served there only. On the gateway's own port it needs a credential like any Crew API route, so a request without one is 401 `invalid_token`, and a request that passes that check is 404, as is one the relay delivered. The body is a form of at most 1 KiB with `grant_type=client_credentials`, `client_id` and `client_secret` of an entry grant the owner made (POST /v1/crew/owner/grants). An unknown client id, a wrong secret and a paused, revoked or expired grant all get the same 401 `invalid_client`. After 10 failures in 5 minutes for one client id, or 100 from the connection that delivers the request, a failure is answered 429 `rate_limited` with `Retry-After` (the numbers are proposals); a correct secret is still served. The answer has no `crew_endpoint`. The token is honoured on the entry port only.
+    """
+    result: m.EntryToken = t.call(
+        "POST",
+        "/v1/crew/token",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="form",
+        auth=[],
+        ok={200: m.EntryToken},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,

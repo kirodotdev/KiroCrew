@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover -- Windows has no resource module
 
 
 def _signal_handlers() -> dict[int, object]:
-    return {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    return {sig: signal.getsignal(sig) for sig in harness.SHUTDOWN_SIGNALS}
 
 
 def _process_is_clean() -> bool:

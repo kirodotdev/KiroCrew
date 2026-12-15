@@ -12,6 +12,7 @@ top level without circular dependencies (agent.py imports cli.py).
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ from typing import Any
 
 from kiro_crew.atomic_write import atomic_write, open_access_control_source
 from kiro_crew.config.paths import kiro_home
-from kiro_crew.mcp_provenance import SOURCE_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY, WITHHELD_KEY
 from kiro_crew.user_json import loads_user_json
 
 #: kiro-cli's enterprise-governance discriminator. The spec WRITER owns the
@@ -77,6 +78,48 @@ def mcp_entry_installs_server(entry: Any) -> bool:
     grant an installed server gets. The MCP page's placeholder does neither.
     """
     return mcp_entry_names_launch(entry) or mcp_entry_is_registry_governed(entry)
+
+
+#: A server's whole launch: the stdio unit, and the remote one with the OAuth client
+#: that belongs to its ``url`` (the wire ``oauth``/``oauthScopes`` and ``mcp_utils``'
+#: internal ``scopes``/``clientId``).
+_LAUNCH_KEYS = (
+    "command",
+    "args",
+    "env",
+    "url",
+    "headers",
+    "type",
+    "oauth",
+    "oauthScopes",
+    "scopes",
+    "clientId",
+)
+
+
+def adopt_copied_launch(entry: dict, spec: dict) -> bool:
+    """Give a copy of a global's server the launch *spec* declares, and say whether it did.
+
+    A rebuild copies a Kiro-global server into the agent spec stamped
+    :data:`~kiro_crew.mcp_provenance.COPIED_KEY` and merges the next rebuild onto that
+    copy. ``mcp_sources._merge_command_unit`` follows a stdio source on a stdio copy;
+    when either side is remote (:func:`mcp_entry_is_remote`), the copy takes its whole
+    launch here, as a fresh copy would, so an old ``command`` never runs beside a new
+    ``url``, and ``headers`` and an OAuth client never outlive their ``url``. The
+    rebuild's own withheld mute (:data:`~kiro_crew.mcp_provenance.WITHHELD_KEY`) judged
+    the launch replaced, so it goes too and the pass decides afresh. False, with *entry*
+    untouched, for an unstamped entry (the user's own), a *spec* that starts nothing,
+    and stdio on both sides.
+    """
+    if entry.get(COPIED_KEY) is not True or not mcp_entry_names_launch(spec):
+        return False
+    if not (mcp_entry_is_remote(spec) or mcp_entry_is_remote(entry)):
+        return False
+    for key in (*_LAUNCH_KEYS, WITHHELD_KEY):
+        entry.pop(key, None)
+    # Copies: later passes mutate the entry, which must never alias the source.
+    entry.update(copy.deepcopy({k: spec[k] for k in _LAUNCH_KEYS if k in spec}))
+    return True
 
 
 #: ``type`` values that name a remote transport, as the agent spec schema and the

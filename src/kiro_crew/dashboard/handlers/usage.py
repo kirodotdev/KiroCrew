@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
+from kiro_crew import platform_compat as _platform_compat
 from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
@@ -475,7 +476,17 @@ def _write_token_record(record: dict[str, Any], now: datetime) -> None:
             ",".join(non_finite),
         )
         line = json.dumps(_finite_only(record), allow_nan=False)
-    with open(shard_path, "a", encoding="utf-8", opener=owner_only_opener_for(shard_path)) as f:
+    # The Windows C runtime emulates append with a seek then a write, so two turns
+    # can write over each other's row; an append-only handle has the filesystem
+    # place each write at end-of-file.
+    if _platform_compat.IS_POSIX:
+        shard = open(shard_path, "a", encoding="utf-8", opener=owner_only_opener_for(shard_path))
+    else:
+        fd = _platform_compat.win_open_no_reparse(
+            shard_path, directory=False, links_only=True, append=True
+        )
+        shard = open(fd, "a", encoding="utf-8")
+    with shard as f:
         f.write(line + "\n")
 
 

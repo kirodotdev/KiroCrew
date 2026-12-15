@@ -369,29 +369,27 @@ async def test_flag_off_at_start_revokes_what_is_active_and_reports_disabled(
     await host.controller.shutdown()
 
 
-async def test_flag_a_hello_after_an_off_the_app_saw_revokes_saved_shares_first(
+async def test_flag_each_off_moves_the_off_generation_once_even_with_no_grant(
     host, store, flag, enrolled
 ):
-    """Turned off while no host ran, then on: the old share is revoked before any dial."""
-    store.fingerprint()
-    grant = _grant(store)
-    dialed: list = []
-    real_reconcile = host.controller.reconcile
-
-    async def reconcile() -> None:
-        dialed.append([g.grant_id for g in await _stored(store.active)])
-        await real_reconcile()
-
-    host.controller.reconcile = reconcile  # type: ignore[method-assign]
+    """A consent still open holds the generation it started under: every Off the
+    controller reads moves it, grants or not, so that consent cannot land."""
     try:
-        reply = await host.handle(
-            {"id": 1, "op": "hello", "instances": [INSTANCE], "revoke_saved": True}
-        )
+        reply = await _hello(host)
         assert reply["ok"] is True and reply["state"] == "running"
-        assert not (await _stored(store.get, grant.grant_id)).active
-        # The revoke landed before the controller's first reconcile could start it.
-        assert dialed and dialed[0] == []
-        assert host.controller._tasks == {}
+        assert await _stored(store.active) == []
+        before = await _stored(store.off_generation)
+        flag["on"] = False
+        await host.controller.reconcile()
+        assert await _stored(store.off_generation) == before + 1
+        # The same Off read again is not a new Off.
+        await host.controller.reconcile()
+        assert await _stored(store.off_generation) == before + 1
+        flag["on"] = True
+        await host.controller.reconcile()
+        flag["on"] = False
+        await host.controller.reconcile()
+        assert await _stored(store.off_generation) == before + 2
     finally:
         await host.controller.shutdown()
 
@@ -492,34 +490,6 @@ def test_no_coroutine_here_calls_the_store_on_the_loop_after_its_first_await():
         "    await inner()\n"
     )
     assert _store_calls_on_the_loop(probe) == ["a:4", "inner:11"]
-
-
-async def test_flag_revoke_saved_holds_with_an_unreadable_switch(
-    host, store, enrolled, monkeypatch
-):
-    """The app saw the Off; an unreadable switch now does not make the share current."""
-    grant = _grant(store)
-    monkeypatch.setattr(host, "_enabled", host_mod.local_enabled)
-    monkeypatch.setattr(host_mod, "local_switch", lambda: None)
-    monkeypatch.setattr(host.controller, "_enabled", lambda: False)
-    try:
-        reply = await host.handle(
-            {"id": 1, "op": "hello", "instances": [INSTANCE], "revoke_saved": True}
-        )
-        assert reply["ok"] is True
-        assert not (await _stored(store.get, grant.grant_id)).active
-    finally:
-        await host.controller.shutdown()
-
-
-@pytest.mark.parametrize("value", [1, "yes", None, []])
-async def test_b13_revoke_saved_must_be_a_boolean(host, store, value):
-    grant = _grant(store)
-    reply = await host.handle(
-        {"id": 1, "op": "hello", "instances": [INSTANCE], "revoke_saved": value}
-    )
-    assert reply["ok"] is False and reply["code"] == "invalid_request"
-    assert (await _stored(store.get, grant.grant_id)).active
 
 
 async def test_flag_unreadable_at_start_keeps_saved_grants(host, store, monkeypatch):

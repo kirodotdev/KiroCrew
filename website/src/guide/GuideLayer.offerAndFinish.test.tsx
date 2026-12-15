@@ -13,7 +13,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -33,6 +33,7 @@ import { endedBySlot, GuideProvider, reconcilePending } from './GuideContext'
 import { useGuideOpenedSurface } from './useGuideOpenedSurface'
 import GuideLayer, { GUIDE_FINISHED_DISMISS_MS, guideReturnFor, memberSlugOfSlot } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
+import { loadGuideEngine } from './guideEngineLoader'
 import { GUIDE_ANCHORS, resolveGuideAction } from './guideActions'
 import McpCustomServerModal from '../components/McpCustomServerModal'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
@@ -95,6 +96,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })

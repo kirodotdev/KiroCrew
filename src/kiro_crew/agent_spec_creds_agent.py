@@ -12,10 +12,12 @@ The rule is narrow on purpose, and it fails toward "no answer":
 - only the ``creds-agent`` entry, and only its ``command``: ``args``, ``env`` and
   every other server are left as written;
 - only a spelling that names an executable file HERE: a bare name is looked up on
-  this process's ``PATH``, an absolute path is taken as it stands, and links are
-  followed. A name that finds nothing, a path that names no file, a relative path
-  with a directory part, and a name found through a relative ``PATH`` entry or the
-  working directory give ``None``;
+  the search path the agent child gets (this process's ``PATH`` with the
+  well-known launcher dirs and the contributed MCP dirs, as ``acp.launch`` builds
+  it), an absolute path is taken as it stands, and links are followed. A name that
+  finds nothing, a path that names no file, a relative path with a directory part,
+  and a name found through a relative ``PATH`` entry or the working directory give
+  ``None``;
 - only an entry that leaves the search path alone: one whose ``env`` sets its own
   ``PATH`` is started against that path, which this lookup does not read, so it
   gives ``None`` too;
@@ -33,6 +35,8 @@ import os
 import shutil
 from typing import Any
 
+from kiro_crew.env import append_mcp_path_dirs, augmented_path
+
 #: The one entry read this way. Every other server's ``command`` is compared as written.
 CREDS_AGENT_SERVER = "creds-agent"
 
@@ -46,7 +50,12 @@ def _binary_of(command: object) -> str | None:
         # directory, and the agent's is not this process's.
         return None
     try:
-        found = shutil.which(command)
+        # The child's search path, not this process's: a gateway started without
+        # the launcher's dir on its PATH (a Dock-launched app) still starts the bare
+        # name. Blocking (a ``~user`` entry may expand through a directory service).
+        found = shutil.which(
+            command, path=append_mcp_path_dirs(augmented_path(os.environ.get("PATH", "")))
+        )
         # A relative answer came from a relative PATH entry or, on Windows, from the
         # working directory, which the agent does not share either.
         if not found or not os.path.isabs(found):
