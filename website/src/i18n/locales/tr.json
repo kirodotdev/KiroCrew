@@ -4145,6 +4145,8 @@
       "conductor_mode_talk_direction": "Yön",
       "conductor_mode_talk_disputed": "Tartışmalı",
       "conductor_mode_talk_hide": "Tartışmayı gizle",
+      "conductor_mode_asks_show": "Soruları göster",
+      "conductor_mode_asks_hide": "Soruları gizle",
       "conductor_mode_talk_recent": "Son satırlar",
       "conductor_mode_talk_rounds": "Tur tur",
       "conductor_mode_talk_show": "Tartışmayı göster",

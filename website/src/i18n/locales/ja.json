@@ -7314,6 +7314,8 @@
       "conductor_mode_talk_counts": "合意 {{agreed}} · 相違 {{disputed}} · 確認中 {{checking}}",
       "conductor_mode_talk_show": "議論を開く",
       "conductor_mode_talk_hide": "議論を閉じる",
+      "conductor_mode_asks_show": "質問を開く",
+      "conductor_mode_asks_hide": "質問を閉じる",
       "conductor_mode_talk_direction": "方向性",
       "conductor_mode_talk_agreed": "合意",
       "conductor_mode_talk_disputed": "相違",

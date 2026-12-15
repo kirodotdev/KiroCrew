@@ -7441,6 +7441,8 @@
       "conductor_mode_talk_counts": "একমত {{agreed}} · মতভেদ {{disputed}} · যাচাই চলছে {{checking}}",
       "conductor_mode_talk_show": "আলোচনা দেখাও",
       "conductor_mode_talk_hide": "আলোচনা লুকাও",
+      "conductor_mode_asks_show": "প্রশ্নগুলো দেখাও",
+      "conductor_mode_asks_hide": "প্রশ্নগুলো লুকাও",
       "conductor_mode_talk_direction": "দিক",
       "conductor_mode_talk_agreed": "একমত",
       "conductor_mode_talk_disputed": "মতভেদ",

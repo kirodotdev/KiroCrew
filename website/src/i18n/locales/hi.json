@@ -7441,6 +7441,8 @@
       "conductor_mode_talk_counts": "सहमत {{agreed}} · असहमत {{disputed}} · जाँच में {{checking}}",
       "conductor_mode_talk_show": "चर्चा दिखाएँ",
       "conductor_mode_talk_hide": "चर्चा छिपाएँ",
+      "conductor_mode_asks_show": "सवाल दिखाएँ",
+      "conductor_mode_asks_hide": "सवाल छिपाएँ",
       "conductor_mode_talk_direction": "दिशा",
       "conductor_mode_talk_agreed": "सहमत",
       "conductor_mode_talk_disputed": "असहमत",

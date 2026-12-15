@@ -7496,6 +7496,8 @@
       "conductor_mode_talk_counts": "[Àğŕèèð {{agreed}} · Ðìşþùţèð {{disputed}} · Ɓèìñğ çĥèçķèð {{checking}} ··················]",
       "conductor_mode_talk_show": "[Şĥøẁ ţĥè ðìşçùşşìøñ ·················]",
       "conductor_mode_talk_hide": "[Ĥìðè ţĥè ðìşçùşşìøñ ·················]",
+      "conductor_mode_asks_show": "[Şĥøẁ ţĥè ǫùèşţìøñş ················]",
+      "conductor_mode_asks_hide": "[Ĥìðè ţĥè ǫùèşţìøñş ················]",
       "conductor_mode_talk_direction": "[Ðìŕèçţìøñ ··············]",
       "conductor_mode_talk_agreed": "[Àğŕèèð ·········]",
       "conductor_mode_talk_disputed": "[Ðìşþùţèð ············]",

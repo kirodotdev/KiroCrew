@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import KeyboardChatViewport from './chat-input/KeyboardChatViewport'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
+import ConductorAskDeck from '../pages/chat/command-center/ConductorAskDeck'
 import MateWorkerQuestions from './crew/MateWorkerQuestions'
 import { CrewSteerUnrecordedNotice, CrewWorkerComposerGate } from './crew/CrewWorkerComposerGate'
 import { CrewModeComposerChip } from './crew/CrewModeMarks'
@@ -96,7 +97,7 @@ import { COMPOSE_SEND_EVENT, type ComposeSendDetail } from './chat/GrillCard'
 import { mergeCarriedDraft } from '../utils/pasteTokens'
 import { useSelectionQuoteAsk } from '../chat-core/composer/selectionActions'
 import FlyingQuote from './FlyingQuote'
-import { revealComposer } from '../pages/chat/composerFocus'
+import { revealComposer, revealComposerIn } from '../pages/chat/composerFocus'
 import { api } from '../api/client'
 import { useNoteChips } from './chat/noteChips'
 import { releaseUnobservedPaneSlot, slotMessagesQueryKey } from '../api/slotMessagesQuery'
@@ -1621,6 +1622,7 @@ export default function ChatPane({
         {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={inputAreaRef} onComplete={endQuoteFlight} />}
         <div ref={inputAreaRef} className="relative z-10 dock-inert">
         {crewChip.row}
+        {crewModeRoot(paneSlot) && <ConductorAskDeck root={slotKey} onAct={text => { setInput(cur => mergeReplyIntoDraft(cur, text)); revealComposerIn(inputAreaRef.current) }} />}
         {crewModeRoot(paneSlot) && <CrewApprovalCards root={slotKey} />}
         {/* A crewmate thread: the approvals and question cards of the sessions it
             dispatched (their `mate_root`), so none waits unseen. */}

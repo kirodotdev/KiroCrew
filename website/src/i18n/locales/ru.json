@@ -7670,6 +7670,8 @@
       "conductor_mode_talk_counts": "Согласовано {{agreed}} · Спорно {{disputed}} · Проверяется {{checking}}",
       "conductor_mode_talk_show": "Показать обсуждение",
       "conductor_mode_talk_hide": "Скрыть обсуждение",
+      "conductor_mode_asks_show": "Показать вопросы",
+      "conductor_mode_asks_hide": "Скрыть вопросы",
       "conductor_mode_talk_direction": "Направление",
       "conductor_mode_talk_agreed": "Согласовано",
       "conductor_mode_talk_disputed": "Спорно",

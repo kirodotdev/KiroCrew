@@ -7568,6 +7568,8 @@
       "conductor_mode_talk_counts": "Acordados {{agreed}} · Em disputa {{disputed}} · Em verificação {{checking}}",
       "conductor_mode_talk_show": "Mostrar a discussão",
       "conductor_mode_talk_hide": "Ocultar a discussão",
+      "conductor_mode_asks_show": "Mostrar as perguntas",
+      "conductor_mode_asks_hide": "Ocultar as perguntas",
       "conductor_mode_talk_direction": "Direção",
       "conductor_mode_talk_agreed": "Acordado",
       "conductor_mode_talk_disputed": "Em disputa",

@@ -53,6 +53,14 @@ vi.mock('./chat/backgroundTasks/ActivityDock', () => ({ default: () => null }))
 vi.mock('./chat/TaskProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/WorkflowProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/KnowledgePicker', () => ({ KnowledgePicker: (p: Captured) => { seen.knowledge = p; return null } }))
+// The conductor's own stacks in the band: captured, so a case sees what the dock gave them.
+vi.mock('./chat/command-center/ConductorAskDeck', () => ({ default: (p: Captured) => { seen.askDeck = p; return null } }))
+vi.mock('../components/crew/CrewApprovalCards', () => ({ default: (p: Captured) => { seen.approvals = p; return null } }))
+// A conductor mode root reads as one here; the build gate is not under test.
+vi.mock('../lib/crewMode', async (orig) => ({
+  ...(await orig<typeof import('../lib/crewMode')>()),
+  crewModeRoot: (row: { crew_mode_root?: boolean } | null | undefined) => !!row?.crew_mode_root,
+}))
 vi.mock('../app-sdk/ChatScrollChrome', async (orig) => ({ ...(await orig<typeof import('../app-sdk/ChatScrollChrome')>()), JumpToBottomButton: () => null }))
 // The dock reads where the chat runs (a react-query read); here it runs on this machine.
 const runsHere = vi.hoisted(() => ({ value: true as boolean | undefined }))
@@ -94,6 +102,21 @@ function dockProps(over: Partial<DockProps> = {}): DockProps {
 beforeEach(() => { for (const k of Object.keys(seen)) seen[k] = null; runsHere.value = true; realModelPicker.on = false })
 
 describe('ComposerDockView', () => {
+  it("pins a conductor root's open asks above its message box, drafting answers through insertReply", () => {
+    const insertReply = vi.fn()
+    render(<ComposerDockView {...dockProps({ currentSlot: { key: 'slot-a', project: '/p', crew_mode_root: true } as never, insertReply })} />)
+    expect(seen.askDeck?.root).toBe('slot-a')
+    expect(seen.askDeck?.onAct).toBe(insertReply)
+    expect(seen.approvals?.root).toBe('slot-a')
+  })
+
+  it('a plain chat gets no ask deck', () => {
+    render(<ComposerDockView {...dockProps({ insertReply: vi.fn() })} />)
+    // Never captured in this case: unset when it runs first, reset by beforeEach after another.
+    expect(seen.askDeck ?? null).toBeNull()
+    expect(seen.approvals ?? null).toBeNull()
+  })
+
   it.each([
     [true, 'local'],
     [false, 'remote'],

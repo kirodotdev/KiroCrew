@@ -7441,6 +7441,8 @@
       "conductor_mode_talk_counts": "Einig {{agreed}} · Strittig {{disputed}} · In Prüfung {{checking}}",
       "conductor_mode_talk_show": "Diskussion anzeigen",
       "conductor_mode_talk_hide": "Diskussion ausblenden",
+      "conductor_mode_asks_show": "Fragen anzeigen",
+      "conductor_mode_asks_hide": "Fragen ausblenden",
       "conductor_mode_talk_direction": "Richtung",
       "conductor_mode_talk_agreed": "Einig",
       "conductor_mode_talk_disputed": "Strittig",

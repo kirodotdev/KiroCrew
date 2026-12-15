@@ -7314,6 +7314,8 @@
       "conductor_mode_talk_counts": "합의 {{agreed}} · 이견 {{disputed}} · 확인 중 {{checking}}",
       "conductor_mode_talk_show": "논의 펼치기",
       "conductor_mode_talk_hide": "논의 접기",
+      "conductor_mode_asks_show": "질문 펼치기",
+      "conductor_mode_asks_hide": "질문 접기",
       "conductor_mode_talk_direction": "방향",
       "conductor_mode_talk_agreed": "합의",
       "conductor_mode_talk_disputed": "이견",

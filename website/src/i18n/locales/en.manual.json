@@ -4028,6 +4028,8 @@
       "conductor_mode_talk_counts": "Agreed {{agreed}} · Disputed {{disputed}} · Being checked {{checking}}",
       "conductor_mode_talk_show": "Show the discussion",
       "conductor_mode_talk_hide": "Hide the discussion",
+      "conductor_mode_asks_show": "Show the questions",
+      "conductor_mode_asks_hide": "Hide the questions",
       "conductor_mode_talk_direction": "Direction",
       "conductor_mode_talk_agreed": "Agreed",
       "conductor_mode_talk_disputed": "Disputed",

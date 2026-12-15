@@ -7314,6 +7314,8 @@
       "conductor_mode_talk_counts": "已一致 {{agreed}} · 分歧 {{disputed}} · 正在查 {{checking}}",
       "conductor_mode_talk_show": "展开讨论",
       "conductor_mode_talk_hide": "收起讨论",
+      "conductor_mode_asks_show": "展开问题",
+      "conductor_mode_asks_hide": "收起问题",
       "conductor_mode_talk_direction": "方向",
       "conductor_mode_talk_agreed": "已一致",
       "conductor_mode_talk_disputed": "分歧",

@@ -7568,6 +7568,8 @@
       "conductor_mode_talk_counts": "Concordati {{agreed}} · In disaccordo {{disputed}} · In verifica {{checking}}",
       "conductor_mode_talk_show": "Mostra la discussione",
       "conductor_mode_talk_hide": "Nascondi la discussione",
+      "conductor_mode_asks_show": "Mostra le domande",
+      "conductor_mode_asks_hide": "Nascondi le domande",
       "conductor_mode_talk_direction": "Direzione",
       "conductor_mode_talk_agreed": "Concordato",
       "conductor_mode_talk_disputed": "In disaccordo",

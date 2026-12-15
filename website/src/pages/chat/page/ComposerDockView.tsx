@@ -4,6 +4,7 @@ import { OverlayPortal } from '../../../components/overlayRoot'
 import { CrewModeComposerChip } from '../../../components/crew/CrewModeMarks'
 import { CREW_STEER_MAX_CHARS, crewApprovalDecidableHere, crewModeRoot } from '../../../lib/crewMode'
 import CrewApprovalCards from '../../../components/crew/CrewApprovalCards'
+import ConductorAskDeck from '../command-center/ConductorAskDeck'
 import { CrewSteerUnrecordedNotice, CrewWorkerComposerGate } from '../../../components/crew/CrewWorkerComposerGate'
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { Composer, useComposerDraftText, type ComposerHandle, type ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
@@ -139,6 +140,9 @@ interface ComposerDockViewProps {
   /** Closes the chat side panel: the message box's unclaimed Escape does,
    *  while the panel is open on the main chat page. */
   closeSidePanel?: () => void
+  /** Adds a reply to this chat's message box and focuses it (ChatPage's
+   *  `insertDashboardReply`): the conductor ask deck drafts its answers here. */
+  insertReply?: (text: string) => void
   chatConfig: ChatConfig
   agentDropdown: boolean
   agentDropdownRef: RefObject<HTMLDivElement>
@@ -364,7 +368,7 @@ interface ComposerDockViewProps {
  */
 export default function ComposerDockView({
   embedded, forkUnavailable = false, mode, activeSlot, connected, dispatch, navigate, provider, activityOpen, composerBusy, contextPct, contextTokens, knowledgeFetch, messages, pendingFollowup,
-  pendingQuestion, projectLocked, restoredQuestionNotice, sentMessages, slotRunning, slotStopping, composerDraft, closeSidePanel, chatConfig, agentDropdown,
+  pendingQuestion, projectLocked, restoredQuestionNotice, sentMessages, slotRunning, slotStopping, composerDraft, closeSidePanel, insertReply, chatConfig, agentDropdown,
   agentDropdownRef, agentFilter, agentInputRef, defaultAgent, defaultAgentFailed, effectiveAgents, filteredAgents, installedAgents, setAgentDropdown, setAgentFilter, toggleDefaultAgent,
   codexPairModels, filteredModels, hiddenModelsQ, ownModelsFailed, ownModelsFetching, retryOwnModels, modelsBackend, jevRouteOn, modelDropdown, modelDropdownRef, modelFilter, modelInputRef, modelPickerConfigured, modelPickerReturnsFocusRef, setModelDropdown,
   setModelFilter, onAgentListKeyDown, onModelListKeyDown, anchorModelBtn, modelBtnRect, messageQuote, onJumpToQuote, applyAutomationChange, automation, automationCreationReady, automationOpen,
@@ -624,6 +628,9 @@ export default function ComposerDockView({
               )}
               {/* Announces why the composer is locked; in every session, as the user may move on mid-switch. */}
               <span role="status" className="sr-only" data-testid="memory-switch-status">{memorySwitching ? i18nT('components.welcomeView.switching_memory_mode') : ''}</span>
+              {/* A conductor mode root's open asks, with what each needs, why and the answers, pinned
+                  until answered so they never scroll away with the replies. */}
+              {crewModeRoot(currentSlot) && activeSlot && insertReply && <ConductorAskDeck root={activeSlot} onAct={insertReply} />}
               {/* A Crew Mode conductor's workers' tool approvals, the one thing it
                   cannot answer, stacked above its composer. */}
               {/* The Crew tab's Needs your input shows the same cards, compact. */}
