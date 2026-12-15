@@ -5626,7 +5626,7 @@
     },
     "restartButton": {
       "apply_restart": "Aplicar y reiniciar",
-      "apply_restart_hint": "Relanza el proceso del agente detrás de cada chat abierto para que tome los cambios guardados. Tus chats y su historial se conservan; una respuesta en curso se detiene y el siguiente mensaje empieza de cero. Los chats nuevos nunca lo necesitan.",
+      "apply_restart_hint": "Relanza el agente detrás de cada chat abierto para que tome los cambios guardados. Tus chats y su historial se conservan; una respuesta en curso o una ejecución programada termina primero, y los agentes de un canal se reinician de inmediato. Los chats nuevos nunca lo necesitan.",
       "restart_failed": "Error al reiniciar",
       "restarting": "Reiniciando…",
       "sessions_restarted_config_applied": "Sesiones reiniciadas — configuración aplicada.",
@@ -5635,8 +5635,8 @@
       "sessions_restarted_but_mcp_broker_failed_unnamed": "Sesiones reiniciadas, pero los servidores MCP compartidos no se reiniciaron: revisa los registros del gateway",
       "sessions_restarted_but_mcp_sync_and_broker_failed": "Sesiones reiniciadas, pero falló la sincronización de MCP y los servidores MCP compartidos no se reiniciaron ({{names}}): revisa los registros del gateway",
       "sessions_restarted_but_mcp_sync_and_broker_failed_unnamed": "Sesiones reiniciadas, pero falló la sincronización de MCP y los servidores MCP compartidos no se reiniciaron: revisa los registros del gateway",
-      "confirm": "¿Reiniciar el agente detrás de cada chat abierto para que tome los cambios guardados? Tus chats y su historial se conservan; una respuesta en curso se detiene y el siguiente mensaje empieza de cero.",
-      "beside_hint": "Reinicia el agente de cada chat abierto para aplicar los cambios guardados. Los chats y su historial se conservan; una respuesta en curso se detiene.",
+      "confirm": "¿Reiniciar el agente detrás de cada chat abierto para que tome los cambios guardados? Tus chats y su historial se conservan; una respuesta en curso o una ejecución programada termina primero. Los agentes de un canal se reinician de inmediato y las llamadas en curso a servidores MCP compartidos fallan.",
+      "beside_hint": "Reinicia el agente de cada chat abierto para aplicar los cambios guardados. Los chats y su historial se conservan; una respuesta en curso o una ejecución programada termina primero, los agentes de un canal se reinician de inmediato y las llamadas en curso a servidores MCP compartidos fallan.",
       "restart_failed_because": "No se pudo reiniciar: {{reason}}. Espera un momento y pulsa «Aplicar y reiniciar» otra vez."
     },
     "runInTerminalBtn": {

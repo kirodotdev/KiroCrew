@@ -2890,10 +2890,10 @@
     },
     "restartButton": {
       "restart_failed": "Restart failed",
-      "apply_restart_hint": "Relaunches the agent process behind every open chat so it picks up saved changes. Your chats and their history stay; a reply in progress stops, and the next message starts fresh. New chats never need this.",
+      "apply_restart_hint": "Relaunches the agent behind every open chat so it picks up saved changes. Chats and their history stay; a running reply or scheduled run finishes first, and agents in a channel restart at once. New chats never need this.",
       "sessions_restarted_config_applied": "Sessions restarted — config applied.",
-      "confirm": "Relaunch the agent behind every open chat so it picks up saved changes? Your chats and their history stay; a reply in progress stops, and the next message starts fresh.",
-      "beside_hint": "Relaunches the agent behind every open chat so saved changes apply. Chats and their history stay; a reply in progress stops.",
+      "confirm": "Relaunch the agent behind every open chat so it picks up saved changes? Chats and their history stay; a running reply or scheduled run finishes first. Agents in a channel restart at once, and in-flight shared MCP calls fail.",
+      "beside_hint": "Relaunches the agent behind every open chat so saved changes apply. Chats and their history stay; a running reply or scheduled run finishes first, agents in a channel restart at once, and in-flight shared MCP calls fail.",
       "restart_failed_because": "Could not restart — {{reason}}. Wait a moment, then press Apply & Restart again."
     },
     "secretField": {

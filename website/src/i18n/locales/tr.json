@@ -7004,9 +7004,9 @@
     },
     "restartButton": {
       "apply_restart": "Uygula ve Yeniden Başlat",
-      "apply_restart_hint": "Kaydedilen değişiklikleri alması için her açık sohbetin arkasındaki ajan sürecini yeniden başlatır. Sohbetleriniz ve geçmişleri kalır; süren bir yanıt durur ve sonraki mesaj sıfırdan başlar. Yeni sohbetler için buna hiç gerek yoktur.",
-      "beside_hint": "Kaydedilen değişikliklerin uygulanması için her açık sohbetin arkasındaki ajanı yeniden başlatır. Sohbetler ve geçmişleri kalır; süren bir yanıt durur.",
-      "confirm": "Kaydedilen değişiklikleri alması için her açık sohbetin arkasındaki ajan yeniden başlatılsın mı? Sohbetleriniz ve geçmişleri kalır; süren bir yanıt durur ve sonraki mesaj sıfırdan başlar.",
+      "apply_restart_hint": "Kaydedilen değişiklikleri alması için her açık sohbetin arkasındaki ajan sürecini yeniden başlatır. Sohbetleriniz ve geçmişleri kalır; süren bir yanıt veya zamanlanmış görev çalıştırması önce tamamlanır, kanal üyesi ajanlar ise hemen yeniden başlatılır. Yeni sohbetler için buna hiç gerek yoktur.",
+      "beside_hint": "Kaydedilen değişikliklerin uygulanması için her açık sohbetin arkasındaki ajanı yeniden başlatır. Sohbetler ve geçmişleri kalır; süren bir yanıt veya zamanlanmış görev çalıştırması önce tamamlanır, kanal üyesi ajanlar hemen yeniden başlatılır ve paylaşılan MCP sunucularında süren çağrılar başarısız olur.",
+      "confirm": "Kaydedilen değişiklikleri alması için her açık sohbetin arkasındaki ajan yeniden başlatılsın mı? Sohbetleriniz ve geçmişleri kalır; süren bir yanıt veya zamanlanmış görev çalıştırması önce tamamlanır. Kanal üyesi ajanlar hemen yeniden başlatılır ve paylaşılan MCP sunucularında süren çağrılar başarısız olur.",
       "restart_failed": "Yeniden başlatılamadı",
       "restart_failed_because": "Yeniden başlatılamadı — {{reason}}. Biraz bekleyin, ardından Uygula ve Yeniden Başlat düğmesine yeniden basın.",
       "restarting": "Yeniden başlatılıyor…",

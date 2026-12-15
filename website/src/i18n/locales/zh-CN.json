@@ -5410,7 +5410,7 @@
     },
     "restartButton": {
       "apply_restart": "应用并重启",
-      "apply_restart_hint": "重新启动每个已打开聊天背后的 agent 进程，以应用已保存的更改。你的聊天及其历史都会保留；正在生成的回复会中断，下一条消息将以新状态开始。新聊天从不需要此操作。",
+      "apply_restart_hint": "重启每个已打开聊天背后的代理，以应用已保存的更改。聊天及其历史都会保留；正在生成的回复或正在运行的定时任务会先完成；频道中的代理会立即重启。新聊天从不需要此操作。",
       "restart_failed": "重启失败",
       "restarting": "正在重启…",
       "sessions_restarted_config_applied": "会话已重启 — 配置已应用。",
@@ -5419,8 +5419,8 @@
       "sessions_restarted_but_mcp_broker_failed_unnamed": "会话已重启，但共享 MCP 服务器未重启 — 请检查 gateway 日志",
       "sessions_restarted_but_mcp_sync_and_broker_failed": "会话已重启，但 MCP 同步失败，共享 MCP 服务器也未重启（{{names}}）— 请检查 gateway 日志",
       "sessions_restarted_but_mcp_sync_and_broker_failed_unnamed": "会话已重启，但 MCP 同步失败，共享 MCP 服务器也未重启 — 请检查 gateway 日志",
-      "confirm": "重启每个已打开聊天背后的智能体，让它用上已保存的更改？聊天及其历史都会保留；正在进行的回复会停止，下一条消息重新开始。",
-      "beside_hint": "重启每个已打开对话背后的代理，让保存的更改生效。对话和历史记录会保留；正在进行的回复会停止。",
+      "confirm": "重启每个已打开聊天背后的代理，让它用上已保存的更改？聊天及其历史都会保留；正在生成的回复或正在运行的定时任务会先完成。频道中的代理会立即重启，未完成的共享 MCP 服务器调用会失败。",
+      "beside_hint": "重启每个已打开聊天背后的代理，让已保存的更改生效。聊天及其历史都会保留；正在生成的回复或正在运行的定时任务会先完成；频道中的代理会立即重启，未完成的共享 MCP 服务器调用会失败。",
       "restart_failed_because": "无法重启 — {{reason}}。稍等片刻，再点一次“应用并重启”。"
     },
     "runInTerminalBtn": {
