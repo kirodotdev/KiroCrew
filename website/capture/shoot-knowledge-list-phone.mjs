@@ -36,7 +36,9 @@ function answer(path) {
     case '/api/knowledge/stats': return { items: 23860, entities: 0, relations: 0, sources: 1 }
     case '/api/knowledge/namespaces': return []
     case '/api/knowledge/config': return { enabled: true, supported_formats: ['.md'] }
-    case '/api/knowledge/items/b': return { ...ITEMS[1], content: ITEMS[1].summary }
+    case '/api/knowledge/items/b': return process.env.KBL_MD === '1'
+      ? { ...ITEMS[1], tags: '["design","content_type:markdown"]', content: '## Envelope match\n\nAll four checks must agree:\n\n- **view models** agree field-by-field\n- fetch decisions agree\n- no new errors\n\nSee [the replay report](https://example.com/replay).' }
+      : { ...ITEMS[1], content: ITEMS[1].summary }
     case '/api/knowledge/items/b/related': return []
     default: return {}
   }

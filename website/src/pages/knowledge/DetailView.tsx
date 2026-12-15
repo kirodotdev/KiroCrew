@@ -178,7 +178,7 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
 // The same reader as the tag chips: the store keeps a JSON array string, an
 // older edit a comma list.
 function isMarkdownContent(item: KnowledgeItem): boolean {
-  return itemTags(item.tags).includes('content_type:markdown')
+  return itemTags(item.tags).some(t => t === 'content_type:markdown')
 }
 
 export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: string; onBack: () => void; onEntityClick?: (name: string) => void }) {
