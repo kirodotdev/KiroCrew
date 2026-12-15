@@ -638,8 +638,11 @@ The post-load check alone has a second way to match: it also reads the
 `creds-agent` entry's `command` as the file it names
 (`agent_spec_creds_agent.py`). Two writers spell that launcher as a bare name and
 as a full path, and a flip between two spellings of one real file during a load
-does not end the session. A bare name is looked up on the gateway's `PATH` and
-links are followed; a spelling that names no executable file, and an entry whose
+does not end the session. A bare name is looked up on the search path the
+kiro-cli child gets (the gateway's `PATH` with the well-known launcher dirs and the
+contributed MCP dirs, as `acp/launch.py` builds it), so a gateway started without
+the launcher's dir still matches; links are followed. A spelling that names no
+executable file, and an entry whose
 `env` sets its own `PATH`, have no second reading and match only as written.
 Every other server, and every other field
 of that entry, is compared as written. The mirror check does not take this
