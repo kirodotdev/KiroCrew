@@ -140,6 +140,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # own Soul, read and written from the Bot editor's Soul section.
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
     ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
+    # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
+    # a Bot's chat app connections, behind the channel_servers preview.
+    ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    ("PUT", "/api/members/{slug}/channels/{kind}"): RouteAccess("members.channels.write", UNSTABLE),
+    ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
+        "members.channels.write", UNSTABLE
+    ),
     # Memory owner gate (resolve_requested_memory_store in
     # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
     # file (StoreGraph.refresh: places new rows, and starts a background build when

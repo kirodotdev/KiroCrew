@@ -273,6 +273,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/members/import/{sha256}/files"),
         ("GET", "/api/members/{slug}/activity"),
         ("GET", "/api/members/{slug}/briefing"),
+        ("GET", "/api/members/{slug}/channels"),
         ("GET", "/api/members/{slug}/dashboard"),
         ("GET", "/api/members/{slug}/goals"),
         ("GET", "/api/members/{slug}/held-limits"),

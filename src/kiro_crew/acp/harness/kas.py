@@ -1130,9 +1130,9 @@ class KasHarness(MembershipHarness):
                     # A Bot's own chat: the shared conductor plus the app servers its
                     # owner turned on for THIS Bot (``bot_chat_app_tools``), per
                     # session. Added before the held limits so they cover these too.
-                    from kiro_crew.bot_chat_app_tools import conductor_session_spec
+                    from kiro_crew.channel_host.bot_grant import bot_chat_spec
 
-                    spec = conductor_session_spec(spec, session_key)
+                    spec = bot_chat_spec(spec, session_key)
                 # A child a Bot started runs under the Bot's identity: its held
                 # limits ask here too (the worker's are applied in its own merge).
                 from kiro_crew.mate_held_rules import HeldLimitsNotApplied, held_child_spec
