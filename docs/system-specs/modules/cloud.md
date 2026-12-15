@@ -689,8 +689,8 @@ wheel and DMG carry the image's build context and not its test suite.
 `test_crew_runtime_payload.py` pins both directions.
 
 The image's two review-sensitive fetches are pinned to what was reviewed: the
-base image by manifest-list digest on the explicit `-bookworm` tag (a bare tag
-can move -- `3.12-slim` follows newer Debian releases;
+base image, `public.ecr.aws/amazonlinux/amazonlinux:2023` like the gateway's
+`docker/Dockerfile`, by manifest-list digest in every stage (a tag can move;
 the digest names the multi-arch index, from which the builder's platform
 selects the per-arch manifest) and the kiro-cli tarball by a per-arch sha256
 recorded in the Dockerfile. The host publishes checksums beside the tarballs,
@@ -702,8 +702,11 @@ fetches are bounded but not content-addressed:
 entries (pip's hash-checking mode is all-or-nothing per invocation and the same
 install includes the locally built `vendor/*.whl`, whose hash cannot be
 recorded ahead of the build -- transitive resolution can therefore still
-drift), and apt packages are unpinned, since bookworm point releases drop
-superseded versions and a pin would break on every security update.
+drift), and dnf packages are unpinned, resolved from the AL2023 repositories
+at build time. `test_docker_base_image_contract.py` holds every recipe in
+`crew_image/runtime/` to that base (`Dockerfile.crew` keeps its digest-pinned
+`FROM ${BASE}`) and to no `apt-get` or `dpkg` step; the MicroVM layer unpacks
+its pinned SSM agent rpm with `rpm2cpio`.
 
 ### Four processes, one task
 
