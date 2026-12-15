@@ -404,10 +404,11 @@ no-answer reply (`router_gate._run_refusal`).
    page's hooks fire. A step whose plan names no agent is refused, and so is one
    whose hooks cannot be read. A refusal is rejected; a held rule keeps the request for a
    person, and so does a call only a person may approve (`person_ask`, as the chat
-   turn asks it: an organization's `ask` on a Kiro Agent web term, a first use of the
-   AWS access tool, and, unless a live YOLO reaches the chat for the run, a cloud
-   command that cannot be undone, `security.soft_confirm`; its audit row is written
-   at admission as before). No Trust sweep approves such a held call. A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
+   turn asks it: an organization's `ask` on a Kiro Agent web term, a cloud command
+   that cannot be undone unless a live YOLO reaches the chat for the run
+   (`security.soft_confirm`, its audit row written at admission as before, and no
+   Trust sweep approving it), a first use of the
+   AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64
    per step and 512 step sessions) allows it once.
