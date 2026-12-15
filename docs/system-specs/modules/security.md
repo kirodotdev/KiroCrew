@@ -5936,7 +5936,21 @@ reads every leading piece, so a mid-word match only asks, or a write whose targe
 covers. On Windows that includes a name differing from the deny only in the case of a
 non-ASCII letter, existing or not (`allowed_paths.deny_covered`: both sides also in
 `ntfs_fold`, NTFS's simple upper case of one UTF-16 code unit, so `ſ`, `ı` and `ß` stay
-apart from `s`, `i` and `ss`, and a character past U+FFFF keeps its case); an allow keeps the ASCII-only fold. A chain is judged one command at a time with the grant side's splitter
+apart from `s`, `i` and `ss`, and a character past U+FFFF keeps its case); an allow keeps the ASCII-only fold.
+On Windows every check of a `deniedCommands` entry also reads the command with its program word
+as Windows names it (`spec_denied_gate.deny_readings`: cut to its file name, quotes off, though a text
+quoted whole with a space in it is read as a line, ASCII lower-cased, read without an `.exe`,
+`.cmd` or `.bat` suffix and with it, and a `cmd /c` or `/k` line read as the line it runs as written,
+and one that opens with a double or single quote also with that quote and its last one taken off and
+the spaces after it skipped, as `cmd` does, three lines deep at most, a deeper one unknown and so never
+granted; arguments as written; a text quoted whole with a space in it is also read as one program
+path with no arguments when its file name holds no space, a doubtful reading, since `cmd` may run it
+as a line instead: a match there leaves the answer unknown, so the call is not refused and gets no
+grant, as `"C:\Program Files\Git\cmd\git.exe"` under `git.*`),
+and any other reading's match counts, all readings on one match budget, each reading's first word matched
+without ASCII case: `git push.*` names `Git.EXE push`, `cmd /c git push` and `cmd /c "Git.EXE push"`
+but never `gitx push`, `Remove-Item .*` names `remove-item x`, and `git push origin Main` never names
+`git push origin main`. The `askedCommands` globs below are read as written. A chain is judged one command at a time with the grant side's splitter
 (`allowed_commands.chain_commands`: `&&`, `||`, `;`, `|`), its plain redirects taken
 off first as the grant check takes them (`allowed_commands.split_redirects`; what a
 redirect opens is `redirect_floor`'s to judge, never a deny's), so `docker push x && true`,
