@@ -442,8 +442,15 @@ function parseGrepLike(words: string[]): ToolAction {
   return { type: 'search', query, ...(path ? { path: shortDisplayPath(path) } : {}) }
 }
 
+/** fd options that take the next word as their value. A value is not the pattern
+ *  or a folder. `--hyperlink` and `--strip-cwd-prefix` are not here: they take a
+ *  value only when attached with `=`, so the word after them is the pattern or a
+ *  path. */
+const FD_VALUE_FLAGS = ['-t', '--type', '-e', '--extension', '-E', '--exclude', '--search-path', '-d', '--max-depth', '--maxdepth', '--min-depth', '--mindepth', '--exact-depth', '-S', '--size', '--changed-within', '--change-newer-than', '--newer', '--changed-after', '--changed-before', '--change-older-than', '--older', '-o', '--owner', '--format', '--batch-size', '--ignore-file', '-c', '--color', '--ignore-contain', '-j', '--threads', '--max-results', '-C', '--base-directory', '--path-separator', '--and', '--max-buffer-time']
+
 function parseFdQueryAndPath(tail: string[]): { query?: string; path?: string } {
-  const nonFlags = skipFlagValues(tail, ['-t', '--type', '-e', '--extension', '-E', '--exclude', '--search-path']).filter(a => !a.startsWith('-'))
+  const words = splitValueBundles(tail, FD_VALUE_FLAGS)
+  const nonFlags = skipFlagValues(words, FD_VALUE_FLAGS).filter(a => !a.startsWith('-'))
   if (nonFlags.length === 1) {
     return isPathish(nonFlags[0]) ? { path: shortDisplayPath(nonFlags[0]) } : { query: nonFlags[0] }
   }

@@ -8,6 +8,7 @@ and pull-latest answer a provider failure with ``_sync_error_response``.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -227,7 +228,7 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility, "provider": effective_provider},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_update_sharing(request: web.Request) -> web.Response:
@@ -290,7 +291,7 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_unpublish(request: web.Request) -> web.Response:
@@ -325,7 +326,7 @@ async def api_artifact_unpublish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:
@@ -380,7 +381,7 @@ async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_reprobe_notice(request: web.Request) -> web.Response:
@@ -437,7 +438,7 @@ async def api_artifact_reprobe_notice(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_pull_latest(request: web.Request) -> web.Response:
@@ -513,7 +514,8 @@ async def api_artifact_pull_latest(request: web.Request) -> web.Response:
     # and the other LLM-originated fields, so don't rescan ``content`` — that
     # double pass is a redundant multi-second regex scan on the event loop.
     payload = _redact_remote_response(
-        _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+        await asyncio.to_thread(_serialize, art, include_content=True),
+        already_redacted=_SERIALIZE_REDACTED_KEYS,
     )
     payload["pull_result"] = _redact_remote_response(result)
     return _json_response(payload)
@@ -657,7 +659,8 @@ async def api_artifact_overwrite_remote(request: web.Request) -> web.Response:
         extra={"slug": slug, "overwritten": bool(result.get("overwritten"))},
     )
     payload = _redact_remote_response(
-        _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+        await asyncio.to_thread(_serialize, art, include_content=True),
+        already_redacted=_SERIALIZE_REDACTED_KEYS,
     )
     payload["overwrite_result"] = _redact_remote_response(result)
     return _json_response(payload)

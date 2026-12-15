@@ -83,6 +83,7 @@ import { copyImageToClipboard } from '../utils/clipboard'
 import { copyImageWithText } from '../pages/chat/share/shareSupport'
 import { frameDocumentState, paneLog, safePaneUrl } from '../lib/paneLog'
 import { clearPaneHttpCache, paneOriginFor } from '../lib/paneCache'
+import { useRecoverFailedPaneLoads } from '../lib/paneLoadFailure'
 import { usePaneForwardPending } from '../lib/paneForward'
 import { connectInstanceInto, type ConnectVia } from '../lib/connectInstance'
 import { paneCredentialFor } from '../lib/paneCredential'
@@ -92,7 +93,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useRelayViewerCrews } from '../hooks/useRelayViewerCrews'
 import { OPEN_RELAY_CREW_PARAM, paneRelayCrews, pickRelayFromPane } from '../lib/paneRelayCrews'
 import { relayPaneBridge } from '../lib/relayCrewPanes'
-import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_INSET_PX, winDragReservePx } from '../lib/electron'
+import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_INSET_PX, isElectron, isLinuxFramelessElectron, isWinElectron, winDragReservePx } from '../lib/electron'
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
@@ -102,7 +103,6 @@ import { instancesPollInterval } from '../utils/instancesDisabled'
 import { canProbePanePort, panePortUrl, probePanePort, sshForwardCommand, type PanePortProbe } from '../utils/panePortProbe'
 import { RELAY_PANE_SANDBOX, loopbackPaneUrl, relayPaneUrl } from '../utils/instancePaneRelayUrl'
 import type { ErrorReport } from '../utils/errorReport'
-import { isElectron, isLinuxFramelessElectron, isWinElectron } from '../lib/electron'
 import type { DragGap } from '../lib/dragGaps'
 import { useFocusMode, useFocusChromeVisible, setFocusModeEnabled, setFocusChromeVisible } from '../hooks/useFocusMode'
 import { useChatCompleteNotify } from '../hooks/chatCompleteNotify'
@@ -167,7 +167,6 @@ const MAX_REACTIVE_REMINTS = 3
 
 const NO_RELAY_CREWS: RelayCrewEntry[] = []
 const NO_RELAY_TABS: RelayTab[] = []
-
 
 /**
  * A live reserve the main process sets inline on this document's <html>
@@ -632,6 +631,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     for (const [id, w] of Object.entries(store.getState().instances.warm)) m.set(w.port, id)
     return m
   }, [store])
+  useRecoverFailedPaneLoads(currentPortToId, refreshToken)
 
   // Drop relayed drag gaps for panes that are no longer warm, so the map cannot
   // grow without bound and a re-warmed pane starts from its own fresh report.

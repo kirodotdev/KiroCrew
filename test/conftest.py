@@ -489,6 +489,7 @@ from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_chat_event_streams,
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
@@ -528,6 +529,9 @@ from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_gh_pr_run_workflows,
+)
+from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_declared_fallback_recorded_yet,
 )
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
@@ -1879,6 +1883,12 @@ _INHERITED_AGENT_MARKERS = (
     "KIROCREW_HOST_PID",
     "KIROCREW_STUB_SESSION_TOKEN",
 )
+
+# Also cleared once for the whole run: a module- or session-scoped fixture is set up
+# before the per-test guard below, and a child interpreter it starts runs the import-time
+# read of the session token in ``kiro_crew/__init__``.
+for _marker in _INHERITED_AGENT_MARKERS:
+    os.environ.pop(_marker, None)
 
 
 @per_test_guard

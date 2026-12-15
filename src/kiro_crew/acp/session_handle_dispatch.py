@@ -32,6 +32,7 @@ import time
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_wire, raw_sdk_tasks
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
@@ -332,7 +333,7 @@ async def _dispatch_events(
                 and self._queue.qsize() == 0
                 and not self._awaited_responses
             ):
-                _silence_now = time.monotonic()
+                _silence_now = platform_compat.awake_now()
                 if _silence_now >= silence_due:
                     silence_due = _silence_now + SILENCE_CHECK_SECS
                     _silent = self._silent_tool_call(_silence_now)

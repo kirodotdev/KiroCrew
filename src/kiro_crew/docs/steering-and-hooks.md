@@ -395,6 +395,13 @@ chat, a channel thread); `subagent_id` and `parent_session_key` appear only on
 an event a spawned subagent fired. To tell a person's turn from a subagent's,
 check for `subagent_id`, not `parent_session_key`.
 
+On `PostToolUse`, `tool_input` is the input the call's `PreToolUse` gets, masked
+the same way, so a hook can tell which file or command a result belongs to. A call
+that raised no `PreToolUse`, such as one the agent ran without asking on KAS, gets
+the input a `PreToolUse` for it would have got. When the `PreToolUse` payload has no
+`tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
+carries it only when that call asked for permission.
+
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
 refused, or stopped early. The hooks fire again for the re-send, and that

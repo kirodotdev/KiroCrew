@@ -1159,6 +1159,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.dashboard import crew_api_chat_list_events
 
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
+    # And the chat's own stream's ``turn.started``, when a caller opened it.
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    crew_api_chat_events.turn_started(turn.state, slot, _crew_log_turn_no)
     # The turn's first model call, opened only once the turn is AUTHORIZED and
     # immediately before the stream. Written any earlier, every refused
     # dispatch would leave a step/started for a model call that never ran and

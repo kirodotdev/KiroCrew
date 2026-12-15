@@ -52,10 +52,17 @@ these tools, the dashboard, or a pod — never from a shell.
 
 **"User denied tool execution."** On kiro-cli this is the wording for a *policy*
 refusal. The user did not cancel anything. `debug_refusals` is what separates the
-cases, into five classes: `sensitive_path_match`, `unverifiable_path`,
+cases, into six classes: `sensitive_path_match`, `unverifiable_path`,
 `denied_rule` (carrying its refusal-diagnostic id), `governance` (a profile
-ceiling) and `tool_policy_timeout`. A row that fits none of them is reported as
-`unclassified`.
+ceiling), `tool_policy_timeout` and `batch_guard`. A row that fits none of them is
+reported as `unclassified`. On Claude Code the same reject reads "User refused
+permission".
+
+**A batch-guard refusal is no policy refusal.** The batch write guard declines a
+write that quotes a value no call had returned yet when it shares a parallel batch
+with a read. Nothing ran and nothing was judged. Send the call again on its own once
+that batch's other calls have returned. `debug_refusals` lists it as `batch_guard`
+with its reason and marks it `retryable`.
 
 **A refusal is not a match.** The path gate resolves symlinks before comparing a
 path to the protected list, and that resolution has a time budget. When the budget

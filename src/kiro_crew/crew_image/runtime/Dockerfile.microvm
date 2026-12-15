@@ -260,11 +260,33 @@ ENV SMC_HOOK_PORT=8080 \
 
 EXPOSE 8080
 
-# PID 1 is the hook listener, not the supervisor. Nothing else can be: the
-# platform calls `/ready` during this very build, before any crew, credential or
-# control secret exists, and the front refuses to start without all three.
+# tini is PID 1 and reaps every orphan in the guest. The hook listener waits
+# only for its own children, so under it an orphan (the SSM agent's children, a
+# tool's background job) would stay a zombie for the VM's life, and a zombie
+# keeps its process group: `pgroup_exists` would read the exited group as alive.
+# tini forwards SIGTERM and SIGINT to the listener, which handles both itself.
+#
+# The static release binary, pinned by sha256 like the SSM agent: this layer is
+# appended after the base's last FROM, so it cannot hold the builder stage
+# `docker/Dockerfile` compiles tini in. The sha256 is the one the v0.19.0 release
+# publishes for this file, and two separate downloads matched it. ARM64 only,
+# like the agent.
+ARG TINI_VERSION=0.19.0
+ARG TINI_SHA256=eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9
+RUN set -eux; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/tini \
+      "https://github.com/krallin/tini/releases/download/v${TINI_VERSION}/tini-static-arm64"; \
+    echo "${TINI_SHA256}  /tmp/tini" | sha256sum -c -; \
+    install -m 0755 /tmp/tini /usr/local/bin/tini; \
+    rm -f /tmp/tini; \
+    /usr/local/bin/tini --version
+
+# The hook listener is the first process under tini, not the supervisor. Nothing
+# else can be: the platform calls `/ready` during this very build, before any
+# crew, credential or control secret exists, and the front refuses to start
+# without all three.
 #
 # No HEALTHCHECK, for the reason the base gives: a check that proves the port is
 # bound would report healthy on a crew whose every turn fails.
-ENTRYPOINT ["python", "-m", "container.microvm.hooks"]
+ENTRYPOINT ["/usr/local/bin/tini", "--", "python", "-m", "container.microvm.hooks"]
 CMD []

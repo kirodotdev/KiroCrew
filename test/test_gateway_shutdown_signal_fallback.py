@@ -1,7 +1,8 @@
 """Ctrl-C still stops the gateway when its event loop cannot install signal handlers.
 
 ``GatewayOrchestrator._install_shutdown_signal_handlers`` asks the running loop for
-SIGINT and SIGTERM handlers. Windows' ProactorEventLoop answers
+SIGINT and SIGTERM handlers, and for SIGHUP where it exists and is at its default.
+Windows' ProactorEventLoop answers
 ``NotImplementedError``, a ``RuntimeError`` subclass, and then SIGINT is installed
 through ``signal.signal`` instead, with a handler that hands the stop back to the loop
 thread. A loop that refuses for another reason answers ``RuntimeError`` (off the main
@@ -24,6 +25,11 @@ import pytest
 
 from kiro_crew import platform_compat, session
 from kiro_crew.slack.gateway import GatewayOrchestrator
+
+#: What the install asks the loop for: SIGHUP too where it exists, at its default here.
+_STOP_SIGNALS = [signal.SIGINT, signal.SIGTERM] + (
+    [signal.SIGHUP] if hasattr(signal, "SIGHUP") else []
+)
 
 
 class _StubLoop:
@@ -97,12 +103,13 @@ def _install(
     monkeypatch.setattr(session, "cleanup_orphaned_sessions", _refuse_force_exit)
 
     orchestrator = GatewayOrchestrator.__new__(GatewayOrchestrator)
-    # Both stdlib patches are process-wide, and only the install reads them, so they
+    # The stdlib patches are process-wide, and only the install reads them, so they
     # end with it: pytest-timeout calls ``signal.signal`` itself when a test fails,
     # before the test's own monkeypatch is undone.
     with pytest.MonkeyPatch.context() as during_install:
         during_install.setattr(asyncio, "get_running_loop", lambda: loop)
         during_install.setattr(signal, "signal", _record_signal)
+        during_install.setattr(signal, "getsignal", lambda _signum: signal.SIG_DFL)
         orchestrator._install_shutdown_signal_handlers()
     return installed
 
@@ -113,7 +120,7 @@ class TestLoopWithoutSignalSupport:
     def test_sigint_is_registered_with_signal_signal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         installed = _install(monkeypatch, _StubLoop(NotImplementedError))
 
-        assert installed.loop.asked == [signal.SIGINT, signal.SIGTERM]
+        assert installed.loop.asked == _STOP_SIGNALS
         assert [signum for signum, _handler in installed.registrations] == [signal.SIGINT]
 
     def test_the_handler_sets_the_shutdown_event_through_the_loop_thread(
@@ -150,7 +157,7 @@ class TestLoopWithoutSignalSupport:
     ) -> None:
         installed = _install(monkeypatch, _StubLoop(NotImplementedError), signal_refusal=refusal)
 
-        assert installed.loop.asked == [signal.SIGINT, signal.SIGTERM]
+        assert installed.loop.asked == _STOP_SIGNALS
         assert installed.attempts == [signal.SIGINT]
         assert installed.registrations == []
         assert not installed.stopping.is_set()
@@ -166,7 +173,7 @@ class TestLoopThatRefusesTheSignal:
     ) -> None:
         installed = _install(monkeypatch, _StubLoop(refusal))
 
-        assert installed.loop.asked == [signal.SIGINT, signal.SIGTERM]
+        assert installed.loop.asked == _STOP_SIGNALS
         assert installed.attempts == []
         assert installed.loop.scheduled == []
         assert not installed.stopping.is_set()

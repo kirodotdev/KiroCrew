@@ -218,9 +218,9 @@ SPAWN_STOP_SCHEMA = ToolSchema(
 SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
     tool_name="spawn_sub_agents",
     fields=[
-        # Each item is a dict with prompt (required, max MAX_MEDIUM_STRING) and
-        # agent_or_mode (optional, max MAX_SHORT_STRING). Per-field validation
-        # enforced in handler (no item_schema support in FieldSpec).
+        # Each item is a dict with prompt (required, max MAX_LONG_STRING) and
+        # agent_or_mode (optional, max MAX_SHORT_STRING). Per-field validation is
+        # in the handler: an item_schema would refuse the other keys it drops.
         FieldSpec(
             "agents",
             list,

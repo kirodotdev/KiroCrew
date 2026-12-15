@@ -4714,7 +4714,13 @@ them reads the tier off a cached row:
   budget-cancellation path writes no clone-failure record (a cancelled row is not
   a dead row; it is only re-ranked),
   a later reaching clone removes the record, and an older or malformed record
-  reads as absent so the row is retried once the window lapses. Both sidecar
+  reads as absent so the row is retried once the window lapses. An explicit
+  refresh (`refresh_registries`, Sync registry apps) removes, best-effort, the
+  record of every row whose caches it expires, so the refresh's own prewarm, or
+  a later one that reaches a row past that batch's window or budget, clones the
+  row again instead of skipping it for the rest of the window; the automatic
+  update check passes `retry_clone_failures=False` and keeps the backoff, as
+  the listing does. A clone that fails again writes a fresh record. Both sidecar
   records (`.unobtainable.json` and `.clone-failed.json`) are read ONCE through a
   no-follow descriptor (`_read_pinned_sidecar`) whose opened inode is validated
   and whose bytes are bounded by `_MANIFEST_MAX_BYTES`, so a size-check-then-read
@@ -11689,7 +11695,7 @@ Anything else is an install refusal (`apps/desktop_manifest.py`), the block is i
 (`website/electron/app-window-host-rules.js`) and drops a declaration it refuses whole,
 because it must not trust a gateway of another version.
 
-**The lifecycle.** `app-window-host.js` runs a 5-second reconcile on `/api/apps` with
+**The lifecycle.** `app-window-host.js` runs a reconcile on `/api/apps` every 5 seconds with
 the dashboard window's credential chain, the same answer shape Crew Companion's loop
 reads: only an app the gateway did not skip at boot is served, and an app switched off
 on this computer's gateway only from a crew (below). It opens each `openOnEnable`
@@ -11699,6 +11705,15 @@ once it is 240 s old, before the gateway's 300 s link window refuses it
 (`website/electron/link-token-age.js`); a borrowed session cookie is never aged out.
 A probe that is refused is still re-resolved once; one that cannot be answered leaves
 every window and shortcut as it is.
+Every probe makes the gateway rebuild every app's row, so while none of the shell's
+windows has focus the host and Crew Companion's loop leave out ticks after one that could
+change nothing (`website/electron/idle-ticks.js`): 1, then 3, 7 and 11 between probes,
+one probe a minute. For the host that is a tick where the gateway and every crew it asked
+answered and the host serves nothing: no window, shortcut or crew target, and no window
+due to open or reopen. For Crew Companion it is an answer of off, released or no row,
+with no companion window open. Any other tick, or focus on one of the shell's windows,
+brings back every tick, so an app turned on from the dashboard opens within one tick; one
+turned on elsewhere while no shell window has focus can take up to a minute.
 An update install suspends the host with Crew Companion and resumes it if the install
 does not proceed. A shortcut is never given to an app when the shell's own owners
 (the summon hotkey, Mochi) are configured for it, held right now or not: each records

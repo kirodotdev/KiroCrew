@@ -7,11 +7,41 @@ reports.
 
 from __future__ import annotations
 
+import errno
 import sys
 
 import pytest
 
 from kiro_crew import cli_doctor
+from kiro_crew.auth import bridge
+from kiro_crew.doctor_checks import confinement
+
+#: The real vault probes, kept before any test patches them.
+_VAULT_HOLDS_IDENTITY = bridge.vault_holds_identity
+_DESCRIBE_VAULT_IDENTITY = bridge.describe_vault_identity
+
+
+def _refuse_the_vault(monkeypatch, tmp_path, *, confined: bool) -> str:
+    """Make the vault refuse its read, as the macOS agent sandbox does: the real probes
+    then report a sign-in that may not be usable. Returns the refused path."""
+    denied = str(tmp_path / "kas" / ".vault" / "secrets.enc")
+
+    class _RefusedStore:
+        def resolve(self) -> None:
+            return None
+
+        def holds_no_identity(self) -> bool:
+            raise PermissionError(errno.EPERM, "Operation not permitted", denied)
+
+    monkeypatch.setattr(bridge, "default_token_store", _RefusedStore)
+    monkeypatch.setattr(bridge, "vault_holds_identity", _VAULT_HOLDS_IDENTITY)
+    monkeypatch.setattr(bridge, "describe_vault_identity", _DESCRIBE_VAULT_IDENTITY)
+    monkeypatch.setattr(confinement, "_doctor_vantage_confined", lambda: confined)
+    return denied
+
+
+#: The row a refused read prints from an agent's shell.
+_HIDDEN_VAULT = "⏭  skipped — {denied} is not readable from this shell"
 
 
 class TestDoctorAgentAuth:
@@ -220,6 +250,31 @@ class TestDoctorAgentAuth:
         assert probes == 1
         assert "✅ kiro-cli's own sign-in" in out
         assert "Kiro Crew vault" not in out
+
+    @pytest.mark.parametrize(
+        ("confined", "printed", "absent"),
+        [
+            (True, "kas auth: " + _HIDDEN_VAULT, ("sign out", "Kiro Crew vault (signed in")),
+            (False, "⚠️  Kiro Crew vault (signed in through Kiro Crew)", ("skipped",)),
+        ],
+        ids=["agent-shell", "own-terminal"],
+    )
+    def test_a_vault_the_sandbox_hides_is_a_skip_from_its_shell(
+        self, monkeypatch, capsys, tmp_path, confined, printed, absent
+    ) -> None:
+        """From an agent's shell a refused vault read is the sandbox's, so the row
+        names no verdict and no remedy; from the user's own terminal it is a fault."""
+        from kiro_crew import acp_backends
+
+        monkeypatch.setattr(acp_backends, "selectable_backend_values", lambda: ["kas"])
+        monkeypatch.setattr(cli_doctor, "_kiro_cli_signed_in", lambda: True)
+        monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "/opt/kiro/bin/kiro-cli")
+        denied = _refuse_the_vault(monkeypatch, tmp_path, confined=confined)
+        cli_doctor._doctor_agent_auth()
+        out = capsys.readouterr().out
+        assert printed.format(denied=repr(denied)) in out
+        for text in absent:
+            assert text not in out, text
 
 
 class TestDoctorKasBundle:
@@ -681,6 +736,32 @@ class TestDoctorKasBundle:
         assert "auth owner:  Kiro Crew vault" in out
         assert "kirocrew kas logout" not in out
 
+    @pytest.mark.parametrize(
+        ("confined", "printed", "absent"),
+        [
+            (True, "crew vault: " + _HIDDEN_VAULT, ("may not be usable", "kas login", "sign out")),
+            (False, "crew vault:  ⚠️  signed in through Kiro Crew, but", ("skipped",)),
+        ],
+        ids=["agent-shell", "own-terminal"],
+    )
+    def test_a_vault_the_sandbox_hides_names_no_sign_in(
+        self, monkeypatch, capsys, tmp_path, confined, printed, absent
+    ):
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, kas_bundle.KAS_PIN_VERSION)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda: [installed.version])
+        denied = _refuse_the_vault(monkeypatch, tmp_path, confined=confined)
+        issues: list[str] = []
+        cli_doctor._doctor_kas(issues)
+        out = capsys.readouterr().out
+        assert "auth owner:  Kiro Crew vault" in out
+        assert printed.format(denied=repr(denied)) in out
+        for text in absent:
+            assert text not in out, text
+        assert issues == []
+
     def test_a_stored_sign_in_that_keeps_the_key_out_names_the_sign_out(
         self, monkeypatch, capsys, tmp_path
     ):
@@ -948,6 +1029,33 @@ class TestDoctorKas:
         # An unknown version also withholds the spec permissions block, which
         # the doctor reports as its own issue; nothing else is raised.
         assert [i for i in issues if "permissions` block" not in i] == []
+
+    @pytest.mark.parametrize(
+        ("confined", "printed", "absent"),
+        [
+            (True, "crew vault: " + _HIDDEN_VAULT, ("kas logout", "sign out")),
+            (False, "crew vault:  sign-in vault could not be read -> NOT usable", ("skipped",)),
+        ],
+        ids=["agent-shell", "own-terminal"],
+    )
+    def test_a_vault_the_sandbox_hides_names_no_sign_out(
+        self, monkeypatch, capsys, tmp_path, confined, printed, absent
+    ) -> None:
+        """The relay route's remedy for an unusable vault is ``kirocrew kas logout``,
+        which from an agent's shell would sign out a sign-in that is fine."""
+        self._patch_cfg(monkeypatch, "kas")
+        monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "/x/kiro-cli")
+        monkeypatch.setattr(
+            cli_doctor,
+            "_kas_relay_help",
+            lambda _binary: "--agent-engine <ENGINE>  v1, v2 (default), or v3",
+        )
+        denied = _refuse_the_vault(monkeypatch, tmp_path, confined=confined)
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        assert printed.format(denied=repr(denied)) in out
+        for text in absent:
+            assert text not in out, text
 
     def test_engine_missing_appends_issue(self, monkeypatch, capsys) -> None:
         """A kiro-cli that offers engines but not ours cannot serve KAS."""

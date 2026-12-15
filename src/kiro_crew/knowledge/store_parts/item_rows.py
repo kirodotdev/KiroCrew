@@ -392,16 +392,39 @@ def delete_group_unless_edited(
     return group, kept
 
 
-def delete_source_cascade(self: KnowledgeStore, source_id):
+def delete_source_cascade(
+    self: KnowledgeStore, source_id, *, only_if=None, prune: str = "all"
+) -> bool:
     """Delete a source and all its items in a single transaction (batch SQL).
 
     No tombstone is written. Nothing re-creates a source behind the user, so
     recording the deletion would be a write nothing reads. The ``dismissed_auto_sources`` table
     is left in place unused rather than dropped, so no schema migration rides
     along with a feature removal.
+
+    ``only_if``, when given, is called with the source row read under the write
+    lock; the delete goes ahead only when it returns True. A caller that chose
+    the row from an earlier read uses it so a row a person changed in between
+    (confirmed, for one) is kept. Returns whether the row was deleted.
+
+    ``prune`` picks which orphaned entities go with it. ``"all"`` prunes every
+    entity in the library that nothing references. ``"own"`` prunes only the
+    entities that this source's deleted items mentioned or related, once nothing
+    else references them; an entity with no mention or relation that this source
+    never touched (one a bundle import brought in, say) is kept.
     """
+    if prune not in ("all", "own"):
+        raise ValueError(f"prune must be 'all' or 'own', not {prune!r}")
     self.db.execute("BEGIN IMMEDIATE")
     try:
+        if only_if is not None:
+            row = self.db.execute(
+                "SELECT id, source_type, properties, sync_status FROM sources WHERE id = ?",
+                (source_id,),
+            ).fetchone()
+            if row is None or not only_if(row):
+                self.db.execute("COMMIT")
+                return False
         # A document reachable from another source SURVIVES this deletion. Its
         # ownership moves to one of those sources and only this source's location
         # row is dropped; the item, its text, embedding, FTS row and graph edges
@@ -430,9 +453,12 @@ def delete_source_cascade(self: KnowledgeStore, source_id):
         # item survived under a new owner or is about to be deleted.
         self.db.execute("DELETE FROM source_locations WHERE source_id = ?", (source_id,))
 
+        touched: set[str] = set()
         for start in range(0, len(doomed), _DELETE_IN_CHUNK):
             chunk = doomed[start : start + _DELETE_IN_CHUNK]
             q = ",".join("?" for _ in chunk)
+            if prune == "own":
+                touched.update(_entities_referenced_by(self.db, chunk))
             # FTS is external-content, so the old column values must be handed to
             # the 'delete' command BEFORE the rows go -- and only for the rows going.
             for row in self.db.execute(
@@ -507,9 +533,51 @@ def delete_source_cascade(self: KnowledgeStore, source_id):
         self.db.execute("DELETE FROM agent_item_state WHERE source_id = ?", (source_id,))
         self.db.execute("DELETE FROM agent_ingest_intent WHERE source_id = ?", (source_id,))
         self.db.execute("DELETE FROM sources WHERE id = ?", (source_id,))
-        self._prune_orphan_entities()
+        if prune == "all":
+            self._prune_orphan_entities()
+        else:
+            _prune_entities_if_orphaned(self.db, sorted(touched))
         self.db.execute("COMMIT")
     except Exception:
         self.db.execute("ROLLBACK")
         raise
     self.mark_graph_stale()
+    return True
+
+
+#: Ids per ``IN (...)`` when a statement binds its chunk three times, which
+#: stays under SQLite's default limit of 999 variables.
+_REFERENCE_CHUNK = 300
+
+
+def _entities_referenced_by(db, item_ids: list[str]) -> set[str]:
+    """Entity ids that *item_ids* mention or carry a relation for."""
+    out: set[str] = set()
+    for start in range(0, len(item_ids), _REFERENCE_CHUNK):
+        chunk = item_ids[start : start + _REFERENCE_CHUNK]
+        q = ",".join("?" for _ in chunk)
+        for row in db.execute(
+            f"SELECT entity_id FROM mentions WHERE item_id IN ({q}) "  # noqa: S608
+            f"UNION SELECT source_id FROM entity_relations WHERE source_item_id IN ({q}) "
+            f"UNION SELECT target_id FROM entity_relations WHERE source_item_id IN ({q})",
+            (*chunk, *chunk, *chunk),
+        ):
+            out.add(row[0])
+    return out
+
+
+def _prune_entities_if_orphaned(db, entity_ids: list[str]) -> None:
+    """Delete those of *entity_ids* that no mention or relation references.
+
+    Takes no transaction of its own; the caller holds the write transaction.
+    """
+    for start in range(0, len(entity_ids), _DELETE_IN_CHUNK):
+        chunk = entity_ids[start : start + _DELETE_IN_CHUNK]
+        q = ",".join("?" for _ in chunk)
+        db.execute(
+            f"DELETE FROM entities WHERE id IN ({q}) "  # noqa: S608
+            "AND id NOT IN (SELECT entity_id FROM mentions) "
+            "AND id NOT IN (SELECT source_id FROM entity_relations) "
+            "AND id NOT IN (SELECT target_id FROM entity_relations)",
+            chunk,
+        )

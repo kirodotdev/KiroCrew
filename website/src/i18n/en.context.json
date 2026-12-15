@@ -982,6 +982,7 @@
     "pages.developer.featurePreviewsTab.decisions_provider_desc": "Under the Decision model heading. Says a local model runs on this machine and that the product downloads and runs it.",
     "pages.developer.featurePreviewsTab.decisions_provider_download_note": "Under a local model that has not been downloaded yet. {{size}} is a formatted size like '8.4 GB'.",
     "pages.developer.featurePreviewsTab.decisions_provider_downloaded": "Under a downloaded local model that is already the configured one: the download is done. No step to take.",
+    "pages.developer.featurePreviewsTab.decisions_provider_glibc_too_old": "Line under each local decision model on a Linux machine whose C library is too old to install it, so it cannot be picked. {{required}} and {{found}} are glibc versions like '2.28'; keep the word glibc as it is.",
     "pages.developer.featurePreviewsTab.decisions_provider_jev": "Radio option for the hosted provider. 'Jev' and 'TypeSafe' are product names: never translate.",
     "pages.developer.featurePreviewsTab.decisions_provider_jev_detail": "Detail line under the hosted option. '0.7 s' is a measured latency; keep the number.",
     "pages.developer.featurePreviewsTab.decisions_provider_label": "Heading of the provider picker in the Decisions settings card: which model answers decisions.",

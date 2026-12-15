@@ -497,7 +497,13 @@ async def api_artifact_detail(request: web.Request) -> web.Response:
                     error=str(exc),
                     extra={"slug": slug, "via": "detail_read"},
                 )
-    return _json_response(_serialize(art, include_content=True, state=state))
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
+    # The session title reads dashboard ``state``, so it stays on the loop.
+    if state is not None:
+        title = _resolve_session_title(state, payload.get("session_key") or "")
+        if title:
+            payload["session_title"] = _redact_text(title)
+    return _json_response(payload)
 
 
 async def api_artifact_asset(request: web.Request) -> web.Response:
@@ -630,7 +636,7 @@ async def api_artifact_version_detail(request: web.Request) -> web.Response:
     except (ArtifactError, OSError) as exc:
         logger.warning("artifact version read failed for %s: %s", slug, exc)
         return _err(str(exc), status=500)
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 # ── Lifecycle events ─────────────────────────────────────────────────────────

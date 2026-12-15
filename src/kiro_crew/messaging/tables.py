@@ -364,6 +364,23 @@ def render_tables_with_metadata(
     return "\n".join(out), has_generated_grid
 
 
+def trailing_run_stays_open(text: str, start: int) -> bool:
+    """Whether a trailing table run open in ``text[:start]`` is still open in *text*.
+
+    ``final=False`` leaves that run raw until a complete line that is not a row
+    follows it, or non-blank text follows a blank line. Neither can happen while
+    every line completed from the last one before *start* on could be a row. The
+    line still open at *start* must not be a separator row: it may be the run's own
+    separator, and its next characters can stop it being one. A streaming caller
+    can skip re-rendering the run for as long as this holds.
+    """
+    before = text.rfind("\n", 0, start)
+    if _is_separator_row(text[before + 1 : start]):
+        return False
+    tail = text[text.rfind("\n", 0, max(before, 0)) + 1 :]
+    return all(_is_row_candidate(line) for line in tail.split("\n")[:-1])
+
+
 # -- fence + table grammar -------------------------------------------------
 
 

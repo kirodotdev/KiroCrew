@@ -70,6 +70,10 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("dashboard/channel_handoff.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
     ("dashboard/chat_delivery.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
     ("dashboard/chat_turn/deny_chokepoints.py", "ACP_BACKENDS_STEER"): 2,
+    # A batch guard refusal is taken over only where no refusal steer told the model,
+    # the capability deny_chokepoints.py reads above. No handshake field states it:
+    # the mid-turn steer line's field is the steering request (claude, codex), not this one.
+    ("dashboard/chat_turn/tool_approval.py", "ACP_BACKENDS_STEER"): 1,
     ("dashboard/chat_turn/slash_commands.py", "ACP_BACKENDS_COMPACT"): 1,
     ("deny_notice.py", "ACP_BACKENDS_STEER"): 1,
     ("providers/acp.py", "ACP_BACKENDS_COMPACT"): 2,

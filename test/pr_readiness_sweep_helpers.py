@@ -390,6 +390,7 @@ class Runner:
             "MAX_DISPATCH": "10",
             "RATE_RESERVE_PERCENT": "20",
             "DISPATCH_COST": "25",
+            "GITHUB_OUTPUT": str(self.work / "github-output"),
         }
 
     def sweep(
@@ -595,6 +596,8 @@ class Runner:
         self.comments_read.unlink(missing_ok=True)
         self.status_read = self.fixtures / "status_read.txt"
         self.status_read.unlink(missing_ok=True)
+        output = Path(self.env["GITHUB_OUTPUT"])
+        output.unlink(missing_ok=True)
 
         proc = subprocess.run(  # noqa: S603 - fixed argv, test-local stub
             ["bash", "-c", self.script],
@@ -608,6 +611,7 @@ class Runner:
         assert proc.returncode == 0, proc.stderr
         self.last_stdout = proc.stdout
         self.last_stderr = proc.stderr
+        self.last_output = output.read_text(encoding="utf-8") if output.exists() else ""
         if not applied.exists():
             return []
         return applied.read_text().splitlines()
