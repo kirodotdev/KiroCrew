@@ -921,9 +921,10 @@ def apply_guard_report(slot_key: str, item_id: str, *, summary: Any) -> dict[str
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
-        if item.status == "done" or item.reason is not None:
-            # A ``done`` waits on the conductor's acceptance, and a reason names who
-            # must act; a question here would replace either. None: nothing written.
+        if (item.status == "done" and item.verdict != "fail") or item.reason is not None:
+            # A ``done`` waits on the conductor's acceptance (one it ruled ``fail`` is
+            # back with the worker), and a reason names who must act; a question here
+            # would replace either. None: nothing written.
             return None
         item.status = "question"
         item.reason = None
