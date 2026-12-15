@@ -68,6 +68,41 @@ export function itemTags(tags: string | readonly string[] | undefined): string[]
 }
 
 /**
+ * Tags as the text of the comma-separated tag field, without losing a tag that
+ * holds a comma: such a tag (or one holding a double quote) is written in
+ * double quotes, with an inner quote doubled, as in CSV. `tagsFromField` reads
+ * it back to the same list.
+ */
+export function tagsToField(tags: readonly string[]): string {
+  return tags.map(t => (/[",]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t)).join(', ')
+}
+
+/** The tag field's text as a list: commas split, except inside double quotes. */
+export function tagsFromField(text: string): string[] {
+  const tags: string[] = []
+  let current = ''
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { current += '"'; i++ }
+      else if (ch === '"') quoted = false
+      else current += ch
+    } else if (ch === '"' && !current.trim()) {
+      current = ''
+      quoted = true
+    } else if (ch === ',') {
+      tags.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  tags.push(current)
+  return tags.map(t => t.trim()).filter(Boolean)
+}
+
+/**
  * The part of a source's URI a person can use: a file path or a web address.
  * Internal handles (`artifact://`, `upload://`, `agent://`, `code://`,
  * `bedrock-kb://`) give nothing beyond the source's name, so they show nothing.

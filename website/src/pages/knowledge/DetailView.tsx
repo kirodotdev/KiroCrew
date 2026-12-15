@@ -8,7 +8,7 @@ import MarkdownRenderer from '../../components/MarkdownRenderer'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { knowledgeApi } from './api'
-import { typeBadgeVariant, formatDate, useCopy, itemTypeLabel, itemStatusLabel, itemTags } from './helpers'
+import { typeBadgeVariant, formatDate, useCopy, itemTypeLabel, itemStatusLabel, itemTags, tagsToField, tagsFromField } from './helpers'
 import type { KnowledgeItem, Entity } from './types'
 import { fmtNumber } from '../../i18n/format'
 
@@ -89,16 +89,16 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
   const ime = useImeGuard()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
-  // Stored as a JSON array string ("[]" when empty) or, after an edit, a comma list.
+  // Stored as a JSON array string ("[]" when empty) or, from an older edit, a comma list.
   const tags = itemTags(currentTags)
-  const prefill = tags.join(', ')
+  // The field quotes a tag that holds a comma, and a save sends the list, which
+  // the store keeps as a JSON array, so every tag keeps its own boundary.
+  const prefill = tagsToField(tags)
   const [value, setValue] = useState(currentTags)
-  // The field shows the tags as a comma list, so a stored tag that holds a
-  // comma reads back as two. Saving the field as it opened therefore writes
-  // nothing: only a real edit replaces the stored tags.
+  // Saving the field as it opened writes nothing.
   const save = () => {
     if (value === prefill) close()
-    else saveMutation.mutate(value)
+    else saveMutation.mutate(tagsFromField(value))
   }
   // The Edit button that opens the field. Closing the field unmounts whatever
   // had focus in it (the input, or its Save or Cancel button), and a browser
@@ -122,7 +122,7 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
   }
 
   const saveMutation = useMutation({
-    mutationFn: (tags: string) =>
+    mutationFn: (tags: string[]) =>
       knowledgeApi(`/items/${itemId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tags }) }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-item', itemId] })

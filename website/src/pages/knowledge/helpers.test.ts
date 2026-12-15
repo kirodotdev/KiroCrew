@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { formatRelativeDate, itemTags, sourceLocation } from './helpers'
+import { formatRelativeDate, itemTags, sourceLocation, tagsFromField, tagsToField } from './helpers'
 
 // formatRelativeDate renders the "last synced" label on a knowledge source row
 // (SourcesList.tsx -> StalenessIndicator). "today" and "yesterday" are
@@ -61,6 +61,26 @@ describe('itemTags', () => {
 
   it('keeps a bracketed text that is not JSON as a comma list', () => {
     expect(itemTags('[draft')).toEqual(['[draft'])
+  })
+})
+
+describe('tagsToField / tagsFromField', () => {
+  it('round-trips tags holding a comma, a quote, or neither', () => {
+    for (const tags of [[], ['a'], ['a,b', 'c'], ['say "hi"', 'x'], ['"', ',', 'a, "b", c']]) {
+      expect(tagsFromField(tagsToField(tags))).toEqual(tags)
+    }
+  })
+
+  it('quotes only a tag that needs it', () => {
+    expect(tagsToField(['ops', 'a,b', 'say "hi"'])).toBe('ops, "a,b", "say ""hi"""')
+  })
+
+  it('reads plain typing as a comma list and drops empty entries', () => {
+    expect(tagsFromField(' ops ,, ledger, ')).toEqual(['ops', 'ledger'])
+  })
+
+  it('keeps a quote inside an unquoted tag as text', () => {
+    expect(tagsFromField('it"s, b')).toEqual(['it"s', 'b'])
   })
 })
 
