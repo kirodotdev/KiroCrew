@@ -451,7 +451,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "query keeps only rows containing those words. Use it when the user "
                 "asks you to review or "
                 "clean up your memory, then propose the cleanup with "
-                "propose_memory_changes."
+                "propose_memory_changes. To send some to another bot, pass their "
+                "kinds and ids to propose_change with kind memory.send."
             ),
             "inputSchema": {
                 "type": "object",
@@ -483,7 +484,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "memory that changes before Apply is left as it is. It puts one card "
                 "in this chat. Reply with one short line saying how many changes you "
                 "put on the card for the user to review, then end your turn. The "
-                "outcome is given to you at the start of your next turn. " + _STALE_CARD_NOTE
+                "outcome is given to you at the start of your next turn. To copy "
+                "memories to another bot instead, use propose_change with kind "
+                "memory.send. " + _STALE_CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",

@@ -3856,7 +3856,10 @@ view: a stage opened for another of its sessions closes the older one.
   lesson by its key or an experience by its id, with an optional one-line reason).
   A bot's chat finds them with `memory_list`; an ordinary chat with `memory_recall`
   (facts carry `key`, experiences `id`) and `learn_list` (each lesson ends with
-  `(id lesson.<hash>)`). The gateway adds `source`, `sender` and `nonce`
+  `(id lesson.<hash>)`). A chat learns of the kind without `list_change_kinds`:
+  the bot's identity text (`conductor.mate_tools_identity`) and the `memory_list`,
+  `propose_memory_changes` and `memory_recall` descriptions each name it
+  (`test/test_memory_send_discoverable.py`). The gateway adds `source`, `sender` and `nonce`
   (`dashboard/memory_send_caller.py`) and refuses a caller that names one: a bot's own
   chat sends from that bot's store while its configuration binds it, an ordinary
   chat on Global memory sends from Global, and a worker, an incognito or temporary

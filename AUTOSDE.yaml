@@ -2202,3 +2202,26 @@ custom-rules:
       size; sizes below the floor a test expects to be refused; tests in
       modules that already import `_isolate_pod_host_state` once it pins the
       host size.
+  - id: a-file-size-limit-is-linux-only
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      `RLIMIT_FSIZE` fails a write partway only on Linux. macOS checks the
+      limit against the descriptor's offset (0 for a fresh `O_APPEND`
+      descriptor) and refuses the take-back `ftruncate`, so the write either
+      never fails or fails before the code under test runs.
+      `test_sel_disk_full_append.py` set the limit on every platform and
+      failed the macOS backend shard on six pull requests (#52972, fixed in
+      #53164). See "A full disk or a file-size limit, faked portably" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that calls
+        `resource.setrlimit(resource.RLIMIT_FSIZE, ...)` to make a write fail
+        on a path macOS reaches: no `sys.platform` branch sends macOS to a
+        Python-side failure instead, and the test is not skipped on macOS.
+
+      Allowed (do NOT flag): an `RLIMIT_FSIZE` branch macOS does not take, whose
+      macOS branch fails the write in Python (a patched write helper raising
+      `EFBIG` or `ENOSPC`); tests skipped on macOS for another stated reason;
+      a call that only restores the previous limit.

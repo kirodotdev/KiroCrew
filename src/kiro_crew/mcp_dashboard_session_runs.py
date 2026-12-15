@@ -903,9 +903,9 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
-        if refused.body.get("transport_error"):
-            # The teardown can outlast the client's wait and still finish, and a
-            # repeat then finds no open session, so this is no refusal.
+        if refused.body.get("transport_error") or refused.body.get("server_fault"):
+            # The teardown can outlast the client's wait, or the route can raise
+            # after it, and still finish; a repeat then finds no open session.
             return lost_reply_error(
                 "close",
                 CLOSE_MAY_STILL_LAND,
@@ -1564,8 +1564,11 @@ def _dispatch_create_fields(args: dict[str, Any], item_id: str) -> dict[str, Any
 
 
 def _dispatch_outcome(refused: DashboardError) -> tuple[str, str]:
-    """``(outcome, code)`` of a failed step: a lost reply is never a refusal."""
-    if refused.body.get("transport_error"):
+    """``(outcome, code)`` of a failed step: a lost reply is never a refusal.
+
+    Nor is a route that raised (``server_fault``): it may have acted first.
+    """
+    if refused.body.get("transport_error") or refused.body.get("server_fault"):
         return "outcome_unknown", ""
     return "refused", refused.code
 

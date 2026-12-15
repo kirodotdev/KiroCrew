@@ -23,6 +23,7 @@ from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
@@ -531,9 +532,10 @@ def _build_snapshot(
             # Lock the archive down BEFORE it is published: it can hold sel_hmac.key, and
             # tarfile does not create it 0600. restrict_to_owner fails loud (chmod_safe
             # would swallow OSError), so a failure publishes nothing. A same-directory
-            # rename keeps the Windows owner-only ACE.
+            # rename keeps the Windows owner-only ACE. It retries the Windows sharing
+            # violation a scanner holding the fresh temp causes, as the restore does.
             platform_compat.restrict_to_owner(str(tmp_tar))
-            tmp_tar.rename(outfile)
+            replace_with_retry(tmp_tar, outfile)
         except BaseException:
             tmp_tar.unlink(missing_ok=True)
             raise

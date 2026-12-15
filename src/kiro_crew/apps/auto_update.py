@@ -465,7 +465,7 @@ def _ledger_path() -> Path:
 #: ledger write that fails (a full or read-only data home) must not turn a
 #: settled version back into a candidate: the next check would rebuild and
 #: restart the app and post the same note again, every interval. The disk copy
-#: is what survives a restart; this copy is what survives a failed write.
+#: is what survives a restart; this copy is what survives a failed or skipped write.
 _RECORDED: dict[str, dict[str, str]] = {}
 
 
@@ -475,10 +475,22 @@ def read_ledger() -> dict[str, dict[str, str]]:
     An unreadable file reads as empty, which fails toward one repeated note,
     never toward a silent skip.
     """
+    try:
+        text = _ledger_path().read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        text = ""
+    return _records_over(text)
+
+
+def _records_over(text: str) -> dict[str, dict[str, str]]:
+    """This process's records over the entries of the ledger document *text*.
+
+    A document that is not a JSON object reads as empty.
+    """
     on_disk: dict[str, dict[str, str]] = {}
     try:
-        data = json.loads(_ledger_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(text)
+    except ValueError:
         data = {}
     if isinstance(data, dict):
         on_disk = {
@@ -497,16 +509,34 @@ def record(name: str, version: str, outcome: str, *, attempts: int = 0) -> None:
     """Store *outcome* for *name* at *version*, in memory and on disk. Never raises.
 
     *attempts* counts the failed tries at *version*; it is stored only for ``failed``.
+    The write replaces the whole file, so it starts from its own read of the file,
+    retried through a Windows sharing violation. A missing or malformed file reads
+    as empty, as in :func:`read_ledger`. Any other read error leaves the file as it
+    is: writing back an empty base would erase every other app's settled outcome.
     """
-    from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 
     entry = {"version": version, "outcome": outcome}
     if attempts:
         entry["attempts"] = str(attempts)
     _RECORDED[name] = entry
-    ledger = read_ledger()
+    path = _ledger_path()
     try:
-        atomic_write(_ledger_path(), json.dumps(ledger, indent=2, sort_keys=True) + "\n")
+        text = read_bytes_with_retry(path).decode("utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        text = ""
+    except OSError:
+        logger.warning(
+            "app auto-update: could not read %s, so left it as it is; this run "
+            "remembers %s %s. If this repeats, repair or remove that file.",
+            LEDGER_FILENAME,
+            name,
+            version,
+            exc_info=True,
+        )
+        return
+    try:
+        atomic_write(path, json.dumps(_records_over(text), indent=2, sort_keys=True) + "\n")
     except OSError:
         logger.warning(
             "app auto-update: could not write the ledger; this run remembers %s %s",

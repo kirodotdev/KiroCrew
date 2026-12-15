@@ -10,7 +10,7 @@ scrubbed before they land beside a trusted frame, and every name callers rebind 
 :mod:`kiro_crew.context` is read through it at call time.
 
 Builder state read: ``hooks``, ``skills``, ``conversation_log``, ``channel_history``,
-``_decisions_loop``, ``_session_memory_modes`` and the audit bounds
+``dashboard_state``, ``_decisions_loop``, ``_session_memory_modes`` and the audit bounds
 ``_SKILL_DELIVERY_AUDIT_NAMES`` and ``_SKILL_DELIVERY_AUDIT_NAME_LEN``. Every other step
 goes through the builder's own methods, so a class or instance patch of one of them
 applies.
@@ -513,7 +513,9 @@ def build_message(
             if not ctx._desk_withheld(execution_context, desk_member):
                 from kiro_crew import dashboard_agentic
 
-                _dashboard_notice = dashboard_agentic.unresolved_notice(_member_slug, member)
+                _dashboard_notice = dashboard_agentic.unresolved_notice(
+                    _member_slug, member, getattr(self, "dashboard_state", None)
+                )
                 if _dashboard_notice:
                     parts.append(_dashboard_notice + "\n\n")
 

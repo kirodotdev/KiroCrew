@@ -109,23 +109,53 @@ const AMBIGUOUS_FENCE_LINE_RE = /^[ \t>+*\-\p{Nd}.)]{0,40}(`{3,}|~{3,})/u
 export function inOpenFence(text: string, idx: number): boolean {
   let openRun: string | null = null
   for (const line of text.slice(0, idx).split('\n')) {
-    const m = FENCE_DELIM_LINE_RE.exec(line)
-    if (!m) {
-      if (openRun === null && AMBIGUOUS_FENCE_LINE_RE.test(line)) return true
-      continue
-    }
-    if (openRun === null) openRun = m[1]
-    // CommonMark 4.5: a CLOSING fence may not carry an info string — only
-    // whitespace may follow the run; a fence-lookalike with trailing text
-    // inside an open fence is literal code, not a closer.
-    else if (
-      m[1][0] === openRun[0] &&
-      m[1].length >= openRun.length &&
-      gatewayStrip(line.slice(m.index + m[0].length)) === ''
-    )
-      openRun = null
+    const next = fenceAfter(openRun, line)
+    if (next === undefined) return true
+    openRun = next
   }
   return openRun !== null
+}
+
+/** The run of the fence open after `line` (`null` outside every fence), or `undefined` for an
+ *  AMBIGUOUS candidate met outside every fence, which ends the walk. Mirrors _FenceWalk.feed. */
+function fenceAfter(openRun: string | null, line: string): string | null | undefined {
+  const m = FENCE_DELIM_LINE_RE.exec(line)
+  if (!m) return openRun === null && AMBIGUOUS_FENCE_LINE_RE.test(line) ? undefined : openRun
+  if (openRun === null) return m[1]
+  // CommonMark 4.5: a CLOSING fence may not carry an info string — only
+  // whitespace (Python's set, as the gateway reads it) may follow the run; a
+  // fence-lookalike with trailing text inside an open fence is code, not a closer.
+  const closes =
+    m[1][0] === openRun[0] &&
+    m[1].length >= openRun.length &&
+    gatewayStrip(line.slice(m.index + m[0].length)) === ''
+  return closes ? null : openRun
+}
+
+/** The `[start, end)` of each closed code fence's inner lines in `text`, in order, by the rules
+ *  option_marker_scan.closed_fence_spans states and this mirrors: only a fence the walk pairs for
+ *  certain counts, and as in CommonMark only `\n` and `\r` end a line (not U+2028 or U+2029). */
+export function closedFenceSpans(text: string): [number, number][] {
+  const spans: [number, number][] = []
+  if (!text.includes('```') && !text.includes('~~~')) return spans
+  let openRun: string | null = null
+  let [pos, inner, indent] = [0, 0, 0]
+  for (const line of text.split(/[\n\r]/)) {
+    const next = fenceAfter(openRun, line)
+    if (next === undefined || (openRun === null && /^[ \t>+*\-\p{Nd}.)]{0,40}<[A-Za-z/!?]/u.test(line))) break
+    const lead = line.slice(0, line.length - line.replace(/^[ \t]+/, '').length)
+    if (lead.includes('\t') && (openRun === null) !== (next === null)) break
+    if (openRun === null && next !== null) {
+      if (next[0] === '`' && line.slice(lead.length + next.length).includes('`')) break
+      inner = pos + line.length + 1
+      indent = lead.length
+    } else if (openRun !== null && lead !== line && !lead.includes('\t') && lead.length < indent) break
+    else if (openRun !== null && next === null && !/^[ \t]*(`+|~+)[ \t]*$/.test(line)) break
+    else if (openRun !== null && next === null) spans.push([inner, pos])
+    openRun = next
+    pos += line.length + 1
+  }
+  return spans
 }
 
 /** Strip the trailing marker block — fence-guarded: a tail inside an

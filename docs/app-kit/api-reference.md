@@ -16,8 +16,8 @@ How you talk to the Gateway depends on where your code runs:
   `kirocrew-client` package, carried in this repository under
   `packages/kirocrew-client-py/`. Its App Kit client is async (`aiohttp`), it also
   carries a preview Crew API client, and it has no dependency on
-  the Kiro Crew main package, but it is not published to PyPI — use it from a source
-  checkout. See the [Python Client](#python-client) section.
+  the Kiro Crew main package. It is released to PyPI as a pre-release
+  (`pip install --pre kirocrew-client`). See the [Python Client](#python-client) section.
 - **Node.js / Electron apps** — call the Gateway REST/WS endpoints directly via
   `fetch()` / a WebSocket. Selected endpoint paths are in
   [Gateway REST API Endpoints](#gateway-rest-api-endpoints).
@@ -26,12 +26,11 @@ There is no published TypeScript gateway-client npm package, and none is planned
 here — the camelCase names used throughout the sections below are **labels for
 Gateway endpoints**, not callable methods. Read them as endpoint identifiers.
 The `@kirocrew/app-sdk` hooks are real and callable — see the next section; they
-resolve from the host import map. The `kirocrew-client` Python package is **not
-published**: it lives in this repository under `packages/kirocrew-client-py/`, is
-outside the installed distribution, and has no release on PyPI, so `pip install
-kirocrew-client` does not work. Use it from a source checkout, or call the
-endpoints directly with `fetch` or `aiohttp`. Its method list is in
-[Python Client](#python-client).
+resolve from the host import map. The `kirocrew-client` Python package lives in
+this repository under `packages/kirocrew-client-py/`, is outside the installed
+distribution, and is released to PyPI as a pre-release: `pip install --pre
+kirocrew-client`. You can also call the endpoints directly with `fetch` or
+`aiohttp`. Its method list is in [Python Client](#python-client).
 
 ## App SDK Hooks (dashboard UI)
 
@@ -1883,6 +1882,10 @@ a frontend consumer to extract:
 | `[STEERING steer-<id>: …]` | the agent acknowledging a mid-turn steer |
 | `[GRILL: {json}]` | a conductor's proposed worker discussion, drawn by the dashboard as an editable card (one line of its own; invalid JSON, a field over its cap or a second marker leaves the line as prose) |
 
+A marker line inside a closed code fence is a sample shown as code: `parseOptions` leaves it in
+`text` and offers no choices from it, as the gateway reads a finished reply. One in an unclosed
+fence, or after a line that leaves the pairing in doubt (such as a fence on a list line), counts.
+
 Two failure modes matter, and both are the consumer's responsibility. Render the text unparsed and
 the user reads machine syntax. Strip the marker without offering the choices and the user's options
 are **deleted** — worse than leaving them visible, because the text is gone too.
@@ -2123,7 +2126,7 @@ that genuinely needs live app state is supplied by the host as an entry.
 ## Gateway API Surface
 
 The sections below name the Gateway API surface by the method of the
-source-only `kirocrew-client` Python package that wraps each route.
+`kirocrew-client` Python package that wraps each route.
 [Method Reference](#method-reference) gives the route each method calls. From
 any other language, call the route directly — the paths are in
 [Gateway REST API Endpoints](#gateway-rest-api-endpoints).
@@ -5269,9 +5272,16 @@ Use these main-package helpers in Python app backends:
 ## Python Client
 
 Standalone async client using `aiohttp`, carried in this repository under
-`packages/kirocrew-client-py/`. It is not published to PyPI or included in the
-main wheel. Install it from a source checkout; it covers part of the Gateway API
-surface documented above.
+`packages/kirocrew-client-py/`. It is not included in the main wheel. It covers
+part of the Gateway API surface documented above. It is released to PyPI as
+`kirocrew-client`, as a pre-release:
+
+```bash
+python -m pip install --pre kirocrew-client
+```
+
+Until its first release is on PyPI, or to use changes that are not released,
+install it from a source checkout:
 
 ```bash
 python -m pip install -e /path/to/KiroCrew/packages/kirocrew-client-py
@@ -5535,7 +5545,7 @@ the routes on.
 
 ## Gateway REST API Endpoints
 
-The `useAppApi()` hook can call declared paths, while the source-only Python
+The `useAppApi()` hook can call declared paths, while the Python
 client wraps the subset named below. These API routes require the appropriate
 dashboard, app, or internal credential; a bare `curl` request is not authenticated.
 

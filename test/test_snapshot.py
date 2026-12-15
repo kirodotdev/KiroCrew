@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import snapshot_helpers
 from snapshot_helpers import unpinnable_argv
+from windows_sim import atomic_write_retries_as_on_windows, unlink_sharing_violation
 
 from conftest import requires_o_nofollow, requires_symlinks
 from kiro_crew import snapshot as snapshot_mod
@@ -1345,6 +1346,68 @@ class TestTheArchiveIsLockedDownBeforeItIsPublished:
         assert tarball.is_file()
         if os.name == "posix":
             assert tarball.stat().st_mode & 0o777 == 0o600, oct(tarball.stat().st_mode)
+
+
+class TestAHeldTempArchiveIsWaitedOut:
+    """On Windows a scanner holding the new ``.tar.gz.tmp`` refuses its rename for a moment.
+
+    The publish retries that window the way the restore and memory-backup publishes do.
+    """
+
+    @pytest.fixture
+    def held(self, tmp_path, monkeypatch):
+        """The output folder, and how many publish attempts are refused (``left``).
+
+        Both rename primitives fault, so the same test runs against main's bare rename.
+        """
+        src = tmp_path / "src"
+        _setup_fake_kirocrew(src)
+        monkeypatch.setenv("KIROCREW_HOME", str(src))
+        hold = {"left": 0, "tries": 0}
+
+        def _refused_while_held(move):
+            def _move(source, target, *args, **kwargs):
+                if str(source).endswith(".tar.gz.tmp"):
+                    hold["tries"] += 1
+                    if hold["left"]:
+                        hold["left"] -= 1
+                        raise PermissionError(13, "The file is in use", str(source))
+                return move(source, target, *args, **kwargs)
+
+            return _move
+
+        monkeypatch.setattr(os, "replace", _refused_while_held(os.replace))
+        monkeypatch.setattr(os, "rename", _refused_while_held(os.rename))
+        with atomic_write_retries_as_on_windows():
+            yield tmp_path / "out", hold
+
+    def test_a_short_hold_ends_with_the_archive_published(self, held):
+        out, hold = held
+        hold["left"] = 3
+        assert snapshot_main([str(out)] + unpinnable_argv()) == 0
+        assert len(list(out.glob("kirocrew-snapshot-*.tar.gz"))) == 1
+        assert not list(out.glob("*.tmp"))
+        assert hold["tries"] == 4
+
+    def test_a_hold_past_the_retry_fails_as_before(self, held, capsys):
+        # The holder lets go once the publish has given up, so the cleanup removes the temp.
+        out, hold = held
+        hold["left"] = 10_000
+        assert snapshot_main([str(out)] + unpinnable_argv()) == 1
+        assert "No snapshot was written: permission denied" in capsys.readouterr().out
+        assert not list(out.glob("kirocrew-snapshot-*.tar.gz"))
+        assert not list(out.glob("*.tmp"))
+
+    def test_a_hold_that_outlasts_the_cleanup_leaves_the_temp_as_before(self, held, capsys):
+        # A holder still open refuses the delete as well, so the owner-only temp stays, as on
+        # main: the cleanup is not retried.
+        out, hold = held
+        hold["left"] = 10_000
+        with unlink_sharing_violation(match=".tar.gz.tmp", times=10_000):
+            assert snapshot_main([str(out)] + unpinnable_argv()) == 1
+        assert "No snapshot was written: permission denied" in capsys.readouterr().out
+        assert not list(out.glob("kirocrew-snapshot-*.tar.gz"))
+        assert len(list(out.glob("*.tar.gz.tmp"))) == 1
 
 
 class TestMergeRestoreLocksBeforePublish:
