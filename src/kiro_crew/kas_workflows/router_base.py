@@ -254,6 +254,10 @@ class PendingApproval:
     #: The tool gate held it (a moved Bot's held rule): no approval mode or grant
     #: answers it, only a person.
     gate_held: bool = False
+    #: Held only by the question before a cloud command that cannot be undone
+    #: (``policy.StepGate.soft_only``): turning YOLO on where it reaches the run
+    #: judges it again (``router_gate.recheck_pending``).
+    soft_held: bool = False
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 

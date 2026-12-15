@@ -440,7 +440,10 @@ no-answer reply (`router_gate._run_refusal`).
    Crew restarts: a step of such a run reattached after a restart, or of one whose
    mark the `MAX_ROUTED_RUNS` bound dropped, asks once, as a person's run does)
    (`security.soft_confirm`, its audit row written at admission as before, and no
-   Trust sweep approving it), a first use of the
+   Trust sweep approving it; a request held by this question alone is marked
+   `soft_held`, and turning YOLO on judges it again and approves it only where the
+   chat's mode reader then says a live YOLO reaches the run and nothing else holds
+   or refuses it), a first use of the
    AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64

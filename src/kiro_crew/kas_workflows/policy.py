@@ -209,6 +209,9 @@ class StepGate:
     refusal: str | None = None
     #: A moved Bot's held rule covers the call: only a person may allow it.
     held: bool = False
+    #: Held only by the one question before a cloud command that cannot be undone
+    #: (``security.soft_confirm``): turning YOLO on may answer it.
+    soft_only: bool = False
 
 
 #: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
@@ -317,7 +320,8 @@ async def step_gate(
     path fires them once and re-judges an overridden call on the gate alone, and
     the unattended audit row was written once with them. With *soft_confirm_asks* (the
     router passes it unless a live YOLO reaches the chat) a cloud command that
-    cannot be undone holds the call for a person too, as on the chat's own turn.
+    cannot be undone holds the call for a person too, as on the chat's own turn; a
+    call held by that alone is marked ``soft_only``.
     Fails closed: a gate that cannot be built and a hook fire that raises both
     refuse.
     """
@@ -361,7 +365,10 @@ async def step_gate(
             event, session_key=session_key, agent=agent, surface="workflow"
         )
     phrases = await person_ask.held_phrases(copy.copy(event), soft_confirm=soft_confirm_asks)
-    return StepGate(held=held or bool(phrases))
+    return StepGate(
+        held=held or bool(phrases),
+        soft_only=not held and phrases == [soft_confirm.HELD_PHRASE],
+    )
 
 
 def deny_reason(command: str) -> str | None:

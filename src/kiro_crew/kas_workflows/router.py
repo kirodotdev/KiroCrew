@@ -820,7 +820,7 @@ class KasWorkflowRouter:
         # The chat turn's identity and checks, once, before the request can be
         # granted, auto-approved or held: every allow path starts here, a plan
         # handoff's included (router_gate).
-        refusal, gate_held, gate_event = await self._step_refusal(
+        refusal, gate_held, gate_event, soft_held = await self._step_refusal(
             params, owner, plan=is_plan, identity=identity
         )
         # The switch read again: the gate's hooks can run for seconds.
@@ -882,6 +882,7 @@ class KasWorkflowRouter:
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),
             gate_held=gate_held,
+            soft_held=soft_held,
             claim=claim,
         )
         self._pending[approval.key] = approval

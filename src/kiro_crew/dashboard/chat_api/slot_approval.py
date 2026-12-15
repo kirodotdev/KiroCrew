@@ -848,10 +848,10 @@ async def apply_approval_mode(
     await finish_approval_change(state)
     # A Kiro Workflows step that asked under a chat's previous mode is judged
     # again, and approved only in a chat whose own held calls the sweep above
-    # approved.
+    # approved; turning YOLO on also answers a step only its cloud question holds.
     from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
 
-    await recheck_step_approvals(swept)
+    await recheck_step_approvals(swept, yolo_on=swept if mode == "yolo" else ())
     return web.json_response({"ok": True, "mode": mode})
 
 

@@ -52,7 +52,7 @@ async def test_a_mode_change_rechecks_held_step_approvals(state, mode, approving
         async with TestClient(TestServer(_app(state))) as client:
             resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": "s1"})
             assert resp.status == 200
-    recheck.assert_awaited_once_with(approving)
+    recheck.assert_awaited_once_with(approving, yolo_on=())
 
 
 @pytest.mark.asyncio

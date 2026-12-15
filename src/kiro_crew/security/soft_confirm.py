@@ -22,7 +22,9 @@ ask (not under YOLO, not in an app's chat no person has opened, and not in a run
 a monitor's self-wake turn started), and writes the row too. That a self-wake turn
 started a run is kept in memory until Kiro Crew restarts, for the latest
 ``MAX_ROUTED_RUNS`` such runs, so a step of a run reattached after a restart, or
-of one past that bound, asks its person as a step of a person's run does.
+of one past that bound, asks its person as a step of a person's run does. Turning
+YOLO on while such a step waits judges it again: it goes ahead only where YOLO then
+reaches its run and nothing else holds it.
 
 Matching reads the parsed command (``shell_commands.read_commands``), never the raw
 text, so a command that only mentions another (``echo``, ``grep``, a commit
