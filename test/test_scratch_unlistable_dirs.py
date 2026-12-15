@@ -36,8 +36,9 @@ WRITTEN = 1_700_000_000.0
 DAY = 86_400.0
 #: A sweep clock three days after the fixtures were written: past every idle grace.
 LATER = WRITTEN + 3 * DAY
-#: A pid no process has.
-DEAD = 2**22 - 1
+#: Owner pids the sweep's liveness probe is told are dead and alive (see ``scratch_root``).
+DEAD = 4_242
+LIVE = 4_343
 
 
 def _age(tree: Path) -> None:
@@ -63,6 +64,7 @@ def scratch_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     home.mkdir()
     monkeypatch.setattr(sc, "config_dir", lambda: home)
     monkeypatch.setattr(sc.agent_scratch_users, "scratch_users", lambda root, keys: {})
+    monkeypatch.setattr(sc, "_pgroup_alive", lambda pid: pid == LIVE)
     return home / "scratch"
 
 
@@ -152,7 +154,7 @@ class TestScratchSweep:
     def test_a_live_owner_keeps_it(self, scratch_root: Path) -> None:
         tree = _dead_tree("live")
         os.chmod(tree / "fx" / "locked", stat.S_IRWXU)
-        sc.record_owner(tree, os.getpgrp())
+        sc.record_owner(tree, LIVE)
         _age(tree)
         _lock(tree / "fx" / "locked")
 
@@ -242,7 +244,7 @@ class TestRemoval:
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "keep").write_text("x")
-        os.chmod(outside, 0o500)
+        os.chmod(outside, stat.S_IRUSR | stat.S_IXUSR)
         tree = tmp_path / "t"
         locked = tree / "locked"
         locked.mkdir(parents=True)
@@ -251,17 +253,41 @@ class TestRemoval:
 
         assert pcf.rmtree_force(tree) is True
         assert (outside / "keep").read_text() == "x"
-        assert stat.S_IMODE(os.lstat(outside).st_mode) == 0o500
+        assert stat.S_IMODE(os.lstat(outside).st_mode) == stat.S_IRUSR | stat.S_IXUSR
 
     def test_the_root_is_left_as_it_is(self, tmp_path: Path) -> None:
         tree = tmp_path / "t"
         (tree / "locked").mkdir(parents=True)
         _lock(tree / "locked")
-        os.chmod(tree, 0o700)
+        os.chmod(tree, stat.S_IRWXU)
 
         assert platform_compat.grant_owner_dir_access(tree) == []
-        assert stat.S_IMODE(os.lstat(tree).st_mode) == 0o700
+        assert stat.S_IMODE(os.lstat(tree).st_mode) == stat.S_IRWXU
         assert stat.S_IMODE(os.lstat(tree / "locked").st_mode) == stat.S_IRWXU
+
+    def test_more_sibling_dirs_than_the_descriptor_limit_are_all_opened(
+        self, tmp_path: Path
+    ) -> None:
+        resource = pytest.importorskip("resource")
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        limit = max(int(fd) for fd in os.listdir("/dev/fd")) + 17
+        if soft != resource.RLIM_INFINITY and soft <= limit:
+            pytest.skip("the descriptor limit is already too low to lower")
+        tree = tmp_path / "t"
+        siblings = [tree / f"s{i:04d}" for i in range(limit + 8)]
+        for sibling in siblings:
+            (sibling / "locked").mkdir(parents=True)
+            _lock(sibling / "locked")
+
+        resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+        try:
+            shut = platform_compat.grant_owner_dir_access(tree)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+        assert shut == []
+        for sibling in siblings:
+            assert stat.S_IMODE(os.lstat(sibling / "locked").st_mode) & stat.S_IRWXU == stat.S_IRWXU
 
 
 class TestSiblingSweeps:
