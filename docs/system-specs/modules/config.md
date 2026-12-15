@@ -2309,7 +2309,14 @@ it lists before the builders run, so those reach their builders in range, and
 clears. So do `_coerced_section`'s notice that a whole section is not a JSON object, the
 loader's checks of `publish.allowed_destinations`, `workspaces`, the `memory_stores`
 names and `default_memory_store`, and its notice that a degraded load skips the
-write-back.
+write-back. Readers the build calls from outside the section owners use the same set,
+each on its own logger: `resolve_selected_backend` (an `agent.acp_backend` that is not
+selectable), `coerce_spec_pins`, `coerce_branch_prefix` (`agent.member_branch_prefix`),
+`coerce_project_profiles` and the `session_environments` `load_*` readers.
+`resolve_selected_backend`, `coerce_spec_pins` and the `session_environments` readers
+also run outside a load (a run-time backend pick, an `AgentConfig` built directly, a
+dashboard config write), and the set covers those calls too: a line already logged
+since the last disk read is not logged again, and a line with different text is.
 A channel's `soft_threshold_pct`/`hard_threshold_pct` report through `read` as well,
 the soft read bounded by the hard value (`_threshold_pair`); the `agent` start widths
 (`session_start_concurrency` and its two siblings) through `read`'s bounds; and
