@@ -151,11 +151,13 @@ def _file_in_the_way(path: str) -> str | None:
         ancestors.append(parent)
         parent = os.path.dirname(parent)
     for ancestor in reversed(ancestors):
+        # One ``stat`` per name, read as ``exists`` and ``isdir`` would read it.
         try:
-            if os.path.exists(ancestor) and not os.path.isdir(ancestor):
-                return ancestor
-        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
-            return None
+            mode = os.stat(ancestor).st_mode
+        except (OSError, ValueError):
+            continue
+        if not stat.S_ISDIR(mode):
+            return ancestor
     return None
 
 

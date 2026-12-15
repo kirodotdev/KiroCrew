@@ -115,7 +115,7 @@ from kiro_crew.sandbox_workspace import (
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -893,10 +893,35 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     app_dir_pins: dict[str, str] = {}
     app_dir_ids: set[str] = set()
 
-    def _is_app_dir_pin(pin: str) -> bool:
-        # A link entry is pinned as itself (moving it retargets what resolves through
-        # it), so it stays with the pins placed first; only the directory moves.
-        return not os.path.islink(pin) and os.path.realpath(pin) in app_dir_ids
+    def _realpaths(paths: Iterable[str]) -> list[str]:
+        # ``os.path.realpath`` of each, walked through this build's ``links`` record, so
+        # the entries a few hundred paths under one home share (a linked ``/home/<user>``
+        # included) are read once for this build, not once per path. Nothing is kept past
+        # the build: each one still reads the host now. A path the walk does not reach
+        # (a missing name, a link chain it gives up on) goes to ``os.path.realpath``.
+        # A missing name is kept as spelled under its parent's answer, as non-strict
+        # ``realpath`` keeps it, so an app folder not created yet costs no fresh walk.
+        def _real(path: str) -> str:
+            if os.sep == "/" and path.startswith("/") and not path.startswith("//"):
+                if path != os.sep and os.path.normpath(path) == path:
+                    reached: list[str] = []
+                    _resolution_entries(path, links, reached)
+                    if reached:
+                        return reached[0]
+                    if not os.path.lexists(path):
+                        return os.path.join(_real(os.path.dirname(path)), os.path.basename(path))
+            return os.path.realpath(path)
+
+        return [_real(path) for path in paths]
+
+    def _app_dir_pins_in(pins: Iterable[str]) -> set[str]:
+        # The pins that are an app's folder. A link entry is pinned as itself (moving it
+        # retargets what resolves through it), so it stays with the pins placed first;
+        # only the directory moves. No declaring app means no pin is one: nothing to read.
+        if not app_dir_ids:
+            return set()
+        folders = [pin for pin in dict.fromkeys(pins) if not os.path.islink(pin)]
+        return {pin for pin, real in zip(folders, _realpaths(folders)) if real in app_dir_ids}
 
     if namespace:
         # A declared leaf is ``apps/<app>/data/<entry>`` (crew-relative, ``/``-separated
@@ -911,18 +936,19 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             )
             if name and not name.startswith(".") and rest.startswith("data/")
         }
-        app_dir_ids = {
-            os.path.realpath(target)
-            for target in (
-                *(
-                    os.path.join(home, f"{prefix}/{rel}")
-                    for prefix in _CREW_HOME_PREFIXES
-                    for rel in app_dirs
-                ),
-                *_relocated_crew_targets(tuple(sorted(app_dirs))),
+        app_dir_ids = set(
+            _realpaths(
+                (
+                    *(
+                        os.path.join(home, f"{prefix}/{rel}")
+                        for prefix in _CREW_HOME_PREFIXES
+                        for rel in app_dirs
+                    ),
+                    *_relocated_crew_targets(tuple(sorted(app_dirs))),
+                )
             )
-        }
-        after_masks = {g for g in readonly_ancestor_guards if _is_app_dir_pin(g)}
+        )
+        after_masks = _app_dir_pins_in(readonly_ancestor_guards)
         for guard in readonly_ancestor_guards:
             if guard in after_masks:
                 app_dir_pins.setdefault(os.path.realpath(guard), guard)
@@ -944,7 +970,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         else _literal_ancestor_guards(caller_parents)
     )
     # An app's folder is pinned AFTER the masks whichever list it came from (see above).
-    caller_after_masks = {g for g in caller_ancestor_guards if app_dir_ids and _is_app_dir_pin(g)}
+    caller_after_masks = _app_dir_pins_in(caller_ancestor_guards)
     for guard in caller_ancestor_guards:
         if guard in caller_after_masks:
             app_dir_pins.setdefault(os.path.realpath(guard), guard)
@@ -979,8 +1005,14 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # A declaring app's folder among them is pinned after the masks too, for the reason
     # above, whether or not the plan accepts the entry: one more pin costs one mount.
     if app_dir_ids:
+        operator_app_dir_set = _app_dir_pins_in(
+            pin for _entry, pins in operator_parent_pins for pin in pins
+        )
         operator_app_dirs = tuple(
-            pin for _entry, pins in operator_parent_pins for pin in pins if _is_app_dir_pin(pin)
+            pin
+            for _entry, pins in operator_parent_pins
+            for pin in pins
+            if pin in operator_app_dir_set
         )
         for pin in operator_app_dirs:
             app_dir_pins.setdefault(os.path.realpath(pin), pin)
@@ -1098,13 +1130,14 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
 
     caps = sandbox_plan.CAPABILITIES[request.backend]
     sources = sandbox_plan._mask_sources(sandbox_plan._tier_dirs(request, host, caps), host)
+    present = [source for source in sources if os.path.exists(source)]
     return dataclasses.replace(
         host,
         mask_target_spellings=tuple(
             dict.fromkeys(
                 resolved
-                for source in sources
-                if os.path.exists(source) and (resolved := os.path.realpath(source)) != source
+                for source, resolved in zip(present, _realpaths(present))
+                if resolved != source
             )
         ),
     )
