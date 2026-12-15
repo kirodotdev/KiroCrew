@@ -452,6 +452,7 @@ def hoist_servers_for_session(
             app_launches=app_launches,
             user_servers=False,
             registry_pointers=registry_pointers,
+            _waited_only=False,
         )
     if not hoisted:
         agents = out_agents if relaunched_in_block else custom_agents
