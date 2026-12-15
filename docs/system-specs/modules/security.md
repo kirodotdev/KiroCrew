@@ -5147,19 +5147,27 @@ floor, or off-until-the-owner-turns-it-on. Consequences of that split, all pinne
   length-capped window (`_DENY_FALLBACK_SCAN_MAX_CHARS`, 2000). The capped engine
   exists because Python's backtracking `re` cannot give exact semantics AND
   full-input AND ReDoS-safety at once, and it is required only for a pattern the
-  fragment matcher would UNDER-match: one with a top-level alternation, or whose
-  non-final fragments can over-consume across a `.*` gap. A pattern that splits
-  into **one** fragment (no top-level `.*`) needs neither trade-off — there is no
-  gap to backtrack across, so its single `re.search` is already exact AND
-  full-input — and it therefore takes the unbounded path whoever authored it:
+  fragment matcher would UNDER-match: one with a top-level alternation, or with a
+  part before a `.*` gap that is variable-width (a quantifier, group, alternation
+  or back-reference) or can match a line break; and for one with a possessive
+  `.*+` gap between two parts, which the walk would OVER-match by reading it as a
+  plain `.*`. A pattern that splits into **one** fragment (no top-level `.*`)
+  needs neither trade-off — there is no gap to backtrack across, so its single
+  `re.search` is already exact AND full-input. Nor does one whose every part
+  before a gap has a fixed width and cannot match a line break, `$` or `\Z`
+  (`wipe-tool .*--everything`): the leftmost match of such a part is also its
+  earliest-ending one, so a walk that keeps each gap inside one line, as the whole
+  regex's `.` does (`_line_walk`), matches exactly when the whole regex does
+  (`_exact_split`). Both take the unbounded path whoever authored them:
   built-in, edition-contributed, or user-added. This matters because a rule
   enforced over only a 2000-char prefix is bypassed by padding the command
   (`env PAD=<2001 chars> <denied cmd>`), which is not a guarantee the Settings
   panel should show as enforcing. So a contributed pattern that WOULD land on the
   capped engine is **skipped, not published** (`_matches_full_input`, the same
-  principle as the `is_safe_user_regex` screen above): an edition rewrites the gap
-  as a bounded class such as `[^;&|\n]*`, which keeps the pattern one fragment, or
-  uses the un-weakenable overlay if it truly needs the loose form. Note the gate
+  principle as the `is_safe_user_regex` screen above): an edition writes fixed
+  text before each gap, rewrites the gap as a bounded class such as `[^;&|\n]*`,
+  which keeps the pattern one fragment, or uses the un-weakenable overlay if it
+  truly needs the loose form. Note the gate
   evaluates shell segments separately, so a pad behind a `;` was never the
   exposure — only a pad inside the SAME segment as the needle.
 - **Discoverable in the panel.** A contributed row carries `source: "edition"` in
@@ -5219,8 +5227,8 @@ honour per-rule toggles:
   single-argument tag, so disabling mirror-all left the command blocked by its
   sibling — enabled-and-off with enforcement unchanged.
 - **The unbounded path is gated on backtracking cost, not just correctness.** A
-  single-fragment pattern gets full-input matching (no 2000-char cap) *only* if
-  `_polynomial_backtracking_prone` clears it. `_redos_prone` screens the
+  single-fragment pattern, or one the walk matches exactly, gets full-input
+  matching (no 2000-char cap) *only* if `_polynomial_backtracking_prone` clears it. `_redos_prone` screens the
   EXPONENTIAL family at publication; it deliberately passes the POLYNOMIAL one
   (`a+a+$`, `\w+\d+$`, `.*.*!`), which is harmless on a capped window and not
   harmless off it — measured, `a+a+$` against 2,000 characters takes ~3.5s, 4,000
