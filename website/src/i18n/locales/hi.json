@@ -8503,6 +8503,28 @@
       "retry_in": "{{wait}} में फिर कोशिश होगी।",
       "retrying_now": "अभी फिर कोशिश हो रही है।",
       "retry": "अभी फिर कोशिश करो"
+    },
+    "computerUseLive": {
+      "live": "लाइव · सिर्फ़ पढ़ना",
+      "last_screenshot": "आख़िरी स्क्रीनशॉट",
+      "reason_secure_field": "रुका है: पासवर्ड फ़ील्ड",
+      "reason_walk_incomplete": "रुका है: विंडो बहुत बड़ी",
+      "reason_window_unavailable": "रुका है: विंडो उपलब्ध नहीं",
+      "reason_minimized": "रुका है: विंडो मिनिमाइज़ है",
+      "reason_blank": "रुका है: विंडो खाली दिखती है",
+      "reason_denied_app": "रुका है: ऐप की अनुमति नहीं",
+      "reason_observation_withheld": "रुका है: स्क्रीनशॉट की अनुमति नहीं",
+      "reason_no_desktop_session": "रुका है: डेस्कटॉप सत्र नहीं",
+      "reason_screen_locked": "रुका है: स्क्रीन लॉक है",
+      "reason_not_responding": "रुका है: जवाब नहीं दे रही",
+      "reason_not_driving": "बंद: एजेंट खाली है",
+      "reason_consent_pending": "पहले स्क्रीनशॉट का इंतज़ार",
+      "reason_stalled": "बंद: कैप्चर बहुत धीमा",
+      "reason_busy": "बंद: दूसरी चैट लाइव है",
+      "reason_disabled": "बंद: Computer Use बंद है",
+      "reason_live_off": "बंद: लाइव दृश्य बंद",
+      "reason_unsupported": "यहाँ उपलब्ध नहीं",
+      "reason_other": "रुका है"
     }
   },
   "hooks": {
@@ -17163,7 +17185,9 @@
         "your_chat_sessions_were_restarted": "तुम्हारे चैट सत्र फिर से शुरू किए गए। तुम्हारे संदेश अब भी मौजूद हैं।",
         "keep_the_screen_awake_while_computer_use_runs": "Computer Use चलते समय स्क्रीन जगाए रखो",
         "keeps_the_display_on_while_the_agent_drives_your": "जब एजेंट तुम्हारा डेस्कटॉप चलाता है, तब और उसकी आखिरी कार्रवाई के बाद पाँच मिनट तक डिस्प्ले चालू रखता है।",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "यह स्क्रीन सेवर और स्क्रीन लॉक को भी शुरू होने से रोकता है, Mac पर तुम्हारे संगठन द्वारा सेट किया गया लॉक भी।"
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "यह स्क्रीन सेवर और स्क्रीन लॉक को भी शुरू होने से रोकता है, Mac पर तुम्हारे संगठन द्वारा सेट किया गया लॉक भी।",
+        "live_view": "एजेंट की विंडो का लाइव दृश्य",
+        "live_view_summary": "साथी इसे कभी नहीं देखते।"
       },
       "computerUseSetup": {
         "dialog_title": "Computer Use सेट अप करो",

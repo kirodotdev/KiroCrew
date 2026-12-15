@@ -7644,6 +7644,28 @@
       "retrying_now": "Şimdi yeniden deneniyor.",
       "retry": "Şimdi yeniden dene"
     },
+    "computerUseLive": {
+      "live": "Canlı · salt okunur",
+      "last_screenshot": "Son ekran görüntüsü",
+      "reason_secure_field": "Duraklatıldı: parola alanı",
+      "reason_walk_incomplete": "Duraklatıldı: çok büyük",
+      "reason_window_unavailable": "Duraklatıldı: pencere yok",
+      "reason_minimized": "Duraklatıldı: küçültüldü",
+      "reason_blank": "Duraklatıldı: pencere boş",
+      "reason_denied_app": "Duraklatıldı: izinsiz uygulama",
+      "reason_observation_withheld": "Duraklatıldı: görüntü yasak",
+      "reason_no_desktop_session": "Duraklatıldı: masaüstü yok",
+      "reason_screen_locked": "Duraklatıldı: ekran kilitli",
+      "reason_not_responding": "Duraklatıldı: yanıt vermiyor",
+      "reason_not_driving": "Durduruldu: ajan boşta",
+      "reason_consent_pending": "İlk görüntü bekleniyor",
+      "reason_stalled": "Durduruldu: çok yavaş",
+      "reason_busy": "Durduruldu: başka sohbette",
+      "reason_disabled": "Bilgisayar Kullanımı kapalı",
+      "reason_live_off": "Canlı görünüm kapalı",
+      "reason_unsupported": "Burada kullanılamıyor",
+      "reason_other": "Duraklatıldı"
+    },
     "startupModules": {
       "dismiss": "{{name}} için başlangıç bildirimini yeniden yüklemeye kadar kapat",
       "failed": "{{name}} başlatılamadı.",
@@ -18683,7 +18705,9 @@
         "takes_focus_and_cursor": "Odak + imleç",
         "the_app_lists_in_computer_use_json_could_not_be": "computer_use.json içindeki uygulama listeleri okunamadığından burada boş görünür. Dosya geçerli JSON olana kadar ajan, bu listeleri gerektiren her eylemi reddeder.",
         "your_chat_sessions_were_restarted": "Sohbet oturumlarınız yeniden başlatıldı. Mesajlarınız yerinde duruyor.",
-        "your_chat_sessions_were_restarted_so_this_takes": "Bunun hemen geçerli olması için sohbet oturumlarınız yeniden başlatıldı. Mesajlarınız yerinde duruyor."
+        "your_chat_sessions_were_restarted_so_this_takes": "Bunun hemen geçerli olması için sohbet oturumlarınız yeniden başlatıldı. Mesajlarınız yerinde duruyor.",
+        "live_view": "Ajan penceresinin canlı görünümü",
+        "live_view_summary": "Ekip arkadaşlarınız bunu hiçbir zaman görmez."
       },
       "computerUseSetup": {
         "action_failed": "Bu adım tamamlanamadı. {{productName}} uygulamasının hâlâ çalıştığından emin olun, ardından yeniden deneyin.",

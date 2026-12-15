@@ -1293,6 +1293,8 @@ Limits for driving native desktop apps; see [Computer Use](computer-use.md).
 | `computer_use.attach_screenshot` | Capture the target window and relay the image path alongside the tree. The accessibility tree is always the primary channel. | `true` |
 | `computer_use.screenshot_jpeg_quality` | JPEG quality 1-100 for the screenshot. | `55` |
 | `computer_use.refresh_diff` | Let an action's refreshed tree list only the rows that changed since the window's last state, when every index stayed put; otherwise the whole tree is sent. macOS and Windows only. Off sends the whole tree every time. | `false` |
+| `computer_use.live.enabled` | Stream the window a session drives to its Computer Use panel while you watch it, instead of showing only the agent's screenshots. Each frame passes the same checks as the agent's own screenshot, and only the machine owner's dashboard gets frames. | `false` |
+| `computer_use.live.max_fps` | Frame-rate ceiling of that stream: `1`, `2` or `5`. A large window streams slower, because each frame reads the window first. | `5` |
 
 ### Decision model
 

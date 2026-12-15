@@ -33,11 +33,11 @@ agent turn ──MCP browser(op, args)──▶ ops ──▶ supervisor.call(<h
 | Part | Where |
 |---|---|
 | Driver install, environment fence, browser discovery, relay, supervisor, helper worker, status and install routes | the `browser_harness` package: `env.py`, `install.py`, `build_deps.py`, `chromium.py`, `discover.py`, `relay.py`, `supervisor.py`, `chromium_stderr.py`, `helper_worker.py`; `dashboard/handlers/browser_harness_status.py` |
-| Screencast, adaptive ladder, takeover input, the live hub, the card's routes and the `browser_live` event | `screencast.py`, `takeover.py`, `live_hub.py` in that package; `dashboard/handlers/browser_live.py` |
+| Screencast, adaptive ladder, takeover input, the live hub, the card's routes and the `browser_live` event | `screencast.py`, `takeover.py`, `live_hub.py` in that package; `dashboard/handlers/browser_live.py`; the binary frame codec and common header every live view shares in the top-level `live_frames.py` |
 | The `browser` MCP tool's ops, the snapshot walker and the op route that also drives the card | `mcp_tools/browser.py`, `ops.py`, `snapshot_walker.js` in that package; `dashboard/handlers/browser_ops.py` |
 | An app page's media buttons on its own agent's tab | `media.py` in that package; `dashboard/handlers/browser_media.py` |
 | Quick asks, the Secrets-vault sign-in, turn replay, decision-model help and the fast loop | `quick_ask.py`, `vault_fill.py`, `recording.py`, `decide.py`, `reflex.py`, `reflex_space.py`, `reflex_realtime.py` in that package; `dashboard/handlers/browser_ask.py`, `dashboard/handlers/browser_recordings.py` |
-| The live card in the transcript | `BrowserLiveCard*.tsx` under the chat page, the `useBrowserLive*` hooks, and the binary-frame branch of `useWebSocket.ts` |
+| The live card in the transcript | `BrowserLiveCard*.tsx` under the chat page, the `useBrowserLive*` hooks, the binary-frame branch of `useWebSocket.ts`, and the shared frame decoder and paint pump in `website/src/live/` (`liveFrame.ts`, `livePaint.ts`) |
 | Settings → Browser and the Preview tab | `website/src/pages/settings/Browser*.tsx`, `config/sections_browser.py`, `website/src/components/WebPreviewPanel*.tsx` |
 | What goes into Kiro's Chromium before the first op: the edition credential seam | `credentials.py` and `credential_files.py` in that package; the `browser_credentials` platform slot |
 | Screenshot directory, retired keys, doctor row, Preview tab's native view | `browser_snapshots.py`, `config/resolution.py`, `doctor_checks/install.py`, `website/electron/browser-view.js` |
@@ -1150,7 +1150,8 @@ binds to its own turn's tool rows (the bind window compares the row's timestamp
 with them), however long ago the turn ran. A running card whose record already finished takes it only when its anchor row sits inside that window; otherwise
 it stays unbound until its own turn's record arrives. With the gateway's start the window
 opens only 10 s before it (`BIND_LEAD_MS`): the row is the call that opened the
-turn, so an earlier turn's row, mounted first after a reload, cannot claim it. Frames are BINARY messages: a
+turn, so an earlier turn's row, mounted first after a reload, cannot claim it. Frames are BINARY messages in the
+shared live-frame shape (`live_frames.py`, read by `website/src/live/liveFrame.ts`): a
 4-byte big-endian header length, a UTF-8 JSON header
 (`{"type":"browser_frame","session_key","stream","seq","w","h","mask":[[x,y,w,h],...]}`),
 then the JPEG bytes. `stream` names the screencast the frame came from and `seq`
@@ -1424,14 +1425,16 @@ folded. A browser row is recognised by the stamped `tool_name` when there is one
 otherwise by its pill text, which for the managed-MCP tool reads
 `Tool: @kirocrew-core/browser` (or the older wrench lead) -- the `@server/tool` form every MCP call arrives in; a new `turn_id` closes the previous record as done. Takeover grows the
 same element; it never swaps in another component. Frames are decoded from the
-binary message (the TS mirror of `decode_frame`, every field checked), acked ONCE
+binary message (`decodeBrowserFrame`: the shared `decodeLiveFrame` for `browser_frame`, then the
+mask; every field checked), acked ONCE
 per `(stream, seq)` even when no live turn shows them (so the relay never
 stalls), kept in a ring (1800 frames / 48 MB; only the newest two turns of a
 session keep theirs; an older finished card shows its turn's last recorded frame,
 found in the session's recordings list, which every such card shares with the big
 view as one cached read; the app SDK embed mounts no query client, so there each
 card reads the list itself) and painted to a `<canvas>` outside React's render
-cycle (`createImageBitmap`, newest frame wins, mask boxes after the image); the
+cycle (`createImageBitmap` through the shared newest-wins pump in `livePaint.ts`, mask boxes
+after the image); the
 first frame is the one React render, later frames none. While the person holds the
 takeover, the mask box under a click or tap whose reply names a focused password
 field also shows a ring, a still caret and one dot per character the card sent to it

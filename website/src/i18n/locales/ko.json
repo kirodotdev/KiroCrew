@@ -8342,6 +8342,28 @@
       "retry_in": "{{wait}} 후에 다시 시도해요.",
       "retrying_now": "지금 다시 시도하고 있어요.",
       "retry": "지금 다시 시도"
+    },
+    "computerUseLive": {
+      "live": "라이브 · 읽기 전용",
+      "last_screenshot": "마지막 스크린샷",
+      "reason_secure_field": "일시 중지: 비밀번호 입력란",
+      "reason_walk_incomplete": "일시 중지: 창이 너무 큼",
+      "reason_window_unavailable": "일시 중지: 창을 사용할 수 없음",
+      "reason_minimized": "일시 중지: 창 최소화됨",
+      "reason_blank": "일시 중지: 창이 비어 보임",
+      "reason_denied_app": "일시 중지: 허용되지 않은 앱",
+      "reason_observation_withheld": "일시 중지: 스크린샷 거부됨",
+      "reason_no_desktop_session": "일시 중지: 데스크톱 세션 없음",
+      "reason_screen_locked": "일시 중지: 화면 잠김",
+      "reason_not_responding": "일시 중지: 응답 없음",
+      "reason_not_driving": "중지됨: 에이전트 대기 중",
+      "reason_consent_pending": "첫 스크린샷 대기 중",
+      "reason_stalled": "중지됨: 캡처가 너무 느림",
+      "reason_busy": "중지됨: 다른 채팅 라이브 중",
+      "reason_disabled": "중지됨: 컴퓨터 사용 꺼짐",
+      "reason_live_off": "중지됨: 라이브 뷰 꺼짐",
+      "reason_unsupported": "여기서는 사용할 수 없음",
+      "reason_other": "일시 중지"
     }
   },
   "hooks": {
@@ -16717,7 +16739,9 @@
         "your_chat_sessions_were_restarted": "채팅 세션을 다시 시작했습니다. 메시지는 그대로 남아 있습니다.",
         "keep_the_screen_awake_while_computer_use_runs": "컴퓨터 사용 실행 중 화면 켜 두기",
         "keeps_the_display_on_while_the_agent_drives_your": "에이전트가 데스크톱을 조작하는 동안과 마지막 작업 후 최대 5분 동안 디스플레이를 켜 둡니다.",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "화면 보호기와 화면 잠금이 시작되지 않게 하며, 조직이 Mac에 설정한 잠금도 포함됩니다."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "화면 보호기와 화면 잠금이 시작되지 않게 하며, 조직이 Mac에 설정한 잠금도 포함됩니다.",
+        "live_view": "에이전트 창 라이브 뷰",
+        "live_view_summary": "팀원에게는 보이지 않습니다."
       },
       "computerUseSetup": {
         "dialog_title": "컴퓨터 사용 설정",

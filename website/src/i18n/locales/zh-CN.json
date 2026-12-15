@@ -8342,6 +8342,28 @@
       "retry_in": "将在 {{wait}}后重试。",
       "retrying_now": "正在重试。",
       "retry": "立即重试"
+    },
+    "computerUseLive": {
+      "live": "实时 · 只读",
+      "last_screenshot": "最后一张截图",
+      "reason_secure_field": "已暂停：密码框",
+      "reason_walk_incomplete": "已暂停：窗口太大",
+      "reason_window_unavailable": "已暂停：窗口不可用",
+      "reason_minimized": "已暂停：窗口已最小化",
+      "reason_blank": "已暂停：窗口看起来是空白的",
+      "reason_denied_app": "已暂停：不允许此应用",
+      "reason_observation_withheld": "已暂停：不允许截图",
+      "reason_no_desktop_session": "已暂停：无桌面会话",
+      "reason_screen_locked": "已暂停：屏幕已锁定",
+      "reason_not_responding": "已暂停：无响应",
+      "reason_not_driving": "已停止：智能体空闲",
+      "reason_consent_pending": "等待第一张截图",
+      "reason_stalled": "已停止：截取太慢",
+      "reason_busy": "已停止：另一个对话在实时显示",
+      "reason_disabled": "已停止：Computer Use 已关闭",
+      "reason_live_off": "已停止：实时视图已关闭",
+      "reason_unsupported": "此处不可用",
+      "reason_other": "已暂停"
     }
   },
   "hooks": {
@@ -16717,7 +16739,9 @@
         "your_chat_sessions_were_restarted": "你的聊天会话已重启。你的消息仍然保留。",
         "keep_the_screen_awake_while_computer_use_runs": "Computer Use 运行时保持屏幕唤醒",
         "keeps_the_display_on_while_the_agent_drives_your": "在智能体操作桌面时保持显示器开启，并在其最后一次操作后最多保持五分钟。",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "也会阻止屏幕保护程序和锁屏启动，包括组织在 Mac 上设置的锁屏。"
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "也会阻止屏幕保护程序和锁屏启动，包括组织在 Mac 上设置的锁屏。",
+        "live_view": "智能体窗口的实时视图",
+        "live_view_summary": "队友永远看不到。"
       },
       "computerUseSetup": {
         "dialog_title": "设置 Computer Use",

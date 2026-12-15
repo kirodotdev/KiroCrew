@@ -8664,6 +8664,28 @@
       "retry_in": "Nova tentativa em {{wait}}.",
       "retrying_now": "Tentando de novo agora.",
       "retry": "Tentar agora"
+    },
+    "computerUseLive": {
+      "live": "Ao vivo · somente leitura",
+      "last_screenshot": "Última captura",
+      "reason_secure_field": "Pausa: campo de senha",
+      "reason_walk_incomplete": "Pausa: janela grande demais",
+      "reason_window_unavailable": "Pausa: janela indisponível",
+      "reason_minimized": "Pausa: janela minimizada",
+      "reason_blank": "Pausa: janela em branco",
+      "reason_denied_app": "Pausa: app não permitido",
+      "reason_observation_withheld": "Pausa: capturas bloqueadas",
+      "reason_no_desktop_session": "Pausa: sem área de trabalho",
+      "reason_screen_locked": "Pausa: tela bloqueada",
+      "reason_not_responding": "Pausa: não responde",
+      "reason_not_driving": "Parado: agente inativo",
+      "reason_consent_pending": "Aguardando primeira captura",
+      "reason_stalled": "Parado: captura lenta demais",
+      "reason_busy": "Parado: outro chat ao vivo",
+      "reason_disabled": "Parado: sem Computer Use",
+      "reason_live_off": "Parado: sem visão ao vivo",
+      "reason_unsupported": "Indisponível aqui",
+      "reason_other": "Em pausa"
     }
   },
   "hooks": {
@@ -17609,7 +17631,9 @@
         "your_chat_sessions_were_restarted": "Suas sessões de chat foram reiniciadas. Suas mensagens continuam lá.",
         "keep_the_screen_awake_while_computer_use_runs": "Manter a tela ativa enquanto o Computer Use é executado",
         "keeps_the_display_on_while_the_agent_drives_your": "Mantém a tela ligada enquanto o agente controla sua área de trabalho e por até cinco minutos após a última ação.",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "Também impede que o protetor de tela e o bloqueio de tela sejam iniciados, incluindo um definido pela sua organização em um Mac."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Também impede que o protetor de tela e o bloqueio de tela sejam iniciados, incluindo um definido pela sua organização em um Mac.",
+        "live_view": "Visão ao vivo da janela do agente",
+        "live_view_summary": "Seus colegas nunca a veem."
       },
       "computerUseSetup": {
         "dialog_title": "Configurar o Computer Use",

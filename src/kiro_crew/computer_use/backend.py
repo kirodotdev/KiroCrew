@@ -140,6 +140,12 @@ class ComputerUseBackend(abc.ABC):
       ``None`` means the caller has no cached budget and the driver picks its own.
     """
 
+    #: True on a platform where a capture can be the first one that raises the
+    #: system's screen-capture question. The live stream then waits until a model
+    #: capture in this gateway run returned an image (``consent_pending``), so the
+    #: stream is never the first capture that asks it.
+    live_capture_needs_consent: bool = False
+
     @property
     @abc.abstractmethod
     def platform_id(self) -> str:
@@ -316,6 +322,37 @@ class ComputerUseBackend(abc.ABC):
     @abc.abstractmethod
     def close(self) -> None:
         """Release resources. Safe to call repeatedly."""
+
+    def live_frame(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
+        """One frame of the owner's live stream: a fresh walk of *app*'s window, then a capture.
+
+        The walk comes first, at *req*'s budget, and the backend refuses before it
+        encodes when the walk holds a secure element, was truncated or depth-truncated,
+        or names an unknown window: the same check as the model's capture. A success
+        carries that walk's :class:`Snapshot` with the JPEG in ``image_jpeg``, encoded
+        at ``req.image_max_px`` and ``req.image_quality`` and never spooled. A refusal's
+        ``text`` is one of ``live_source``'s reason codes, never prose: the result never
+        reaches the model, and the service reads any other text as
+        ``window_unavailable``. Called by the live hub's own thread only. It must never
+        raise and never move the pointer.
+
+        The default refuses with ``unsupported``, so a backend that does not stream
+        (the upstream driver, a remote executor, the Linux drivers) refuses by
+        inheritance and the stream ends for it.
+        """
+        # Imported here: the MCP servers load this module before their tool list, under a
+        # fixed module budget (test_mcp_listing_import_budget), and only the stream asks.
+        from kiro_crew.computer_use.live_source import REASON_UNSUPPORTED
+
+        return DriverResult(ok=False, text=REASON_UNSUPPORTED)
+
+    def live_thread_done(self) -> None:
+        """The live hub's thread is ending: free what :meth:`live_frame` built on it.
+
+        Called once, on that thread, as it ends. It must never raise. The default holds
+        nothing; the Windows driver frees the thread's UI Automation client.
+        """
+        return None
 
     def session_refusal(self) -> "str | None":
         """Why no call can run in this process's desktop session, or ``None``.

@@ -53,6 +53,7 @@ from kiro_crew.computer_use import (
     effect,
     keymap,
     launch_macos,
+    live_capture_macos,
     lookup_drift,
     macos_ffi,
     macos_skylight,
@@ -211,7 +212,7 @@ _REASON_SKY_WINDOW_GONE = (
 )
 
 
-class MacOSBackend(ComputerUseBackend):
+class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     """Accessibility + CoreGraphics driver for macOS.
 
     Constructing this class does NOT load a framework: the FFI layer binds lazily

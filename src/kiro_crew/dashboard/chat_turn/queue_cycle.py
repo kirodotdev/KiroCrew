@@ -815,6 +815,16 @@ def _end_browser_live_turn(slot: _ChatSlot) -> None:
         logger.debug("browser live turn_ended failed", exc_info=True)
 
 
+def _end_computer_use_live_turn(slot: _ChatSlot) -> None:
+    """End the turn the Computer Use live stream reads, so the stream stops with it."""
+    try:
+        from kiro_crew.computer_use.live_source import driving
+
+        driving().turn_ended(slot.key)
+    except Exception:  # noqa: BLE001 - the stream never fails the turn's hand-off
+        logger.debug("computer use live turn_ended failed", exc_info=True)
+
+
 async def _end_turn_tail(
     state: DashboardState,
     slot: _ChatSlot,
@@ -941,6 +951,9 @@ async def _end_turn_tail(
     # refused: it ran nothing, so it ended no turn.
     if not turn_exit.monitor_wake or turn_exit.reached_provider or turn_exit.depth == 0:
         _end_browser_live_turn(slot)
+        # The Computer Use live stream reads the same end: a session drives only
+        # while its turn is open.
+        _end_computer_use_live_turn(slot)
     # A monitor wake ends its turn too, once it reached the provider: a wake its
     # gates refused ran nothing and must not replace a report already pending.
     if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
