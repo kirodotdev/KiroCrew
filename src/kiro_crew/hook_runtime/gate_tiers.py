@@ -1030,6 +1030,7 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         alias_groups=alias_groups,
         deny_aliases=deny_aliases,
         spawn_target=call.spawn_target,
+        subagent_tool=call.subagent_tool,
         own_scopes=own_scopes,
         shell_command=shell_command,
     )

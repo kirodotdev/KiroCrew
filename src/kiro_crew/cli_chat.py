@@ -54,6 +54,7 @@ from kiro_crew.hooks import (
     HookManager,
     hooks_config_from_config_dict,
     mcp_identity_ref,
+    names_subagent_tool,
     target_paths,
 )
 from kiro_crew.llm_helpers import (
@@ -1294,6 +1295,7 @@ async def _answer_permission(
             mcp_tool_name=event.tool_name,
             mcp_identity_trusted=event.mcp_identity_trusted,
             spawn_target=event.spawn_target,
+            subagent_tool=names_subagent_tool(event),
             # The KAS spec's own deny-all-but restrictions. Only refusals, so
             # they travel here although the spec's grants do not: dropping them
             # would let an answered prompt run what the spec refuses.

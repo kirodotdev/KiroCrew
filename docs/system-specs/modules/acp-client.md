@@ -1576,7 +1576,12 @@ the shared `governance.may_skip_gate` withholds `use_subagent` from every
 `allowedTools` writer, and so from the `subagent` rule on the wire and on disk,
 while the ceiling or any configured profile restricts `capabilities.spawn`
 (governance.md § `allowedTools`). Any other
-shape stays unclassified.
+shape stays unclassified. A sub-agent `toolId` among them (no target, a blank one, or a
+per-agent `subagent_<id>`) still meets `capabilities.spawn` at the gate
+(`hooks.names_subagent_tool`): spawning off refuses it, and so does an `agents` scope that
+refuses some agent (a deny list with entries, or an allow list without `*`), because Crew
+reads no target from it (a per-agent `subagent_<id>` whose `consent.resource`
+names an agent included; `invoke_sub_agent` naming the agent is judged on that name).
 
 kiro-cli also accepts `subagent` for this tool. The KAS projection reads it as
 `use_subagent` in `tools`, `allowedTools` and `excludedTools`

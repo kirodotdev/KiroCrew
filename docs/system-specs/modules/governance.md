@@ -1645,6 +1645,14 @@ an authored allow, so every ref of the sub-agent tool is asked about and one ref
 the rule. Its sibling `availableAgents` travels as a `deny` with the listed names in
 `exclude`, which only narrows and so travels whatever the ceiling says.
 
+The per-spawn check at the gate runs for a request with a stated target and for one whose
+engine or adapter names it its backend's own sub-agent tool, with or without a target
+(`hooks.names_subagent_tool`: kiro-cli's `subagent`, KAS's sub-agent `toolId`s, a harness
+table's `use_subagent` row). A request with no target cannot be checked against an
+`agents` scope, so a scope on the policy or the profile that refuses some agent (a deny list
+with entries, or an allow list without `*`) refuses it. With spawning on and no such scope,
+`allow: ["*"]` included, it is permitted as before.
+
 The projection is built per session, so the translated merge asks
 `may_skip_gate_for_session(session_key, app)` instead of `may_skip_gate_now`, and so does
 the spec's own sub-agent allow (`use_subagent` in `allowedTools`, a `subagent` allow in its
