@@ -211,6 +211,13 @@ async def _webex_config_save(request: web.Request) -> web.Response:
             payload["code"] = code
         return web.json_response(payload, status=status)
 
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "webex.config.update")
+    if owner_denied is not None:
+        return owner_denied
+
     # Remote sessions are read-only (same gate as the Slack config API): a
     # remote or tunneled session cannot alter channel access or plant tokens.
     if not is_direct_local_request(request):

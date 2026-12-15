@@ -513,7 +513,10 @@ Task Scheduler, and `kiro_crew.pod.windows` states the five consequences:
   only a definition can set its priority: 5, normal. Task Scheduler's default,
   7, is below normal with low I/O and memory priority, and every pod process
   inherits it, so while other programs keep the CPUs busy the boot barely runs
-  and `pod up` runs out its readiness budget.
+  and `pod up` runs out its readiness budget. The definition also turns both
+  battery conditions off: by default Task Scheduler does not start a task on
+  battery power and ends it when the power is unplugged, and a systemd or
+  launchd pod does neither.
 - **No restart policy.** A crashed pod stays down, which removes launchd's
   restart-loop hazard entirely (a terminal refusal keeps its honest exit code —
   no exit-0 translation) but means the crash signal has to be recorded: the

@@ -581,8 +581,12 @@ def verify_digest(path: Path, release: FeedRelease) -> None:
 
 #: Reads the signature of the file in $env:KC_SIG_PATH. The path travels in the
 #: environment, never in the script text, so no path can break the quoting.
+#: In Constrained Language Mode, which refuses the GetNameInfo call here and the
+#: installer helper's calls too, it prints only the language mode.
 _SIGNATURE_SCRIPT = (
     "$ErrorActionPreference='Stop';"
+    "$m=[string]$ExecutionContext.SessionState.LanguageMode;"
+    "if($m -ne 'FullLanguage'){@{language_mode=$m}|ConvertTo-Json -Compress;exit 0};"
     "$s=Get-AuthenticodeSignature -LiteralPath $env:KC_SIG_PATH;"
     "$n='';if($s.SignerCertificate){$n=$s.SignerCertificate.GetNameInfo('SimpleName',$false)};"
     "[pscustomobject]@{status=[string]$s.Status;signer=$n;"
@@ -621,6 +625,14 @@ def read_signature(path: Path) -> dict[str, Any]:
         result = None
     if proc.returncode != 0 or not isinstance(result, dict):
         raise DesktopUpdateError(ERR_SIGNATURE, "The signature could not be read.")
+    mode = result.get("language_mode")
+    if mode:
+        raise DesktopUpdateError(
+            ERR_SIGNATURE,
+            f"Windows PowerShell runs in {mode} mode on this computer. The update from the"
+            " gateway needs FullLanguage, and nothing was installed. Open the desktop app:"
+            " its own updater installs updates. Or install the new version by hand.",
+        )
     return result
 
 

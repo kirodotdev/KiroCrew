@@ -222,6 +222,91 @@ _DU_VALUE_FLAGS = (
     "--time-style",
     "-I",
 )
+# Options of ag, ack and pt that take the next word as their value. `ag` and `ack` take
+# the next word of `-A`, `-B` and `-C` (and `ack -p`) only when it is a number, so a table of
+# options that always take the next word cannot hold them: `ag -C TODO src` searches `TODO`.
+# `ack --match` takes the pattern itself as its value, and `ag --filename-pattern` the
+# file-name pattern searched for. The value of `--pager` on `ag` and `ack` is a command, not
+# a search word.
+_AG_VALUE_FLAGS = (
+    "-G",
+    "-g",
+    "--file-search-regex",
+    "--ignore-dir",
+    "--ignore-file",
+    "--path-to-ignore",
+    "--ackmate-dir-filter",
+    "--color-line-number",
+    "--color-match",
+    "--color-path",
+    "--depth",
+    "--ignore",
+    "-m",
+    "--max-count",
+    "-p",
+    "-W",
+    "--width",
+    "--workers",
+)
+_ACK_VALUE_FLAGS = (
+    "-G",
+    "-g",
+    "--file-search-regex",
+    "--ignore-dir",
+    "--ignore-file",
+    "--path-to-ignore",
+    "--type-add",
+    "--type-set",
+    "--type-del",
+    "--and",
+    "--or",
+    "--not",
+    "--color-match",
+    "--color-filename",
+    "--color-colno",
+    "--color-lineno",
+    "--files-from",
+    "--ignore-directory",
+    "--noignore-directory",
+    "--noignore-dir",
+    "-m",
+    "--max-count",
+    "--output",
+    "--range-start",
+    "--range-end",
+    "-t",
+    "--type",
+    "-T",
+    "--ackrc",
+)
+_PT_VALUE_FLAGS = (
+    "-G",
+    "-g",
+    "--file-search-regex",
+    "--ignore-dir",
+    "--ignore-file",
+    "--path-to-ignore",
+    "--color-line-number",
+    "--color-path",
+    "--color-match",
+    "-A",
+    "--after",
+    "-B",
+    "--before",
+    "-C",
+    "--context",
+    "-o",
+    "--output-encode",
+    "--ignore",
+    "--vcs-ignore",
+    "--file-search-regexp",
+    "--depth",
+)
+_SEARCH_TOOL_VALUE_FLAGS = {
+    "ag": _AG_VALUE_FLAGS,
+    "ack": _ACK_VALUE_FLAGS,
+    "pt": _PT_VALUE_FLAGS,
+}
 GIT_REF_PREFIX_RE = re.compile(r"^(origin|upstream|refs)/")
 NODE_PMS = frozenset(["npm", "pnpm", "yarn", "bun"])
 LINTERS = frozenset(
@@ -789,19 +874,13 @@ def summarize_segment(segment: list[str], single: bool) -> ToolAction:
         a = parse_grep_like(tail)
         return unknown(tokens) if a["type"] == "unknown" else a
     if head in ("ag", "ack", "pt"):
+        value_flags = _SEARCH_TOOL_VALUE_FLAGS[head]
+        # `-g` searches file names for its value, so a bundle that ends in `g` stays whole
+        # and the word after it is read as what is searched for (`ag -ig readme src`).
+        bundled = tuple(f for f in value_flags if f != "-g")
         non_flags = [
             a
-            for a in skip_flag_values(
-                tail,
-                [
-                    "-G",
-                    "-g",
-                    "--file-search-regex",
-                    "--ignore-dir",
-                    "--ignore-file",
-                    "--path-to-ignore",
-                ],
-            )
+            for a in skip_flag_values(_split_value_bundles(tail, bundled), list(value_flags))
             if not a.startswith("-")
         ]
         second = _at(non_flags, 1)

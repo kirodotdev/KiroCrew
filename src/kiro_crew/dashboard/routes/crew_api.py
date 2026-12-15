@@ -81,6 +81,7 @@ from kiro_crew.dashboard.crew_api_artifacts import (
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
 from kiro_crew.dashboard.crew_api_bots import api_bots
+from kiro_crew.dashboard.crew_api_chat_events import open_chat_event_streams
 from kiro_crew.dashboard.crew_api_chat_items import api_chat_items
 from kiro_crew.dashboard.crew_api_chat_names import ITEMS_PATH as CHAT_ITEMS_PATH
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
@@ -189,6 +190,8 @@ def register(app: web.Application) -> None:
     # The conversation store holds the streams; a request waiting on one ends at shutdown.
     app.router.add_get("/v1/crew/events", api_events)
     app.on_startup.append(open_chat_turn_streams)
+    # A chat's own streams, kept from the gateway before, are found once it starts.
+    app.on_startup.append(open_chat_event_streams)
     # Before the instance streams close: a running wake's stream is marked lost first.
     app.on_shutdown.append(lose_running_wakes)
     app.on_shutdown.append(close_event_waits)

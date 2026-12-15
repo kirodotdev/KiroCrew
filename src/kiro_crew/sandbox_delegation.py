@@ -25,6 +25,7 @@ from kiro_crew.sandbox_argv import (
 from kiro_crew.sandbox_precreate import _DELEGATED_OVERLAP_LEAF_REASONS
 from kiro_crew.sandbox_tiers import (
     _IN_SANDBOX_MARKER,
+    _floor_mandates_sandbox,
     _resolved_install_root_targets,
     _resolved_kiro_agents_targets,
 )
@@ -613,6 +614,7 @@ def _delegate_to_kiro_internal_sandbox(
     *,
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
+    governance_floor: str | None = None,
 ) -> tuple[list[str], str | None] | None:
     """Delegate an explicitly trusted kiro-cli spawn to its internal sandbox.
 
@@ -633,9 +635,19 @@ def _delegate_to_kiro_internal_sandbox(
     Deliberately does NOT resolve the real kiro binary: the launcher shim is
     part of kiro's own sandbox mechanism on this path, so bypassing it here
     would defeat the delegated layer.
+
+    A ``sandbox.min_level`` *governance_floor* that mandates a sandbox does not
+    refuse the delegation; the audit record names it, and so does the
+    once-per-process warning when it fires under that floor.
     """
 
     global _kiro_delegation_warned
+    floor_note = (
+        f"governance floor sandbox.min_level={governance_floor!r} does not refuse "
+        "this delegation, so Kiro Crew's tier masks do not apply to it"
+        if _floor_mandates_sandbox(governance_floor)
+        else ""
+    )
     try:
         # circular import (pre-emptive, layering): sandbox.py is a low-level
         # leaf imported at module level by many modules including subprocess
@@ -662,7 +674,8 @@ def _delegate_to_kiro_internal_sandbox(
                 if sys.platform == "win32"
                 else "macOS sandbox mutual exclusion: kiro internal sandbox on -> "
                 "Kiro Crew seatbelt off for this kiro-cli spawn"
-            ),
+            )
+            + (f"; {floor_note}" if floor_note else ""),
             # audit-or-deny: written synchronously; a filesystem failure
             # re-raises so an unaudited delegation can never proceed.
             critical=True,
@@ -683,11 +696,13 @@ def _delegate_to_kiro_internal_sandbox(
     # seatbelt and must not burn the warning for the first real delegation).
     if not _kiro_delegation_warned:
         _kiro_delegation_warned = True
+        floor_sentence = f" The {floor_note}." if floor_note else ""
         if sys.platform == "win32":
             logger.warning(
                 "SECURITY: delegating this Windows kiro-cli spawn to kiro-cli's "
                 "internal sandbox and skipping Kiro Crew's OS wrapper. Env scrubbing "
-                "still applies."
+                "still applies.%s",
+                floor_sentence,
             )
         else:
             # macOS delegation is decided by a settings file, so name it: the
@@ -702,9 +717,10 @@ def _delegate_to_kiro_internal_sandbox(
                 "access for these spawns, so a path its own profile does not allow "
                 'fails with "Operation not permitted" regardless of what macOS '
                 "privacy settings grant; set that key to false to hand isolation "
-                "back to Kiro Crew's profile.",
+                "back to Kiro Crew's profile.%s",
                 _KIRO_INTERNAL_SETTINGS_PATH,
                 _KIRO_INTERNAL_SANDBOX_KEY,
+                floor_sentence,
             )
     if sys.platform == "win32":
         return list(argv), None

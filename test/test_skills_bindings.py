@@ -115,6 +115,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "_redact_file_in_place": ("function", False, "skills_review"),
     "_redact_text": ("staticmethod", False, "skills_review"),
     "_redact_validation_report": ("function", False, "skills_review"),
+    "_refresh_edition_paths": ("function", False, "skills_discovery"),
     "_repo_scope_satisfied": ("staticmethod", False, "skills_selection"),
     "_request_catalog_refresh": ("function", False, "skills"),
     "_resolve_path": ("function", False, "skills"),

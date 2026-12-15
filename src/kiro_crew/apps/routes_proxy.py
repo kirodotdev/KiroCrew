@@ -388,6 +388,11 @@ async def handle_app_api_proxy(
     # Forward headers (strip hop-by-hop, inject proxy auth)
     from kiro_crew.dashboard.relay_headers import is_relay_header
 
+    # circular import: server -> routes.system -> apps.routes -> routes_proxy. From
+    # the composed facade, which binds the names the helper reads, and before the
+    # relay's timeouts start, as its first import is slow.
+    from kiro_crew.dashboard.server import _apply_security_headers
+
     headers: dict[str, str] = {}
     for key, value in request.headers.items():
         lowered = key.lower()
@@ -516,6 +521,9 @@ async def handle_app_api_proxy(
                             if k.lower() not in _PROXY_HOP_HEADERS
                         ],
                     )
+                    # The head leaves on prepare(), before the dashboard middleware
+                    # can add its headers, so the relay adds them here.
+                    _apply_security_headers(resp, request.app, request.path, request)
                     try:
                         await resp.prepare(request)
                         async for chunk in upstream.content.iter_any():

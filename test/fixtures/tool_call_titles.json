@@ -1163,6 +1163,66 @@
       }
     },
     {
+      "name": "fd: a depth value is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "fd -d 2 config src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "config",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'config' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "fd: a bundle ending in a value option",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "fd -Hd 2 config src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "config",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'config' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "fd: a time value is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "fd --changed-within 2d config src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "config",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'config' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
       "name": "git grep",
       "input": {
         "kind": "execute",
@@ -2580,6 +2640,86 @@
         "title": "fd txt -x rm",
         "kind": "execute",
         "derived": false
+      }
+    },
+    {
+      "name": "ag: a depth is not the pattern searched for",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag --depth 2 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ack: a file type is not the pattern searched for",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ack --type python TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "pt: a context length is not the pattern searched for",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "pt -A 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ag: a bundle that ends in -g still names what its value searches for",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag -ig readme src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "readme",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'readme' in src",
+        "kind": "search",
+        "derived": true
       }
     },
     {

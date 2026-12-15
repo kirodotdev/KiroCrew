@@ -6679,6 +6679,7 @@
       "patrol_failed_start": "It could not start a check. Resume to try again.",
       "patrol_failed_check": "Its last check failed. Resume to try again.",
       "patrol_failed_blocked": "It could not keep watching the way it was set up. Resume to try again.",
+      "patrol_failed_unverified_row": "Its saved record was changed outside the gateway. Check it, then Resume.",
       "patrol_stopped_approval": "Stopped while waiting for your approval",
       "patrol_stopped_session": "Its chat was closed",
       "panel_toggle": "Dashboard & files",

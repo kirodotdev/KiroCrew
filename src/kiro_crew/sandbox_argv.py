@@ -252,8 +252,9 @@ def _runtime_dir_is_durable(runtime_dir: str) -> bool:
 
 #: The directories under a runtime dir that hold an endpoint which starts programs for a
 #: same-uid caller: the user service manager's own sockets, and the accessibility bus,
-#: a second bus daemon with service activation of its own.
-_SESSION_SERVICE_DIR_LEAVES = ("systemd", "at-spi")
+#: a second bus daemon with service activation of its own, and the session bus's
+#: runtime service folder (``dbus-1/services``), which it loads activatable services from.
+_SESSION_SERVICE_DIR_LEAVES = ("systemd", "at-spi", "dbus-1")
 #: The bus address variables whose ``unix:path=`` sockets are masked too.
 _BUS_ADDRESS_ENV_KEYS = ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS")
 
@@ -619,11 +620,15 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # names the MCP servers that app brings, and only the gateway's own app install and
     # update writes it), each sealed read-only with its parents guarded against rename.
     # The spawn folder's project MCP files get their own field (``PlanHost.project_mcp_targets``).
+    # The folders a program outside the sandbox runs files from later (systemd user units,
+    # session-bus services, autostart; launchd agents on macOS) ride this field too.
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
+    from kiro_crew.sandbox_run_later import run_later_targets
     from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
+    run_later_kept = namespace and _SESSION_SERVICES_KEPT.get()
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
@@ -632,6 +637,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
+        # Not for a spawn that keeps the session services (Dev Fleet's pod verbs write
+        # their own user units there, and reach the user manager anyway).
+        *(
+            ()
+            if run_later_kept
+            else run_later_targets(home, namespace=namespace, env=os.environ, tier=request.tier)
+        ),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
     # A hook file linked out of the hooks folder reaches a file in the person's own
@@ -645,6 +657,82 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         _resolution_entries,
         lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
     )
+    # A unit or entry linked out of a run-later folder (``systemctl --user link``, a
+    # dotfiles manager) is followed by the program that loads it, so the file it reaches
+    # is sealed the same way, and a folder link there seals the folder it reaches. Names
+    # inside a sealed folder are sealed already and add nothing.
+    from kiro_crew.sandbox_run_later import (
+        run_later_link_folders,
+        run_later_links_in_the_way,
+        writable_by_caller,
+    )
+
+    run_later_folders, run_later_linked, run_later_dir_links = (
+        ([], [], [])
+        if run_later_kept
+        else run_later_link_folders(home, namespace=namespace, env=os.environ, tier=request.tier)
+    )
+    # A link in the home that stands where a run-later chain needs a folder and reaches
+    # a file outside it: nothing is sealed for it, so the link itself is pinned below
+    # (``hook_links``) and cannot be swapped for a folder.
+    run_later_blocker_links = (
+        []
+        if run_later_kept or not namespace
+        else run_later_links_in_the_way(
+            home, namespace=namespace, env=os.environ, tier=request.tier
+        )
+    )
+    sealed_trees = (*run_later_folders, *run_later_linked)
+
+    def _outside_sealed(name: str) -> bool:
+        return not any(
+            name == t or name.startswith(t.rstrip(os.sep) + os.sep) for t in sealed_trees
+        )
+
+    linked_files, linked_links, linked_way = _linked_kiro_hook_files(
+        list(sealed_trees),
+        _resolution_entries,
+        lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
+        suffixes=None,
+    )
+    hook_files = [
+        *hook_files,
+        *run_later_linked,
+        *(f for f in linked_files if _outside_sealed(f) and writable_by_caller(f)),
+    ]
+    # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
+    # and folder on its way outside the sealed trees is guarded, so none can be re-pointed.
+    dir_way = [
+        entry
+        for link in run_later_dir_links
+        for entry in _resolution_entries(link)
+        if entry != link
+        and _outside_sealed(entry)
+        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
+    ]
+    # The same for a link in the way that reaches out of the home: the link and each link
+    # and folder on its own chain (``~/.local -> ~/l2 -> /data/file``) are pinned.
+    blocker_way = [
+        entry
+        for link in run_later_blocker_links
+        for entry in _resolution_entries(link)
+        if entry != link
+        and _outside_sealed(entry)
+        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
+    ]
+    hook_links = [
+        *hook_links,
+        *(link for link in linked_links if _outside_sealed(link)),
+        *(e for e in dir_way if os.path.islink(e)),
+        *run_later_blocker_links,
+        *(e for e in blocker_way if os.path.islink(e)),
+    ]
+    hook_way_folders = [
+        *hook_way_folders,
+        *(f for f in linked_way if _outside_sealed(f)),
+        *(e for e in dir_way if not os.path.islink(e)),
+        *(e for e in blocker_way if not os.path.islink(e)),
+    ]
     project_targets = tuple(
         dict.fromkeys(
             t
@@ -1212,6 +1300,12 @@ def namespace_argv(
     # kiro-cli's MCP registry and the user's hooks dir the same way, but never a refusal.
     _materialize_kiro_mcp_registry()
     _materialize_kiro_hooks_dirs()
+    # The folders whose files run later outside the sandbox, the same way, in the home
+    # the module binds (the test floor points it at each test's own home). Call-time
+    # import, so the facade's census of this module's names is unchanged.
+    from kiro_crew import sandbox_run_later
+
+    sandbox_run_later.materialize_run_later_dirs(str(sandbox_run_later._DEFAULT_RUN_LATER_HOME))
     # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
