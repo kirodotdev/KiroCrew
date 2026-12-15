@@ -99,6 +99,7 @@ def _audit_name(monkeypatch: pytest.MonkeyPatch, command: str, *, redaction_off:
     turn = SimpleNamespace(
         client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
         _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     with redaction_seams.output_seam(redaction_seams.CHAT):
         asyncio.run(chat_runner._on_child_tool_finished(turn, _finished_call(command)))

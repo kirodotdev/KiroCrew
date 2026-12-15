@@ -12,7 +12,7 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 ``_between_turn_credits``, ``_cancelled``, ``_codex_compaction_pending``,
 ``_compaction_failed_at``, ``_compaction_failed_turn``, ``_last_stop_reason``,
 ``_native_child_redactors``, ``_oauth_emitted_servers``, ``_observed_tool_calls``,
-``_permission_options``, ``_prompt_or_tool_seen``, ``_sent_images_req``,
+``_observed_tool_inputs``, ``_permission_options``, ``_prompt_or_tool_seen``, ``_sent_images_req``,
 ``_sent_images_staged``, ``_skill_reads``, ``_stale_eligible``, ``_stale_idle_secs``,
 ``_steers_awaiting_echo``, ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``,
 ``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
@@ -1149,6 +1149,7 @@ async def _dispatch_events(
     getattr(self, "_copilot_unmatched_titles", {}).clear()
     # Reset the per-turn observed-tool-call bookkeeping (see __init__).
     self._observed_tool_calls.clear()
+    self._observed_tool_inputs.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     # Clear stale permission options so an aborted/cancelled request from
     # a prior turn cannot leak into this one (memory + correctness).
@@ -1836,6 +1837,7 @@ async def _send_prompt(
 async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) -> str:
     output: list[str] = []
     self._observed_tool_calls.clear()
+    self._observed_tool_inputs.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()
