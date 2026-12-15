@@ -11,12 +11,19 @@ coordinator's FIFO executor owns persistence.
 from __future__ import annotations
 
 import json
+import logging
 import threading
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from windows_sim import (
+    atomic_write_retries_as_on_windows,
+    read_sharing_violation,
+    read_text_sharing_violation,
+)
 
 from kiro_crew.apps import update_notify
 from kiro_crew.notifications.bus import SYSTEM_CHANNELS, payload_from_legacy
@@ -249,6 +256,70 @@ class TestPersistBeforePublish:
     def test_a_broken_row_shape_never_raises(self, ledger):
         _seed(ledger, {})
         assert update_notify.prepare_app_update_notes(["not a row", 7, None]) == []
+
+
+_ANNOUNCED = {"alpha": "1.1.0", "beta": "2.0.0", "gamma": "3.1.0"}
+#: gamma's row is missing from this listing, as while its registry is unreachable.
+_LISTING = [row("alpha"), row("beta", version="2.0.0", installed_version="1.9.0")]
+_GAMMA_BACK = row("gamma", version="3.1.0", installed_version="3.0.0")
+
+
+@contextmanager
+def _ledger_held(times: int):
+    """Another program holds the ledger (Windows): its first *times* reads are refused.
+
+    Both reads fault, bytes and text, so the old text read sees the hold too.
+    """
+    name = update_notify.LEDGER_FILENAME
+    with (
+        atomic_write_retries_as_on_windows(),
+        read_sharing_violation(match=name, times=times),
+        read_text_sharing_violation(match=name, times=times),
+    ):
+        yield
+
+
+class TestAHeldLedger:
+    """A refused read is not an empty ledger: nothing is announced again or forgotten."""
+
+    def test_a_hold_on_the_first_read_is_waited_out(self, ledger):
+        # beta is pending and not announced yet, so only a read that got through
+        # announces it, and only it.
+        _seed(ledger, {"alpha": "1.1.0", "gamma": "3.1.0"})
+        with _ledger_held(times=1):
+            assert announce(_LISTING).apps_notified == ["beta"]
+        assert json.loads(ledger.read_text()) == _ANNOUNCED
+
+    def test_a_hold_past_the_retry_announces_nothing_and_says_so(self, ledger, caplog):
+        caplog.set_level(logging.WARNING, logger=update_notify.__name__)
+        _seed(ledger, _ANNOUNCED)
+        with _ledger_held(times=10_000):
+            assert announce(_LISTING).notes == []
+        assert json.loads(ledger.read_text()) == _ANNOUNCED
+        named = [
+            r
+            for r in caplog.records
+            if r.name == update_notify.__name__ and update_notify.LEDGER_FILENAME in r.getMessage()
+        ]
+        assert len(named) == 1
+
+    def test_after_the_hold_no_app_is_announced_again(self, ledger):
+        _seed(ledger, _ANNOUNCED)
+        with _ledger_held(times=10_000):
+            announce(_LISTING)
+        assert announce(_LISTING).notes == []
+        assert announce([*_LISTING, _GAMMA_BACK]).notes == []
+
+    def test_a_missing_ledger_still_adopts_the_backlog(self, ledger):
+        with atomic_write_retries_as_on_windows():
+            assert announce(_LISTING).notes == []
+        assert json.loads(ledger.read_text()) == {"alpha": "1.1.0", "beta": "2.0.0"}
+
+    @pytest.mark.parametrize("raw", [b"{not json", b"\xff"])
+    def test_a_corrupt_ledger_still_announces(self, ledger, raw):
+        ledger.write_bytes(raw)
+        with atomic_write_retries_as_on_windows():
+            assert announce(_LISTING).apps_notified == ["alpha", "beta"]
 
 
 class TestWhatIsNeverAnnounced:
