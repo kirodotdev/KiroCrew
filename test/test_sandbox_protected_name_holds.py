@@ -490,6 +490,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/template-mcp-additions": "standard",
         "<crew>/token_signing.key": "standard",
         "<crew>/transfer-staging": "standard",
+        "<crew>/update-approval": "standard",
         "<crew>/update-staging": "standard",
         "<crew>/update_next_start.json": "standard",
         "<crew>/vouched-executions": "standard",
