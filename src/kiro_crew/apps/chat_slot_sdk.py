@@ -868,6 +868,7 @@ class ChatSlotSDK:
                 self._discard_held_steers(state, slot)
             except Exception:
                 logger.debug("%s: could not discard held steers", self._app, exc_info=True)
+        self._forget_pending_steers(slot)
         # ``_held_reports``: the sub-agent reports a person's Stop set aside.
         for attr in ("_queue", "_pending_steers", "_held_reports"):
             seq = getattr(slot, attr, None)
@@ -881,6 +882,24 @@ class ChatSlotSDK:
             slot._pending_synthesis = False
         except Exception:
             logger.debug("%s: could not clear the pending synthesis", self._app, exc_info=True)
+
+    def _forget_pending_steers(self, slot: Any) -> None:
+        """Drop each pending steer with the per-text records kept beside it.
+
+        Those records are keyed by the text alone, so one left behind is read as the
+        provenance of the next steer with the same text: an automation origin on a
+        person's words. A steer whose RPC is still awaiting keeps its records, which
+        that call settles itself when it resumes.
+        """
+        in_flight = getattr(slot, "_steer_rpc_in_flight", None) or ()
+        forget = _host("kiro_crew.dashboard.steer_retract", "forget_pending_steer")
+        for message in list(getattr(slot, "_pending_steers", None) or ()):
+            if message in in_flight:
+                continue
+            try:
+                forget(slot, message)
+            except Exception:
+                logger.debug("%s: could not forget a pending steer", self._app, exc_info=True)
 
     def _discard_held_steers(self, state: Any, slot: Any) -> None:
         """Discard *slot*'s held steers, telling each sender, as ``turn_stop`` does."""
