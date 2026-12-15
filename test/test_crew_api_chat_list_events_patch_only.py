@@ -21,7 +21,6 @@ from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 from kiro_crew.dashboard.state import DashboardState, SlotOrigin
-from kiro_crew.dashboard.state_parts import slots_push
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG
 from kiro_crew.testing.wait import await_until
 
@@ -69,7 +68,7 @@ async def _served(stream: Any, monkeypatch: Any, tmp_path: Any) -> tuple[Any, An
     monkeypatch.setattr(state, "push_slots_update", lambda *a, **k: passes.append("push"))
     monkeypatch.setattr(state, "_do_slots_broadcast", lambda *a, **k: passes.append("pass"))
     monkeypatch.setattr(
-        slots_push, "broadcast", lambda *a, **k: passes.append("broadcast"), raising=False
+        "kiro_crew.dashboard.state.broadcast", lambda *a, **k: passes.append("broadcast")
     )
     socket.send_str.reset_mock()
     return state, socket, passes
