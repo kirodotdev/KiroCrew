@@ -585,6 +585,7 @@ async def _cron_stream_with_posttoken_resume(
     job_name: str,
     directive_refusals: list[str],
     directives_completed: set[str] | None = None,
+    mcp_servers_called: set[str] | None = None,
     on_resume: Callable[[], None] | None = None,
     **stream_kwargs: Any,
 ) -> tuple[str, float | None]:
@@ -643,7 +644,10 @@ async def _cron_stream_with_posttoken_resume(
     result with (``person_only_directive_refuser``, shared with workflow agent
     steps). Each directive tool the turn completes, by the same call identity,
     is added to *directives_completed* when the caller passes one, so it can
-    tell a run that ended on ``nothing_to_do`` (``_cron_quiet_end``).
+    tell a run that ended on ``nothing_to_do`` (``_cron_quiet_end``). The MCP
+    server each tool call of the turn names is added to *mcp_servers_called*
+    when the caller passes one, for the job's MCP check
+    (``cron_service.mcp_check``).
     """
     from kiro_crew.cron_turn_agents import cron_turn_agent
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
@@ -668,6 +672,9 @@ async def _cron_stream_with_posttoken_resume(
     async def _on_event(event: Any) -> None:
         nonlocal delivered
         delivered = refusal.fold(event, delivered)
+        server = getattr(event, "mcp_server_name", "")
+        if mcp_servers_called is not None and isinstance(server, str) and server:
+            mcp_servers_called.add(server)
         await _refuse_person_only(event)
 
     preserved = ""

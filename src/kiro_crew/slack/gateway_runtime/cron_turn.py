@@ -486,6 +486,10 @@ async def _cron_run_single(
         _deny_waivers = await asyncio.to_thread(cron_deny_allow.run_waivers, cap.deny_view)
         _directive_refusals: list[str] = []
         _directives: set[str] = set()
+        from kiro_crew.cron_service.mcp_check import listed_server_aliases
+
+        _listed_at_start = await listed_server_aliases()
+        _servers_called: set[str] = set()
         _prompt_dispatched = True
         result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
             client,
@@ -493,6 +497,7 @@ async def _cron_run_single(
             job_name=job.name,
             directive_refusals=_directive_refusals,
             directives_completed=_directives,
+            mcp_servers_called=_servers_called,
             on_resume=lambda: settle_turn(self.sessions, session_key),
             # The gate resolves this session's governance profile, as it does
             # for a chat turn, and refuses when it cannot evaluate. The agent is
@@ -605,6 +610,11 @@ async def _cron_run_single(
             result_text = f"{_notices}\n\n{result_text}"
 
         job.set_run_result(result_text)
+        # After the result is set: recording awaits a read, and a reap that lands
+        # in that wait must still find the run's result.
+        from kiro_crew.cron_service.mcp_check import after_agent_run
+
+        await after_agent_run(self, job, _servers_called, listed_at_start=_listed_at_start)
 
         # Context-meter reading for the dashboard slot, captured NOW:
         # the finally block below resets this session, so the open
