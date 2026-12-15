@@ -115,8 +115,9 @@ _FLATPAK_HOME = ".local/share/flatpak"
 FLATPAK_EXPORTS_SHARE = f"{_FLATPAK_HOME}/exports/share"
 
 #: The folders under :data:`FLATPAK_EXPORTS_SHARE` created for the seal, when the person
-#: uses Flatpak: the ones the user manager and the session bus load from.
-_FLATPAK_CREATED = ("systemd", "dbus-1")
+#: uses Flatpak: the ones the user manager, the session bus and ``systemd-tmpfiles
+#: --user`` load from.
+_FLATPAK_CREATED = ("systemd", "dbus-1", "user-tmpfiles.d")
 
 
 def _xdg_spellings(home: str, env: Mapping[str, str]) -> list[str]:
@@ -341,12 +342,22 @@ def _make_chain(home: str, rel: str) -> str | None:
     return None
 
 
-def materialize_run_later_dirs(home: str) -> list[str]:
+def _flatpak_dirs(home: str, env: Mapping[str, str]) -> list[str]:
+    """Each Flatpak per-user folder that exists: under the home, and under an absolute
+    ``XDG_DATA_HOME``, where Flatpak keeps it when that is set."""
+    dirs = [os.path.join(home, _FLATPAK_HOME)]
+    if os.path.isabs(env.get("XDG_DATA_HOME", "")):
+        dirs.append(os.path.join(env["XDG_DATA_HOME"], "flatpak"))
+    return [d for d in dict.fromkeys(os.path.normpath(d) for d in dirs) if os.path.isdir(d)]
+
+
+def materialize_run_later_dirs(home: str, env: Mapping[str, str] | None = None) -> list[str]:
     """Create each absent default Linux folder so the namespace seal has one to bind.
 
     Only the ``$HOME`` spellings, never an ``XDG_*`` one (it may be a test or scratch
-    tree), plus :data:`_FLATPAK_CREATED` under the Flatpak exports folder when
-    ``~/.local/share/flatpak`` is a folder (an empty one there reads as none). A
+    tree), plus :data:`_FLATPAK_CREATED` under the exports folder of each Flatpak per-user
+    folder that exists (:func:`_flatpak_dirs`; *env* defaults to the gateway's own, and
+    an empty folder there reads as none). A
     dangling link at a folder's name gets its absent referent created when the
     referent's own folder is a real directory, as the hooks directory's does
     (``sandbox_seals._materialize_kiro_hooks_dirs``). Never raises: a folder that
@@ -360,10 +371,14 @@ def materialize_run_later_dirs(home: str) -> list[str]:
     if not os.path.isdir(home):
         return created
     # Not on a host without Flatpak: its folders are not made for nothing.
-    flatpak = os.path.isdir(os.path.join(home, _FLATPAK_HOME))
-    flatpak_rels = [f"{FLATPAK_EXPORTS_SHARE}/{n}" for n in _FLATPAK_CREATED] if flatpak else []
-    for rel in (*LINUX_RUN_LATER_DIRS, *flatpak_rels):
-        target = os.path.join(home, rel)
+    exports = FLATPAK_EXPORTS_SHARE[len(_FLATPAK_HOME) + 1 :]
+    chains = [(home, rel) for rel in LINUX_RUN_LATER_DIRS] + [
+        (flatpak, f"{exports}/{name}")
+        for flatpak in _flatpak_dirs(home, os.environ if env is None else env)
+        for name in _FLATPAK_CREATED
+    ]
+    for base, rel in chains:
+        target = os.path.join(base, rel)
         try:
             link_value = os.readlink(target)
         except OSError:
@@ -379,7 +394,7 @@ def materialize_run_later_dirs(home: str) -> list[str]:
                 os.mkdir(referent, 0o700)
                 created.append(referent)
                 continue
-            made = _make_chain(home, rel)
+            made = _make_chain(base, rel)
         except FileExistsError:
             continue
         except (OSError, ValueError):

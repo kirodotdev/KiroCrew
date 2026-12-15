@@ -937,7 +937,7 @@ def test_the_flatpak_exports_folder_is_sealed_by_name(
     (run_later_home / ".local" / "share" / "flatpak").mkdir()
     created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
     # The default folders were made by the first call, so only Flatpak's are new.
-    assert created == [str(exports / "systemd"), str(exports / "dbus-1")]
+    assert created == [str(exports / name) for name in ("systemd", "dbus-1", "user-tmpfiles.d")]
     targets = sandbox_run_later.run_later_targets(
         str(run_later_home), namespace=True, env=os.environ
     )
@@ -945,11 +945,16 @@ def test_the_flatpak_exports_folder_is_sealed_by_name(
     assert str(exports / "dbus-1") in targets
     # Flatpak keeps its per-user folder under an absolute ``XDG_DATA_HOME`` when set.
     data_home = run_later_home / "data-home"
+    (data_home / "flatpak").mkdir(parents=True)
     monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    moved = data_home / "flatpak" / "exports" / "share"
+    created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    assert created == [str(moved / name) for name in ("systemd", "dbus-1", "user-tmpfiles.d")]
     targets = sandbox_run_later.run_later_targets(
         str(run_later_home), namespace=True, env=os.environ
     )
-    assert str(data_home / "flatpak" / "exports" / "share" / "dbus-1") in targets
+    assert str(moved / "dbus-1") in targets
+    assert str(moved / "user-tmpfiles.d") in targets
 
 
 @_POSIX_ONLY
@@ -1007,6 +1012,7 @@ def test_a_sandboxed_child_cannot_plant_a_unit_under_an_xdg_dirs_entry(
     paths = [
         exports / "systemd" / "user" / "x.service",
         exports / "dbus-1" / "services" / "x.service",
+        exports / "user-tmpfiles.d" / "x.conf",
         data / "dbus-1" / "services" / "x.service",
         config / "autostart" / "x.desktop",
         project / "work.txt",
@@ -1029,6 +1035,6 @@ def test_a_sandboxed_child_cannot_plant_a_unit_under_an_xdg_dirs_entry(
     assert proc.returncode == 0, proc.stdout + proc.stderr
     (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
     # Each planted unit, service or entry is refused; the project stays writable.
-    assert json.loads(line[len("REPORT ") :]) == ["EROFS", "EROFS", "EROFS", "EROFS", "ok"]
+    assert json.loads(line[len("REPORT ") :]) == ["EROFS"] * 5 + ["ok"]
     for path in paths[:-1]:
         assert not path.exists(), path

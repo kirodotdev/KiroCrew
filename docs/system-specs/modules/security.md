@@ -381,8 +381,9 @@ update such as `flatpak update --user`, or `nix profile install` and `home-manag
 switch` when `XDG_DATA_DIRS` holds `~/.nix-profile/share`; the person runs those in
 their own terminal. An absent default
 folder is created (0o700, its missing parents too) before the spawn, like the hooks
-directory, and so are `systemd/` and `dbus-1/` under the Flatpak exports folder when
-`~/.local/share/flatpak` is a folder; an empty one reads as none. A file a link in one of these folders reaches (`systemctl --user
+directory, and so are `systemd/`, `dbus-1/` and `user-tmpfiles.d/` under the exports
+folder of each Flatpak per-user folder that exists (`~/.local/share/flatpak`, and
+`$XDG_DATA_HOME/flatpak` when that is absolute); an empty one reads as none. A file a link in one of these folders reaches (`systemctl --user
 link`, a dotfiles manager) is sealed with the project files
 (`PlanHost.project_mcp_targets`) and the links on its way are pinned, as for a linked
 hook file; a folder link there seals the folder it reaches, when this uid can write it. The X session and PAM files (`~/.pam_environment`,
@@ -405,7 +406,7 @@ file the person has, not a new one; no empty stand-in is put in the home); files
 sealed start file sources (`~/.bash_aliases`, `~/.bashrc.d/`, plugin folders); the
 targets a global git config names (`include.path`, `core.hooksPath`); XDG folders that
 are absent (an `XDG_*_DIRS` entry's folders included, and the Flatpak exports folders
-when `~/.local/share/flatpak` is absent); an `XDG_*_DIRS` entry the user manager has
+when Flatpak's per-user folder is absent); an `XDG_*_DIRS` entry the user manager has
 but the gateway's environment lacks, other than Flatpak's; a linked run-later file that does not exist yet, or one with a second hard
 link elsewhere; an operator write exception (`agent.sandbox_readonly_exceptions`) that
 holds a run-later folder, which is ignored with a `SECURITY:` warning as for every
