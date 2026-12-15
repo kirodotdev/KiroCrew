@@ -14,6 +14,7 @@ import configparser
 import fnmatch
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -342,3 +343,27 @@ def test_readers_lists_what_the_whole_text_search_lists_for_docs_of_the_tree(mod
     whole = [module.readers([doc], root) for doc in picked] + [module.readers(picked, root)]
     assert fast == whole
     assert all(len(listed) > 100 for listed in fast)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="names Windows refuses")
+@pytest.mark.parametrize(
+    "name",
+    ["test/test_new\nline.py", "test/test_carriage\rreturn.py", "test/test_ls name.py"],
+    ids=ascii,
+)
+def test_readers_cli_refuses_a_name_one_line_cannot_carry(
+    module, tmp_path, monkeypatch, capsys, name
+):
+    """The docs-readers list is read one name per line, so a reader whose name holds
+    a line break fails the step by name instead of reaching pytest split."""
+    monkeypatch.setattr(module, "_repo_root", lambda: str(tmp_path))
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test" / "test_names.py").write_text('DOC = "install.md"\n')
+    assert module.main(["docs_only.py", "readers", "docs/install.md"]) == 0
+    assert capsys.readouterr().out == "test/test_names.py\n"
+    (tmp_path / name).write_text('DOC = "install.md"\n')
+    assert module.main(["docs_only.py", "readers", "docs/install.md"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot be listed one per line" in captured.err
+    assert "ci-full-run" in captured.err
