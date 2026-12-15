@@ -218,11 +218,7 @@ class MigrationJob:
         }
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            **self.to_record(),
-            "resumable": self.resumable,
-            "samples": {k: list(v) for k, v in self.samples.items()},
-        }
+        return {**self.to_record(), "samples": {k: list(v) for k, v in self.samples.items()}}
 
     @classmethod
     def from_record(cls, raw: object) -> MigrationJob | None:
@@ -392,6 +388,10 @@ def _load(job_id: str) -> MigrationJob | None:
             # are gone), and resume refuses it: it reads as stopped, to plan again.
             job.state = "cancelled"
             job.notes.append("interrupted by a restart; plan again")
+        elif job.from_file:
+            # The file is not kept, so resume refuses an import: it reads as stopped too.
+            job.state = "cancelled"
+            job.notes.append("interrupted by a restart; import the file again")
         else:
             job.state = "paused"
             job.notes.append("interrupted by a restart; resume to continue")

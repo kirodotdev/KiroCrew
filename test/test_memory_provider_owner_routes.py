@@ -162,9 +162,14 @@ async def test_a_plan_cut_short_by_a_restart_is_not_offered_a_resume_the_route_r
 ) -> None:
     from kiro_crew.memory_provider import migration
 
-    for dry_run in (True, False):
+    cases = (  # (dry_run, source, state after the restart, resume answer)
+        (True, "builtin", "cancelled", 409),
+        (False, "file:abc", "cancelled", 409),
+        (False, "builtin", "paused", 202),
+    )
+    for dry_run, source, loaded_state, answer in cases:
         job = migration.new_job(
-            source="builtin",
+            source=source,
             target=FIXTURE_ID,
             store="default",
             kinds=None,
@@ -179,15 +184,13 @@ async def test_a_plan_cut_short_by_a_restart_is_not_offered_a_resume_the_route_r
         one = await moves.api_memory_provider_migration(
             _owner(served, "/x", match_info={"id": job.id})
         )
-        offered = _json(one)["resumable"]
-        assert (_json(one)["state"] == "cancelled") is dry_run
+        # Only "paused" (or "failed") offers Resume, and only then does the route take it.
+        assert _json(one)["state"] == loaded_state
         resumed = await moves.api_memory_provider_migration_resume(
             _owner(served, "/x", method="POST", match_info={"id": job.id})
         )
-        # What the job body offers is what the route then does.
-        assert offered is (not dry_run)
-        assert (resumed.status == 409) is (not offered), resumed.body
-        if offered:
+        assert resumed.status == answer, resumed.body
+        if answer == 202:
             await _job_state(job.id, {"done", "failed", "paused"})
 
 
