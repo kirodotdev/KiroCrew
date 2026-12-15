@@ -452,6 +452,7 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
     _fresh_computer_use_driver_runtime,
     _fresh_computer_use_gateway_facts,
     _fresh_computer_use_warning,
+    _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
 )
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
