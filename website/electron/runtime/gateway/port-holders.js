@@ -145,6 +145,16 @@ function createPortHolders({
   // POSIX ones do; production passes the real child_process.execFile.
   const winListenPids = (p) => windowsListenPids(p, { execFileFn: execFile });
 
+  // For callers that refuse on a failed probe: one slow or failed netstat run
+  // gets a second bounded attempt before it rejects.
+  const winListenPidsRetrying = (p) => windowsListenPidsRetrying(p, {
+    execFileFn: execFile,
+    attempts: 2,
+    timeoutMs: 5000,
+    sleep,
+    log: glog,
+  });
+
   // Signal 0 probes without delivering on POSIX. EPERM still means the process
   // is alive and may be holding gateway.lock.
   function pidAlive(pid) {
@@ -160,13 +170,7 @@ function createPortHolders({
     return snapshotPortPids({
       port: probePort,
       isWindows: IS_WIN,
-      getWindowsPids: (p) => windowsListenPidsRetrying(p, {
-        execFileFn: execFile,
-        attempts: 2,
-        timeoutMs: 5000,
-        sleep,
-        log: glog,
-      }),
+      getWindowsPids: winListenPidsRetrying,
       getPosixPids: lsofListenPids,
     });
   }
@@ -397,6 +401,7 @@ function createPortHolders({
     isTrustedWindowsGatewayCommand,
     posixDescendantPids,
     winListenPids,
+    winListenPidsRetrying,
     lsofListenPids,
     lsofHoldsFile,
     psCommand,

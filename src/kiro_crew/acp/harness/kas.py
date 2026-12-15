@@ -103,6 +103,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     declared_servers,
     excluded_whole,
     include_mcp_json,
+    inherited_servers,
     stamp_settings_mcp,
 )
 from kiro_crew.acp.kas_shell_refused import shell_refused_notice, worker_shell_refused_notice
@@ -489,7 +490,7 @@ class KasHarness(MembershipHarness):
                 )
 
         if not preview_failed:
-            # Rule 1b: a packaged build prefers Crew's engine (``kas_build_default``).
+            # Rule 1b: the build prefers Crew's engine (``kas_build_default``).
             plan = await kas_build_default.build_default_plan(self, ctx)
             if plan is not None:
                 return plan
@@ -1197,8 +1198,8 @@ class KasHarness(MembershipHarness):
             elif agent == Path(LITE_AGENT_FILENAME).stem:
                 # The background helper mounts nothing, so every stub its spec does
                 # not mount unmuted is withdrawn: its stubs are looked up by name
-                # from the file on disk, which may carry an injection the spec sent
-                # leaves out (``resolve_projected_spec``). Judged against the names
+                # from the file on disk, which may carry an entry the spec sent, Crew's
+                # own template, leaves out (``resolve_projected_spec``). Judged against the names
                 # ``session/new`` carries when the caller captured them.
                 if worker_stub_names is not None:
                     stubbed = worker_stub_names
@@ -1504,7 +1505,15 @@ class KasHarness(MembershipHarness):
                 withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
                 shipped_helper_parent=helper_parent,
-                mcp_prereg_clients=kas_client_secret.declared_clients(built, agent, prereg_clients),
+                mcp_prereg_clients=await asyncio.to_thread(
+                    kas_client_secret.declared_clients,
+                    built,
+                    agent,
+                    prereg_clients,
+                    kas_client_secret.stored_secret_reader(engine_features),
+                    lambda entry: inherited_servers(entry, session_cwd or work_dir),
+                    kas_client_secret.row_issuer,
+                ),
             )
         except ForkGovernanceUnresolved as exc:
             raise AcpRuntimeError(str(exc)) from exc

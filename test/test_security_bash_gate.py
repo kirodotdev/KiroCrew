@@ -1257,7 +1257,8 @@ class TestARefusalNamesItsRuleAndSpan:
         """
         from kiro_crew.security import is_denied
 
-        reason = is_denied("r" + "m -rf /")
+        # under ``/``, not ``/`` itself: the root-wipe floor is not a catalog tier
+        reason = is_denied("r" + "m -rf /opt")
         assert reason is not None
         assert reason.splitlines() == [reason]
 

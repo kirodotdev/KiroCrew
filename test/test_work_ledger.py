@@ -1653,6 +1653,11 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # instead of importing the store: the slot there is the crewmate's own
         # goal binding, never a supplied key.
         "dashboard/handlers/work_ledger_board.py",
+        # The worker guidance owner. It resolves no caller and reads no header:
+        # the prompt sections read the binding of the session whose context is
+        # being built, and its item's guidance record. It writes nothing to the
+        # store but the content-addressed bodies.
+        "worker_guidance.py",
         # The work-ledger PROBE. A monitor whose subject is a conductor's own
         # ledger has to READ that ledger to observe it — folding its items into a
         # terminal/quiet verdict — and no HTTP route exists for the in-process

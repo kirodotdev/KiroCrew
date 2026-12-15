@@ -2,8 +2,9 @@
 
 Reads the shards ``tracing/exporter.py`` writes (``<data home>/traces/spans-*.jsonl``)
 and prints one trace as an indented tree with a time bar per span and a line for
-each stretch where nothing under a parent was running. It writes nothing, needs no
-gateway and no OpenTelemetry SDK, and prints only the span name, its timing and the
+each stretch where nothing under a parent was running. ``kirocrew trace list`` reads
+the same shards and prints one row per trace, newest first. Both write nothing, need no
+gateway and no OpenTelemetry SDK, and print only the span name, its timing and the
 ``error.type`` attribute: span attributes are allowlisted in ``correlation.py`` and
 never hold prompt or tool content, and every name still passes
 ``safe_terminal_line`` because the file is data, not our own output.
@@ -273,3 +274,57 @@ def trace_show(args: Any) -> None:
         )
     for row in render(spans):
         print(row.rstrip())
+
+
+def list_traces(spans: list[Span]) -> list[dict[str, Any]]:
+    """One row per trace in *spans*: newest start first, then by trace id.
+
+    A trace is counted the way ``trace show`` draws it (one span per id). Its name
+    is that of its root, the earliest span with no parent; a trace whose root is not
+    in the files takes the earliest span whose parent is not in them, and ``-`` when
+    every span's parent is. Names get the same treatment as a waterfall row.
+    """
+    by_trace: dict[str, list[Span]] = {}
+    for s in spans:
+        by_trace.setdefault(s.trace_id, []).append(s)
+    rows: list[tuple[float, str, dict[str, Any]]] = []
+    for trace_id, members in by_trace.items():
+        members = _one_per_id(members)
+        ids = {s.span_id for s in members}
+        tops = [s for s in members if s.parent_id not in ids]
+        root = min(tops, key=lambda s: (s.parent_id != "", s.start, s.end), default=None)
+        t0, t1 = min(s.start for s in members), max(s.end for s in members)
+        row = {
+            "start": datetime.fromtimestamp(t0, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "duration": _duration(t1 - t0),
+            "spans": len(members),
+            "trace_id": trace_id,
+            "name": safe_terminal_line(root.name)[:_NAME_WIDTH] if root else "-",
+            "error": any(s.error for s in members),
+        }
+        rows.append((t0, trace_id, row))
+    rows.sort(key=lambda r: (-r[0], r[1]))
+    return [row for _t0, _id, row in rows]
+
+
+def trace_list(args: Any) -> None:
+    """``kirocrew trace list``: the most recent traces, one row each, or one line when none."""
+    from kiro_crew.tracing.provider import traces_dir
+
+    rows = list_traces(read_spans(traces_dir()))
+    shown = rows[: args.limit]
+    if args.json:
+        print(json.dumps(shown, indent=2))
+        return
+    if not rows:
+        print("No traces.")
+        return
+    print(f"{'start':<23} {'duration':>8} {'spans':>5}  {'trace id':<32}  name")
+    for row in shown:
+        mark = "  !" if row["error"] else ""
+        print(
+            f"{row['start']:<23} {row['duration']:>8} {row['spans']:>5}  "
+            f"{row['trace_id']:<32}  {row['name']}{mark}"
+        )
+    if len(rows) > len(shown):
+        print(f"... {len(rows) - len(shown)} more traces not shown (--limit)")

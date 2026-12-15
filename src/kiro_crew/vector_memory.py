@@ -823,6 +823,7 @@ class VectorMemoryStore:
     _require_facets = _inventory._require_facets
     list_by_facets = _inventory.list_by_facets
     count_by_facet = _inventory.count_by_facet
+    attach_export_facets = _inventory.attach_export_facets
     memory_stats = _inventory.memory_stats
 
     # ── bound from vector_memory_semantic_write.py ──
@@ -1139,8 +1140,8 @@ class VectorMemoryStore:
             supersede_reason=supersede_reason,
         )
 
-    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str) -> None:
-        """Tombstone one episode as superseded, recording enough to undo it."""
+    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str | None) -> None:
+        """Tombstone one episode as superseded, recording enough to undo it; the caller commits."""
         return _retirement.retire_one_episodic(self, mem_id, text, superseded_by)
 
     def _retire_stale_episodic(

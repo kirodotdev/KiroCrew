@@ -475,6 +475,11 @@ export interface ChatSlot extends TurnIdentityFields {
   webapp_metadata?: WebAppMetadata
   // Board fields
   has_options?: boolean; options_ts?: string; options?: string[]; pending_approval_info?: PendingApproval | null; last_activity_ts?: string; last_agent_ts?: string; unread_ts?: string; unread_failed?: boolean; waiting_for_input?: boolean; prompt_preview?: string; subagents_running?: boolean
+  /** `subagents_running`, or a running child the Subagents panel draws on this
+   * tab (a cron run's, a nested one). Read only where the row SHOWS work: the
+   * Resume all count and every gate read `subagents_running`, the exact-key
+   * answer the server's gates give. */
+  subagents_running_routed?: boolean
   /** The sub-agent queued depth the gateway last published for this session —
    * the same value as its newest `subagent_queued` frame. Read only to
    * reconcile `chat.subagentQueued` on a `slots` push; absent from a
@@ -909,6 +914,9 @@ export interface Notification {
    *  `slot` then names its conductor, whose approval card is the only place it is
    *  decided, so the note offers no Approve or Reject of its own. Client-made. */
   crew_member?: string
+  /** A sub-agent's deny-rule override card: only the session's own override
+   *  choices answer it, so the note offers no Approve or Reject. Client-made. */
+  deny_override?: boolean
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -987,6 +995,9 @@ export interface PendingApproval {
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
   aws_first_use?: string
+  /** A held irreversible cloud command's catalog row and reason (soft confirm). */
+  soft_confirm?: string
+  soft_confirm_why?: string
 }
 
 export interface SubagentInfo {
@@ -1028,6 +1039,9 @@ export interface CrewWorker {
   group: 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
   /** ISO time of the worker's last turn or message; "" when it has none yet. */
   last_activity: string
+  /** When the session was created, in epoch milliseconds from the session tree;
+   *  larger is newer and 0 means unknown (a remote worker, or a session the tree has no record of). */
+  created_at?: number
   /** The work-ledger item the worker is bound to, or "" when it is not bound. */
   ledger_item: string
   /** One line on the task: its latest report or title on the ledger, else its

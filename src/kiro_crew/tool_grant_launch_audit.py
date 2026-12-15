@@ -33,9 +33,9 @@ with no ``served_agent``), Telegram, the CLI chat and webhook turns stamp no ser
 agent, so a bound grant is not enforced there; upgrade by stamping
 ``served_agent`` at those gate sites. The default template is never assumed for
 them: it can mount a different server of the same name. A Crew Bot's worker
-sessions are not enforced either: their served agent is the worker base
-(``mate_worker.MATE_WORKER_AGENT``), merged with the Bot's own additions at
-projection time into a spec no file read here holds; upgrade by reading that merge.
+sessions (served agent ``mate_worker.MATE_WORKER_AGENT``) are checked against
+the base merged with their Bot's own additions, built from the session's record
+the way the worker projection builds it.
 Slack threads, nudge turns and background turns keep stamping the agent their
 session started with after a mid-turn agent switch, so the binding is checked
 against that agent's spec there; upgrade by following the switch at those gate
@@ -144,9 +144,15 @@ def launch_id(entry: Mapping[str, Any], work_dir: str) -> str | None:
         digest = hash_command(command, args)
         if not _folds_folder(command, args, folder):
             return digest
-        if not folder:
+        # A folder holding a NUL or a lone surrogate names no launch, as a relative
+        # one with no folder does. The NUL is tested first: POSIX ``realpath``
+        # raises on it and Windows' does not, so neither OS reaches it.
+        if not folder or "\0" in folder:
             return None
-        return hashlib.sha256(f"{digest}\0{os.path.realpath(folder)}".encode()).hexdigest()
+        try:
+            return hashlib.sha256(f"{digest}\0{os.path.realpath(folder)}".encode()).hexdigest()
+        except ValueError:  # UnicodeEncodeError, or a path the OS refuses
+            return None
     url = entry.get("url")
     if isinstance(url, str) and url.strip():
         return hashlib.sha256(f"url\0{url.strip()}".encode()).hexdigest()
@@ -239,11 +245,36 @@ def _spec_servers(agents_dir: Path, agent: str) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
-def _definition_sources(agent: str, work_dir: str) -> list[dict[str, Any] | None]:
+def _worker_servers(session_key: str) -> dict[str, Any] | None:
+    """``mcpServers`` of the spec a Crew Bot's worker session on *session_key* runs.
+
+    The worker base merged with that Bot's own additions
+    (``mate_worker.worker_session_spec``, the merge every worker projection reads),
+    which no single file holds. ``None`` when it cannot be built.
+    """
+    from kiro_crew.agent_sdk.agent_specs import load_agent_spec
+    from kiro_crew.config.paths import mate_agents_dir
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT, worker_session_spec
+
+    try:
+        base = load_agent_spec(mate_agents_dir(), MATE_WORKER_AGENT)
+        spec = worker_session_spec({**base, "prompt": ""}, session_key)
+    except Exception:  # noqa: BLE001 - an unknown worker spec binds and approves nothing
+        logger.debug("could not build the worker spec of %s", session_key, exc_info=True)
+        return None
+    found = spec.get("mcpServers") if isinstance(spec, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def _definition_sources(
+    agent: str, work_dir: str, session_key: str = ""
+) -> list[dict[str, Any] | None]:
     """Every ``mcpServers`` map a session's server under one name can come from.
 
     ``None`` stands for a settings file that exists but was refused or could not
-    be parsed (:func:`_servers_in`).
+    be parsed (:func:`_servers_in`), or a Bot worker spec that could not be built.
+    For the Crew Bot worker base with a *session_key*, the agent's spec is that
+    session's merged worker spec (:func:`_worker_servers`).
 
     shortcut: an agent spec that exists but cannot be read reads as no spec,
     because ``load_agent_spec`` reports a missing spec and a broken one alike;
@@ -254,8 +285,12 @@ def _definition_sources(agent: str, work_dir: str) -> list[dict[str, Any] | None
     agents_dir = kiro_agents_dir()
     project = Path(work_dir) if work_dir and os.path.isabs(work_dir) else None
     safe = bool(agent) and "/" not in agent and "\\" not in agent and ".." not in agent
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
     sources: list[dict[str, Any] | None] = []
-    if safe:
+    if agent == MATE_WORKER_AGENT and session_key:
+        sources.append(_worker_servers(session_key))
+    elif safe:
         if project is not None:
             sources.append(_spec_servers(project_agents_dir(project), agent))
         sources.append(_spec_servers(agents_dir, agent))
@@ -266,13 +301,21 @@ def _definition_sources(agent: str, work_dir: str) -> list[dict[str, Any] | None
     return sources
 
 
-def session_launch_ids(server: str, *, agent: str, work_dir: str) -> frozenset[str]:
-    """Launch ids of every definition of *server* (case-folded) the session can see."""
+def session_launch_ids(
+    server: str, *, agent: str, work_dir: str, session_key: str = "", strict: bool = False
+) -> frozenset[str]:
+    """Launch ids of every definition of *server* (case-folded) the session can see.
+
+    *strict* (a grant writer) raises ``ValueError`` when a source cannot be read,
+    so no grant is bound to a partial read; otherwise that source binds nothing.
+    """
     wanted = server.lower()
     ids: set[str] = set()
-    for servers in _definition_sources(agent, work_dir):
+    for servers in _definition_sources(agent, work_dir, session_key):
         if servers is None:
-            # Unknown definitions bind nothing; the gate asks while it stays so.
+            if strict:
+                raise ValueError("an MCP definition source could not be read")
+            # Unknown definitions bind nothing; a bound grant asks while it stays so.
             continue
         for name, entry in servers.items():
             if isinstance(name, str) and name.lower() == wanted and isinstance(entry, dict):
@@ -318,7 +361,9 @@ def grant_agent(resolved_agent: str) -> str:
         return ""
 
 
-def bound_launch_holds(server: str, bound: frozenset[str], *, agent: str, work_dir: str) -> bool:
+def bound_launch_holds(
+    server: str, bound: frozenset[str], *, agent: str, work_dir: str, session_key: str = ""
+) -> bool:
     """Whether a grant bound to *bound* may approve a call to *server* (stage 2).
 
     True only when the session can see at least one definition of *server* and
@@ -332,7 +377,7 @@ def bound_launch_holds(server: str, bound: frozenset[str], *, agent: str, work_d
     try:
         wanted = server.lower()
         seen = False
-        for servers in _definition_sources(agent, work_dir):
+        for servers in _definition_sources(agent, work_dir, session_key):
             if servers is None:
                 # A settings file that exists but could not be read: what the
                 # session mounts from it is unknown.
@@ -352,7 +397,9 @@ def bound_launch_holds(server: str, bound: frozenset[str], *, agent: str, work_d
         return False
 
 
-def identity_grant_approves(config: Any, call: Any, agent: str, identity_ref: str) -> bool:
+def identity_grant_approves(
+    config: Any, call: Any, agent: str, identity_ref: str, session_key: str = ""
+) -> bool:
     """Whether an ``auto_approve_tool_identities`` grant in *config* approves *identity_ref*.
 
     Called by the gate's ``operator-grants`` tier for a VERIFIED identity only. A
@@ -368,20 +415,20 @@ def identity_grant_approves(config: Any, call: Any, agent: str, identity_ref: st
     serves the session and the one a writer bound from (:func:`grant_agent`). A
     call with neither comes from a surface that stamps no served agent (see the
     module's ``shortcut:``): its spec is unknown, the binding is not checked, and
-    the grant approves exactly as an unbound one does. A ``served_agent`` that is
-    the Crew Bot worker base (``mate_worker.MATE_WORKER_AGENT``) counts as none,
-    because its sessions mount that base merged with their Bot's own additions,
-    which no file read here holds. *agent* (the surface's slot alias) only labels
-    the stage-1 observation.
+    the grant approves exactly as an unbound one does. For the Crew Bot worker base
+    (``mate_worker.MATE_WORKER_AGENT``) the spec read is the merge of that base
+    with the Bot's own additions for the call's *session_key*; a ``served_agent``
+    of that base with no *session_key* counts as none. *agent* (the surface's slot
+    alias) only labels the stage-1 observation.
     """
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
     bindings = config.auto_approve_tool_identity_launches
     grants = config.auto_approve_tool_identities
     served = str(getattr(call, "served_agent", "") or "")
-    # A Bot's worker mounts servers from a per-Bot merge onto this base that the
-    # reader does not see, so its spec is unknown, as for a call naming no agent.
-    if served == MATE_WORKER_AGENT:
+    # A Bot's worker mounts a per-Bot merge onto this base, read from the session's
+    # own record; with no session its spec is unknown, as for a call naming no agent.
+    if served == MATE_WORKER_AGENT and not session_key:
         served = ""
     spec_agent = str(getattr(call, "resolved_agent", "") or served)
     # A call that names no served agent has no spec to check a binding against,
@@ -390,7 +437,9 @@ def identity_grant_approves(config: Any, call: Any, agent: str, identity_ref: st
     bound = bindings.get(identity_ref) if spec_agent else None
     if bound is not None and identity_ref in grants:
         work_dir = str(getattr(call, "spec_write_cwd", "") or "")
-        if bound_launch_holds(call.mcp_server, bound, agent=spec_agent, work_dir=work_dir):
+        if bound_launch_holds(
+            call.mcp_server, bound, agent=spec_agent, work_dir=work_dir, session_key=session_key
+        ):
             return True
         logger.info(
             "a bound tool grant did not approve a call: the server's launch is not one "

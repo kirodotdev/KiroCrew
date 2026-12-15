@@ -23,6 +23,13 @@ LOGIN_VALID = "valid"
 LOGIN_EXPIRED = "expired"
 LOGIN_UNKNOWN = "unknown"
 
+#: The words a crew's headroom reports per MCP server when asked: ``connected``
+#: (its last check reached it), ``failed`` (the check failed or it needs a
+#: sign-in), or ``unknown`` (no current check).
+MCP_CONNECTED = "connected"
+MCP_FAILED = "failed"
+MCP_UNKNOWN = "unknown"
+
 
 #: The refusal code for a ``crew=`` call while the switch is off.
 REMOTE_DISPATCH_DISABLED = "remote_dispatch_disabled"

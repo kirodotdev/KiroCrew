@@ -374,6 +374,14 @@ async def api_mcp_gateway_enable(request: web.Request) -> web.Response:
                     await _offload_config_write(update_config_locked, path, mutate=_set_enabled)
                 except ConfigReadError:
                     return web.json_response({"error": "config.json is corrupt"}, status=500)
+                except OSError:
+                    # Full disk, read-only storage: the atomic write left the file as
+                    # it was, so this is a refusal the caller can report and retry.
+                    logger.warning("mcp gateway enable: config.json write failed", exc_info=True)
+                    return web.json_response(
+                        {"error": "failed to write config file", "code": "config_write_failed"},
+                        status=500,
+                    )
                 if section_not_object:
                     return web.json_response({"error": "mcp_gateway is not an object"}, status=500)
             try:

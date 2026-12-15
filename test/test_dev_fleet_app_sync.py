@@ -537,7 +537,6 @@ async def test_sync_returns_409_when_already_running():
             "output": [],
         }
 
-    # Simulate a genuinely-running process (returncode=None)
     from unittest.mock import MagicMock
 
     mock_proc = MagicMock()

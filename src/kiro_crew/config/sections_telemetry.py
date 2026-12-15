@@ -5,15 +5,11 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit as _urlsplit
 
 from kiro_crew.config.fields import _meta
-
-logger = logging.getLogger("kiro_crew.config.loader")
-
 
 # Default endpoint for the anonymous usage beacon (see kiro_crew/beacon.py).
 # Lives here with the other config defaults so beacon.py adds no import edge
@@ -288,14 +284,22 @@ class TelemetryConfig:
     )
 
     def __post_init__(self) -> None:
+        # Once per disk read of the config files, since ``load()`` builds this on every
+        # call. Imported here, so this owner's module-scope imports stay downward.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
         if self.export_interval_seconds < 1:
-            logger.warning("export_interval_seconds %d < 1, using 1", self.export_interval_seconds)
+            _warn_agent_field_once(
+                "export_interval_seconds %d < 1, using 1", self.export_interval_seconds
+            )
             object.__setattr__(self, "export_interval_seconds", 1)
         if self.retention_days < 0:
-            logger.warning("retention_days %d < 0, using 0 (no age pruning)", self.retention_days)
+            _warn_agent_field_once(
+                "retention_days %d < 0, using 0 (no age pruning)", self.retention_days
+            )
             object.__setattr__(self, "retention_days", 0)
         if self.max_total_mb < 0:
-            logger.warning("max_total_mb %d < 0, using 0 (no size cap)", self.max_total_mb)
+            _warn_agent_field_once("max_total_mb %d < 0, using 0 (no size cap)", self.max_total_mb)
             object.__setattr__(self, "max_total_mb", 0)
         # Fail CLOSED on an unusable beacon endpoint: clear it rather than send
         # the heartbeat in plaintext or defer a parse failure to the send path.
@@ -316,7 +320,9 @@ class TelemetryConfig:
             except ValueError:
                 usable = False
             if not usable:
-                logger.warning("beacon_endpoint is not a usable https:// URL; beacon disabled")
+                _warn_agent_field_once(
+                    "beacon_endpoint is not a usable https:// URL; beacon disabled"
+                )
                 endpoint = ""
         if endpoint != self.beacon_endpoint:
             object.__setattr__(self, "beacon_endpoint", endpoint)

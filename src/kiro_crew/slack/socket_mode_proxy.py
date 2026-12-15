@@ -13,11 +13,17 @@ argument, so the only place to decide is its ``connect`` method, which
 :class:`ProxySelectingSocketModeClient` overrides. The choice itself is
 :func:`select_socket_mode_proxy`:
 
-* the destination host is on the bypass list -> connect directly. The list is
+* the destination host is on the bypass list (``NO_PROXY``, plus the OS list
+  when the route comes from the OS settings) -> connect directly. The list is
   matched against the bare host as well as ``host:port``, because macOS
   matches its exception patterns against the whole string and ``*.slack.com``
   never matches ``wss-primary.slack.com:443``;
-* otherwise websockets' own precedence picks the proxy;
+* otherwise websockets' own precedence (``wss``, then SOCKS, then HTTPS for a
+  ``wss://`` URL) picks the proxy from the environment, or from the OS settings
+  when the environment sets no proxy variable besides ``NO_PROXY``. A lone
+  ``NO_PROXY`` lists bypass hosts and names no route, but ``getproxies()``,
+  which websockets reads, would return the environment mapping and hide the OS
+  proxy behind it;
 * a SOCKS pick is kept when ``python-socks`` is importable, else replaced by
   the HTTPS, then HTTP, proxy -- the same entries every other Kiro Crew HTTP
   client uses (``kiro_crew.http_proxy.resolve_proxy``);
@@ -42,12 +48,13 @@ import asyncio
 import importlib
 import logging
 import urllib.parse
-import urllib.request
 from typing import Any
 
 import websockets
 import websockets.uri
 from slack_sdk.socket_mode.websockets import SocketModeClient
+
+from kiro_crew import http_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -111,13 +118,23 @@ def _is_socks(proxy: str) -> bool:
     return urllib.parse.urlparse(proxy).scheme.lower().startswith("socks")
 
 
-def _bypassed(uri: str) -> bool:
-    parsed = urllib.parse.urlparse(uri)
-    host = parsed.hostname or ""
-    if not host:
-        return False
-    port = parsed.port or (443 if parsed.scheme == "wss" else 80)
-    return bool(urllib.request.proxy_bypass(host) or urllib.request.proxy_bypass(f"{host}:{port}"))
+def _proxies(env: dict[str, str]) -> dict[str, str]:
+    """*env*, the environment's proxy map, or the OS settings when it names no proxy."""
+    if http_proxy.names_proxy(env):
+        return env
+    return http_proxy._system_proxies()
+
+
+def _websockets_pick(uri: str, proxies: dict[str, str]) -> str | None:
+    """``websockets.uri.get_proxy``'s choice for *uri*, made from *proxies*."""
+    secure = websockets.uri.parse_uri(uri).secure
+    for scheme in ("wss", "socks", "https") if secure else ("ws", "socks", "https", "http"):
+        proxy = proxies.get(scheme)
+        if proxy:
+            if scheme == "socks" and proxy.startswith("http://"):
+                return "socks5h://" + proxy[len("http://") :]
+            return proxy
+    return None
 
 
 def select_socket_mode_proxy(uri: str) -> str | None:
@@ -126,12 +143,15 @@ def select_socket_mode_proxy(uri: str) -> str | None:
     Raises :class:`SocksProxyUnavailable` when the only proxy configured for
     ``uri`` is a SOCKS one and ``python-socks`` is not installed.
     """
-    if _ws_get_proxy is None or _bypassed(uri):
+    if _ws_get_proxy is None:
         return None
-    proxy: str | None = _ws_get_proxy(websockets.uri.parse_uri(uri))
+    env = http_proxy.proxy_environment()
+    if http_proxy.is_bypassed(uri, env):
+        return None
+    proxies = _proxies(env)
+    proxy = _websockets_pick(uri, proxies)
     if proxy is None or not _is_socks(proxy) or _socks_supported():
         return proxy
-    proxies = urllib.request.getproxies()
     for scheme in ("https", "http"):
         candidate = proxies.get(scheme)
         if candidate and not _is_socks(candidate):

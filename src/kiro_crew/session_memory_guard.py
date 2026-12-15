@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -606,7 +605,7 @@ def remember(
 ) -> None:
     """Keep every member of *candidates* in ``state.seen``; drop views past their TTL.
 
-    *tenants* and *acp_ids* are the pass's :func:`session_runtimes` reading, which
+    *tenants* and *acp_ids* are the pass's :func:`guard_inputs` reading, which
     settles who each member's kill is told to; *items* is each such chat's bound item
     then (:func:`bound_items`).
     """
@@ -809,25 +808,18 @@ async def pressure_reclaim(manager: Any, status: Any, psi: float | None, trigger
         logger.exception("Memory guard: pass failed")
 
 
-async def session_runtimes(
-    manager: Any,
-) -> tuple[dict[int, list[str]], dict[int, str | None], dict[str, str]]:
-    """``(runtime pid -> session keys, runtime pid -> spawn start id, key -> ACP session id)``.
+async def guard_inputs(manager: Any) -> Any:
+    """The pass's inputs (``session_memory_guard_hold.Inputs``), read under the session
+    manager's lock, on the loop.
 
-    Read under the session manager's lock, on the loop.
+    One builder, ``session_memory_guard_hold.inputs_of``, for this pass and for what
+    the notifier publishes to the loop watchdog's off-loop step, so the protected
+    pids the step honours are always the ones this pass honours.
     """
-    tenants: dict[int, list[str]] = {}
-    spawned: dict[int, str | None] = {}
-    acp_ids: dict[str, str] = {}
+    from kiro_crew import session_memory_guard_hold
+
     async with manager._lock:
-        for key, pid, session in manager._cleanup_boundary().session_runtime_pids():
-            tenants.setdefault(pid, []).append(key)
-            client = getattr(getattr(session, "provider", None), "client", None)
-            spawned[pid] = getattr(client, "_start_time", None)
-            acp_id = getattr(client, "session_id", None)
-            if isinstance(acp_id, str) and acp_id:
-                acp_ids[key] = acp_id
-    return tenants, spawned, acp_ids
+        return session_memory_guard_hold.inputs_of(manager)
 
 
 def _psi_field(trigger: str) -> str:
@@ -842,19 +834,16 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
 
     state: MemoryGuardState = manager._memory_guard
     loop = asyncio.get_running_loop()
-    tenants, spawned, acp_ids = await session_runtimes(manager)
+    from kiro_crew import session_memory_guard_hold
+
+    inputs = await guard_inputs(manager)
+    # The loop watchdog's step reads these when this loop is the thing that is silent.
+    session_memory_guard_hold.publish(inputs)
+    tenants, spawned, acp_ids = inputs.tenants, inputs.spawned, inputs.acp_ids
     # A tree is credited to its runtime's first session; on a runtime several sessions
     # share (the chat-runtime-sharing preview) the root's ACP session id names the
     # one that started it, when it carries one (:func:`owners`).
-    runtimes = {pid: keys[0] for pid, keys in tenants.items()}
-    # Read on the loop: ``_pool_pids`` drains the warm pool's asyncio queue.
-    protected = frozenset(
-        set(runtimes)
-        | manager._pool_pids()
-        | manager._in_flight_pids()
-        | manager._companion_runtime_pids()
-        | {os.getpid()}
-    )
+    runtimes, protected = inputs.runtimes, inputs.protected
     executor = maintenance_executor()
     candidates = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
     if candidates is None:

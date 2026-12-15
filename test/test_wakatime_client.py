@@ -69,13 +69,28 @@ def _client_with(session: _FakeSession) -> WakaTimeClient:
     return client
 
 
-async def test_auth_header_is_basic_base64_of_the_key() -> None:
+async def test_auth_header_is_basic_base64_of_the_bare_key() -> None:
     session = _FakeSession([_FakeResp(200, {"data": []})])
     client = _client_with(session)
     await client.get_summaries("2026-09-01", "2026-09-03")
     sent = session.calls[0]["headers"]["Authorization"]
-    expected = base64.b64encode(f"{_FAKE_KEY}:".encode()).decode("ascii")
+    # The key is the whole credential: base64 of the key alone, no trailing
+    # colon. A colon makes a self-hosted Wakapi/Hackatime backend reject the key.
+    expected = base64.b64encode(_FAKE_KEY.encode()).decode("ascii")
     assert sent == f"Basic {expected}"
+
+
+async def test_auth_header_has_no_trailing_colon_for_self_hosted_backends() -> None:
+    # Regression: a trailing colon (the HTTP user:pass empty-password form) is
+    # rejected by Wakapi/Hackatime, which base64-decode and match the value
+    # exactly. The decoded credential must be the key with nothing appended.
+    session = _FakeSession([_FakeResp(200, {"data": []})])
+    client = _client_with(session)
+    await client.get_summaries("2026-09-01", "2026-09-03")
+    sent = session.calls[0]["headers"]["Authorization"]
+    decoded = base64.b64decode(sent.removeprefix("Basic ")).decode("ascii")
+    assert decoded == _FAKE_KEY
+    assert not decoded.endswith(":")
 
 
 async def test_auth_header_is_bearer_when_oauth_token_configured() -> None:
@@ -91,7 +106,7 @@ async def test_auth_header_falls_back_to_basic_when_oauth_token_is_empty() -> No
     client = WakaTimeClient(api_key=_FAKE_KEY, oauth_access_token="")
     client._session = session  # type: ignore[assignment]
     await client.get_summaries("2026-09-01", "2026-09-03")
-    expected = base64.b64encode(f"{_FAKE_KEY}:".encode()).decode("ascii")
+    expected = base64.b64encode(_FAKE_KEY.encode()).decode("ascii")
     assert session.calls[0]["headers"]["Authorization"] == f"Basic {expected}"
 
 

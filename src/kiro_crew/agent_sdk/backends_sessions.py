@@ -85,7 +85,7 @@ from kiro_crew.agent_sdk.backends import (
 # handle inside ``keep_record_on_teardown`` whenever the transcript is kept and the
 # runtime ``can_release()``, so the session leaves with ``session/close`` (the verb
 # a shared KAS chat's teardown already sends), and the tombstone pruner deletes the
-# record with the run folder. Measured on the kiro-cli 3.6.2 relay (engine
+# record once no other run folder holds it back. Measured on the kiro-cli 3.6.2 relay (engine
 # ``@kiro/agent`` 0.66.127) by ``test_kas_subagent_sharing_real.py``: sessions on
 # one process each reach their own same-named per-session MCP server; a close stops
 # only the closed session's server; the same process and a restarted one load the
@@ -130,9 +130,9 @@ ACP_BACKENDS_SESSION_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_CODEX, A
 #
 # codex: the shared teardown ends the session with the harness's own teardown
 # verb, ``session/close``, which evicts the thread and keeps its rollout under
-# ``CODEX_HOME``; a persistent session's rollout is never deleted by Crew
-# (``delete_disposable_record`` runs for incognito and temporary sessions only, and
-# those never share). codex-acp keeps one thread per session on its one
+# ``CODEX_HOME``; a shared chat's rollout is never deleted by Crew
+# (``delete_disposable_record`` runs for incognito and temporary sessions, which
+# never share, and for Crew's own background one-liners). codex-acp keeps one thread per session on its one
 # ``app-server`` and runs their turns in parallel, so a chat waits for no other
 # chat. The lane covers both, through the verb Crew sends:
 # ``test_codex_chat_runtime_sharing_real.py``.

@@ -873,7 +873,13 @@ def _end_escaped_descendants(escaped: dict[int, str]) -> bool:
 
 
 def _launch_gateway(
-    home: Path, env: dict[str, str], *, fixture: str | None, approval: str, crons: bool
+    home: Path,
+    env: dict[str, str],
+    *,
+    fixture: str | None,
+    approval: str,
+    crons: bool,
+    headless: bool = False,
 ) -> subprocess.Popen:
     """Launch only our test gateway; no caller-supplied executable or argv."""
     cmd = platform_compat.isolated_python_argv(
@@ -889,6 +895,8 @@ def _launch_gateway(
     cmd.extend(["--approval", approval])
     if not crons:
         cmd.append("--no-crons")
+    if headless:
+        cmd.append("--headless")
     return subprocess.Popen(
         cmd,
         # Seeding replaces home atomically; do not keep cwd on its old inode.
@@ -899,6 +907,23 @@ def _launch_gateway(
         start_new_session=platform_compat.IS_POSIX,
         creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
     )
+
+
+#: What a running gateway exports to the sessions and tools it starts, each naming
+#: that gateway: its port, its checkout, its interpreter, its data home. A test run
+#: from inside such a session inherits them, and a harness gateway that kept them
+#: would take that instance's checkout and port as its own: with
+#: ``KIROCREW_PROJECT_DIR`` it runs that checkout's ``ensure-node.sh`` at boot
+#: (``cli._ensure_node``).
+_RUNNING_INSTANCE_ENV = (
+    "KIROCREW_PORT",
+    "KIROCREW_BOUND_PORT",
+    "KIROCREW_BOUND_HOST",
+    "KIROCREW_PROJECT_DIR",
+    "KIROCREW_RUNTIME_PYTHON",
+    "KIROCREW_SPAWN_HOME",
+    "KIROCREW_SPAWN_INSTANCE",
+)
 
 
 def harness_environment(
@@ -955,6 +980,8 @@ def harness_environment(
         # branch moves. Spelled literally (``update_capability.NO_CHECKOUT_ROOT_ENV``).
         "KIROCREW_UPDATE_NO_CHECKOUT_ROOT": "1",
     }
+    for name in _RUNNING_INSTANCE_ENV:
+        env.pop(name, None)
     if skip_model_download:
         # Embeddings are default-on; never let a harness-spawned gateway
         # kick the 610MB embedding-model download during a test run.
@@ -971,6 +998,7 @@ def spawn_feature_gateway(
     approval: str = "reads",
     *,
     crons: bool = False,
+    headless: bool = False,
     timeout: Optional[float] = None,
     kiro_bin: Optional[str | Path] = None,
     before_spawn: Optional[Callable[[dict[str, str], Path], None]] = None,
@@ -993,6 +1021,8 @@ def spawn_feature_gateway(
         crons: ``False`` (default) passes ``--no-crons``, since stray cron
             fires pollute unrelated tests' state. ``True`` keeps the scheduler
             alive for end-to-end ``cron_add`` tests.
+        headless: ``True`` passes ``--headless``: the gateway serves its HTTP
+            API with no dashboard and binds 127.0.0.1.
         timeout: Override the ready-line timeout in seconds. Falls back to
             ``KIROCREW_HARNESS_READY_TIMEOUT`` env var, then to
             ``DEFAULT_READY_TIMEOUT``.
@@ -1082,6 +1112,7 @@ def spawn_feature_gateway(
             fixture=None if before_spawn is not None else fixture,
             approval=approval,
             crons=crons,
+            headless=headless,
         )
 
         # Drain stderr asynchronously into a list so the buffer can't fill
@@ -1161,7 +1192,9 @@ def spawn_feature_gateway(
                 elif skip_model_download is False:
                     env.pop("KIROCREW_SKIP_MODEL_DOWNLOAD", None)
                 # No seed on restart: persisted bindings and payloads are the input.
-                proc = _launch_gateway(home, env, fixture=None, approval=approval, crons=crons)
+                proc = _launch_gateway(
+                    home, env, fixture=None, approval=approval, crons=crons, headless=headless
+                )
                 running = True
                 known_descendants = {}
                 stderr_buffer = []

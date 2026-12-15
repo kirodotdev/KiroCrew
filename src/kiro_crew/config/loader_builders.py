@@ -588,7 +588,7 @@ def _read_backend_choice(
 def _resolved_kas_bundle(agent_data: Mapping[str, object]) -> bool:
     """``agent.kas_bundle`` as loaded: the SAVED value, else ``False``.
 
-    An unset key is not resolved into the field: a packaged build only prefers the
+    An unset key is not resolved into the field: the build only prefers the
     engine for it, per spawn (``acp.kas_build_default``, ``kas_route`` rule 1b), so
     every reader of the loaded field still reads "the user chose the engine".
     ``save()`` keeps the undeclared key off disk, so that preference stays live.
@@ -861,6 +861,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         # deepseek_env's type coercion (a str -> str map); the values are judged where
         # they are read (``tool_gate.harness_sandbox_mode``).
         harness_sandbox=_sections.coerce_deepseek_env(section.get("harness_sandbox")),
+        codex_external_sandbox=section.read("codex_external_sandbox", _safe_bool),
         sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
         sandbox_allow_unsandboxed_exec=bool(
             agent_data.get(
@@ -1131,7 +1132,8 @@ def _load_idle_exempt_keys(raw: object) -> list[str]:
         idle_exempt_keys.append(key)
 
     if overlong_count or overflow_count:
-        logger.warning(
+        # Once per disk read of the config files: ``load()`` runs this on every call.
+        _sections._warn_agent_field_once(
             "session.idle_exempt_keys: dropped %d key(s) longer than %d characters "
             "and %d past the %d-key limit; kept %d",
             overlong_count,
@@ -1148,13 +1150,14 @@ def _load_background_hold_secs(section: _sections.SectionReader) -> int:
 
     A value outside the range is not taken as written: a 0 would turn the hold off and
     a huge one would keep a launching session past its idle timeout for days. It is
-    clamped to the nearest bound, like the other session ints, and the log says so.
+    clamped to the nearest bound, like the other session ints, and the log says so once
+    per disk read of the config files, since ``load()`` runs this on every call.
     """
     lo, hi = _sections.HARNESS_BACKGROUND_HOLD_SECS_MIN, _sections.HARNESS_BACKGROUND_HOLD_SECS_MAX
     loaded = section.read("harness_background_hold_secs", _safe_int)
     clamped = min(max(loaded, lo), hi)
     if clamped != loaded:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "session.harness_background_hold_secs=%d is outside %d-%d; using %d",
             loaded,
             lo,
@@ -1489,6 +1492,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             _sections.UPLOAD_MAX_MB_MAX,
         ),
         attachment_sheet_digest=section.read("attachment_sheet_digest", _safe_bool),
+        import_agent_files=section.read("import_agent_files", _safe_bool),
         mcp_probe_timeout_secs=section.read(
             "mcp_probe_timeout_secs", _safe_int, MCP_PROBE_TIMEOUT_MIN, MCP_PROBE_TIMEOUT_MAX
         ),
@@ -1633,6 +1637,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         tips_recency_decay=section.read("tips_recency_decay", _safe_float, lo=0.0, hi=1.0),
         tips_model=str(section.get("tips_model")),
         tips_explore_ratio=section.read("tips_explore_ratio", _safe_float, lo=0.0, hi=1.0),
+        tips_contextual=section.read("tips_contextual", _safe_bool),
         github_hosts=github_hosts,
         gitlab_hosts=gitlab_hosts,
         jira_hosts=jira_hosts,
@@ -1683,14 +1688,14 @@ def _jira_custom_field_list(raw: list) -> list[str]:
 
     Only ``customfield_`` and ASCII digits is kept: the ids go into the issue
     request's field list as they are, so nothing else can change what it asks
-    for. Any other entry (a display name, say) is dropped with a warning.
+    for. Any other entry (a display name, say) is dropped, warned once per disk read.
     """
     ids: list[str] = []
     for item in raw:
         text = item.strip() if isinstance(item, str) else ""
         digits = text[len("customfield_") :]
         if not (text.startswith("customfield_") and digits.isascii() and digits.isdigit()):
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "dashboard.jira_auth custom_fields entry %r is not a Jira custom field id "
                 "(customfield_ and digits); it is ignored",
                 item,

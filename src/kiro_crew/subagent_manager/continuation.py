@@ -1310,6 +1310,10 @@ class ContinuationCoordinator(ManagerComponent):
             # promises a completion event, and a shutting-down gateway can
             # keep neither the watcher nor the continuation alive.
             return False, "shutting_down: the gateway is stopping — re-send after restart"
+        # A restart's admission pause: its last count of the work it may not cut
+        # is taken, so a follow-up accepted now could be lost with the process.
+        if getattr(self._manager._sessions, "admission_closed", False) is True:
+            return False, "shutting_down: the gateway is restarting — re-send after restart"
         info.pending_followups.append(message)
         if not info._followup_watcher:
             self._manager._arm_followup_watcher(info)
@@ -1520,6 +1524,9 @@ class ContinuationCoordinator(ManagerComponent):
                     # a merged dispatch this is the turn that asked LAST; each
                     # individual ask is recorded at its own turn as `subagent/steered`.
                     _crew_log_asked=getattr(info, "_crew_log_followup_asked", None),
+                    # Dispatched by the root id, it is still another turn of THIS run:
+                    # its launch settings (model, effort, silence) are this run's, not the root's.
+                    _settings_from=info.id if conversation_id != info.id else "",
                 )
                 raised = False
                 err = "spawn_failed" if child is None else str(getattr(child, "error", "") or "")
@@ -1713,8 +1720,7 @@ class ContinuationCoordinator(ManagerComponent):
             if provider_label == ACP_BACKEND_KAS:
                 # A KAS record is deleted on a later cleanup tick, not here, and a
                 # continue may still resume it until then. The prune queues that
-                # delete once the run is due, in the same pass that removes the
-                # run folder a continue would resume from.
+                # delete once no other run folder holds it back, as any could resume it.
                 return False
             return bool(_cleanup_session_files_sync(sid, provider_label))
         except Exception:

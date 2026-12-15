@@ -94,6 +94,11 @@ def _memory_open(args: dict[str, Any]) -> str:
     from kiro_crew.memory_recall_open_render import render_open
 
     record_id = args.get("id")
+    if not isinstance(record_id, str) or not record_id.strip():
+        record_id = args.get("query")
+    if isinstance(record_id, str):
+        # The id as a reply prints it, ``[memory:<id>]``, names the same memory.
+        record_id = record_id.strip().removeprefix("[memory:").removesuffix("]")
     if not isinstance(record_id, str) or not record_id.strip() or len(record_id) > 512:
         return "Error: open needs the id of one memory, as shown in [memory:<id>]"
     if _filtered(args):

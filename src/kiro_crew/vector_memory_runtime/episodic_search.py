@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import timezone
 from typing import TYPE_CHECKING
 
+from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_v2
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE, stop_if_abandoned
@@ -205,21 +206,21 @@ def search_episodic(
             recency_boost=recency_boost,
         )
     if recall_query is not None:
-        # Inference has already finished. Keep the identity check and the
-        # local vector/index reads together, never the model wait.
+        # The V1 search takes the store lock itself around each read, so only the
+        # space check runs under it here, as on V2 above.
         with store._db_lock:
             store._check_recall_query(recall_query)
-            return store.search_episodic(
-                recall_query.vector,
-                query_text,
-                limit,
-                mmr,
-                tag_filter,
-                relevance_filter,
-                conversation_id=conversation_id,
-                session_affinity=session_affinity,
-                recency_boost=recency_boost,
-            )
+        return store.search_episodic(
+            recall_query.vector,
+            query_text,
+            limit,
+            mmr,
+            tag_filter,
+            relevance_filter,
+            conversation_id=conversation_id,
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
+        )
     if store.algorithm_version == "v2":
         return store._search_episodic_v2(
             query_embedding,
@@ -232,23 +233,27 @@ def search_episodic(
             session_affinity=session_affinity,
             recency_boost=recency_boost,
         )
-    if (
-        store._faiss_index is not None
-        and store._faiss_data_version is not None
-        and store._faiss_data_version != store._sqlite_data_version()
-    ):
-        store._faiss_index = None
-        store._faiss_id_map = []
+    index = store._faiss_index
+    if index is not None and store._faiss_data_version is not None:
+        # A writer adds to the index under the lock, so a stale one is dropped under it too.
+        with store._db_lock:
+            if (
+                store._faiss_data_version is not None
+                and store._faiss_data_version != store._sqlite_data_version()
+            ):
+                store._faiss_index = None
+                store._faiss_id_map = []
+            index = store._faiss_index
     if (
         query_embedding is not None
         and vm._HAS_NUMPY
         and vm._HAS_FAISS
-        and store._faiss_index is not None
-        and store._faiss_index.ntotal > 0  # type: ignore[attr-defined]
+        and index is not None
+        and index.ntotal > 0  # type: ignore[attr-defined]
     ):
         logger.debug(
             "Episodic FAISS search: vectors=%d limit=%d",
-            store._faiss_index.ntotal,  # type: ignore[attr-defined]
+            index.ntotal,  # type: ignore[attr-defined]
             limit,
         )
         vec = vm.np.array(query_embedding, dtype=vm.np.float32)
@@ -262,8 +267,8 @@ def search_episodic(
         now = vm.datetime.now(tz=timezone.utc)
         candidates: list[dict] = []
         with store._db_lock:
-            # The checks above ran unlocked: an owner edit, a model swap, a
-            # rollback or a concurrent search can drop the index while this
+            # The checks above read the index before this hold: an owner edit, a
+            # model swap, a rollback or a concurrent search can drop it while this
             # thread waits for the lock. Read it once here and fall back.
             index, id_map = store._faiss_index, store._faiss_id_map
             if index is None or index.ntotal == 0:  # type: ignore[attr-defined]
@@ -309,10 +314,12 @@ def search_episodic(
                     break
                 hits.append((id_map[int(idx)], float(dist)))
             hit_ids = [mem_id for mem_id, _ in hits]
-            blocked = store._ineligible_ids(
-                [record_meta.record_id_for("episode", mem_id) for mem_id in hit_ids]
-            )
             rows_by_id = store._get_episodic_batch(hit_ids)
+            held = [(row, record_meta.record_id_for("episode", i)) for i, row in rows_by_id.items()]
+            blocked = store._ineligible_ids(
+                [record_meta.record_id_for("episode", mem_id) for mem_id in hit_ids],
+                recall_filters.held_stamps("episode", held),
+            )
             for mem_id, cosine_sim in hits:
                 if record_meta.record_id_for("episode", mem_id) in blocked:
                     continue
@@ -902,7 +909,11 @@ def rank_from_scoring_set(
     surviving_ids = [
         record_meta.record_identity_or_none("episode", scoring.ids[int(i)]) for i in surviving
     ]
-    blocked = store._ineligible_ids([rid for rid in surviving_ids if rid is not None])
+    written = None
+    if recall_filters.timed_filters() is not None:  # the set dates every row it ranks
+        held = zip(surviving_ids, scoring.created_ts[surviving].tolist())
+        written = {r: vm.datetime.fromtimestamp(t, timezone.utc) for r, t in held if r is not None}
+    blocked = store._ineligible_ids([rid for rid in surviving_ids if rid is not None], written)
     if blocked:
         surviving = surviving[
             vm.np.fromiter(
@@ -1196,12 +1207,17 @@ def touch_last_accessed(store: VectorMemoryStore, mem_ids: list[str]) -> None:
 def fts5_episodic_search(
     store: VectorMemoryStore, query: str, limit: int, tag_filter: list[str] | None = None
 ) -> list[dict]:
-    """Simple LIKE-based text + tags search fallback for episodic memories."""
+    """Simple LIKE-based text + tags search fallback for episodic memories.
+
+    Each query word matches as literal text: ``%`` and ``_`` in it (``80%``,
+    ``user_id``) are escaped, as :func:`tag_filter_sql` escapes a tag.
+    """
     words = [w for w in query.strip().split()[:5] if _text_scoring._is_selective_keyword(w)]
     if not words:
         return []
-    conditions = " OR ".join(["text LIKE ?" for _ in words] + ["tags LIKE ?" for _ in words])
-    params: list[str] = [f"%{w}%" for w in words] * 2
+    like = "LIKE ? ESCAPE '\\'"
+    conditions = " OR ".join([f"text {like}" for _ in words] + [f"tags {like}" for _ in words])
+    params: list[str] = [f"%{_like_literal(w)}%" for w in words] * 2
     if tag_filter:
         tag_conds, tag_params = tag_filter_sql(tag_filter)
         conditions = f"({conditions}) AND {tag_conds}"

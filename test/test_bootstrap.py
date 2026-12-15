@@ -8,15 +8,35 @@ stub the import and the pip spawn — no real installs, no network.
 
 from __future__ import annotations
 
+import ast
+import errno
 import gc
 import importlib.util
+import os
 import subprocess
+import sys
 from configparser import ConfigParser
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
 from kiro_crew import _bootstrap
+
+#: The real function, for the tests below that drive it against a faked process.
+_REAL_REEXEC = _bootstrap.reexec_in_utf8_mode
+
+
+@pytest.fixture(autouse=True)
+def _no_utf8_reexec(_floor_monkeypatch):
+    """Keep ``main()`` and the ``__main__`` block from exec'ing over pytest.
+
+    On a host whose locale names a legacy codeset the real function would
+    replace the test process.
+    """
+    _floor_monkeypatch.setattr(_bootstrap, "reexec_in_utf8_mode", lambda: None)
+
 
 # ── Helpers ──
 
@@ -55,9 +75,7 @@ def _fail_then_succeed(calls: list[str], sentinel):
 def test_happy_path_never_spawns_pip(monkeypatch):
     ran: list[str] = []
     monkeypatch.setattr(_bootstrap, "_import_cli", lambda: lambda: ran.append("cli"))
-    monkeypatch.setattr(
-        _bootstrap, "_self_heal", lambda missing: pytest.fail("heal must not run")
-    )
+    monkeypatch.setattr(_bootstrap, "_self_heal", lambda missing: pytest.fail("heal must not run"))
     _bootstrap.main()
     assert ran == ["cli"]
 
@@ -127,6 +145,47 @@ def test_slim_mcp_start_heals_a_missing_dep_and_retries(monkeypatch):
     assert ran == ["server"]
 
 
+def test_module_entry_heals_a_slim_mcp_start_too(monkeypatch):
+    """``python -OO -m kiro_crew mcp-<x>`` (how the gateway launches its chat
+    servers) heals a stale install exactly as the console script does."""
+    import runpy
+    import sys
+
+    from kiro_crew import (
+        _llama_lib_path,
+        _ssl_compat,
+        desktop_stdio,
+        inherited_signal_ignores,
+        mcp_entry,
+        platform_compat,
+        stdlib_shadow,
+    )
+
+    for mod, name in (
+        (desktop_stdio, "redirect_desktop_stdio"),
+        (platform_compat, "ensure_utf8_console"),
+        (_ssl_compat, "_ensure_ssl_certs"),
+        (_llama_lib_path, "drop_inherited_lib_path"),
+        (inherited_signal_ignores, "release_inherited_ignores"),
+        (stdlib_shadow, "refuse_if_stdlib_shadowed"),
+    ):
+        if hasattr(mod, name):
+            monkeypatch.setattr(mod, name, lambda: None)
+    calls: list[str] = []
+    ran: list[str] = []
+    monkeypatch.setattr(sys, "argv", ["-m", "mcp-guide"])
+    load = _fail_then_succeed(calls, lambda: ran.append("server"))
+    monkeypatch.setattr(mcp_entry, "slim_server", lambda argv: load())
+    monkeypatch.setattr(
+        _bootstrap, "_self_heal", lambda missing: calls.append(f"heal:{missing}") or True
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_module("kiro_crew.__main__", run_name="__main__")
+    assert exc_info.value.code == 0
+    assert calls == ["import", "heal:defusedxml", "import"]
+    assert ran == ["server"]
+
+
 def test_slim_mcp_start_heal_failure_exits_with_guidance(monkeypatch, capsys):
     from kiro_crew import mcp_entry
 
@@ -151,6 +210,16 @@ def test_non_mcp_argv_takes_the_cli_path(monkeypatch):
     finally:
         gc.enable()  # `gateway` leaves it off for run() to turn back on after bind
     assert ran == ["cli"]
+
+
+def test_the_port_check_imports_the_standard_library_only():
+    """``main`` imports it before the CLI, so before any missing dependency can heal."""
+    from kiro_crew import port_env
+
+    tree = ast.parse(Path(port_env.__file__).read_text(encoding="utf-8"))
+    roots = {a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names}
+    roots |= {str(n.module) for n in tree.body if isinstance(n, ast.ImportFrom)}
+    assert {r.split(".")[0] for r in roots} <= set(sys.stdlib_module_names) | {"__future__"}
 
 
 @pytest.mark.parametrize(
@@ -182,14 +251,57 @@ def test_gateway_imports_the_cli_with_cyclic_gc_off(monkeypatch, argv, gc_on_dur
     assert seen == [gc_on_during_import]
 
 
+@pytest.mark.parametrize(
+    "platform, code, path, gone",
+    [("linux", errno.EPIPE, None, True), ("win32", errno.EINVAL, None, True)]
+    + [("win32", errno.EINVAL, "C:\\x", False), ("linux", errno.EINVAL, None, False)],
+)
+def test_only_a_closed_pipe_write_means_its_reader_left(monkeypatch, platform, code, path, gone):
+    """``OSError(errno.EPIPE, ...)`` is a BrokenPipeError; Windows reports that write as EINVAL,
+    and an error about a path names its file."""
+    monkeypatch.setattr(_bootstrap.sys, "platform", platform)
+    assert _bootstrap._reader_gone(OSError(code, "Broken pipe or bad argument", path)) is gone
+
+
+@pytest.mark.parametrize(
+    "reader_left, printed, fails", [(False, "x", 2), (True, "x", 2), (True, "", 2), (True, "x", 1)]
+)
+def test_a_broken_pipe_ends_quietly_only_when_stdouts_own_reader_left(
+    monkeypatch, tmp_path, reader_left, printed, fails
+):
+    """Another pipe breaks alike: it surfaces, and a reader still there gets what was printed."""
+    read_end, write_end = os.pipe()
+    if reader_left:
+        os.close(read_end)
+    exc = BrokenPipeError(errno.EPIPE, "Broken pipe")
+    cli = mock.Mock(side_effect=exc)
+    # A stderr whose write fails another way stays where it was (Windows' EINVAL is a catch-all).
+    err_fd = os.open(tmp_path / "err", os.O_WRONLY | os.O_CREAT)
+    flush = mock.Mock(side_effect=[OSError(errno.EINVAL, "Invalid argument")] * fails + [None])
+    err = mock.Mock(fileno=mock.Mock(return_value=err_fd), flush=flush)
+    monkeypatch.setattr(_bootstrap.sys, "stderr", err)
+    with open(write_end, "w", encoding="utf-8") as stdout:
+        monkeypatch.setattr(_bootstrap.sys, "stdout", stdout)
+        print(printed, end="")
+        with pytest.raises((BrokenPipeError, SystemExit)) as raised:
+            _bootstrap.run_cli(cli)
+    assert raised.value.code == 141 if reader_left else raised.value is exc
+    os.write(err_fd, b"kept")
+    os.close(err_fd)
+    assert (tmp_path / "err").read_bytes() == b"kept"
+    # A retry that goes through spares stderr Windows' no-byte write, which a reader may end on.
+    assert err.fileno.called == (sys.platform == "win32" and reader_left and fails == 2)
+    if not reader_left:
+        assert os.read(read_end, 64) == printed.encode()
+        os.close(read_end)
+
+
 # ── _self_heal ──
 
 
 def test_self_heal_refuses_outside_source_checkout(monkeypatch):
     monkeypatch.setattr(_bootstrap, "_source_checkout_root", lambda: None)
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **k: pytest.fail("pip must not run")
-    )
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("pip must not run"))
     assert _bootstrap._self_heal("defusedxml") is False
 
 
@@ -368,4 +480,150 @@ def test_every_console_script_target_resolves():
             spec = importlib.util.find_spec(module)
         except ModuleNotFoundError:
             spec = None
-        assert spec is not None, f"console script {script.strip()!r} names missing module {module!r}"
+        assert (
+            spec is not None
+        ), f"console script {script.strip()!r} names missing module {module!r}"
+
+
+# ── UTF-8 mode re-exec ──
+
+_EXE = "/venv/bin/python3"
+_ORIG_ARGV = [_EXE, "-OO", "-m", "kiro_crew", "gateway"]
+_REEXEC = [_EXE.encode(), b"-X", b"utf8", b"-OO", b"-m", b"kiro_crew", b"gateway"]
+
+
+def _fake_process(
+    monkeypatch,
+    tmp_path,
+    *,
+    utf8_mode=0,
+    fsenc="iso8859-1",
+    os_name="posix",
+    environ=None,
+    frozen=False,
+    cmdline=b"python3\0-OO\0-m\0kiro_crew\0gateway\0",
+    orig_argv=None,
+    argv=("kiro_crew", "gateway"),
+):
+    """Stand in ``_bootstrap``'s ``sys``, ``os`` and cmdline; return execv calls and env."""
+    execs: list[tuple[str, list[bytes]]] = []
+    env = {} if environ is None else environ
+    fake_sys = SimpleNamespace(
+        flags=SimpleNamespace(utf8_mode=utf8_mode),
+        getfilesystemencoding=lambda: fsenc,
+        executable=_EXE,
+        orig_argv=list(_ORIG_ARGV if orig_argv is None else orig_argv),
+        argv=list(argv),
+    )
+    if frozen:
+        fake_sys.frozen = True
+    fake_os = SimpleNamespace(
+        name=os_name,
+        environ=env,
+        fsencode=os.fsencode,
+        execv=lambda path, argv: execs.append((path, argv)),
+    )
+    cmdline_file = tmp_path / "cmdline"
+    if cmdline is not None:
+        cmdline_file.write_bytes(cmdline)
+    monkeypatch.setattr(_bootstrap, "sys", fake_sys)
+    monkeypatch.setattr(_bootstrap, "os", fake_os)
+    monkeypatch.setattr(_bootstrap, "_CMDLINE", str(cmdline_file))
+    return execs, env
+
+
+@pytest.mark.parametrize("fsenc", ["iso8859-1", "euc_jp", "ISO-8859-15"])
+def test_legacy_locale_reexecs_in_utf8_mode_with_the_same_argv(monkeypatch, tmp_path, fsenc):
+    execs, env = _fake_process(monkeypatch, tmp_path, fsenc=fsenc)
+    _REAL_REEXEC()
+    assert execs == [(_EXE, _REEXEC)]
+    assert env["PYTHONUTF8"] == "1"
+
+
+def test_reexec_hands_back_the_argv_bytes_unchanged(monkeypatch, tmp_path):
+    """UTF-8 argument bytes reach the successor as given, whatever the codec."""
+    arg = "日本語 🎉".encode()
+    execs, _env = _fake_process(
+        monkeypatch,
+        tmp_path,
+        fsenc="euc_jp",
+        cmdline=b"python3\0/venv/bin/kirocrew\0" + arg + b"\0",
+        # What EUC-JP made of those bytes: not what the successor must get.
+        orig_argv=[_EXE, "/venv/bin/kirocrew", "\udce6\x97"],
+    )
+    _REAL_REEXEC()
+    assert execs == [(_EXE, [_EXE.encode(), b"-X", b"utf8", b"/venv/bin/kirocrew", arg])]
+
+
+def test_reexec_without_proc_falls_back_to_orig_argv(monkeypatch, tmp_path):
+    execs, _env = _fake_process(monkeypatch, tmp_path, cmdline=None)
+    _REAL_REEXEC()
+    assert execs == [(_EXE, _REEXEC)]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({"fsenc": "utf-8"}, id="utf8-locale"),
+        pytest.param({"fsenc": "UTF8"}, id="utf8-alias"),
+        pytest.param({"utf8_mode": 1}, id="already-utf8-mode"),
+        pytest.param({"environ": {"PYTHONUTF8": "1"}}, id="pythonutf8-inherited"),
+        pytest.param({"os_name": "nt"}, id="windows"),
+        pytest.param({"frozen": True}, id="frozen"),
+        pytest.param({"argv": ("kirocrew", "mcp-core")}, id="mcp-stdio-server"),
+    ],
+)
+def test_no_reexec_outside_a_legacy_posix_locale(monkeypatch, tmp_path, kwargs):
+    execs, _env = _fake_process(monkeypatch, tmp_path, **kwargs)
+    _REAL_REEXEC()
+    assert execs == []
+
+
+def test_failed_reexec_keeps_running(monkeypatch, tmp_path):
+    _execs, env = _fake_process(monkeypatch, tmp_path)
+
+    def _refuse(path, argv):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(_bootstrap.os, "execv", _refuse)
+    _REAL_REEXEC()
+    assert env["PYTHONUTF8"] == "1"
+
+
+def test_main_releases_ignores_then_reexecs_before_anything_else(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(_bootstrap, "release_inherited_ignores", lambda: calls.append("release"))
+    monkeypatch.setattr(_bootstrap, "reexec_in_utf8_mode", lambda: calls.append("reexec"))
+    monkeypatch.setattr(_bootstrap, "redirect_desktop_stdio", lambda: calls.append("stdio"))
+    monkeypatch.setattr(_bootstrap, "_import_cli", lambda: lambda: calls.append("cli"))
+    _bootstrap.main()
+    assert calls[:3] == ["release", "reexec", "stdio"]
+    assert calls[-1] == "cli"
+
+
+def test_short_proc_cmdline_falls_back_to_orig_argv(monkeypatch, tmp_path):
+    """An empty or truncated ``/proc`` read never drops arguments from the exec."""
+    execs, _env = _fake_process(monkeypatch, tmp_path, cmdline=b"python3\0-OO\0")
+    _REAL_REEXEC()
+    assert execs == [(_EXE, _REEXEC)]
+
+
+def test_reexec_runs_inside_kept_across_exec(monkeypatch, tmp_path):
+    """The successor gets back the SIGTERM ignore this process released."""
+    import contextlib
+
+    events: list[str] = []
+
+    @contextlib.contextmanager
+    def _kept():
+        events.append("enter")
+        yield ()
+        events.append("exit")
+
+    execs, _env = _fake_process(monkeypatch, tmp_path)
+    monkeypatch.setattr(_bootstrap, "kept_across_exec", _kept)
+    monkeypatch.setattr(
+        _bootstrap.os, "execv", lambda path, argv: events.append("exec") or execs.append(1)
+    )
+    _REAL_REEXEC()
+    assert events == ["enter", "exec", "exit"]

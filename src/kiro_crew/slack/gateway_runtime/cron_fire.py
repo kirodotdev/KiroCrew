@@ -14,7 +14,8 @@ Orchestrator fields read: ``_cfg``, ``_cron_injecting``, ``_no_crons``,
 ``sessions``, ``subagent_mgr``.
 Orchestrator fields written: ``_cron_armed``, ``_cron_quarantine``,
 ``_cron_reconciled``, ``_cron_runs_holding`` (a message run's task, from before its
-first acquire to its end), ``cron_svc``.
+first acquire to its end), ``_cron_fires_in_flight`` (every fire's task, from the
+callback's start to its end), ``cron_svc``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        work_holders,
     )
 
 
@@ -314,6 +316,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             return None
         # ── Reminder: the message reaches the user as written, no agent turn ──
         if job.notify_only is True:
+            # As a command or script job: a restart that closed admission must
+            # not see a delivery start after its last count of running work.
+            if getattr(self.sessions, "admission_closed", False) is True:
+                logger.info("Cron '%s': gateway admission is closed, deferring", job.name)
+                _defer_cron_before_dispatch(job, "gateway admission is closed")
+                return None
             return await self._deliver_cron_reminder(job)
         if await _awaits_host_sign_in(job):
             return None
@@ -401,6 +409,15 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             if owned is not None:
                 self._cron_runs_holding.discard(owned)
 
+    async def _cron_fire(job: CronJob) -> str | None:
+        # The whole fire, for the overnight restart's count of work it would
+        # cut: a reminder's send never reaches the agent dispatch _held tracks.
+        in_flight = getattr(self, "_cron_fires_in_flight", None)
+        if in_flight is None:
+            # An orchestrator built without its init (a test double) has none.
+            in_flight = self._cron_fires_in_flight = set()
+        return await work_holders.track(in_flight, _cron_callback(job))
+
     self._cron_reconciled = False
     self._cron_armed = False
     # A store at the pre-directory location stays put here: readers resolve it
@@ -409,7 +426,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     # below and in the dashboard's startup hooks writes to it, so the
     # gateway could not start. create() moves it aside instead.
     self.cron_svc = await CronService.create(
-        base_dir=data_home(), on_job=_cron_callback, quarantine_unreadable=True
+        base_dir=data_home(), on_job=_cron_fire, quarantine_unreadable=True
     )
     moved = getattr(self.cron_svc, "quarantined_store", None)
     self._cron_quarantine = moved if isinstance(moved, Path) else None

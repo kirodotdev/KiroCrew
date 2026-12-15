@@ -667,7 +667,7 @@ class _SocketPatches:
         if not self._real_client:
             for target, new in (
                 ("kiro_crew.slack.events.WSSocketModeClient", self.client_cls),
-                ("kiro_crew.slack.events.AsyncWebClient", MagicMock()),
+                ("kiro_crew.slack.events.async_web_client", MagicMock()),
             ):
                 p = patch(target, new)
                 p.start()

@@ -58,6 +58,20 @@ class TestSessionKeyStabilityPredicate:
         )
         assert cron_session_key_is_stable(job) is False
 
+    def test_a_stateless_script_job_is_stable(self, tmp_path):
+        """A script run always presents ``cron:<job id>``, whatever the flag says."""
+        (tmp_path / "crons").mkdir()
+        (tmp_path / "crons" / "s.py").write_text("def run(ctx):\n    return 'ok'\n")
+        job = CronService().add_job(
+            name=_unique_name(),
+            message="",
+            every_secs=120,
+            persistent_session=False,
+            script=f"{tmp_path / 'crons' / 's.py'}:run",
+        )
+        assert cron_session_key_is_stable(job) is True
+        assert _owner_unusable_caveat(CronService(), f"cron:{job.id}", "abc12345") == ""
+
     @pytest.mark.parametrize("persistent", [True, False])
     def test_a_multi_agent_job_follows_persistent_session(self, persistent):
         """Its ``cron:<id>:<agent>`` keys are durable only while the job is persistent."""

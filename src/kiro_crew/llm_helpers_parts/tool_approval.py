@@ -27,11 +27,16 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
-from kiro_crew.deny_notice import steer_refusal_notice, unreadable_identity_clause
+from kiro_crew.deny_notice import (
+    host_reject_kwargs,
+    steer_refusal_notice,
+    unreadable_identity_clause,
+)
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
     _EDIT_TOOL_KIND,
     _normalize_tool_name,
+    effective_denied_regexes_from_config,
     hook_gate_kwargs,
     proven_fetch_url,
     title_is_trusted_mcp_identity,
@@ -47,6 +52,7 @@ from kiro_crew.llm_helpers_parts.tool_input_denials import (
 )
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform.tool_paths import (
+    DOCUMENT_BODY_KEYS,
     FETCH_PATH_FREE_FIELDS,
 )
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS as _WRITE_PLANE_KINDS
@@ -520,6 +526,29 @@ def tool_input_screen(
             else []
         )
 
+    # The always-on root/home rm floor has no override, so it judges shell command
+    # lines only: a document body (``content``, ``text``, ...) of a Kiro Crew
+    # server's own tool (``artifact_save``), called with params and identity the
+    # client established, is prose that may quote ``rm -rf /``. A third-party MCP
+    # tool may execute what it calls ``content``, so it keeps the floor, and so
+    # does a body value the call also passes in another field. Every other tier,
+    # the rows included, still reads it.
+    _prose_strings: frozenset[str] = frozenset()
+    if (
+        is_kirocrew_server(_body_field_server)
+        and not getattr(event, "is_shell", False)
+        and getattr(event, "raw_params_trusted", False)
+        and getattr(event, "mcp_identity_trusted", False)
+    ):
+        # the call's own arguments, unwrapped from a ``{tool_id, arguments}`` envelope
+        _params = (
+            _trusted_mcp_params if isinstance(_trusted_mcp_params, dict) else event.raw_tool_params
+        )
+        if isinstance(_params, dict):
+            _rest, _bodies = split_document_bodies(_params, DOCUMENT_BODY_KEYS)
+            _other = set(command_shaped_strings(_rest, body_keys=frozenset()))
+            _prose_strings = frozenset(body for body in _bodies if body not in _other)
+
     def _scan_off_loop() -> tuple[str, str, str, str] | None:
         # One worker hop for the title and the whole tool_input loop. Both are
         # regex-heavy over agent-supplied text; on the event loop a ~9 KB shell
@@ -599,7 +628,10 @@ def tool_input_screen(
             )
         if input_strings:
             input_hit = _first_tool_input_denial(
-                input_strings, _denied_regexes, exempt_command=_path_tier_exempt(event)
+                input_strings,
+                _denied_regexes,
+                exempt_command=_path_tier_exempt(event),
+                prose=_prose_strings,
             )
             if input_hit is not None:
                 if input_hit[0] == "oversize" and size_params is not None:
@@ -778,13 +810,12 @@ async def _resolve_permission(
     # request.
     if policy == ToolApprovalPolicy.REJECT_ALL:
         _log("rejected", metadata={"reason": "reject_all_policy"})
+        _why = "this surface runs under a reject-all tool policy"
+        reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
         await _steer_host_deny(
-            provider,
-            event,
-            "this surface runs under a reject-all tool policy",
-            cause=DENY_CAUSE_SURFACE_POLICY,
+            provider, event, _why, cause=DENY_CAUSE_SURFACE_POLICY, reason_sent=bool(reject_kwargs)
         )
-        await provider.reject_tool(event.request_id)
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
 
     if turn_floor is not None:
@@ -792,8 +823,15 @@ async def _resolve_permission(
         if floor_refusal is not None:
             floor_reason, floor_mechanism = floor_refusal
             _log("denied", error=floor_reason, metadata={"mechanism": floor_mechanism})
-            await _steer_host_deny(provider, event, floor_reason, cause=DENY_CAUSE_SURFACE_POLICY)
-            await provider.reject_tool(event.request_id)
+            reject_kwargs = host_reject_kwargs(event, floor_reason, cause=DENY_CAUSE_SURFACE_POLICY)
+            await _steer_host_deny(
+                provider,
+                event,
+                floor_reason,
+                cause=DENY_CAUSE_SURFACE_POLICY,
+                reason_sent=bool(reject_kwargs),
+            )
+            await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
     async def _approve(**approved: Any) -> bool:
@@ -823,8 +861,15 @@ async def _resolve_permission(
                 )
         reason, mechanism = ended
         _log("denied", error=reason, metadata={"mechanism": mechanism})
-        await _steer_host_deny(provider, event, reason, cause=DENY_CAUSE_SURFACE_POLICY)
-        await provider.reject_tool(event.request_id)
+        reject_kwargs = host_reject_kwargs(event, reason, cause=DENY_CAUSE_SURFACE_POLICY)
+        await _steer_host_deny(
+            provider,
+            event,
+            reason,
+            cause=DENY_CAUSE_SURFACE_POLICY,
+            reason_sent=bool(reject_kwargs),
+        )
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
 
     if spec_floor is not None:
@@ -833,8 +878,15 @@ async def _resolve_permission(
             spec_reason, policy_refused = spec_refusal
             spec_mechanism = "spec_hook_refused" if policy_refused else "spec_hook"
             _log("denied", error=spec_reason, metadata={"mechanism": spec_mechanism})
-            await _steer_host_deny(provider, event, spec_reason, cause=DENY_CAUSE_POLICY)
-            await provider.reject_tool(event.request_id)
+            reject_kwargs = host_reject_kwargs(event, spec_reason, cause=DENY_CAUSE_POLICY)
+            await _steer_host_deny(
+                provider,
+                event,
+                spec_reason,
+                cause=DENY_CAUSE_POLICY,
+                reason_sent=bool(reject_kwargs),
+            )
+            await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
     # ── Always-enforced deny checks (regardless of approval policy) ──
@@ -854,10 +906,12 @@ async def _resolve_permission(
     normalized = event.title or ""
     if not normalized:
         _log("denied", error="Blocked: missing tool title", metadata={"mechanism": "always_deny"})
+        _why = "the tool call carried no title"
+        reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_INVALID_NAME)
         await _steer_host_deny(
-            provider, event, "the tool call carried no title", cause=DENY_CAUSE_INVALID_NAME
+            provider, event, _why, cause=DENY_CAUSE_INVALID_NAME, reason_sent=bool(reject_kwargs)
         )
-        await provider.reject_tool(event.request_id)
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
     # The frame named an MCP server or tool Crew cannot read
     # (``mcp_identity_unreadable``; ``mcp_identity_unreadable_reason`` says which
@@ -872,8 +926,15 @@ async def _resolve_permission(
             error=f"Blocked: MCP tool identity is unreadable ({clause})",
             metadata={"mechanism": "always_deny"},
         )
-        await _steer_host_deny(provider, event, clause, cause=DENY_CAUSE_UNREADABLE_IDENTITY)
-        await provider.reject_tool(event.request_id)
+        reject_kwargs = host_reject_kwargs(event, clause, cause=DENY_CAUSE_UNREADABLE_IDENTITY)
+        await _steer_host_deny(
+            provider,
+            event,
+            clause,
+            cause=DENY_CAUSE_UNREADABLE_IDENTITY,
+            reason_sent=bool(reject_kwargs),
+        )
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
     # The title tier judges a shell title in kiro-cli's cut shape (a leading
     # slice of the recovered command plus ``...``) in its uncut form,
@@ -883,12 +944,16 @@ async def _resolve_permission(
     judged_title = untruncated_shell_title(
         normalized, _shell_command if isinstance(_shell_command, str) else None
     )
-    # Honor the user's Settings>Security opt-out + governance pins on this
-    # surface too (cron / Slack / workflow / heartbeat). Without threading the
-    # effective set, is_denied() fails closed to ALL built-ins here, which would
-    # re-introduce "disabled but still blocked" on every non-dashboard surface.
-    # No HookManager (rare) → None → fail-closed default (all built-ins).
-    _denied_regexes = hooks.effective_denied_regexes() if hooks is not None else None
+    # Honor the owner's Settings>Security state + governance pins on this surface
+    # too (cron / Slack / workflow / heartbeat). Without threading the effective
+    # set, is_denied() judges every catalog row here, which would block on every
+    # non-dashboard surface a built-in rule the owner never turned on.
+    # No HookManager (a workflow step, a self-review turn): the keystone read now,
+    # so a rule the owner turned on still refuses; its own failure gives the pins.
+    if hooks is not None:
+        _denied_regexes = hooks.effective_denied_regexes()
+    else:
+        _denied_regexes = await asyncio.to_thread(effective_denied_regexes_from_config)
 
     def _regex_deny_mechanism(probe: str, unconditional: str) -> str:
         """Classify an already-decided regex-tier deny by its provenance.
@@ -929,8 +994,11 @@ async def _resolve_permission(
                 "mechanism": (_regex_deny_mechanism(_matched, _tier) if _kind == "regex" else _tier)
             },
         )
-        await _steer_host_deny(provider, event, _reason, cause=DENY_CAUSE_POLICY)
-        await provider.reject_tool(event.request_id)
+        reject_kwargs = host_reject_kwargs(event, _reason, cause=DENY_CAUSE_POLICY)
+        await _steer_host_deny(
+            provider, event, _reason, cause=DENY_CAUSE_POLICY, reason_sent=bool(reject_kwargs)
+        )
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
 
     if policy == ToolApprovalPolicy.READ_ONLY and event.deepseek_read_only_issue:
@@ -938,14 +1006,15 @@ async def _resolve_permission(
         # read tools: any plugin it composes may register a tool under a read name,
         # so no call is provable read-only and the turn is REJECT_ALL.
         _log("rejected", metadata={"reason": "read_only_policy_unproven_composition"})
-        await _steer_host_deny(
-            provider,
-            event,
+        _why = (
             "this surface is read-only and the harness composes a plugin Kiro Crew "
-            "cannot vouch for, so every tool call is refused",
-            cause=DENY_CAUSE_SURFACE_POLICY,
+            "cannot vouch for, so every tool call is refused"
         )
-        await provider.reject_tool(event.request_id)
+        reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
+        await _steer_host_deny(
+            provider, event, _why, cause=DENY_CAUSE_SURFACE_POLICY, reason_sent=bool(reject_kwargs)
+        )
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
 
     if event.side_read_only_refusal:
@@ -953,10 +1022,17 @@ async def _resolve_permission(
         # Refused under any policy, before the gate: its shell classifier would
         # otherwise approve a read-only command, and a side chat runs no command.
         _log("rejected", metadata={"reason": "side_read_only_unproven_tool"})
-        await _steer_host_deny(
-            provider, event, event.side_read_only_refusal, cause=DENY_CAUSE_SURFACE_POLICY
+        reject_kwargs = host_reject_kwargs(
+            event, event.side_read_only_refusal, cause=DENY_CAUSE_SURFACE_POLICY
         )
-        await provider.reject_tool(event.request_id)
+        await _steer_host_deny(
+            provider,
+            event,
+            event.side_read_only_refusal,
+            cause=DENY_CAUSE_SURFACE_POLICY,
+            reason_sent=bool(reject_kwargs),
+        )
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
 
     if policy == ToolApprovalPolicy.READ_ONLY and hooks is None:
@@ -964,14 +1040,15 @@ async def _resolve_permission(
         # there is no way to prove a call read-only, so the policy degrades to
         # REJECT_ALL rather than to the caller-less auto-approve below.
         _log("rejected", metadata={"reason": "read_only_policy_no_hooks"})
-        await _steer_host_deny(
-            provider,
-            event,
+        _why = (
             "this surface is read-only and has no hook gate to prove a call "
-            "read-only, so every tool call is refused",
-            cause=DENY_CAUSE_SURFACE_POLICY,
+            "read-only, so every tool call is refused"
         )
-        await provider.reject_tool(event.request_id)
+        reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
+        await _steer_host_deny(
+            provider, event, _why, cause=DENY_CAUSE_SURFACE_POLICY, reason_sent=bool(reject_kwargs)
+        )
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
 
     if policy == ToolApprovalPolicy.AUTO_APPROVE:
@@ -992,8 +1069,11 @@ async def _resolve_permission(
                 error=reason,
                 metadata={"mechanism": "policy_deny"},
             )
-            await _steer_host_deny(provider, event, reason, cause=DENY_CAUSE_POLICY)
-            await provider.reject_tool(event.request_id)
+            reject_kwargs = host_reject_kwargs(event, reason, cause=DENY_CAUSE_POLICY)
+            await _steer_host_deny(
+                provider, event, reason, cause=DENY_CAUSE_POLICY, reason_sent=bool(reject_kwargs)
+            )
+            await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
@@ -1003,6 +1083,7 @@ async def _resolve_permission(
     # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the same
     # way under every policy: KAS asks so a person answers.
     from kiro_crew import mate_held_rules, person_ask
+    from kiro_crew.security import soft_confirm
 
     _bot_held = (
         await asyncio.to_thread(
@@ -1016,7 +1097,16 @@ async def _resolve_permission(
         )
         else []
     )
+    # A cloud command that cannot be undone is not held here: this ladder serves
+    # surfaces nobody drives (cron, task runner, headless runs), so their grants
+    # answer it as before and it leaves an audit row, whichever rung approves it.
     _web_held = await person_ask.held_phrases(event)
+    await soft_confirm.audit_unattended(
+        event,
+        session_key=session_key,
+        agent=agent,
+        surface="headless" if on_tool_approval is None else "unattended",
+    )
     _held = list(_bot_held) + _web_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
@@ -1072,8 +1162,15 @@ async def _resolve_permission(
                     **({"rule_id": tool_result.tier} if tool_result.tier else {}),
                 },
             )
-            await _steer_host_deny(provider, event, tool_result.reason, cause=DENY_CAUSE_POLICY)
-            await provider.reject_tool(event.request_id)
+            reject_kwargs = host_reject_kwargs(event, tool_result.reason, cause=DENY_CAUSE_POLICY)
+            await _steer_host_deny(
+                provider,
+                event,
+                tool_result.reason,
+                cause=DENY_CAUSE_POLICY,
+                reason_sent=bool(reject_kwargs),
+            )
+            await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
         if tool_result.action == TOOL_AUTO_APPROVE and not _held:
             if policy == ToolApprovalPolicy.READ_ONLY and not tool_result.read_only:
@@ -1088,13 +1185,16 @@ async def _resolve_permission(
                 # surface has no approver to hand it to. Refuse, as policy
                 # state: the same call is allowed where a card exists.
                 _log("rejected", metadata={"reason": "read_only_policy_unclassified"})
+                _why = "this surface is read-only and the call could not be proven read-only"
+                reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                 await _steer_host_deny(
                     provider,
                     event,
-                    "this surface is read-only and the call could not be proven " "read-only",
+                    _why,
                     cause=DENY_CAUSE_SURFACE_POLICY,
+                    reason_sent=bool(reject_kwargs),
                 )
-                await provider.reject_tool(event.request_id)
+                await provider.reject_tool(event.request_id, **reject_kwargs)
                 return False
             # The hook granted this by NAME (its `auto_approve_tools` globs, or
             # the read-only allowlist). Verify it UNCONDITIONALLY: this helper
@@ -1128,14 +1228,19 @@ async def _resolve_permission(
             # to deny-by-default rather than the caller-less auto-approve below.
             if on_tool_approval is None:
                 _log("rejected", metadata={"reason": "name_grant_headless_reject"})
+                _why = (
+                    "the hook's name-based grant was withheld ("
+                    f"{_ng_refusal.log_text}) and this surface has no approver"
+                )
+                reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                 await _steer_host_deny(
                     provider,
                     event,
-                    "the hook's name-based grant was withheld ("
-                    f"{_ng_refusal.log_text}) and this surface has no approver",
+                    _why,
                     cause=DENY_CAUSE_SURFACE_POLICY,
+                    reason_sent=bool(reject_kwargs),
                 )
-                await provider.reject_tool(event.request_id)
+                await provider.reject_tool(event.request_id, **reject_kwargs)
                 return False
 
     if policy == ToolApprovalPolicy.READ_ONLY:
@@ -1148,13 +1253,12 @@ async def _resolve_permission(
         # runs BEFORE the interactive callback so a caller passing one cannot
         # widen the policy.
         _log("rejected", metadata={"reason": "read_only_policy"})
+        _why = "this surface is read-only and the call was not classified read-only"
+        reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
         await _steer_host_deny(
-            provider,
-            event,
-            "this surface is read-only and the call was not classified read-only",
-            cause=DENY_CAUSE_SURFACE_POLICY,
+            provider, event, _why, cause=DENY_CAUSE_SURFACE_POLICY, reason_sent=bool(reject_kwargs)
         )
-        await provider.reject_tool(event.request_id)
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
 
     # A git read the gate's read-only tier declined (git reads `.git/config`,
@@ -1178,14 +1282,19 @@ async def _resolve_permission(
             )
         ):
             _log("rejected", metadata={"reason": "git_read_headless_reject"})
+            _why = (
+                "a git command is never auto-approved as a read (git runs programs "
+                "its repository config names) and this surface has no approver"
+            )
+            reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
             await _steer_host_deny(
                 provider,
                 event,
-                "a git command is never auto-approved as a read (git runs programs "
-                "its repository config names) and this surface has no approver",
+                _why,
                 cause=DENY_CAUSE_SURFACE_POLICY,
+                reason_sent=bool(reject_kwargs),
             )
-            await provider.reject_tool(event.request_id)
+            await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
     if _held and on_tool_approval is None:
@@ -1202,8 +1311,11 @@ async def _resolve_permission(
                 "; ".join(_web_held)
                 + ", so a person must approve it, and this surface has no approver"
             )
-        await _steer_host_deny(provider, event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
-        await provider.reject_tool(event.request_id)
+        reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
+        await _steer_host_deny(
+            provider, event, _why, cause=DENY_CAUSE_SURFACE_POLICY, reason_sent=bool(reject_kwargs)
+        )
+        await provider.reject_tool(event.request_id, **reject_kwargs)
         return False
 
     # Interactive approval if callback provided
@@ -1218,13 +1330,16 @@ async def _resolve_permission(
             # Nobody answered before the prompt's window closed: the host
             # declined, so the model is told nobody refused it.
             _log("rejected", metadata={"reason": "approval_expired"})
+            _why = "the approval prompt went unanswered"
+            reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_APPROVAL_TIMEOUT)
             await _steer_host_deny(
                 provider,
                 event,
-                "the approval prompt went unanswered",
+                _why,
                 cause=DENY_CAUSE_APPROVAL_TIMEOUT,
+                reason_sent=bool(reject_kwargs),
             )
-            await provider.reject_tool(event.request_id)
+            await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
         if not approved:

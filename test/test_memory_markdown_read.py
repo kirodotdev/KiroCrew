@@ -65,6 +65,9 @@ def _show_args(**overrides: object) -> argparse.Namespace:
 class _EmptyVectorStore:
     """Stub with exactly the surface ``_memory_cmd`` export uses."""
 
+    def attach_export_facets(self, semantic: list, episodic: list) -> None:
+        """The default store's rows have no facet columns to copy."""
+
     def __init__(self, *args: object, **kwargs: object) -> None:
         pass
 

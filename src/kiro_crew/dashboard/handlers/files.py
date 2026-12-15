@@ -100,6 +100,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     drained_to_thread,
     effective_session_key,
     run_config_write,
+    slot_history_key,
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
@@ -179,6 +180,7 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
 from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_doc_segments,
     _grep_docs,
+    _grep_fenced,
     _grep_hit,
     _grep_pdf_segments,
     _grep_python,
@@ -272,6 +274,7 @@ from kiro_crew.dashboard.file_api.project_tree import (  # noqa: F401
     _project_tree_in_nested_repo,
     _project_tree_is_link,
     _project_tree_listing,
+    _project_tree_literal_env,
     _project_tree_nested_ignored,
     _project_tree_nested_repos,
     _project_tree_pin,
@@ -352,7 +355,12 @@ from kiro_crew.dashboard.handlers.messaging import _resolve_session_target  # no
 from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: uploads
     _is_path_too_long_error,
 )
+from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane  # noqa: F401
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
+from kiro_crew.dashboard.session_files import (  # noqa: F401 - owner: git_panel
+    _read_rows as _read_session_file_rows,
+)
+from kiro_crew.dashboard.session_files import rows_omit_files  # noqa: F401 - owner: git_panel
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SESSION_FOLDER_ROOT_MAX_CHARS,
     validate_session_folder_root,
@@ -366,6 +374,7 @@ from kiro_crew.dashboard.slot_projection import summary_rows  # noqa: F401
 from kiro_crew.dashboard.state import (  # noqa: F401
     VALID_MEMORY_MODES,
     DashboardState,
+    _displaying_slot,
     append_and_surface,
     load_window_off_loop,
 )
@@ -423,6 +432,7 @@ from kiro_crew.platform.context import (  # noqa: F401
 )
 from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     git_command_env,
+    git_output_args,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
@@ -437,6 +447,7 @@ from kiro_crew.security import (  # noqa: F401
     _STREAM_HOLDBACK_MAX,
     BINARY_MIME_ALLOWLIST,
     _stall_prefix,
+    gate_expands_spelling,
     is_sensitive_canonical_path,
     is_sensitive_path,
     is_sensitive_resolved_path,
@@ -734,67 +745,8 @@ def _walk_monotonic() -> float:
 # SEARCH_RESULT_LIMIT_MAX in FolderPanel.tsx.
 _SEARCH_LIMIT_CEILING = 60
 _ALLOWED_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
-_ALLOWED_TEXT_EXT = {
-    ".txt",
-    ".text",
-    ".xwiki",
-    ".md",
-    ".json",
-    ".jsonl",
-    # Excalidraw scene JSON — the composer's sketch pad attaches one per
-    # sketch, and the dashboard has a dedicated read-only renderer for it
-    # (FileRenderers routes on this exact extension). Content-wise it is
-    # ordinary JSON text.
-    ".excalidraw",
-    ".har",
-    ".yaml",
-    ".yml",
-    ".xml",
-    # draw.io / diagrams.net XML source.
-    ".drawio",
-    ".csv",
-    ".tsv",
-    ".log",
-    # CNAB remittance (.rem) and return (.ret) files — the Brazilian banking
-    # (FEBRABAN) interchange format. Fixed-width ASCII/Latin-1 records, so they
-    # read as plain text; the read path and FileRenderers already treat an
-    # unknown extension as text, this just lets them past the upload boundary.
-    ".rem",
-    ".ret",
-    # Saved email messages (RFC 5322 / MIME): ASCII headers plus a body whose
-    # binary parts are base64 or quoted-printable, so they read as plain text.
-    ".eml",
-    ".py",
-    ".js",
-    ".ts",
-    ".tsx",
-    ".jsx",
-    # The viewer renders these only inside a fully sandboxed frame: no script
-    # and no same-origin access.
-    ".html",
-    ".htm",
-    ".css",
-    ".sh",
-    ".bash",
-    ".rb",
-    ".go",
-    ".rs",
-    ".java",
-    ".c",
-    ".cpp",
-    ".h",
-    ".hpp",
-    # More source and config text, stored as uploaded bytes: file-read answers
-    # text/plain, file-download is attachment + nosniff, the viewer renders none
-    # of these as a page, and a server-side language (.php) never executes here.
-    ".php",
-    ".sql",
-    ".kt",
-    ".swift",
-    ".cs",
-    ".vue",
-    ".toml",
-}
+#: Uploads accept any file type; these sets only pick the per-type handling
+#: (signature check, media streaming, diagnostic log) for the types listed.
 _ALLOWED_DOC_EXT = {
     ".pdf",
     ".doc",
@@ -818,43 +770,20 @@ _ALLOWED_DOC_EXT = {
     ".gz",
     ".tgz",
 }
-#: Video containers accepted at the upload boundary. Deliberately narrower than
-#: ``FileRenderers``' VIDEO_EXTS: every entry here must be verifiable by
-#: :func:`_sniff_media_type` AND playable by ``<video>``, so an accepted upload
-#: is always one the chat can actually show. ``.mkv`` is excluded — it shares
-#: WebM's EBML signature but browser playback is unreliable, and accepting a
-#: file that then refuses to play is worse than refusing it at the door.
+#: Video containers the upload streams and signature-checks as video.
+#: Deliberately narrower than ``FileRenderers``' VIDEO_EXTS: every entry here
+#: must be verifiable by :func:`_sniff_media_type` AND playable by ``<video>``.
+#: Any other container (``.mkv``, ``.avi``) is stored as a plain file under
+#: the general size cap, like any other unknown type.
 _ALLOWED_VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm"}
-#: Media containers a browser will often play but the upload boundary does not
-#: accept. Rejecting them with the bare "Unsupported file type" reads as "video
-#: is not supported at all", when the actual remedy is a re-encode -- so the
-#: refusal for one of these names the containers that do work. VIDEO containers
-#: only: naming the video set to an audio upload (``.m4a``) would tell its
-#: sender to re-encode audio into a video container, which is worse than the
-#: bare refusal.
-_VIDEO_HINT_EXT = frozenset(
-    {".mkv", ".ogv", ".avi", ".mpg", ".mpeg", ".wmv", ".flv", ".3gp"}
-)
-#: HEIC/HEIF photo names. The dashboard converts these to JPEG in the browser
-#: before upload, so one arriving here skipped that step (a page loaded before
-#: the conversion shipped, or a client other than the dashboard). The boundary
-#: still refuses it -- no model reads HEIC -- but says how to get past it.
-_HEIC_HINT_EXT = frozenset({".heic", ".heif"})
-#: Apple iWork names. Keynote, Pages and Numbers save a closed binary format
-#: no parser here reads, so the boundary refuses them, but names the export
-#: that does upload. ``.key`` is also a PEM private key's extension, hence the "if".
-_IWORK_HINT_EXT = frozenset({".key", ".pages", ".numbers"})
-_IWORK_HINT = (
-    "If it is an Apple Keynote, Pages or Numbers document, use File > Export To "
-    "in that app to save a PowerPoint, Word, Excel or PDF copy, and upload that."
-)
 #: Media type :func:`_sniff_media_type` must report for the claimed video
 #: extension. The MP4 family (mp4/m4v/mov) all carry a ``ftyp`` box at offset 4
 #: and sniff as ``video/mp4``; QuickTime's brand differs but the box does not.
 #:
 #: This gate proves the bytes are the claimed FAMILY, not the exact container:
 #: ``.webm`` and ``.mkv`` share the EBML magic, so an ``.mkv`` renamed to
-#: ``.webm`` passes here even though the ``.mkv`` extension is refused.
+#: ``.webm`` passes here and is streamed as video, while a plain ``.mkv`` is
+#: stored as an ordinary file.
 #: Distinguishing them needs the EBML DocType, which is not worth parsing for
 #: this boundary -- the gate's job is to keep NON-media bytes off disk (CWE-434),
 #: and the extension set is what carries the narrower "accepted means playable"
@@ -889,9 +818,8 @@ _MEDIA_EXT_MIME: dict[str, str] = {**_VIDEO_EXT_MIME, **_AUDIO_EXT_MIME}
 # against their file signature BEFORE the bytes are written. Raster types are
 # verified by the shared sniffer (:mod:`kiro_crew.messaging.raster`), so all
 # consumers agree on what counts as each image type (including WebP's form tag
-# at offset 8, which a bare ``RIFF`` prefix would not check). Text formats (and
-# SVG, which is XML) have no reliable magic and remain gated by the extension
-# allowlist only.
+# at offset 8, which a bare ``RIFF`` prefix would not check). Text formats,
+# SVG and unknown types have no reliable magic and are stored as sent.
 _ZIP_CONTAINER_EXTS = {
     ".docx", ".dotx", ".xlsx", ".xltx", ".pptx", ".potx", ".odt", ".ods", ".odp", ".zip"
 }
@@ -1143,7 +1071,7 @@ _PATH_COMPLETE_MAX_SCAN = 5000
 # same question in a separate process with its own allow-root model; the row
 # shape is shared with it (``file``/``line``/``preview``; see `_grep_hit` for why
 # there is no column) but nothing is shared at runtime -- gating here goes through this module's
-# ``_validate_dashboard_path`` / ``is_sensitive_path`` chokepoint.
+# ``_validate_dashboard_path`` / ``_grep_fenced`` chokepoint.
 
 #: Wall-clock budget for ONE request, shared by the text and document passes.
 #: The rail queries on a keystroke debounce, so a partial answer that SAYS it is

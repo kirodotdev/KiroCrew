@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        logger,
         run_to_completion,
         stored_folder_name,
     )
@@ -220,9 +221,13 @@ async def _teams_config_save(request: web.Request) -> web.Response:
             error=msg,
         )
 
-    def _deny(msg: str, status: int = 400) -> web.Response:
+    def _deny(msg: str, status: int = 400, *, code: str = "") -> web.Response:
         _audit_denial(msg)
-        return web.json_response({"error": msg}, status=status)
+        # ``code`` is optional so the existing denials keep their exact bodies.
+        payload: dict[str, str] = {"error": msg}
+        if code:
+            payload["code"] = code
+        return web.json_response(payload, status=status)
 
     def _reject(code: str, msg: str) -> web.Response:
         """Reject with a machine-readable ``code``; ``msg`` is advisory prose.
@@ -575,6 +580,13 @@ async def _teams_config_save(request: web.Request) -> web.Response:
                     await _cfg_write.commit()
                 except ConfigReadError:
                     return _deny("config.json is corrupt", status=500)
+                except OSError:
+                    # Full disk, read-only storage: the atomic write left the file as
+                    # it was, so this is a refusal the caller can report and retry.
+                    logger.warning("teams config save: config.json write failed", exc_info=True)
+                    return _deny(
+                        "failed to write config file", status=500, code="config_write_failed"
+                    )
                 except _ThresholdPairInverted:
                     return _reject(
                         "threshold_pct_inverted",

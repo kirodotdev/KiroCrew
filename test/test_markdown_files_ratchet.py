@@ -41,6 +41,8 @@ MARKDOWN_PER_DIR: dict[str, int] = {
     "evals/tasks": 1,
     "native/kc_native": 1,
     "packages/crew-sdk": 1,
+    "packages/crew-sdk/typescript": 1,
+    "packages/kirocrew-client-py": 1,
     "packaging/kas-al2": 1,
     "packaging/kas-licenses/onnxruntime-node-1.21.0/node-addon-api-6.0.0": 1,
     "packaging/signing": 1,
@@ -65,7 +67,7 @@ MARKDOWN_PER_DIR: dict[str, int] = {
     "website/electron": 1,
     "website/src/apps/mochi": 1,
     "website/src/i18n": 1,
-    "website/src/i18n/style": 11,
+    "website/src/i18n/style": 12,
 }
 
 _EXEMPT_PREFIXES = ("evals/tasks/cases/",)

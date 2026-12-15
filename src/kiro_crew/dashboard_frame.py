@@ -89,8 +89,8 @@ logger = logging.getLogger(__name__)
 #: 17 KB of host markup and bootstrap, plus the data island -- is held where the whole
 #: document is: the browser wraps the composed body in its own head (``buildSrcdoc`` in
 #: ``website/src/lib/widgetSrcdoc.ts``, a few KB more) and mints it through
-#: :mod:`kiro_crew.dashboard.handlers.sandbox_doc`, which holds up to 8 MiB across all
-#: the documents in flight at once. That is room for a page at this ceiling, what
+#: :mod:`kiro_crew.dashboard.handlers.sandbox_doc`, which takes one document of up to
+#: 8 MiB. That is room for a page at this ceiling, what
 #: composing and the browser add around it, and a data island of 4 MiB
 #: (``MAX_MODEL_FIELDS`` fields of ``MAX_ENTRY_BYTES`` each), with about 1 MiB over;
 #: ``test_a_dashboard_page_at_the_frames_ceiling_fits_one_document`` pins it. An island
@@ -600,6 +600,7 @@ _MISSING_LABELS: Final[Mapping[str, str]] = {
     "ru": "не актуально",
     "de": "nicht aktuell",
     "ja": "最新ではありません",
+    "tr": "güncel değil",
     "ko": "최신 아님",
     "it": "non aggiornato",
 }
@@ -649,6 +650,10 @@ _STALE_LABELS: Final[Mapping[str, Mapping[str, str]]] = {
     "ja": {
         "aged": "{age}に更新 · Bot に更新を依頼済み",
         "plain": "古い可能性あり · Bot に更新を依頼済み",
+    },
+    "tr": {
+        "aged": "{age} güncellendi · Bot'tan güncellemesi istendi",
+        "plain": "güncel olmayabilir · Bot'tan güncellemesi istendi",
     },
     "ko": {
         "aged": "{age} 업데이트됨 · Bot에 업데이트를 요청함",

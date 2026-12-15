@@ -123,6 +123,7 @@ from kiro_crew.context import (
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import chat_turn as _chat_turn
 from kiro_crew.dashboard import deferred_steer as _deferred_steer
+from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
@@ -159,6 +160,7 @@ from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _send_owed_agent_cancel,
     is_agent_started_row,
 )
+from kiro_crew.dashboard.chat_turn.app_agent_binding import app_agent_binding_applies  # noqa: F401
 from kiro_crew.dashboard.chat_turn.app_agent_binding import (
     _on_app_agent_not_loaded,
     _recover_app_agent_binding,
@@ -171,8 +173,17 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
     _turn_close_crew_log,
 )
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
-from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
-from kiro_crew.dashboard.chat_turn.eager_spawn import (
+from kiro_crew.dashboard.chat_turn.deny_chokepoints import (  # noqa: F401
+    _redact_display_text,
+    _steer_policy_notice,
+)
+from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
+    _keep_claimed_session,
+    _resolve_slot_bindings,
+    _runs_on_a_session_environment,
+    _slot_binding,
+    _slot_claim,
+    _slot_session_start,
     prewarms_beyond,
     schedule_eager_spawn,
     stop_eager_spawns,
@@ -188,6 +199,13 @@ from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
+from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
+    _kas_step_identity_reader,
+    _kas_step_mode_reader,
+    _kas_turn_channel_reader,
+)
+from kiro_crew.dashboard.chat_turn.live_session_settle import _live_session_stale  # noqa: F401
+from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.mcp_session import (  # noqa: F401
     _on_mcp_oauth_request,
     _on_mcp_server_init_failure,
@@ -276,6 +294,8 @@ from kiro_crew.dashboard.chat_turn.session_events import (
     _on_todo_update,
     _restore_refused_text,
 )
+from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset  # noqa: F401
+from kiro_crew.dashboard.chat_turn.session_reset import _owed_teardown_stops_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.session_reset import (
     _arm_pending_reset_retry,
     _turn_release_session,
@@ -327,6 +347,7 @@ from kiro_crew.dashboard.chat_turn.tool_rows import (
     _tool_call_ws_payload,
     _tool_meta,
 )
+from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_admission import (
     _channels_judging_turn,
     _refuse_channel_turn,
@@ -362,7 +383,13 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     unanswered_turn_opener,
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
-from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _turn_stop_hook
+from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
+    _PROJECT_HOOK_ROWS,
+    PROJECT_HOOKS_NOTICE_OFF,
+    _cut_hook_command,
+    _project_hook_rows,
+    _turn_stop_hook,
+)
 from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _MAX_MODEL_ID_LEN,
     _broadcast_live_context,
@@ -475,6 +502,7 @@ from kiro_crew.hooks import (  # noqa: F401
     validate_file_path,
 )
 from kiro_crew.image_artifacts import register_images_off_loop
+from kiro_crew.kas_workflows.engine import kas_workflows_enabled  # noqa: F401
 from kiro_crew.llm_helpers import (  # noqa: F401
     TRANSIENT_RETRIES,
     PromptBusyExhaustedError,
@@ -565,6 +593,7 @@ from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.steering_plan import entries_matching_a_file
 from kiro_crew.tracing import turns as trace_turns
+from kiro_crew.tracing.turn_anomalies import is_visible_output
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
     _mask_quoted_separators,
 )
@@ -866,6 +895,7 @@ def _hands_off_queue_on_exit(
             closing = True
             raise
         except Exception:
+            turn_exit.failed = True
             if turn_exit.outcome is None and not turn_exit.handed_off:
                 _note_failed_before_the_try(slot, turn_exit)
                 # A local command's handler failing is that entry's own failure;
@@ -955,6 +985,10 @@ async def _run_chat(
     # The words typed beside an @mention whose prompt body is context: the only
     # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
     _typed_beside_mention: str | None = None,
+    # The one user segment of the API request this turn retries, which its skill
+    # expansion reads (``_ChatTurn._carried_user_segment``). The queue drain and
+    # Regenerate set it.
+    _carried_user_segment: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1073,7 +1107,8 @@ async def _run_chat(
     # the mirror does not quote it there again. Stamped by ``api_chat`` and carried
     # through the queue by the entry's ``promptOnChannel`` meta.
     _prompt_on_channel: bool = False,
-    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``): a linked thread
+    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``), or a Slack thread
+    # reply that names the bot nowhere (``route_linked_thread``): a linked thread
     # or channel gets only the final reply -- no "Thinking…" placeholder, no task
     # stream, and no outcome line for a quiet end.
     _mirror_reply_only: bool = False,
@@ -1119,6 +1154,7 @@ async def _run_chat(
         _synthetic_payload=_synthetic_payload,
         _text_injected=_text_injected or _app_wrote,
         _typed_beside_mention=_typed_beside_mention,
+        _carried_user_segment=_carried_user_segment,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
@@ -1246,6 +1282,7 @@ async def _run_chat(
         full_message = turn.full_message
         if (
             not is_slash
+            and not turn._kas_observe
             and _message_is_typed
             and not turn._text_injected
             and turn._directive_user_origin
@@ -1277,6 +1314,9 @@ async def _run_chat(
         # re-apply build_message's provenance so only the user's text is upgraded.
         if _agent_started:
             event_stream = turn._agent_turn_stream = client.stream_unsolicited()
+        elif turn._kas_observe:
+            # Reads the turn KAS started on this session itself; sends nothing.
+            event_stream = client.stream_observe()
         elif is_slash:
             if turn.first_word == "/compact":
                 _begin_compact_command(turn)
@@ -1309,6 +1349,10 @@ async def _run_chat(
             if _timed:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")
+            if is_visible_output(event):
+                # Thinking excluded: the first text or tool call ends the wait
+                # the person sees (``first_visible_ms`` beside ``ttft_ms``).
+                turn._ttft_visible.mark_visible()
             prompt_answered(slot)
             _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
@@ -1676,6 +1720,7 @@ async def _run_chat(
         # that landed inside the shutdown grace keeps its clear. Before the queue
         # drain below, so the successor's own marker is never overtaken by this
         # omission. Guarded so a failing save cannot skip the tail.
+        turn_exit.landed = turn._turn_landed
         if not (_gateway_shutdown_requested(state) and not turn._turn_landed):
             try:
                 await _clear_local_turn_marker(state, slot, _local_turn_marker_generation)

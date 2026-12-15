@@ -751,11 +751,17 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "Not a directory", "code": "not_a_directory"}, status=400
             )
+        typed = project
         project, is_dir, sensitive = probed
         if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_project"):
             return _slot_not_found()
         if not is_dir:
-            return web.json_response({"error": "Not a directory"}, status=400)
+            from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
+
+            hint = wsl_spelling_hint(typed)
+            return web.json_response(
+                {"error": f"Not a directory. {hint}" if hint else "Not a directory"}, status=400
+            )
         if sensitive:
             sel().log_api_access(
                 caller=request.get("user", "dashboard"),

@@ -50,6 +50,8 @@ hop to it exists; each spawn creates and unlinks its launcher within the one wor
 cancelled awaiter cannot abandon one. A sandboxed scan the launcher did not start (a non-zero
 exit with the launcher's own exit line, ``sandbox_unavailable.LAUNCHER_EXIT_PREFIXES``) raises
 :class:`ConfigHookScanError` instead of reading the launcher's exit 1 as git's "no match".
+That one wrapped spawn is :func:`run_sandboxed_git`, which the apps' nested-repo driver probe
+(:mod:`kiro_crew.apps.backend_sdk.git_nested`) runs its git through too.
 
 The list is read just before the call, by a separate process, so a writer running at the same
 moment can add a name in between -- the same limit the ``.git/info/attributes`` pin in
@@ -61,6 +63,7 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Callable, Mapping
+from typing import Any
 
 from kiro_crew import platform_compat
 
@@ -69,6 +72,7 @@ __all__ = [
     "config_hook_disable_args",
     "config_hook_disable_args_sandboxed",
     "config_hook_disable_args_sandboxed_async",
+    "run_sandboxed_git",
 ]
 
 #: More names than this is refused rather than passed on: no real setup has this many, and each
@@ -341,64 +345,81 @@ def config_hook_disable_args(
     return _disable_args_for_names(config_hook_names(cwd, git=git, env=env, runner=runner))
 
 
-def _sandboxed_runner(
-    spawn_argv: _SpawnArgv, *, mode: str, env: Mapping[str, str] | None, cwd: str
-) -> _ScanRunner:
-    """A runner that wraps each scan argv with the caller's ``spawn_argv`` and runs it, sync.
+def run_sandboxed_git(
+    spawn_argv: _SpawnArgv,
+    argv: list[str],
+    *,
+    mode: str,
+    env: Mapping[str, str] | None,
+    cwd: str,
+    stdin: bytes | None = None,
+    timeout: float = _SCAN_TIMEOUT_SECS,
+) -> tuple[int, bytes, bytes]:
+    """Run one git *argv* wrapped by *spawn_argv* at *mode*/*env* in *cwd*, sync.
 
-    Each spawn's launcher is created AND unlinked inside this one call, so there is no tuple held
-    across an ``await`` for a cancellation to abandon -- an async caller may reach this through
-    ``run_in_executor`` without the ``shielded_prepare_off_loop`` dance. A spawn the launcher
-    stopped before git ran raises :class:`ConfigHookScanError`
+    Returns ``(returncode, stdout, stderr)``; *stdin* is git's input (none: the null device).
+    The spawn's launcher is created AND unlinked inside this one call, so there is no tuple
+    held across an ``await`` for a cancellation to abandon -- an async caller may reach this
+    through ``run_in_executor`` without the ``shielded_prepare_off_loop`` dance. A spawn the
+    launcher stopped before git ran raises :class:`ConfigHookScanError`
     (``sandbox_unavailable.launcher_exit_line``), and so does a program that cannot be
     started at all while *cwd* is still a directory: where ``spawn_argv`` hands the argv back
     unwrapped (inside an enclosing sandbox, or under the unsandboxed opt-in) that is a git
-    missing by its name, which the real call may still run by another path.
+    missing by its name, which the real call may still run by another path. A timeout raises
+    ``subprocess.TimeoutExpired`` with the spawn's tree killed.
     """
+    # RuntimeError from spawn_argv (no sandbox backend and no opt-in) propagates: the caller
+    # maps it like a real-call spawn failure (fail closed).
+    wrapped, scrubbed, cleanup = spawn_argv(argv, mode=mode, env=env)
+    scrubbed["GIT_TERMINAL_PROMPT"] = "0"
+    feed: dict[str, Any] = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
+    try:
+        proc = _run(
+            wrapped,
+            cwd=cwd,
+            env=scrubbed,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            **feed,
+        )
+    except FileNotFoundError as exc:
+        if not os.path.isdir(cwd):
+            raise  # no working directory left, so the real call has none either
+        raise ConfigHookScanError(f"the scan's git could not be started: {exc}") from exc
+    finally:
+        if cleanup:
+            try:
+                os.unlink(cleanup)
+            except OSError:
+                pass
+    if proc.returncode != 0:
+        # The launcher stops a spawn it cannot complete (a command it cannot exec, a
+        # launch directory it cannot enter, a stage the host refuses) with its own exit
+        # line and a non-zero exit, often 1, which is also git's "no match". Such a scan
+        # never ran git, so its status says nothing about the hooks. A git that ran can
+        # print such a line too, but a match only refuses the scan, the safe answer.
+        # Imported here, on a failed scan only, so a scan that succeeds loads nothing
+        # of the sandbox.
+        from kiro_crew.sandbox_unavailable import launcher_exit_line
+
+        refused = launcher_exit_line(proc.stderr.decode("utf-8", "replace"))
+        if refused is not None:
+            rc = proc.returncode
+            raise ConfigHookScanError(
+                f"the sandbox did not start the scan's git ({rc}): {refused[:200]}",
+                git_stderr=proc.stderr[-_SCAN_STDERR_LIMIT:].decode("utf-8", "replace"),
+            )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _sandboxed_runner(
+    spawn_argv: _SpawnArgv, *, mode: str, env: Mapping[str, str] | None, cwd: str
+) -> _ScanRunner:
+    """A runner that runs each scan argv through :func:`run_sandboxed_git`, sync."""
 
     def run(argv: list[str]) -> tuple[int, bytes, bytes]:
-        # RuntimeError from spawn_argv (no sandbox backend and no opt-in) propagates: the caller
-        # maps it like a real-call spawn failure (fail closed).
-        wrapped, scrubbed, cleanup = spawn_argv(argv, mode=mode, env=env)
-        scrubbed["GIT_TERMINAL_PROMPT"] = "0"
-        try:
-            proc = _run(
-                wrapped,
-                cwd=cwd,
-                env=scrubbed,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=_SCAN_TIMEOUT_SECS,
-                check=False,
-            )
-        except FileNotFoundError as exc:
-            if not os.path.isdir(cwd):
-                raise  # no working directory left, so the real call has none either
-            raise ConfigHookScanError(f"the scan's git could not be started: {exc}") from exc
-        finally:
-            if cleanup:
-                try:
-                    os.unlink(cleanup)
-                except OSError:
-                    pass
-        if proc.returncode != 0:
-            # The launcher stops a spawn it cannot complete (a command it cannot exec, a
-            # launch directory it cannot enter, a stage the host refuses) with its own exit
-            # line and a non-zero exit, often 1, which is also git's "no match". Such a scan
-            # never ran git, so its status says nothing about the hooks. A git that ran can
-            # print such a line too, but a match only refuses the scan, the safe answer.
-            # Imported here, on a failed scan only, so a scan that succeeds loads nothing
-            # of the sandbox.
-            from kiro_crew.sandbox_unavailable import launcher_exit_line
-
-            refused = launcher_exit_line(proc.stderr.decode("utf-8", "replace"))
-            if refused is not None:
-                rc = proc.returncode
-                raise ConfigHookScanError(
-                    f"the sandbox did not start the scan's git ({rc}): {refused[:200]}",
-                    git_stderr=proc.stderr[-_SCAN_STDERR_LIMIT:].decode("utf-8", "replace"),
-                )
-        return proc.returncode, proc.stdout, proc.stderr
+        return run_sandboxed_git(spawn_argv, argv, mode=mode, env=env, cwd=cwd)
 
     return run
 

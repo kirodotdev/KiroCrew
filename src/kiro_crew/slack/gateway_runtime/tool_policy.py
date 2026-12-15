@@ -300,6 +300,7 @@ def _build_heartbeat_hooks(user_hooks: HookManager) -> HookManager:
     through takes the ``on_tool_approval`` branch, where ``_heartbeat_approval``
     enforces the strict allowlist + SEL audit.
     """
+    user_hooks._follow_denied_file()  # noqa: SLF001 -- carry the current keystone state
     user_cfg = user_hooks._config  # noqa: SLF001 -- internal hooks state by design
     scoped = HooksConfig(
         auto_approve_tools=[],
@@ -308,9 +309,10 @@ def _build_heartbeat_hooks(user_hooks: HookManager) -> HookManager:
         # what a heartbeat settles without the allowlist, never widen it.
         confirm_tools=list(user_cfg.confirm_tools),
         confirm_tools_unknown=user_cfg.confirm_tools_unknown,
-        # Denied-command opt-out state carries over: denies can only narrow what
-        # runs in a heartbeat session, never widen it, so the effective built-in
-        # ruleset (and user-added denies) must apply here too.
+        # Denied-command state carries over: denies can only narrow what runs in
+        # a heartbeat session, never widen it, so the built-in rules the owner
+        # turned on (and user-added denies) must apply here too.
+        denied_commands_enabled_ids=list(user_cfg.denied_commands_enabled_ids),
         denied_commands_disabled_ids=list(user_cfg.denied_commands_disabled_ids),
         denied_commands_disable_all=user_cfg.denied_commands_disable_all,
         denied_commands_user_added=list(user_cfg.denied_commands_user_added),

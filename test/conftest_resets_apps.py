@@ -7,6 +7,7 @@ never collected.
 
 from __future__ import annotations
 
+import os
 import sys
 
 from conftest_guards import per_test_guard
@@ -70,3 +71,57 @@ def _forget_host_exec_grant_cards():
     card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
     if card is not None:
         card.reset()
+
+
+@per_test_guard
+def _forget_parsed_app_declarations(_floor_monkeypatch):
+    """Give every test an app declaration engine with no manifest of its own on record.
+
+    ``credential_masks._cache`` keeps each ``credentialMasks`` and ``agentReadOnlyDirs``
+    declaration it parsed, keyed on the manifest's path and kept while the file's
+    ``(dev, ino, size, mtime_ns)`` matches. Tests reuse temporary paths, so a later
+    test's manifest of the same size written in the same clock tick would answer with
+    an earlier test's entries, and the write gate and the backend SDK's write-tier read
+    would fence the wrong rows. So each test gets a fresh dict, and the worker's is put
+    back after it. A test that never imported the module pays one dict lookup.
+
+    The fresh dict keeps the shipped built-ins' entries: the ``security`` import parses
+    those manifests once and a gateway keeps them for its life. An empty dict would make
+    each test's first path check parse them again, through any ``Path.read_text`` the
+    test patched. A kept entry still answers only while its file's identity matches.
+    """
+    masks = sys.modules.get("kiro_crew.apps.credential_masks")
+    if masks is None:
+        return
+    shipped = os.path.join(str(masks._builtins_root()), "")
+    with masks._lock:
+        kept = {key: hit for key, hit in masks._cache.items() if key[1].startswith(shipped)}
+    _floor_monkeypatch.setattr(masks, "_cache", kept)
+
+
+@per_test_guard
+def _forget_crew_api_stops_in_memory():
+    """Give every test no installed-grant stop or App record write held in memory.
+
+    ``local_authorization._STOPPED`` (the grants each record's last write held
+    stopped) and ``crew_api_grant._RECORD_WRITES`` and ``_RECORD_WRITERS`` (each App's record writes,
+    and the writers holding its lock now) live at
+    module level and are read by an unattended call's last check
+    (``crew_api_unattended``). Left set, a later test on the same worker would see
+    another test's stops. Cleared before and after; a test that never imported either
+    module pays two dict lookups.
+    """
+
+    def clear() -> None:
+        for name, attr in (
+            ("kiro_crew.dashboard.local_authorization", "_STOPPED"),
+            ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITES"),
+            ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITERS"),
+        ):
+            module = sys.modules.get(name)
+            if module is not None:
+                getattr(module, attr).clear()
+
+    clear()
+    yield
+    clear()

@@ -27,6 +27,7 @@ else ever reaches the pipe.
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import gzip
 import json
@@ -65,7 +66,7 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "new_tab": ("new_tab", ("url",)),
     "switch_tab": ("switch_tab", ("target", "activate")),
     "list_tabs": ("list_tabs", ("include_chrome",)),
-    "close_tab": ("close_tab", ("target",)),
+    "close_tab": ("_local_close_tab", ("target",)),
     "current_tab": ("current_tab", ()),
     "js": ("js", ("expression", "target_id")),
     "cdp": ("_local_cdp", ("method", "params")),
@@ -114,6 +115,17 @@ def _local_goto(helpers: Any, url: str) -> Any:
     ``errorText`` from the reply.
     """
     return helpers.cdp("Page.navigate", url=url, _response_timeout=NAVIGATE_RESPONSE_TIMEOUT_S)
+
+
+def _local_close_tab(helpers: Any, target: str) -> None:
+    """Close the tab *target*: a page the gateway listed as the chat's, its own or a
+    popup the chat never switched to.
+
+    Harness's ``close_tab`` closes only a tab its caller has switched to, so a popup
+    the chat opened and never drove would be refused; ``Target.closeTarget`` closes it
+    and the daemon forgets the tab when the browser reports it destroyed.
+    """
+    helpers.cdp("Target.closeTarget", targetId=target)
 
 
 def _local_mouse_move(helpers: Any, x: float, y: float) -> dict[str, float]:
@@ -798,6 +810,7 @@ _LOCAL: dict[str, Callable[..., Any]] = {
     "_local_cdp": _local_cdp,
     "_local_http_get": _local_http_get,
     "_local_dialog": _local_dialog,
+    "_local_close_tab": _local_close_tab,
     "_local_mouse_move": _local_mouse_move,
     "_local_click": _local_click,
     "_local_drag": _local_drag,
@@ -839,7 +852,10 @@ def _handle(helpers: Any, request: dict[str, Any]) -> dict[str, Any]:
         unknown = sorted(set(kwargs) - set(accepted))
         if unknown:
             raise ValueError(f"{name}: unexpected arguments {unknown}")
-        result = fn(**kwargs)
+        # stdout is the reply pipe; a helper's own print (``new_tab`` prints its
+        # target) goes to stderr, which the gateway discards.
+        with contextlib.redirect_stdout(sys.stderr):
+            result = fn(**kwargs)
         return _bounded({"id": rid, "ok": True, "result": _jsonable(result)})
     except Exception as exc:  # noqa: BLE001 - every failure is reported to the gateway
         detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()

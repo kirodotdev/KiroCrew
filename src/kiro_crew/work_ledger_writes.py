@@ -49,6 +49,7 @@ from kiro_crew.work_ledger_records import (
     _as_str,
     _now_iso,
     _settle_goal_base,
+    coerce_guidance,
     logger,
 )
 from kiro_crew.work_ledger_rules import (
@@ -257,6 +258,7 @@ def apply_conductor_action(
     concurrency_cap: Any = None,
     new_goal: Any = None,
     pending_wake_at: Any = None,
+    guidance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Write the fields the CONDUCTOR owns, and append the one event that explains it.
 
@@ -266,7 +268,9 @@ def apply_conductor_action(
 
     Actions and their fields:
 
-    ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id.
+    ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id;
+                ``guidance`` is the server's own ``{name, path, hash}`` record of a
+                ``work_dispatch``'s worker guidance, never a model's value.
     ``bind``    ``item_id``, ``worker_session_key`` — writes the binding file.
     ``decide``  ``item_id``, ``decision``, optional ``round_number``.
     ``verdict`` ``item_id``, ``verdict``, optional ``fails`` and, on ``pending``,
@@ -305,7 +309,7 @@ def apply_conductor_action(
             "event": None,
         }
     if action == "create":
-        return _create_item(slot_key, record, title, acceptance, round_number)
+        return _create_item(slot_key, record, title, acceptance, round_number, guidance)
     return _write_item_action(
         slot_key,
         record,
@@ -428,6 +432,7 @@ def _create_item(
     title: Any,
     acceptance: Any,
     round_number: Any,
+    guidance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Mint one item under the conductor lock.
 
@@ -470,6 +475,7 @@ def _create_item(
             state="open",
             round=checked_round,
             created_at=_now_iso(),
+            guidance=coerce_guidance(guidance),
         )
         # The last refusal, before the first write: ``_commit_item_locked`` measures
         # the item again, but by then the header below is on disk.

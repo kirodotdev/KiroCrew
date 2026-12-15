@@ -254,6 +254,20 @@ class PendingApproval:
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
+    def _card_grant(self, option: Mapping[str, str]) -> dict[str, Any] | None:
+        """What picking *option* grants, as its card states it; None on a plan's card.
+
+        ``once`` for every option of a request whose command is unreadable, and
+        for an "always" allow with no :attr:`grant_key` to match on; otherwise
+        :func:`_option_grant`.
+        """
+        if self.is_plan:
+            return None
+        kind = option.get("kind")
+        if self.command_unreadable or (self.grant_key is None and kind == "allow_always"):
+            return {"scope": "once", "match": None}
+        return _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
+
     def to_payload(self) -> dict[str, Any]:
         return {
             "key": self.key,
@@ -261,24 +275,7 @@ class PendingApproval:
             "nodeId": self.node_id,
             "title": self.title,
             "command": self.command,
-            "options": [
-                {
-                    **dict(o),
-                    "grant": (
-                        None
-                        if self.is_plan
-                        else (
-                            {"scope": "once", "match": None}
-                            if self.command_unreadable
-                            or (self.grant_key is None and o.get("kind") == "allow_always")
-                            else _option_grant(
-                                o.get("kind"), (self.grant_key or "").startswith("cmd:")
-                            )
-                        )
-                    ),
-                }
-                for o in self.options
-            ],
+            "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
             "plan": {"text": self.plan_text or "", **(self.plan or {})} if self.is_plan else None,
@@ -379,13 +376,19 @@ MODE_TRUST = "trust"
 MODE_TRUST_READS = "trust_reads"
 
 
-#: ``() -> (mode, reason)``: the owning chat's mode NOW, and the SEL provenance
-#: an auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
-ModeReader = Callable[[], tuple[str, str]]
+#: ``(from_channel) -> (mode, reason)``: the owning chat's mode NOW for a step of a
+#: run channel content started (*from_channel*) or not, and the SEL provenance an
+#: auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
+ModeReader = Callable[[bool], tuple[str, str]]
 
-#: ``() -> (agent, app)``: the owning chat's agent alias and app NOW, as its turn
-#: passes them to the tool gate (``policy.step_gate``).
-IdentityReader = Callable[[], tuple[str, str]]
+#: ``() -> bool``: whether channel content reached the owning chat's running turn
+#: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).
+TurnChannelReader = Callable[[], bool]
+
+#: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
+#: session key its turns run on NOW, as its turn passes them to the tool gate, the
+#: held rules and the PreToolUse hooks (``policy.step_gate``).
+IdentityReader = Callable[[], tuple[str, str, str]]
 
 
 def _allow_once(options: tuple[Mapping[str, str], ...]) -> str | None:
@@ -484,6 +487,8 @@ class DashboardHooks:
       held step ask (gap 6); ``retire(key)`` marks it read once the ask is gone.
     - ``append_marker(slot_key, content, meta) -> bool``: append one notice row
       to a chat's transcript (gap 10), True when written.
+    - ``changed(revision)``: the router's revision moved; called on the loop by
+      every bump and must return at once (the dashboard coalesces and pushes).
     - ``transcript_changed(workflow_id, node_id)``: a step's transcript
       (``step_transcripts``) changed; called on the loop by every frame that
       changed it and must return at once (the dashboard coalesces and pushes).
@@ -495,6 +500,7 @@ class DashboardHooks:
     notify: Callable[[str, str, str, str, Mapping[str, Any]], None] | None = None
     retire: Callable[[str], None] | None = None
     append_marker: Callable[[str, str, Mapping[str, Any]], bool] | None = None
+    changed: Callable[[int], None] | None = None
     transcript_changed: Callable[[str, str], None] | None = None
 
 
