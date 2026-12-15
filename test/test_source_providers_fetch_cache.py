@@ -1041,3 +1041,117 @@ async def test_a_fanout_that_failed_a_section_after_a_change_heals_on_the_next_e
         source._CACHE.clear()
         source._REVALIDATORS.clear()
         source._check_cache.clear()
+
+
+# ── The write sweep keeps what revalidation will probe ──────────────────────
+# Every full read sweeps the cache. An expired complete github.com entry is not
+# dead: its next read is a probe, which learns validators when it has none, and
+# an idle pull request then costs a 304.
+
+
+def _idle_open_payload() -> dict[str, object]:
+    return {"state": "OPEN", "headSha": "a" * 40, "checks": [], "failedSections": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start_as", "rows", "stagger", "moved", "expected"),
+    [
+        ("warm", 4, 15, True, 1),
+        ("warm", 4, 0, True, 1),
+        ("warm", 10, 6, True, 1),
+        ("warm", 4, 15, False, 0),
+        ("cold", 4, 15, False, 8),
+        ("cold", 4, 0, False, 8),
+        ("at-ceiling", 4, 15, False, 8),
+    ],
+)
+async def test_idle_pull_requests_stay_revalidated_after_another_is_read_in_full(
+    monkeypatch, start_as, rows, stagger, moved, expected
+) -> None:
+    """A page polls each open pull request every 60 s for ten minutes (Auto
+    Improvement's rows, or an app reading ``ctx.source``). GitHub answers 304
+    only to the ETag it holds now. A row that moved costs one full read. A row
+    that starts cold, or whose six-hour ceiling falls due, costs two: that read
+    and the next, whose probe learns its validators. Every other poll is a 304,
+    whatever the other rows' full reads sweep."""
+    clock = {"now": 10_000.0}
+    monkeypatch.setattr(source_cache, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    urls = [f"https://github.com/acme/repo/pull/{70 + row}" for row in range(rows)]
+    held = {"repos/acme/repo/issues/70": 'W/"v2"'} if moved else {}
+
+    async def probes(path: str, etag: str, **_: object) -> source._ConditionalRead:
+        current = held.get(path, 'W/"v1"')
+        return source._ConditionalRead(304 if etag == current else 200, current)
+
+    fanouts: list[str] = []
+
+    async def fanout(ref):
+        fanouts.append(ref.url)
+        return _idle_open_payload()
+
+    monkeypatch.setattr(source, "_gh_conditional_get", probes)
+    monkeypatch.setattr(source, "_fetch_github", fanout)
+    source._CACHE.clear()
+    source._REVALIDATORS.clear()
+    start = clock["now"]
+    read_at = start + 60 - source._REVALIDATED_MAX_AGE_SECS if start_as == "at-ceiling" else start
+    seeded = [] if start_as == "cold" else urls
+    for url in seeded:
+        source._REVALIDATORS[url] = source._Revalidator(
+            'W/"v1"', 'W/"v1"', 'W/"v1"', "a" * 40, read_at, read_at=read_at
+        )
+        source._CACHE[url] = _CacheEntry(start, 10, _idle_open_payload())
+    try:
+        for minute in range(1, 11):
+            for row, url in enumerate(urls):
+                clock["now"] = start + 60 * minute + stagger * row
+                await source.fetch_pull_request(url)
+        assert len(fanouts) == expected, f"{len(fanouts)} full reads in {10 * rows} polls"
+    finally:
+        source._CACHE.clear()
+        source._REVALIDATORS.clear()
+        source._check_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_write_sweep_keeps_an_entry_revalidation_will_probe_until_its_ceiling(
+    monkeypatch,
+) -> None:
+    """Kept past the open TTL: an idle open github.com entry, with validators or
+    still without them (a cold read's). Dropped: one whose read failed a section,
+    merged or open, one with no head to probe, a GitLab one (no conditional
+    read), and one six hours after its last write or re-stamp. A finished entry
+    keeps its lifecycle clock
+    (``test_write_sweep_keeps_a_terminal_entry_older_than_the_open_ttl``)."""
+    clock = {"now": 100_000.0}
+    monkeypatch.setattr(source_cache, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(source, "_fetch_github", AsyncMock(return_value=_idle_open_payload()))
+    source._CACHE.clear()
+    source._REVALIDATORS.clear()
+    now = clock["now"]
+    entries = {
+        "probed": (80, now - 60, {}, True),
+        "not-probed-yet": (81, now - 60, {}, False),
+        "failed": (82, now - 60, {"failedSections": ["checks"]}, True),
+        "merged-failed": (83, now - 60, {"state": "MERGED", "failedSections": ["files"]}, True),
+        "no-head": (84, now - 60, {"headSha": ""}, True),
+        "ceiling": (85, now - source._REVALIDATED_MAX_AGE_SECS, {}, True),
+    }
+    urls = {"gitlab": "https://gitlab.com/acme/repo/-/merge_requests/86"}
+    source._CACHE[urls["gitlab"]] = _CacheEntry(now - 60, 10, _idle_open_payload())
+    for name, (number, stored_at, extra, validators) in entries.items():
+        urls[name] = f"https://github.com/acme/repo/pull/{number}"
+        if validators:
+            source._REVALIDATORS[urls[name]] = source._Revalidator(
+                '"i"', '"c"', '"s"', "a" * 40, stored_at, read_at=stored_at
+            )
+        source._CACHE[urls[name]] = _CacheEntry(stored_at, 10, {**_idle_open_payload(), **extra})
+    try:
+        await source.fetch_pull_request("https://github.com/acme/repo/pull/90")
+        kept = {name for name, url in urls.items() if url in source._CACHE}
+        assert kept == {"probed", "not-probed-yet"}
+    finally:
+        source._CACHE.clear()
+        source._REVALIDATORS.clear()
+        source._check_cache.clear()

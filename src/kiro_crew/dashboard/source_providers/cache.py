@@ -156,6 +156,26 @@ def _full_payload_ttl(payload: dict[str, Any]) -> float:
     return _lifecycle_ttl(state or "")
 
 
+def _swept_after(url: str, payload: dict[str, Any]) -> float:
+    """How old a cached full payload may get before the write sweep drops it.
+
+    Its own TTL (``_full_payload_ttl``), except a complete github.com read with a
+    head to probe. Past the open TTL ``fetch_pull_request`` revalidates that one:
+    a probe learns its validators when it has none, and an all-304 serves it with
+    no fanout. So it stays until ``_REVALIDATED_MAX_AGE_SECS`` after its last
+    write or re-stamp; dropped sooner, its next read would be a cold full read,
+    which learns no validators. The entry and byte caps still bound the cache.
+    """
+    ttl = _full_payload_ttl(payload)
+    if payload.get("failedSections") or not payload.get("headSha"):
+        return ttl
+    try:
+        ref = links.parse_source_url(url)
+    except ValueError:
+        return ttl
+    return max(ttl, _REVALIDATED_MAX_AGE_SECS) if _revalidation_applies(ref) else ttl
+
+
 _T = TypeVar("_T")
 
 
@@ -378,11 +398,13 @@ async def _fetch_pull_request_uncached(
         # Sweep expired entries on write, then cap by both recency count and
         # aggregate serialized weight. A PR combines several provider commands,
         # so per-command pipe limits alone do not bound retained cache memory.
-        # Each entry ages by its own lifecycle-derived TTL (`_full_payload_ttl`).
+        # Each entry ages by its own TTL, except one that revalidation will probe
+        # (`_swept_after`): dropped, its next read would be a cold full read,
+        # whose own sweep would then drop the next such entry.
         for key in [
             key
             for key, (stored_at, _, payload) in _CACHE.items()
-            if now - stored_at >= _full_payload_ttl(payload)
+            if now - stored_at >= _swept_after(key, payload)
         ]:
             del _CACHE[key]
         _CACHE[ref.url] = _CacheEntry(now, payload_size, data)
