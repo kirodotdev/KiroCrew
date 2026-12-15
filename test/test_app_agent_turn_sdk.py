@@ -284,6 +284,20 @@ def test_a_oneshot_turn_rejects_every_tool_and_leaves_no_session(streamed, admit
     ]
 
 
+def test_a_oneshot_turn_is_text_only_and_a_kept_session_turn_chooses(streamed, admitted):
+    """A one-shot prompt quotes text the app was handed, so a picture path in it is text.
+
+    ``run`` keeps attaching a picture its text names unless the app opts out: a
+    conversation the app holds can be one a person's own words feed.
+    """
+    sdk = _sdk(_Manager())
+    asyncio.run(asyncio.wait_for(sdk.run_oneshot("see /tmp/a.png", label="translate"), _BOUND))
+    asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "see /tmp/a.png"), _BOUND))
+    asyncio.run(asyncio.wait_for(sdk.run(f"{APP}-k", "see /tmp/a.png", allow_image=False), _BOUND))
+
+    assert [call.get("allow_image", True) for call in streamed] == [False, True, False]
+
+
 @pytest.mark.parametrize("label", ["", "Upper", "-lead", "a b", "x" * 33, "a/b", None])
 def test_a_oneshot_label_outside_the_vocabulary_is_refused(label):
     manager = _Manager()

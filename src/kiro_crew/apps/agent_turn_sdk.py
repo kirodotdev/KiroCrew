@@ -644,6 +644,7 @@ class AgentTurnSDK:
         agent: str = "",
         timeout_secs: float | None = None,
         cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
+        allow_image: bool = True,
     ) -> str:
         """Send *text* to the session *key* and return the reply, credentials masked.
 
@@ -658,6 +659,11 @@ class AgentTurnSDK:
         runs is refused, and that session left as it is. A directive only a person's
         turn may issue (``set_project``, ...) is refused, and its refusal leads the
         reply.
+
+        A picture whose path *text* names is attached, as for a person's own turn.
+        *allow_image* ``False`` (seam level 100) sends *text* as text only: pass it when
+        the text quotes words the app did not get from the person, so a path in them
+        stays a path.
 
         Session acquisition is outside *timeout_secs*: a cold start cancelled
         half way would leave a session that never received the first message.
@@ -676,6 +682,7 @@ class AgentTurnSDK:
             agent=agent,
             timeout_secs=timeout_secs,
             cancel_ack_secs=cancel_ack_secs,
+            allow_image=allow_image,
         )
         return reply
 
@@ -690,6 +697,7 @@ class AgentTurnSDK:
         open_kwargs: dict[str, Any] | None = None,
         observer: Callable[[Any], Awaitable[None]] | None = None,
         controls: TaskControls | None = None,
+        allow_image: bool = True,
     ) -> tuple[str, Any]:
         """One gated, admitted turn on the checked key *key*; the reply and its provider.
 
@@ -794,6 +802,7 @@ class AgentTurnSDK:
             cancel_ack_secs=cancel_ack_secs,
             observer=observer,
             controls=controls,
+            allow_image=allow_image,
         )
         return reply, provider
 
@@ -893,6 +902,7 @@ class AgentTurnSDK:
         release: bool = True,
         observer: Callable[[Any], Awaitable[None]] | None = None,
         controls: TaskControls | None = None,
+        allow_image: bool = True,
     ) -> str:
         """Stream *text* on the held session *key* through the gate, admitted; the reply.
 
@@ -946,6 +956,7 @@ class AgentTurnSDK:
                 on_event=_on_event,
                 # The session agent's own spec PreToolUse hooks, asked first.
                 spec_hooks=SessionSpecGate(provider, key),
+                allow_image=allow_image,
                 **(controls.stream_options() if controls is not None else {}),
             )
             if controls is not None:
@@ -1029,9 +1040,11 @@ class AgentTurnSDK:
         agent, which has no tools and a cheaper model than the interactive
         default, and every tool request is rejected even if one were offered. It
         is released and destroyed afterwards, so no ``kiro-cli`` child outlives
-        the call. *label* is 1 to 32 of ``a-z 0-9 _ -``, starting with a letter
-        or digit; anything else is :class:`ValueError`. The spawn ceiling is asked
-        about ``kirocrew-lite``, and the session's recorded agent checked, as for
+        the call. *prompt* is sent as text only: it is the app's own composition,
+        quoting what the app was handed, so a picture path in it stays a path.
+        *label* is 1 to 32 of ``a-z 0-9 _ -``, starting with a letter or digit;
+        anything else is :class:`ValueError`. The spawn ceiling is asked about
+        ``kirocrew-lite``, and the session's recorded agent checked, as for
         :meth:`run`. That agent is the SDK's, not one the app names, so it is not
         held to the own-agent rule; the session opens in the template namespace
         (``crew_agent=""``) as :meth:`run`'s does.
@@ -1062,7 +1075,10 @@ class AgentTurnSDK:
             )
             await self._require_recorded_agent(sessions, key, _ONESHOT_AGENT, own_only=False)
             reply = await stream_and_collect(
-                provider, prompt, approval_policy=ToolApprovalPolicy.REJECT_ALL
+                provider,
+                prompt,
+                approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                allow_image=False,
             )
             return await redacted_for_app_off_loop(reply)
 

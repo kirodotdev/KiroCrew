@@ -9483,10 +9483,12 @@ level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
 `nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository check
 for a git the caller runs in its own process, with every git they start run there (§40);
 level 99 adds the dashboard SDK's `useComposerSpots`, a startup component's own box beside
-the docked composer's send button, capped at two apps (§18).
+the docked composer's send button, capped at two apps (§18);
+level 100 adds the keyword `allow_image` on `ctx.turns.run`, a turn sent as text only, and
+`run_oneshot` sends its prompt as text only.
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98, and levels 48, 62, 68, 69, 77, 81, 87 and 96 have one name each, levels 70, 71, 82, 93 and 94 one keyword each and level 92 one name and one audit writer method, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98, and levels 48, 62, 68, 69, 77, 81, 87 and 96 have one name each, levels 70, 71, 82, 93, 94 and 100 one keyword each and level 92 one name and one audit writer method, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -9603,7 +9605,7 @@ gateway's Application is wired in (`turn_host`, passed by both context builders,
 like `crewmate_host`); otherwise `None`. An adopted former built-in may declare it only
 where the copy it replaces does (E9, `builtin_adoption_checks.widening_refusal`, § 33).
 `run(key, text, *, agent, timeout_secs,
-cancel_ack_secs)` runs one turn under `ToolApprovalPolicy.HOOK_BASED` with
+cancel_ack_secs, allow_image)` runs one turn under `ToolApprovalPolicy.HOOK_BASED` with
 `app=<ctx.name>`, so the PreToolUse gate resolves `POLICY ∩ PROFILE` for this app,
 and passes the gateway's approval prompt as `on_tool_approval`: `_init_task_runner`
 registers `agent_turn_sdk.set_turn_approver(lambda app:
@@ -9633,8 +9635,10 @@ does not settle is rejected, with or without a hook manager. The turn is admitte
 operation=BACKGROUND)`. Session acquisition is outside the budget; past it, or on
 the caller's cancellation, the provider is asked to cancel and the session is reset
 when it does not acknowledge, and the turn lease is always released, never the
-session. `run_oneshot(prompt, *, label)` is the tool-less pattern
-(`kirocrew-lite`, `REJECT_ALL`, released and destroyed). `run_oneshot(...,
+session. `allow_image=False` (level 100) passes `allow_image=False` to
+`stream_and_collect`, so the text goes out text only; the default attaches a picture the
+text names, as a person's turn does. `run_oneshot(prompt, *, label)` is the tool-less pattern
+(`kirocrew-lite`, `REJECT_ALL`, `allow_image=False`, released and destroyed). `run_oneshot(...,
 on_behalf_of=request)` (level 26) is that call for a person's click: `_charge_for`
 refuses anything but an aiohttp `web.Request` with `TypeError` before a session is
 touched, then the turn is admitted with `budget_key=admission_gate.actor_budget(request)`

@@ -719,6 +719,11 @@ send. At most two apps get a box, first come, first served. The host clips each 
 names it with the app's name. It adds no permission, route or backend SDK name: the hook cannot send, change the draft or read it, and a startup component that calls it
 cannot send through the SDK: ``useHostSessions().send``, the scoped client's send routes
 and ``useChatLauncher().openChat`` with a message to send all refuse it.
+
+Level 100 adds the keyword ``allow_image`` on ``ctx.turns.run``: ``False`` sends the turn's
+text as text only, so a picture path in words the app did not get from the person stays a
+path. The default, ``True``, attaches a picture the text names. ``run_oneshot`` sends text
+only at every level from this one. It adds no reach and no permission: it only withholds.
 """
 
-APP_SDK_LEVEL = 99
+APP_SDK_LEVEL = 100

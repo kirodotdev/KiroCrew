@@ -3735,8 +3735,8 @@ line = await ctx.turns.run_oneshot(prompt, label="translate")
 
 | Call | Returns | What it does |
 |------|---------|--------------|
-| `run(key, text, *, agent="", timeout_secs=None, cancel_ack_secs=5.0)` | reply text | Send *text* to the session *key*, created on first use as *agent*, one of your app's own agents, and kept for the next call. Past `timeout_secs` the turn is cancelled (the session is reset if the agent does not acknowledge within `cancel_ack_secs`) and `asyncio.TimeoutError` is raised; the budget starts after the session is acquired |
-| `run_oneshot(prompt, *, label="oneshot", on_behalf_of=None)` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit. `on_behalf_of` (level 26) is the aiohttp request your route is answering, for a call a person's click waits on: the turn is then charged to the person who made that request, and its session starts at the priority the dashboard gives that request (ahead of background work for the owner's own request, never for an app token). Anything else raises `TypeError`; an older host raises `TypeError` for the keyword |
+| `run(key, text, *, agent="", timeout_secs=None, cancel_ack_secs=5.0, allow_image=True)` | reply text | Send *text* to the session *key*, created on first use as *agent*, one of your app's own agents, and kept for the next call. Past `timeout_secs` the turn is cancelled (the session is reset if the agent does not acknowledge within `cancel_ack_secs`) and `asyncio.TimeoutError` is raised; the budget starts after the session is acquired. A picture whose path *text* names is attached; `allow_image=False` (level 100) sends *text* as text only, so pass it when *text* quotes words you did not get from the person, such as stored records or a third party's text. An older host raises `TypeError` for the keyword |
+| `run_oneshot(prompt, *, label="oneshot", on_behalf_of=None)` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit. `on_behalf_of` (level 26) is the aiohttp request your route is answering, for a call a person's click waits on: the turn is then charged to the person who made that request, and its session starts at the priority the dashboard gives that request (ahead of background work for the owner's own request, never for an app token). Anything else raises `TypeError`; an older host raises `TypeError` for the keyword. *prompt* is sent as text only (from level 100): a picture path in it reaches the model as its path |
 | `has_session(key)` | bool | Whether a live session exists for *key* |
 
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`; any other key
@@ -4698,6 +4698,8 @@ and level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
 for a git your backend runs outside the sandbox;
 and level 99 adds [`useComposerSpots`](#composer-spot), a startup component's own box
 beside the docked composer's send button;
+and level 100 adds `allow_image=False` on [`ctx.turns.run`](#agent-turns-ctxturns), a turn
+sent as text only;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

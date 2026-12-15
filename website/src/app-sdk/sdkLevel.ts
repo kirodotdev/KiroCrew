@@ -318,5 +318,7 @@
  * the SDK (`useHostSessions()` `send`, `decide` and `create`, `createChat`, an `openChat`
  * that would send), and
  * its scoped client writes only to its own `/api/apps/<name>/` routes.
+ * Level 100 adds `allow_image=False` on the gateway's `ctx.turns.run`, a turn sent as text
+ * only, and `run_oneshot` sends text only; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 99
+export const APP_SDK_LEVEL = 100
