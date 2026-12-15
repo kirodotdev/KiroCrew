@@ -181,7 +181,7 @@ async def _resume(
     request: web.Request, caller: str, found: Any, started: list[bool]
 ) -> web.Response:
     if not found.resumable:
-        if found.from_file and found.state in migration.RESUMABLE_STATES:
+        if found.from_file and not found.dry_run and found.state in migration.RESUMABLE_STATES:
             return base._json_error(
                 "A file import cannot resume; import the file again. Items already written "
                 "are found by the provider's dedup.",

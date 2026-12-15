@@ -195,6 +195,38 @@ async def test_a_plan_cut_short_by_a_restart_is_not_offered_a_resume_the_route_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dry_run", "error"),
+    [
+        (False, "A file import cannot resume; import the file again."),
+        (True, "Only a paused or failed move can resume."),  # a plan wrote nothing
+    ],
+)
+async def test_a_failed_file_import_resume_is_refused_with_the_text_that_fits(
+    served, dry_run: bool, error: str
+) -> None:
+    from kiro_crew.memory_provider import migration
+
+    job = migration.new_job(
+        source="file:abc",
+        target=FIXTURE_ID,
+        store="default",
+        kinds=None,
+        include_retired=False,
+        preserve_timestamps=True,
+        dry_run=dry_run,
+        caller="owner",
+    )
+    job.state = "failed"
+    migration.save(job)
+    resumed = await moves.api_memory_provider_migration_resume(
+        _owner(served, "/x", method="POST", match_info={"id": job.id})
+    )
+    assert resumed.status == 409 and _json(resumed)["code"] == "not_resumable"
+    assert _json(resumed)["error"].startswith(error)
+
+
+@pytest.mark.asyncio
 async def test_a_bad_move_request_is_refused_by_name(served) -> None:
     same = await _move(served, {"from": "builtin", "to": "builtin"})
     assert same["status"] == 400 and same["code"] == "invalid_move"
