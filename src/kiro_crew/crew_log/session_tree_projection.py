@@ -580,7 +580,7 @@ class SessionTreeProjection:
                 found[slot] = (creator, at)
 
         with self._lock:
-            if self._nodes is None:
+            if self._nodes is None and _stp_seed._fabric_on():
                 self._nodes = self._fold_locked()
             if self._created is not None and self._created[0] is self._nodes:
                 return dict(self._created[1]) if copy else self._created[1]

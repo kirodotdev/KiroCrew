@@ -110,3 +110,22 @@ def test_off_a_withdrawal_removes_what_an_on_run_wrote(monkeypatch):
     dv.record_durable_vouch("chat-z", {**_on_written(), "template_id": "other"})
     dv.forget_durable_vouch("chat-z", only_if=off_form)
     assert dv.durable_vouch_path("chat-z").exists()
+
+
+def _reads_of_a_plain_withdrawal(monkeypatch) -> int:
+    dv.record_durable_vouch("chat-w", _plain().to_record())
+    reads: list[str] = []
+    real = dv.read_durable_vouch
+    monkeypatch.setattr(dv, "read_durable_vouch", lambda key: reads.append(key) or real(key))
+    dv.forget_durable_vouch("chat-w")
+    assert not dv.durable_vouch_path("chat-w").exists()
+    return len(reads)
+
+
+def test_off_a_plain_withdrawal_reads_no_vouch(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert _reads_of_a_plain_withdrawal(monkeypatch) == 0
+
+
+def test_on_a_plain_withdrawal_reads_the_vouch(monkeypatch, runtime_fabric_on):
+    assert _reads_of_a_plain_withdrawal(monkeypatch) == 1

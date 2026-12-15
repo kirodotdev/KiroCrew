@@ -13,10 +13,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, cast
 
 from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
-from kiro_crew.hooks import HOOK_REPLY
 from kiro_crew.messaging.dispatch_contract import ChannelTurn
 from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.inbound_spool import (
@@ -26,7 +25,6 @@ from kiro_crew.messaging.inbound_spool import (
 )
 from kiro_crew.messaging.link import channel_namespace_of, is_channel_session_key
 from kiro_crew.quiescence import note_user_input
-from kiro_crew.security import redact
 
 logger = logging.getLogger("kiro_crew.messaging.dispatch")
 
@@ -260,41 +258,6 @@ def conversation_is_muted(sessions: Any, turn: ChannelTurn) -> bool:
     return delivery_is_muted(sessions, turn.session_key, turn.channel_type)
 
 
-def hook_auto_reply(ctx_builder: Any, text: str) -> str | None:
-    """The canned answer a user-defined ``on_message`` hook gives *text*, else None.
-
-    ``None`` means no hook claimed the message (passthrough, modify, context
-    injection, or no hooks at all), so the caller runs a normal turn. A string --
-    including an empty one -- means a hook ANSWERED it and the turn must not run:
-    that is the whole point of an auto-reply, and running the model anyway would
-    both contradict the operator's rule and bill them for it.
-
-    The text is redacted here because this path skips :class:`TurnDriver`, which
-    is what redacts everything else on its way to a channel. The pair applied is
-    the driver's own (exfiltration URLs, then credentials); mention syntax is
-    deliberately NOT defanged, because a hook reply is operator-authored config
-    rather than model or remote output, so an ``@name`` in it is intended.
-
-    Every lookup is defensive: the hook manager is optional on this seam, and a
-    channel that supplies a context builder without one must fall through to a
-    normal turn rather than fail the message.
-
-    Asking the hooks here means ``build_message`` asks them again on the turn
-    path, which is what Slack does too and is safe because ``on_message`` is a
-    pure pattern match over the text. The alternative -- reading the hook result
-    ``build_message`` already returns -- is too late: by then the session has been
-    cold-started, which is the cost an auto-reply exists to avoid.
-    """
-    hooks = getattr(ctx_builder, "hooks", None)
-    on_message = getattr(hooks, "on_message", None)
-    if not callable(on_message):
-        return None
-    result = on_message(text)
-    if getattr(result, "action", "") != HOOK_REPLY:
-        return None
-    return redact(str(getattr(result, "text", "") or ""))
-
-
 def person_window(person: bool) -> "contextlib.AbstractContextManager[object]":
     """``cpu_lane.person_turn()`` for a person's message with the runtime fabric on: its
     builds go first and background builds narrow until its prompt is built. Off, nothing."""
@@ -305,6 +268,25 @@ def person_window(person: bool) -> "contextlib.AbstractContextManager[object]":
     from kiro_crew import cpu_lane
 
     return cpu_lane.person_turn()
+
+
+def person_turn_kwargs(asker: Any, replaying: bool, text_injected: bool) -> "dict[str, Any]":
+    """``build_message``'s extra keyword for a channel turn, moved verbatim out of
+    ``ChannelTurns._run`` (dispatch.py's line cap). Off, nothing."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.start_priority import StartPriority
+
+    return cast(  # with the runtime fabric on, a person's message builds as their turn
+        "dict[str, Any]",
+        (
+            {
+                "person_turn": asker.start_priority is StartPriority.FOREGROUND
+                and not (replaying or text_injected)
+            }
+            if runtime_fabric_on()
+            else {}
+        ),
+    )
 
 
 def end_person_window() -> None:
