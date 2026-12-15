@@ -661,22 +661,23 @@ def runnable_main_tests(files: Sequence[str], base: str) -> tuple[list[str], lis
     ``test/**/test_*.py`` that exists at *base* has a main copy to run."""
     keep: list[str] = []
     skipped: list[tuple[str, str]] = []
+    on_main = subprocess.run(  # check=True: a git error is red, never "not on main"
+        ["git", "-C", str(REPO), "ls-tree", "-r", "-z", "--name-only", base, "--", "test"],
+        env=_git_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=120,
+    ).stdout.split("\0")
     for rel in files:
         p = Path(rel)
         if p.parts[:1] != ("test",) or not (p.name.startswith("test_") and p.suffix == ".py"):
             skipped.append((rel, "not a test/**/test_*.py file"))
-            continue
-        probe = subprocess.run(
-            ["git", "-C", str(REPO), "cat-file", "-e", f"{base}:{p.as_posix()}"],
-            env=_git_env(),
-            capture_output=True,
-            check=False,
-            timeout=60,
-        )
-        if probe.returncode != 0:
+        elif p.as_posix() not in on_main:
             skipped.append((rel, f"not on main at {base}: no main copy to run"))
-            continue
-        keep.append(p.as_posix())
+        else:
+            keep.append(p.as_posix())
     return keep, skipped
 
 
@@ -1208,6 +1209,8 @@ def main_projection(rev: str, module: str, qual: str, want: str = "") -> tuple[s
         check=False,
         timeout=120,
     )
+    if proc.returncode not in (0, 1):  # 1 is "no match"; anything else is a git error
+        raise RuntimeError(f"git grep at {rev}: {proc.stderr}")
     hits: list[tuple[str, str]] = []
     for line in proc.stdout.splitlines():
         rel = line.split(":", 1)[1]
@@ -1476,9 +1479,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     import rf_switch_guards_settings as gs
 
     rev = gs.needs_main(args.guard, args.against_base, args.main, data.MAIN_BASE)
-    if rev is not None and not gs.main_present(rev, REPO):
-        print(gs.main_missing(rev))
-        return 2
+    if rev is not None and (refused := gs.refuse_without_main(rev, REPO)) is not None:
+        return refused
     is_fabric = fabric_predicate(data)
     paths = list(args.paths or []) or (
         _lane_paths(data, args.lane)

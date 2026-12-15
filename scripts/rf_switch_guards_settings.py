@@ -35,15 +35,28 @@ print(json.dumps(sorted(e.path for e in SCHEMA_REGISTRY if served is None or ser
 
 
 def main_present(rev: str, repo: Path) -> bool:
-    """Whether this clone holds commit *rev* (no fetch)."""
-    proc = subprocess.run(
-        ["git", "-C", str(repo), "cat-file", "-e", f"{rev}^{{commit}}"],
-        capture_output=True,
-        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
-        timeout=60,
-        check=False,
-    )
-    return proc.returncode == 0
+    """True when this clone holds commit *rev*; False only when it lacks it and is a
+    shallow clone (CI's depth-2 merge). Any other answer raises with git's stderr, so a
+    git error is red, never a skip. No fetch."""
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=60,
+            check=False,
+        )
+
+    if (found := git("cat-file", "-e", f"{rev}^{{commit}}")).returncode == 0:
+        return True
+    shallow = git("rev-parse", "--is-shallow-repository")
+    if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+        return False
+    raise RuntimeError(f"MAIN_BASE {rev} cannot be read here: {found.stderr}{shallow.stderr}")
 
 
 def main_missing(rev: str) -> str:
@@ -52,6 +65,18 @@ def main_missing(rev: str) -> str:
         f"MAIN_BASE {rev} is not in this clone (a shallow checkout, such as CI's "
         "depth-2 merge, holds only the merge and its parents): main is not read"
     )
+
+
+def refuse_without_main(rev: str, repo: Path) -> int | None:
+    """For a CLI arm that reads main: None when *rev* is here, else print one line (the
+    shallow skip, or git's error) and give the exit code 2."""
+    try:
+        if main_present(rev, repo):
+            return None
+        print(main_missing(rev))
+    except RuntimeError as exc:
+        print(exc)
+    return 2
 
 
 def needs_main(guard: str, against_base: bool, main: str | None, base: str) -> str | None:
