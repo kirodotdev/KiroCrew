@@ -112,8 +112,10 @@ def test_the_kiro_cli_block_reads_its_refusal_as_deferral():
 
 @pytest.mark.parametrize("label", sorted(_EXPECTED))
 @pytest.mark.parametrize("minimal", [False, True])
-def test_conductor_and_bot_get_the_same_block(tmp_path, label, minimal):
-    """Conductor mode, the default Bot and a custom Bot read one block per harness."""
+def test_conductor_and_bot_get_the_same_loader(tmp_path, label, minimal):
+    """Conductor mode, the default Bot and a custom Bot read their harness's block,
+    with its loader. Only on KAS does it also follow the agent: an agent whose
+    job-tool row does not keep ``memory_recall`` direct is told when to load it."""
     blocks = {
         agent: _block_of(
             _builder(tmp_path).build_session_context(
@@ -125,8 +127,12 @@ def test_conductor_and_bot_get_the_same_block(tmp_path, label, minimal):
         )
         for agent in ("kirocrew-conductor", "kirocrew", "my-bot")
     }
-    assert len(set(blocks.values())) == 1
+    for agent, block in blocks.items():
+        assert block + "[End of tool names]\n\n" == tool_names_block(label, agent)
+        assert _LOADERS[_EXPECTED[label]] in block
     assert blocks["kirocrew"] + "[End of tool names]\n\n" == tool_names_block(label)
+    assert blocks["kirocrew-conductor"] == blocks["my-bot"]
+    assert (blocks["kirocrew"] == blocks["my-bot"]) is (label != PROVIDER_LABEL_KAS)
 
 
 def test_prompts_and_skills_point_at_the_block_instead_of_a_loader():

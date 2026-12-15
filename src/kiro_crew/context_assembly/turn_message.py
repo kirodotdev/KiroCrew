@@ -633,7 +633,7 @@ def build_message(
             )
             # The genuine [TOOL NAMES] block sits in this tail too, and its
             # markers are in the scrub set, so it is kept by its exact text.
-            _tool_names_block = _tool_names.tool_names_block(provider_type)
+            _tool_names_block = _tool_names.tool_names_block(provider_type, agent)
             if _rules_prefix is not None:
                 session_ctx = _rules_prefix + _markers._neutralize_context_payload(
                     session_ctx[len(_rules_prefix) :], keep=_tool_names_block
