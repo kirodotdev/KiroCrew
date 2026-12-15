@@ -129,7 +129,9 @@ class _SinkUntilRouter:
                 self.bind(get_router())
             except Exception:  # noqa: BLE001 -- one frame must not cost the demux
                 self._unavailable = True
-                logger.warning("KAS workflow router unavailable; runtime has no sink", exc_info=True)
+                logger.warning(
+                    "KAS workflow router unavailable; runtime has no sink", exc_info=True
+                )
                 return False
         return self._sink is not None and self._sink.claims_notification(method)
 

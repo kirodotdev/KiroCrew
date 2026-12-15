@@ -999,11 +999,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
                             # as yes. Recorded first, as a child's declined
                             # question is (``_decline_child_question``).
                             # Its id in the safe shape every step row uses.
-                            from kiro_crew.kas_workflows.router_answers import (
-                                log_id as kas_log_id,
-                            )
+                            from kiro_crew.kas_workflows import router_answers
 
-                            _row = dataclasses.replace(msg, id=kas_log_id(msg.id))
+                            _row = dataclasses.replace(msg, id=router_answers.log_id(msg.id))
                             _audit_child_question_declined(
                                 self, _row, "", session_id, "workflow_sink_error"
                             )
