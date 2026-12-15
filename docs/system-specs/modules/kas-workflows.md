@@ -160,7 +160,7 @@ nobody watches.
   one matching both the shell and a write tool, with no `excludedTools` entry
   matching the shell, a write tool or `run_workflow`. The check reads the projected
   list Kiro Agent filters its tools with, so an entry matches exactly as Kiro
-  Agent's `matchesPattern` (`tools/tool-filter.ts`) has it: an id (`execute_bash`
+  Agent's `matchesPattern`, in Kiro Agent's tool filter, has it: an id (`execute_bash`
   also matches `execute_pwsh`, and the reverse), a tag (`shell`, `write`,
   `@builtin`), or a `*` or `?` pattern over ids and tags. The write tools are the
   ones Kiro Agent tags `write`: `fs_write`, `str_replace`, `fs_append`,
