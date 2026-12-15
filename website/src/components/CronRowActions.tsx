@@ -8,6 +8,7 @@ import { Btn } from './ui'
 import type { CronJob } from '../types'
 import type { CronFolder } from '../utils/cronFolders'
 import { i18nT } from '../i18n/t'
+import { isPausedOneShot } from '../utils/cronOneShot'
 
 /**
  * Overflow menu for a job row's secondary actions.
@@ -72,7 +73,7 @@ export default function CronRowActions({
             <span>{i18nT('pages.schedulePage.cancel_running_execution')}</span>
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem disabled={!job.enabled || running} onSelect={onRun}>
+          <DropdownMenuItem disabled={(!job.enabled && !isPausedOneShot(job)) || running} onSelect={onRun}>
             <Play size={13} className="shrink-0 text-accent" />
             <span>{i18nT('pages.schedulePage.run_now')}</span>
           </DropdownMenuItem>
