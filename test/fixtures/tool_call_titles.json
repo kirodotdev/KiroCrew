@@ -2723,6 +2723,66 @@
       }
     },
     {
+      "name": "ag: a context length after -C is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag -C 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ack: a context length after --context is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ack --context 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ag: a -C that is another option's value takes no number",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag -G -C 3 TODO"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "3",
+          "path": "TODO"
+        },
+        "more": 0,
+        "title": "Search '3' in TODO",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
       "name": "fd --exec-batch is raw",
       "input": {
         "kind": "execute",
