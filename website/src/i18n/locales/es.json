@@ -13693,7 +13693,7 @@
         "worker_grill": "Revisión rápida de workers antes de una decisión difícil",
         "worker_grill_desc": "Antes de una decisión difícil de deshacer, un conductor puede pedir a dos o tres trabajadores que comprueben los hechos y te den un resumen breve.",
         "usage_limit_windows": "Ventanas del límite de uso",
-        "usage_limit_windows_desc": "Cuando un límite de uso de Kiro indica su ventana (de 5 horas, semanal o mensual), muestra cuál se agotó y cuándo se restablece.",
+        "usage_limit_windows_desc": "Cuando un límite de uso de Kiro indica su ventana (de 5 horas, semanal o mensual), la tarjeta de error dice cuál se agotó y cuándo se restablece, y la píldora de uso y su ventana emergente muestran una barra por ventana.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Añade máquinas remotas gestionadas por Kiro a Añadir Crew en Configuración > Crew remoto. Mientras uses su inicio de sesión de empresa, no puedes chatear con el agente en este equipo.",
         "app_browser_sdk": "Acceso de apps al navegador",

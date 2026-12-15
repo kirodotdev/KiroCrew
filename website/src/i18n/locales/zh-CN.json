@@ -13021,7 +13021,7 @@
         "worker_grill": "难选的事，先让 worker 快速过一遍",
         "worker_grill_desc": "遇到难以撤销的选择前，conductor 可以让两三个执行者核实事实，再交给你一份简短结论。",
         "usage_limit_windows": "用量上限时段",
-        "usage_limit_windows_desc": "当 Kiro 用量上限标明时段（5 小时、每周或每月）时，显示用完的是哪一个以及何时重置。",
+        "usage_limit_windows_desc": "当 Kiro 用量上限标明时段（5 小时、每周或每月）时，错误卡片会说明用完的是哪一个以及何时重置，用量徽标及其弹窗会为每个时段显示一条进度条。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "在“设置 > 远程 Crew”的“添加 Crew”里加入由 Kiro 管理的远程机器。使用它们的公司登录期间，无法在这台电脑上与代理聊天。",
         "app_browser_sdk": "应用浏览器访问",

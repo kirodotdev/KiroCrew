@@ -13021,7 +13021,7 @@
         "worker_grill": "難しい選択の前にワーカーが素早く確認",
         "worker_grill_desc": "取り消しにくい選択の前に、conductor は 2〜3 人のワーカーに事実を確認させ、短い要約を渡せます。",
         "usage_limit_windows": "使用量上限の期間",
-        "usage_limit_windows_desc": "Kiro の使用量上限が期間（5 時間、週間、月間）を示すとき、どれに達したかとリセット時刻を表示します。",
+        "usage_limit_windows_desc": "Kiro の使用量上限が期間（5 時間、週間、月間）を示すとき、エラーカードにどれに達したかとリセット時刻を表示し、使用量ピルとそのポップアップに期間ごとのバーを表示します。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "「設定 > リモートクルー」の「Crew を追加」に、Kiro が管理するリモートマシンを加えます。その会社用サインインを使っている間は、このコンピューターのエージェントとチャットできません。",
         "app_browser_sdk": "アプリのブラウザーアクセス",

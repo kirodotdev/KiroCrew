@@ -13693,7 +13693,7 @@
         "worker_grill": "Vérification rapide par les workers avant un choix difficile",
         "worker_grill_desc": "Avant un choix difficile à annuler, un conductor peut demander à deux ou trois exécutants de vérifier les faits et de te remettre un court résumé.",
         "usage_limit_windows": "Fenêtres de limite d'utilisation",
-        "usage_limit_windows_desc": "Quand une limite d'utilisation de Kiro indique sa fenêtre (5 heures, hebdomadaire ou mensuelle), affiche laquelle est atteinte et quand elle est réinitialisée.",
+        "usage_limit_windows_desc": "Quand une limite d'utilisation de Kiro indique sa fenêtre (5 heures, hebdomadaire ou mensuelle), la carte d'erreur dit laquelle est atteinte et quand elle est réinitialisée, et la pastille d'utilisation et sa fenêtre contextuelle affichent une barre par fenêtre.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Ajoute des machines distantes gérées par Kiro au bouton Ajouter une Crew, dans Paramètres > Crew distante. Tant que tu utilises leur connexion d’entreprise, tu ne peux pas discuter avec l’agent sur cet ordinateur.",
         "app_browser_sdk": "Accès des apps au navigateur",
