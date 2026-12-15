@@ -1,0 +1,305 @@
+"""Pins for the written switch-off exceptions of the runtime fabric.
+
+Each test goes red when its exception widens: S2 (the eight stored fabric setting
+keys), S5 (the one environment variable an off gateway hands its children), S6 (the
+private names that moved out of their old modules) and the in-flight report a server
+declares only together with offloaded calls. None reads main's source at test time.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import json
+import os
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+
+# ── S2: the eight stored fabric setting keys ──
+
+#: The ruled eight (conductor, ledger 15:50 and 15:53 PST Dec 14).
+FABRIC_KEYS = frozenset(
+    {
+        "agent.chat_runtime_sharing_isolate_people",
+        "agent.learned_throttle_cap",
+        "agent.workflow_default_width",
+        "dashboard.session_create_rate",
+        "memory.consolidate_dispatched_workers",
+        "resource_limits.background_cpu_weight",
+        "work_ledger.auto_resume",
+        "work_ledger.auto_resume_tries",
+    }
+)
+
+#: An ordinary stored value for each of the eight, none equal to its default.
+STORED = {
+    "agent": {
+        "chat_runtime_sharing_isolate_people": True,
+        "learned_throttle_cap": False,
+        "workflow_default_width": 3,
+    },
+    "dashboard": {"session_create_rate": 7},
+    "memory": {"consolidate_dispatched_workers": True},
+    "resource_limits": {"background_cpu_weight": 40},
+    "work_ledger": {"auto_resume": False, "auto_resume_tries": 2},
+}
+
+#: A document main writes: main's own save keeps ``agent.model``.
+MAIN_DOCUMENT = {"agent": {"model": "auto"}}
+
+
+def _off(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
+def _save_off(monkeypatch, tmp_path: Path, name: str, document: dict) -> dict:
+    """Load *document* from a fresh data home and save it, with the fabric off."""
+    from kiro_crew.config.loader_config import KiroCrewConfig, config_path
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / name))
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    KiroCrewConfig.load().save()
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved.pop("meta", None)  # the build and the time of the write
+    return saved
+
+
+def _paths(document: dict) -> set[str]:
+    return {f"{s}.{k}" for s, block in document.items() if isinstance(block, dict) for k in block}
+
+
+def test_s2_the_fabric_keys_are_exactly_the_ruled_eight(monkeypatch):
+    _off(monkeypatch)
+    from kiro_crew.config import resolution
+    from kiro_crew.config.schema import SCHEMA_REGISTRY, served
+
+    assert {f"{s}.{k}" for s, k in resolution._FABRIC_FIELDS} == FABRIC_KEYS
+    assert len(resolution._FABRIC_FIELDS) == len(FABRIC_KEYS)
+    hidden = {entry.path for entry in SCHEMA_REGISTRY if not served(entry.path)}
+    assert hidden == FABRIC_KEYS
+
+
+def test_s2_off_a_main_document_saves_without_the_eight(monkeypatch, tmp_path):
+    """Main never wrote the eight, so an off save of a main document holds none."""
+    _off(monkeypatch)
+    saved = _save_off(monkeypatch, tmp_path, "main", MAIN_DOCUMENT)
+    assert not _paths(saved) & FABRIC_KEYS
+    assert saved["agent"]["model"] == "auto"
+    again = _save_off(monkeypatch, tmp_path, "again", saved)
+    assert json.dumps(again, sort_keys=True) == json.dumps(saved, sort_keys=True)
+
+
+def test_s2_off_the_stored_eight_are_kept_and_change_nothing_else(monkeypatch, tmp_path):
+    """The off save of a document holding the eight is the main document's save plus
+    exactly those eight keys at their stored values, byte for byte otherwise."""
+    _off(monkeypatch)
+    plain = _save_off(monkeypatch, tmp_path, "plain", MAIN_DOCUMENT)
+    document = json.loads(json.dumps(MAIN_DOCUMENT))
+    for section, keys in STORED.items():
+        document.setdefault(section, {}).update(keys)
+    kept = _save_off(monkeypatch, tmp_path, "kept", document)
+    for section, keys in STORED.items():
+        for key, value in keys.items():
+            assert kept[section][key] == value, f"{section}.{key}"
+    assert _paths(kept) - _paths(plain) == FABRIC_KEYS
+    for section, keys in STORED.items():
+        for key in keys:
+            del kept[section][key]
+    assert json.dumps(kept, sort_keys=True) == json.dumps(plain, sort_keys=True)
+
+
+# ── S5: one variable in the gateway's environment and its children ──
+
+ENV = "KIROCREW_RUNTIME_FABRIC"
+
+
+def _child_envs() -> dict[str, dict[str, str]]:
+    """The environments the gateway builds for the children it starts."""
+    from kiro_crew.cron_script_child_env import _clean_cron_env
+    from kiro_crew.mcp_gateway.manager import _scrub_sensitive_env
+    from kiro_crew.sandbox_spawn import scrub_agent_subprocess_env, scrub_env
+
+    return {
+        "process": dict(os.environ),
+        "engine": scrub_agent_subprocess_env(),
+        "scrub_env": scrub_env(),
+        "mcp_daemon": _scrub_sensitive_env(dict(os.environ)),
+        "cron": _clean_cron_env(),
+    }
+
+
+def _diff(before: dict[str, str], after: dict[str, str]) -> dict[str, object]:
+    keys = set(before) | set(after)
+    return {k: (before.get(k), after.get(k)) for k in keys if before.get(k) != after.get(k)}
+
+
+def test_s5_off_the_gateway_hands_its_children_exactly_one_variable(monkeypatch):
+    from kiro_crew.edition_locks import freeze_runtime_fabric
+
+    monkeypatch.delenv(ENV, raising=False)  # the gateway's start: nothing frozen yet
+    before = _child_envs()
+    stored_off = SimpleNamespace(dashboard=SimpleNamespace(feature_previews={}))
+    assert freeze_runtime_fabric(stored_off) is False
+    after = _child_envs()
+    for child in before:
+        assert _diff(before[child], after[child]) == {ENV: (None, "0")}, child
+
+
+def test_s5_the_gateway_freezes_the_switch_through_that_one_call():
+    from kiro_crew.slack.gateway_runtime import process_entry
+
+    tree = ast.parse(Path(process_entry.__file__).read_text(encoding="utf-8"))
+    run = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "run_gateway"
+    )
+    calls = [ast.unparse(c.func) for c in ast.walk(run) if isinstance(c, ast.Call)]
+    assert calls.count("freeze_runtime_fabric") == 1
+    assert not any("environ" in ast.unparse(n) for n in ast.walk(run) if isinstance(n, ast.Assign))
+
+
+# ── S6: private names no longer importable from their old modules ──
+
+MOVED = REPO / "test" / "runtime_fabric_moved_names.tsv"
+SCANNED = ("src", "scripts", "docs", "test")
+
+
+def _moved_rows() -> list[tuple[str, str, str]]:
+    rows = []
+    for line in MOVED.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            old, name, home = line.split("\t")
+            rows.append((old, name, home))
+    return rows
+
+
+def test_s6_the_data_file_holds_one_row_per_name():
+    rows = _moved_rows()
+    assert len(rows) == 96
+    assert len({(old, name) for old, name, _ in rows}) == len(rows)
+
+
+@pytest.mark.parametrize("old,name,home", _moved_rows(), ids=lambda v: str(v))
+def test_s6_the_new_home_binds_the_name(old, name, home):
+    module, _, attr = home.partition(":")
+    target = importlib.import_module(f"kiro_crew.{module}")
+    if attr:
+        assert hasattr(target, attr), home
+    assert name not in vars(importlib.import_module(f"kiro_crew.{old}")), f"{old}:{name}"
+
+
+def _is_type_checking(node: ast.AST) -> bool:
+    return isinstance(node, ast.If) and ast.unparse(node.test) in {
+        "TYPE_CHECKING",
+        "typing.TYPE_CHECKING",
+    }
+
+
+def _imports(tree: ast.AST, package: list[str] | None):
+    """Each ``from <module> import <name>`` that runs, as (line, module, name)."""
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        if _is_type_checking(node):
+            skip.update(id(inner) for stmt in node.body for inner in ast.walk(stmt))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or id(node) in skip:
+            continue
+        module = node.module or ""
+        if node.level:
+            if package is None:
+                continue
+            base = package[: len(package) - (node.level - 1)]
+            module = ".".join(base + ([node.module] if node.module else []))
+        for alias in node.names:
+            yield node.lineno, module, alias.name
+
+
+def _python_blocks(markdown: str) -> list[str]:
+    return re.findall(r"```(?:python|py)\n(.*?)```", markdown, flags=re.S)
+
+
+def test_s6_nothing_imports_a_moved_name_from_its_old_module():
+    """A ``from`` import that runs, a dotted ``kiro_crew.<old>.<name>`` (a patch
+    target), or such an import in a doc's Python block. An import under
+    ``TYPE_CHECKING`` never runs, so it is not one."""
+    by_old: dict[str, set[str]] = {}
+    for old, name, _ in _moved_rows():
+        by_old.setdefault(f"kiro_crew.{old}", set()).add(name)
+    leaves = {old.rsplit(".", 1)[-1]: old for old in by_old}
+    dotted = re.compile(
+        "|".join(rf"\b{re.escape(o)}\.{re.escape(n)}\b" for o, ns in by_old.items() for n in ns)
+    )
+    found: list[str] = []
+    for top in SCANNED:
+        for path in sorted((REPO / top).rglob("*")):
+            if path.suffix not in {".py", ".md"} or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            rel = path.relative_to(REPO)
+            words = set(re.findall(r"\w+", text))
+            if not any(leaf in words and by_old[old] & words for leaf, old in leaves.items()):
+                continue
+            found += [f"{rel}: {m.group(0)}" for m in dotted.finditer(text)]
+            package = None
+            if rel.parts[0] == "src" and path.suffix == ".py":
+                package = list(rel.relative_to("src").with_suffix("").parts)[:-1]
+            sources = [text] if path.suffix == ".py" else _python_blocks(text)
+            for source in sources:
+                try:
+                    tree = ast.parse(source)
+                except SyntaxError:
+                    continue
+                for line, module, name in _imports(tree, package):
+                    if name in by_old.get(module, ()):
+                        found.append(f"{rel}:{line}: from {module} import {name}")
+    assert found == []
+
+
+# ── The in-flight report rests on offloaded calls (Guard 4 row
+#    mcp_shared_listing:StdioServer.inflight) ──
+
+_DECLARERS = {"StdioServer", "run_mcp_stdio_loop"}
+
+
+def _value(node: ast.AST | None) -> str | None:
+    return None if node is None else ast.unparse(node)
+
+
+def test_every_server_that_reports_inflight_offloads_its_calls():
+    declared: list[str] = []
+    wrong: list[str] = []
+    for path in sorted((REPO / "src" / "kiro_crew").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "reports_inflight" not in text:
+            continue
+        rel = path.relative_to(REPO)
+        for node in ast.walk(ast.parse(text)):
+            pairs: dict[str, ast.AST] = {}
+            literal_only = isinstance(node, ast.Dict)
+            if isinstance(node, ast.Call):
+                func = _value(node.func) or ""
+                if func.rsplit(".", 1)[-1] not in _DECLARERS:
+                    continue
+                pairs = {k.arg: k.value for k in node.keywords if k.arg}
+            elif isinstance(node, ast.Dict):
+                pairs = {
+                    k.value: v
+                    for k, v in zip(node.keys, node.values)
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                }
+            inflight = pairs.get("reports_inflight")
+            if inflight is None or _value(inflight) == "False":
+                continue
+            if literal_only and _value(inflight) != "True":
+                continue  # a listing that reports a server's answer, not a declaration
+            declared.append(f"{rel}:{node.lineno}")
+            if _value(pairs.get("offload_calls")) != "True":
+                wrong.append(f"{rel}:{node.lineno}")
+    assert len(declared) >= 9, declared
+    assert wrong == []
