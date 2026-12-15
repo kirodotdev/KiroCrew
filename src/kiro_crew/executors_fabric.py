@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, TypeVar
 
 from kiro_crew import cpu_lane
-from kiro_crew.embed_admission_wait import Admission, acquire
+from kiro_crew.embed_admission_wait import Admission, _log_timeout, acquire
 from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
 from kiro_crew.executors import (
     _ADMISSION_BUSY,
@@ -104,6 +104,9 @@ async def acquire_embed_admission_on(timeout: float) -> _AdmissionSlot:
     # queued across windows, so a waiter keeps its place.
     acquiring = asyncio.ensure_future(sem.acquire())
     seen = getattr(sem, "releases", None)
+    started = time.monotonic()
+    # Counted as a waiter, and a final timeout logged, as main's ``acquire`` does.
+    sem.waiting += 1
     try:
         while True:
             done, _pending = await asyncio.wait({acquiring}, timeout=timeout)
@@ -115,6 +118,7 @@ async def acquire_embed_admission_on(timeout: float) -> _AdmissionSlot:
                 return AdmissionSlot(sem, token, leave)
             now = getattr(sem, "releases", None)
             if seen is None or now == seen:
+                _log_timeout(sem, time.monotonic() - started)
                 raise EmbedAdmissionTimeout(_ADMISSION_BUSY)
             seen = now
     except BaseException:
@@ -123,6 +127,8 @@ async def acquire_embed_admission_on(timeout: float) -> _AdmissionSlot:
                 sem.release()
         leave()
         raise
+    finally:
+        sem.waiting -= 1
 
 
 def _no_place() -> None:
