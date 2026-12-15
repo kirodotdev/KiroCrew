@@ -151,7 +151,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "reclaim_orphans": ("function", "b60c5fea256e", "maintenance_sweeps"),
     "release_stale_claim": ("function", "8b847ac7816f", "item_ownership"),
     "reload_graph": ("function", "b60c5fea256e", "entity_graph"),
-    "remove_auto_registered_folders": ("function", "3b4687b0c546", "source_rows"),
+    "remove_auto_registered_folders": ("function", "97fc8d7f63fb", "source_rows"),
     "retire_auto_registered_folder": ("function", "5e5e18959e63", "source_rows"),
     "revise_source_properties": ("function", "86af4c627e5b", "source_rows"),
     "search_items_fts": ("function", "b580228dc456", "fulltext_index"),

@@ -127,10 +127,10 @@ class KnowledgeWatcher:
         both run on the worker thread, never on the loop; with nothing to remove,
         the pass is the window plus one read of the walking sources at
         ``pending_confirmation``. One audit line per removed source, beside the
-        scan funnel's ``knowledge.source.scan_denied``.
+        scan funnel's ``knowledge.source.scan_denied``, written on the worker
+        thread right after that source's delete commits.
         """
-        removed = await asyncio.to_thread(self.store.remove_auto_registered_folders)
-        for source in removed:
+        def audit(source: dict) -> None:
             logger.info(
                 "Removed knowledge source %s (%s, %d items): an older Kiro Crew "
                 "registered it by itself and nobody confirmed it",
@@ -142,6 +142,8 @@ class KnowledgeWatcher:
                 outcome="success",
                 resources=f"source_id={source['id']} items={source['items']}",
             )
+
+        await asyncio.to_thread(self.store.remove_auto_registered_folders, audit)
 
     async def _scan(self):
         """Check all watched sources for changes."""
