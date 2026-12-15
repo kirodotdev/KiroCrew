@@ -810,7 +810,11 @@ def scenario_rest(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
     cfg.agent.spawn_min_memory_gb = 0.0
     for term, auto_max in ((None, 8), (2, 8), (6, 8), (50, 8), (50, 1)):
         cfg.agent.subagent_auto_max = auto_max
-        monkeypatch.setattr(host_memory, "_host_mem_term", lambda _c, settled=False, t=term: t)
+        # Through the facade, as main's own tests patch it: the composed functions read
+        # their names from ``kiro_crew.subagent``, so a patch on the owner never reaches.
+        monkeypatch.setattr(
+            "kiro_crew.subagent._host_mem_term", lambda _c, settled=False, t=term: t
+        )
         terms.append(
             [host_memory.compute_memory_sized_parallel_cap(cfg), host_memory._auto_ceiling(cfg)]
         )
