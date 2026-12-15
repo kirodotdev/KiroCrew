@@ -258,8 +258,10 @@ def remove_auto_registered_folders(
     confirms, pauses or edits while this runs is kept. Files on disk are never
     touched. A write lock it cannot take leaves the rest for the next sweep.
 
-    The whole pass runs inside :meth:`maintenance_window`, so no ingest is writing
-    an item under a candidate while its facts are read and it is deleted. When
+    The deletes run inside :meth:`maintenance_window`, and each re-reads its
+    candidate's facts under the write lock, so no ingest is writing an item under
+    a candidate while it is checked and deleted. A pass with no candidate returns
+    before taking the window, so it never holds new ingests at the gate. When
     ingestion does not drain within ``_AUTO_FOLDER_REMOVAL_WAIT_SECS`` nothing is
     removed and ``[]`` is returned; the next sweep tries again.
 
@@ -269,23 +271,26 @@ def remove_auto_registered_folders(
     Synchronous, waits on the ingestion gate and takes the write lock, so
     event-loop callers hand it to ``asyncio.to_thread``.
     """
+    placeholders = ",".join("?" for _ in _WALKING_SOURCE_TYPES)
+    # Narrows the read to the one status the predicate accepts; the predicate decides.
+    rows = self.db.execute(
+        "SELECT s.id, s.uri, s.source_type, s.properties, s.sync_status, "
+        "(SELECT COUNT(*) FROM items i WHERE i.source_id = s.id) AS items "
+        f"FROM sources s WHERE s.source_type IN ({placeholders}) "  # noqa: S608
+        "AND s.sync_status = 'pending_confirmation'",
+        _WALKING_SOURCE_TYPES,
+    ).fetchall()
+    # Read before the window, so a sweep with nothing to remove never holds new
+    # ingests at the gate; the delete re-checks each candidate under the lock.
+    rows = [row for row in rows if _may_remove_source_row(self.db, row)]
+    if not rows:
+        return []
     with self.maintenance_window(_AUTO_FOLDER_REMOVAL_WAIT_SECS) as quiescent:
         if not quiescent:
             return []
-        placeholders = ",".join("?" for _ in _WALKING_SOURCE_TYPES)
-        # Narrows the read to the one status the predicate accepts; the predicate decides.
-        rows = self.db.execute(
-            "SELECT s.id, s.uri, s.source_type, s.properties, s.sync_status, "
-            "(SELECT COUNT(*) FROM items i WHERE i.source_id = s.id) AS items "
-            f"FROM sources s WHERE s.source_type IN ({placeholders}) "  # noqa: S608
-            "AND s.sync_status = 'pending_confirmation'",
-            _WALKING_SOURCE_TYPES,
-        ).fetchall()
         removed: list[dict] = []
         try:
             for row in rows:
-                if not _may_remove_source_row(self.db, row):
-                    continue
                 if self.delete_source_cascade(
                     row["id"], only_if=lambda current: _may_remove_source_row(self.db, current)
                 ):

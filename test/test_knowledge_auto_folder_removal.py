@@ -462,6 +462,21 @@ class TestTheSweep:
         assert len(waits) == 2
         assert store.get_item(item_id) is None
 
+    def test_a_pass_with_nothing_to_remove_takes_no_window(self, store):
+        """A sweep with no candidate never holds new ingests at the gate."""
+        hand = _add(store, "/tmp/hand", {}, status="pending_confirmation")
+        waits = []
+
+        @contextmanager
+        def window(timeout):
+            waits.append(timeout)
+            yield True
+
+        with patch.object(store, "maintenance_window", window):
+            assert store.remove_auto_registered_folders() == []
+        assert waits == []
+        assert hand in _ids(store)
+
     @pytest.mark.asyncio
     async def test_the_sweep_runs_it_and_audits_each_removal(self, store):
         from kiro_crew.knowledge.watcher import KnowledgeWatcher
