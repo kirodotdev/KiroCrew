@@ -329,7 +329,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # main a0c32180523 value: sha256 of `git show a0c32180523:src/kiro_crew/<path>`;
 # config/prompt.md, docs/session-control.md and docs/subagents.md are 41bd444e32e's;
-# docs/agent-spec-fields.md and docs/configuration.md are c1740eb61f6's.
+# docs/agent-spec-fields.md is c1740eb61f6's; docs/configuration.md is 05b5df611f4's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "1dc91c33f59988b2eae6cf627321cca3f914f5f7b6ddc73f7eaa61e55077c51c",
@@ -340,7 +340,7 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "b0b5d1d185876fc0a4010d2f861fa16ad4f565c7361fa94042d8d4266f421e6b",
-    "docs/configuration.md": "2be51f3e692c2d2f5a5b02a607a7f2ca18fd19d6981f2130884e2a7e9694d999",
+    "docs/configuration.md": "2733434fc804b920e0b79dc217649781dd9d14674eededa3ff4cfc42a3b53fd2",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
     "docs/session-control.md": "2218aedd1438d1841e41ece51fd196bc120279dd81f1f67228faab8f71aadfb0",
