@@ -777,6 +777,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _STANDARD_DIRS,
         _STRICT_DIRS,
         _TIER_ORDINALS,
+        _UNLINK_EXEMPT_DIRS,
         _bundled_kas_targets_cached,
         _bundled_kiro_cli_targets_cached,
         _bundled_root_spellings,
