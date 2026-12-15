@@ -34,6 +34,8 @@ import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
 import { useUnreadLanding } from './chat/useUnreadLanding'
+import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
+import { useChatSetting } from '../hooks/useChatSetting'
 import { useRedactionHostsReload } from './chat/useRedactionHostsReload'
 import ErrorNotice from './ErrorNotice'
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
@@ -439,6 +441,7 @@ export default function ChatPane({
     loading: pagesActiveSlot ? loadingOlder : paneLoadingOlder,
     load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
   }), [pagesActiveSlot, activeHasMore, warmHasMore, loadingOlder, paneLoadingOlder, loadOlder, pagesPane, loadOlderPane])
+  const showSectionMarkers = useChatSetting('showSectionMarkers')
   const { unreadRun, unreadCount } = useUnreadLanding({
     enabled: !!crewmate,
     slotKey,
@@ -456,6 +459,7 @@ export default function ChatPane({
     getDisplayItems,
     mountIndex: mountRowIndex,
     restoreOwned: transcriptRestoreOwned,
+    undrawn: showSectionMarkers ? undefined : isSectionMarkerRow,
   })
   // What the crewmate is doing right now, for the status line above the
   // working indicator: read through the SAME seam the DM header's identity
