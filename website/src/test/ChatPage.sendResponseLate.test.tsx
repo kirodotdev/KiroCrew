@@ -57,6 +57,8 @@ vi.mock('../api/client', () => ({
     chatSlotPage: vi.fn().mockResolvedValue({ messages: [], running: false, has_more: false, total: 0 }),
     sendChat: (...a: unknown[]) => sendChat(...a),
     chatHistory: vi.fn().mockResolvedValue({ sessions: [] }),
+    // The first ↑ in a chat reads its sent prompts; the server holds none here.
+    chatHistoryPrompts: vi.fn().mockResolvedValue({ prompts: [] }),
     models: vi.fn().mockResolvedValue([]),
     agents: vi.fn().mockResolvedValue([]),
     agentDetail: vi.fn().mockResolvedValue({}),
@@ -349,7 +351,9 @@ describe('↑ recall after the unconfirmed bubble leaves the transcript', { time
     } as unknown as Awaited<ReturnType<typeof api.chatSlotDetail>>)
     await act(async () => { await store.dispatch(refreshSlot('slot-a')) })
     expect(messages().map(m => m.content)).toEqual(['earlier prompt', 'hi'])
+    input.focus()
     await act(async () => { fireEvent.keyDown(input, { key: 'ArrowUp' }) })
+    // The send's record answers the first ↑ at once, though no row carries it.
     expect(input.value).toBe(SENT_TEXT)
     await act(async () => { fireEvent.keyDown(input, { key: 'ArrowUp' }) })
     expect(input.value).toBe('earlier prompt')
@@ -358,6 +362,7 @@ describe('↑ recall after the unconfirmed bubble leaves the transcript', { time
   it('offers a prompt once while its bubble is still on screen', async () => {
     const { input, messages } = await sendPastTheDeadline()
     expect(messages().filter(m => m.role === 'user' && m.content === SENT_TEXT)).toHaveLength(1)
+    input.focus()
     await act(async () => { fireEvent.keyDown(input, { key: 'ArrowUp' }) })
     expect(input.value).toBe(SENT_TEXT)
     // Nothing older: ↑ stays on the one entry instead of offering a twin.
@@ -377,6 +382,7 @@ describe('↑ recall right after a send', { timeout: 20_000 }, () => {
   it('↑ right after a delivered send puts the prompt back in the box', async () => {
     const { input } = await sendPastTheDeadline({ confirmed: true })
     expect(input.value).toBe('')
+    input.focus()
     await act(async () => { fireEvent.keyDown(input, { key: 'ArrowUp' }) })
     expect(input.value).toBe(SENT_TEXT)
   })

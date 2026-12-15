@@ -635,9 +635,13 @@ export function useWebSocket() {
             // invalidated: the transcript on disk still holds them. A read in
             // flight would land them back, so it is cancelled first; the
             // cancel reverts the query synchronously, before the empty write.
+            // A chat no composer holds has no list to empty: the next one to
+            // open it reads the list when ↑ needs it, as on any open.
             const promptsKey = promptHistoryQueryKey(clearSlot)
-            void queryClient.cancelQueries({ queryKey: promptsKey, exact: true })
-            queryClient.setQueryData(promptsKey, { prompts: [] })
+            if (queryClient.getQueryState(promptsKey)) {
+              void queryClient.cancelQueries({ queryKey: promptsKey, exact: true })
+              queryClient.setQueryData(promptsKey, { prompts: [] })
+            }
             if (clearSlot === store.getState().chat.activeSlot) {
               // An older page still loading would land the cleared rows back.
               abortActiveOlderFetch()
