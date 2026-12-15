@@ -6,7 +6,7 @@ created: 2026-12-05
 last-audited: 2026-12-08
 audited-at: d266aa2328d8
 doc-pr: 47740
-implementation-prs: [46706]
+implementation-prs: [53238]
 tracking-issues: [45684]
 supersedes: []
 superseded-by: []
@@ -16,14 +16,16 @@ superseded-by: []
 
 - Status: accepted. Maintainer bolichen97 accepted it as written on 2026-12-08, in
   [his review of #47740](https://github.com/kirodotdev/KiroCrew/pull/47740#pullrequestreview-6232985142).
-  [#46706](https://github.com/kirodotdev/KiroCrew/pull/46706) builds all of it and
-  takes effect when it merges. The run with real Claude Code and Codex harness
-  processes has not been made yet (section 6).
+  [#53238](https://github.com/kirodotdev/KiroCrew/pull/53238) builds all of it and
+  takes effect when it merges. It replaces #46706 with the same change. The run with
+  real Claude Code and Codex harness processes is recorded in #53238's description
+  (section 6).
 - Tracking issue: [#45684](https://github.com/kirodotdev/KiroCrew/issues/45684).
   The hand-off inside KAS that the issue reports is a separate change,
   [#45686](https://github.com/kirodotdev/KiroCrew/pull/45686), and is not part of
   this design.
-- Code read in #46706 as it sits on main `d266aa2328d8`. Unless another file is
+- Code read in #46706 as it sat on main `d266aa2328d8`; #53238 carries the same
+  change. Unless another file is
   named, a symbol below is in `src/kiro_crew/subagent_backend_guards.py`. Code is
   cited by file and symbol name. Main was `4a7e0c83a1` when this was first written.
   Where this document and the code differ, the code wins and this document is the bug.
@@ -109,7 +111,7 @@ An enabled `preToolUse` hook that the agent file itself declares
 (`declares_pre_tool_use_hook` in
 `src/kiro_crew/agent_materialization/kiro_hooks.py`), and a `toolsSettings`
 limit. A key that only grants is not a limit, and neither is a key set to `false`,
-`[]` or `{}`. The full list is in `docs/system-specs/modules/subagent.md` as #46706
+`[]` or `{}`. The full list is in `docs/system-specs/modules/subagent.md` as #53238
 writes it. Hooks on other events, and a narrowed `tools` or `mcpServers` list, are
 not counted.
 
@@ -240,7 +242,7 @@ configured default still counts.
 
 ## 6. Migration plan
 
-One phase, built in #46706. Exit criteria:
+One phase, built in #53238. Exit criteria:
 
 - An agent with a `preToolUse` hook, started with `spawn_run` on a backend that does
   not run the hook and that the person's settings did not choose, does not start
@@ -253,10 +255,11 @@ One phase, built in #46706. Exit criteria:
   with the next step.
 - An agent whose file sets no guard starts exactly as on main on every path above.
 
-Still owed: one run with real Claude Code and Codex harness processes, main and the
-head of #46706 side by side. The tests and the scripted walk in #46706 use stand-in
-harness processes. The result is recorded in #46706's description, and the status
-line of this document is updated to point at it.
+One run with real Claude Code and Codex harness processes, main and the head of
+#53238 side by side on one machine, checked the first three criteria. Neither
+harness was signed in to a model account, so each run that started failed at its
+first model call; every decision above is made before that call. The result is
+recorded in #53238's description under Real-machine verification.
 
 ## 7. Backward compatibility
 
@@ -268,7 +271,7 @@ refused when nobody can be asked. A workflow agent step, and `session_create` /
 
 Starts on a backend the person's settings chose, and agents with no guard, behave as
 before. No stored data, config key or file format changes shape: the two records in
-section 5.6 are new and additive. A `git revert` of #46706 restores main's behaviour.
+section 5.6 are new and additive. A `git revert` of #53238 restores main's behaviour.
 
 ## 8. Security considerations
 
@@ -312,7 +315,7 @@ Two properties are kept on purpose:
 
 ## 10. Known limits
 
-These are accepted in #46706 and are not fixed there.
+These are accepted in #53238 and are not fixed there.
 
 | Limit | Detail |
 |---|---|
@@ -335,9 +338,9 @@ These are accepted in #46706 and are not fixed there.
 
 ## 11. Open questions
 
-1. The real-harness run in section 6 has not been made. If a real Claude Code or
-   Codex process behaves differently from the stand-in, this document and #46706
-   change together.
+1. The real-harness run in section 6 had no model account signed in, so no tool call
+   was made. If a signed-in Claude Code or Codex process behaves differently, this
+   document and #53238 change together.
 2. Should the final check where a session becomes usable (section 9) be built
    later? It would cover the rows "Switching the agent of an existing chat" and "A
    start that names a bot" of section 10. No issue is open for it yet.
