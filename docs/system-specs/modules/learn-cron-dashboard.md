@@ -1591,6 +1591,19 @@ the default back. A stamp written before the key existed reads it as unset, so
 the first pass after an upgrade keeps a limit a person set. Pinned by
 `test/test_app_cron_auto_pause_manifest.py`.
 
+`alert_after_failures` is threaded the same way, again for
+`add_job_if_absent_async` only. An `app.json` cron entry may carry it so an app
+can say how many failed runs in a row a job takes before its failure alert is
+sent: a job that runs every few minutes, whose next run retries a missed one,
+sets a count above the default of 1. The value is checked at manifest
+validation by the scheduler's own `validate_alert_after_failures` (1..10000; 0
+is refused, since `silent` is "never alert"). It is manifest-owned on
+re-registration with the same rules as `auto_pause_after_failures`: adding or
+changing it updates the installed job, removing it puts the default back, and a
+stamp written before the key existed reads it as unset, so the first pass after
+an upgrade keeps a count a person set. Pinned by
+`test/test_app_cron_alert_after_manifest.py`.
+
 Still absent from the allowlist, and deliberately not widened here: `model`,
 `member_id`, `minimal_context`, `hide_in_chat`,
 `delete_after_run`, `at_ts` and `chat_folder_id`. `at_ts` with

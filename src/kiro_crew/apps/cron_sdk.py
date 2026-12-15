@@ -385,6 +385,7 @@ class CronSDK:
         folder_id: str = "",
         app_manifest_digest: str = "",
         auto_pause_after_failures: int | None = None,
+        alert_after_failures: int | None = None,
     ) -> dict[str, Any]:
         """Build the kwargs common to the sync/async ``CronService.add_job``.
 
@@ -464,6 +465,8 @@ class CronSDK:
         # Only when set, like the two above: a manifest entry's own failure limit.
         if auto_pause_after_failures is not None:
             kwargs["auto_pause_after_failures"] = auto_pause_after_failures
+        if alert_after_failures is not None:
+            kwargs["alert_after_failures"] = alert_after_failures
         return kwargs
 
     # ── Create ──
@@ -625,6 +628,7 @@ class CronSDK:
         folder_id: str = "",
         app_manifest_digest: str = "",
         auto_pause_after_failures: int | None = None,
+        alert_after_failures: int | None = None,
     ) -> Any:
         """Atomic add-if-absent by job name; returns None when already present.
 
@@ -672,6 +676,7 @@ class CronSDK:
                 folder_id=folder_id,
                 app_manifest_digest=app_manifest_digest,
                 auto_pause_after_failures=auto_pause_after_failures,
+                alert_after_failures=alert_after_failures,
             ),
         )
         if job is not None:
