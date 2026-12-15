@@ -312,6 +312,7 @@ from kiro_crew.dashboard.server_runtime.listener import (  # noqa: F401
     _start_secondary_loopback_site,
     _start_site,
     _start_unix_site,
+    fabric_backlog,
 )
 from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
     _arm_entry_listener_guards,
@@ -1374,7 +1375,7 @@ async def start_dashboard(
         # and starting to ACCEPT here drains any callbacks that queued during the
         # pass. The origin evidence the backends were spawned with is this
         # socket's own kernel-assigned name.
-        site = web.SockSite(runner, _dashboard_sock, **_owner_listener.fabric_backlog())
+        site = web.SockSite(runner, _dashboard_sock, **fabric_backlog())
         await site.start()
         # The entry port, when the owner set one. Inside this guard: a port that
         # cannot be bound stops the start, and the cleanup below closes what was
