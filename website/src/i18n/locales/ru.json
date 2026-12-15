@@ -13844,6 +13844,7 @@
         "decisions_provider_saved_unavailable": "Сохранено, недоступно",
         "decisions_entry_saved_unavailable": "Модели «{{name}}» ничего не отправляется: она ещё сохранена в настройках, но сейчас недоступна. Очистка удалит из настроек только «{{name}}», и модель решений не будет выбрана. Или выбери другую модель ниже.",
         "decisions_entry_unavailable": "Сейчас недоступно.",
+        "decisions_provider_glibc_too_old": "Нужна glibc {{required}} или новее. На этом компьютере {{found}}.",
         "decisions_provider_use_named": "Использовать {{name}}",
         "decisions_provider_use_none": "Не использовать модель",
         "decisions_admin_disabled": "Политика твоего администратора выключает модели решений для этой панели, поэтому их настройки здесь не показаны.",

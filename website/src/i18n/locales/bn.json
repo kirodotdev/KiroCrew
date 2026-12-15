@@ -13172,6 +13172,7 @@
         "decisions_provider_saved_unavailable": "সংরক্ষিত, উপলব্ধ নয়",
         "decisions_entry_saved_unavailable": "{{name}}-এ কিছুই পাঠানো হয় না: এটা এখনও তোমার সেটিংসে সংরক্ষিত আছে, কিন্তু এখন উপলব্ধ নয়। এটা মুছে দিলে তোমার সেটিংস থেকে শুধু {{name}} সরে যায় এবং কোনো সিদ্ধান্ত মডেল বেছে নেওয়া থাকে না, বা নিচে অন্য একটি মডেল বেছে নাও।",
         "decisions_entry_unavailable": "এখন উপলব্ধ নয়।",
+        "decisions_provider_glibc_too_old": "glibc {{required}} বা নতুন সংস্করণ লাগে। এই মেশিনে আছে {{found}}।",
         "decisions_provider_use_named": "{{name}} ব্যবহার করো",
         "decisions_provider_use_none": "কোনো মডেল ব্যবহার কোরো না",
         "decisions_admin_disabled": "তোমার অ্যাডমিনিস্ট্রেটরের নীতি এই ড্যাশবোর্ডের জন্য সিদ্ধান্ত মডেল বন্ধ রাখে, তাই এখানে সেগুলোর সেটিংস দেখানো হয় না।",
