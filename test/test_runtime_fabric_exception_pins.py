@@ -639,6 +639,15 @@ def test_s8_the_policy_cache_lock_is_one_plain_lock():
     from kiro_crew import mcp_shared_policy
 
     assert type(mcp_shared_policy._policy_cache_lock) is type(threading.Lock())
+    tree = ast.parse((REPO / "src/kiro_crew/mcp_shared_policy.py").read_text(encoding="utf-8"))
+    locks = {  # every lock the module makes, at any depth: the ruled one only
+        ast.unparse(n.targets[0]) if isinstance(n, ast.Assign) else ast.unparse(n.target)
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.Assign, ast.AnnAssign))
+        and isinstance(n.value, ast.Call)
+        and ast.unparse(n.value.func).rsplit(".", 1)[-1] in {"Lock", "RLock"}
+    }
+    assert locks == {"_policy_cache_lock"}
     assert _namers("_policy_cache_lock") == {
         ("kiro_crew.mcp_shared_policy", ""),
         ("kiro_crew.mcp_shared_policy", "_drop_retired"),
