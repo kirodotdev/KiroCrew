@@ -832,7 +832,11 @@ three refresh paths) passes `proxy=resolve_proxy(url)` from
 `kiro_crew.http_proxy`. `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`
 apply; when no proxy variable besides `NO_PROXY` is set (a lone `NO_PROXY` is
 only a bypass list), Windows and macOS system settings apply, and a host on
-`NO_PROXY` or the system bypass list is reached directly. A
+`NO_PROXY` or the system bypass list is reached directly. Of the Windows
+settings only a static proxy is read and a setup (PAC) script is not run, so
+with a setup script alone those requests go direct and the gateway logs one
+startup warning naming `HTTPS_PROXY` and `NO_PROXY`
+(`http_proxy.warn_pac_only_proxy`). A
 configured route whose scheme is not HTTP or HTTPS raises a credential-redacted
 `ProxyUnavailable`, which follows the same transport-error contract as an
 aiohttp connection failure. The sessions keep aiohttp's `trust_env` off and
