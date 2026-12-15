@@ -75,11 +75,9 @@ class _GateMixin(ManagerComponent):
     # Each name below IS its owner module's function, whose first parameter is ``self``:
     # ``_hoist_impls`` and ``bind_component_globals`` see a bound ``*_impl`` exactly as
     # one defined in this class body, and a member without the suffix runs on its
-    # owner's globals.
-    #
-    # The execution a spawn runs under (store, identity, template, app):
-    # ``gate_execution``.
+    # owner's globals. The execution and agent a spawn runs under: ``gate_execution``.
     resolve_spawn_execution = _gate_execution.resolve_spawn_execution
+    resolve_spawn_agent = _gate_execution.resolve_spawn_agent
 
     def spawn_impl(
         self,
@@ -126,6 +124,7 @@ class _GateMixin(ManagerComponent):
         require: "tuple[str, ...] | list[str]" = (),
         task_kind: str = "",
         _execution_context: dict | None = None,
+        _execution_is_parent: bool = False,
         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
         _parent_project_dirs: "list[str] | None" = None,
         _parent_held_spawn: "tuple[str, ...] | None" = None,
@@ -542,7 +541,7 @@ class _GateMixin(ManagerComponent):
 
         # Capture the immutable parent/continuation before queueing or awaiting.
         try:
-            execution = self.resolve_spawn_execution(
+            agent, execution = self.resolve_spawn_agent(
                 parent_session_key=parent_session_key,
                 agent=agent,
                 conversation_key=conversation_key,
@@ -552,6 +551,7 @@ class _GateMixin(ManagerComponent):
                 target_member=target_member,
                 _memory_mode=_memory_mode,
                 _execution_context=_execution_context,
+                _execution_is_parent=_execution_is_parent,
             )
             app = execution.app
             memory_store = execution.store.legacy_name
