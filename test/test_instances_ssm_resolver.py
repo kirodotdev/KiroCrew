@@ -470,12 +470,14 @@ class TestResolverForward:
         monkeypatch.setattr(mgr, "_schedule_diagnosis", lambda iid: diagnosed.append(iid))
         mgr._tunnels["asg-crew"].status.state = TunnelState.ERROR
         mgr._recover_since["asg-crew"] = time.monotonic() - heal._RECOVER_WINDOW_SECS - 1
+        opened = time.monotonic()
 
         await mgr._recover("asg-crew")
 
         assert retries == [("asg-crew", heal._GIVE_UP_RETRY_SECS)]
         assert diagnosed == ["asg-crew"]
-        assert time.monotonic() - mgr._recover_since["asg-crew"] < heal._RECOVER_WINDOW_SECS
+        # A fresh window: the stamp is the expiry, not the old first failure.
+        assert mgr._recover_since["asg-crew"] >= opened
         assert mgr.status("asg-crew").error.startswith("still down after 1h; retrying every 5 min")
         assert dialled == [_ID_A]
 
