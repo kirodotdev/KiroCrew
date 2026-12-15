@@ -105,6 +105,19 @@ export const PREVIEW_ARTIFACT_DEPLOY = `${PREVIEW_FLAG_PREFIX}artifact-deploy`
 export const PREVIEW_BRIDGE_APPROVALS = `${PREVIEW_FLAG_PREFIX}bridge-approvals`
 
 /**
+ * Channel servers (Slack v2): chat apps served as channel MCP servers to the Bots
+ * named in `channel_servers.servers` (`kiro_crew/channel_host`). Server-only: the
+ * gateway reads `dashboard.feature_previews.channel_servers` once at start, so a
+ * change needs a gateway restart and nothing in the dashboard reads this key.
+ * Default OFF, and OFF starts no channel server; the built-in channels work as
+ * before either way.
+ */
+export const PREVIEW_CHANNEL_SERVERS = `${PREVIEW_FLAG_PREFIX}channel-servers`
+
+/** The config doc's Channel servers section: how to add a bot, linked from the row. */
+export const CHANNEL_SERVERS_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#channel-servers'
+
+/**
  * Creating a chat that RUNS ON a connected remote crew — the "New chat on crew"
  * entry in the sidebar's create menu: sessions dispatched to another MACHINE
  * over the instances tunnel.
@@ -377,6 +390,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_SESSION_HARNESS,
   PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
+  PREVIEW_CHANNEL_SERVERS,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,
