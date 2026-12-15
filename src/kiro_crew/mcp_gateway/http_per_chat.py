@@ -247,7 +247,9 @@ class PerChatCopy:
                 if self.closed:
                     return "the chat's session ended"
                 self._failures += 1
-                delay = min(_MAX_RETRY_DELAY_SECS, float(2 ** (self._failures - 1)))
+                # The exponent stops at 16: 2**16 s is far past the cap, and an
+                # unbounded one overflows ``float`` after 1,024 failures in a row.
+                delay = min(_MAX_RETRY_DELAY_SECS, float(2 ** min(self._failures - 1, 16)))
                 self._retry_at = time.monotonic() + delay
                 self._last_failure = f"the MCP server {self.server!r} did not start: {exc}"
                 logger.warning("%s; next start in %.0f s", self._last_failure, delay)
