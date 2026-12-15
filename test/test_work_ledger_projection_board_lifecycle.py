@@ -95,7 +95,9 @@ async def test_a_torn_header_is_an_existing_board_and_is_not_discarded(monkeypat
     )
     assert body["code"] == "no_ledger", body
     assert "rebuild_from_projection" in body["error"]
-    assert (wl.conductor_dir(CONDUCTOR) / "conductor.json").read_text(encoding="utf-8") == "{not json"
+    assert (wl.conductor_dir(CONDUCTOR) / "conductor.json").read_text(
+        encoding="utf-8"
+    ) == "{not json"
     assert wl.read_work_item(CONDUCTOR, old.item_id) is not None
 
 
