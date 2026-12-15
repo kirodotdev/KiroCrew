@@ -28,6 +28,9 @@ from kiro_crew.pod.config import SYSTEMCTL_STOP_WAIT_SECS, PodConfig
 # mid-teardown (down/up race). The old pod is gone, but per-name state (the env
 # file pinning CHECKOUT=) now belongs to the NEW pod and must not be deleted.
 RECLAIMED_MARKER = "pod-name-reclaimed-by-new-pod"
+#: In the stdout of a Windows stop that kept a HOME something outside the pod still
+#: uses. Its refusal names the way out, so the CLI adds no manual procedure to it.
+HOME_IN_USE_MARKER = "pod-home-still-in-use"
 
 
 def _write_and_load_unit(cfg: PodConfig) -> subprocess.CompletedProcess | None:
@@ -531,7 +534,9 @@ def _stop_pod_windows(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     A boot-contained Job proves the gateway descendants empty after the exact
     publisher retires. The seven filesystem sweeps accommodate delayed Windows
     handle release; they are not a substitute for process retirement. A durable
-    receipt remains until every sweep and the final absence check succeed.
+    receipt remains until every sweep and the final absence check succeed. Before
+    the sweeps, a ``gateway.lock`` still held over that same window keeps the HOME,
+    and the refusal carries :data:`HOME_IN_USE_MARKER`.
     """
     # windows.stop() is authoritative: rc 0 means the gateway is confirmed gone
     # AND the task is deleted. A non-zero rc means one of those could not be
@@ -541,6 +546,33 @@ def _stop_pod_windows(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     if cp.returncode != 0:
         return cp
     leftover = runtime_home.resolved_pod_home(cfg, name)
+    # The pod's own processes are proven gone here. Windows frees a just-ended
+    # gateway's lock a beat later, as it does its handles, so a lock still held
+    # after the 3 s the sweeps below allow belongs to a process outside the pod,
+    # such as a gateway started by hand on this HOME. No /proc here: the lock
+    # alone decides.
+    for attempt in range(7):
+        blocker = home_liveness.reclaim_blocker(leftover, [])
+        if blocker is None:
+            break
+        if attempt < 6:
+            time.sleep(0.5)
+    else:
+        # A new pod that claimed the name holds the lock: hand over, as below.
+        if win_backend.task_script_path(cfg, name).exists():
+            return subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=RECLAIMED_MARKER, stderr=""
+            )
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout=HOME_IN_USE_MARKER,
+            stderr=(
+                f"pod {name!r} is stopped, but {blocker}, so its isolated HOME at "
+                f"{leftover} was NOT deleted. Stop what runs there, then retry "
+                f"`kirocrew pod down {name}`."
+            ),
+        )
     # Observe the FULL window — no early exit on a clean sample. But DO exit the
     # moment the name is claimed by a NEW pod: a new `up` writes the wrapper
     # script BEFORE creating the task, so script presence is the claim marker for

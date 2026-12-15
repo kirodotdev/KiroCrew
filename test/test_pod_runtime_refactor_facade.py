@@ -673,6 +673,7 @@ _RUNTIME_SURFACE = frozenset(
         "EXIT_PROVISIONING",
         "EXIT_REFUSED_UNRECOVERABLE",
         "HEALTH_FOREIGN",
+        "HOME_IN_USE_MARKER",
         "IS_LINUX",
         "IS_MACOS",
         "IS_WINDOWS",
