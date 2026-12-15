@@ -11020,6 +11020,22 @@ on a top-level turn. Before `session_key` existed the dashboard runner reused
 `parent_session_key` for its own key, which made every composer turn look
 spawned to a hook written against this table.
 
+**`tool_input` on PostToolUse.** Every site that fires `PostToolUse` (a dashboard turn,
+a channel turn, a subagent run, the ACP client) hands it the `tool_input` the call's
+PreToolUse gets, so a PostToolUse hook never sees more of a call than its PreToolUse.
+Each turn keeps it by tool call id, built by `hook_dispatch.hook_tool_input` from the
+event its PreToolUse is built from (`hook_output.keep_post_tool_input`): the call's
+`tool_call` frame, replaced by its permission request when one comes, which passes the
+call's MCP server and tool name as that fire does (a deferred call's post gets its inner
+`arguments`, as its PreToolUse does). A call that
+raised no PreToolUse (on KAS, one a postToolUse-only agent ran on its own) therefore
+gets what one would have got. The turn loops pop it at the call's terminal result.
+The ACP client keeps it beside `_observed_tool_calls`, built from the input its own
+PreToolUse fire is given, read at each result and cleared with them each turn. A KAS
+sub-agent's own call reaches a turn as activity only, so it carries one only when it
+raised a permission request. Where the PreToolUse payload has no `tool_input`, the
+PostToolUse has none. Pinned by `test_post_tool_use_tool_input.py`.
+
 **A hook subprocess inherits only an allowlisted slice of the gateway
 environment, not the whole of `os.environ`.** The gateway process holds
 credentials (provider API keys, tokens) in its environment; copying that wholesale

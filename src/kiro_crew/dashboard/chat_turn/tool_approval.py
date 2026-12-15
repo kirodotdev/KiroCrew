@@ -24,6 +24,7 @@ from kiro_crew.dashboard.deny_override import (
 from kiro_crew.dashboard.grant_answers import note_grant_approved_call, override_answered_by
 from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.hook_output import keep_post_tool_input
 from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     TOOL_ALLOW,
@@ -646,6 +647,8 @@ async def _on_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CONTIN
         )
         if _post_identity is not None:
             turn._pending_tool_ids[event.tool_call_id] = _post_identity
+        # The input this request's PreToolUse gets, for the call's PostToolUse.
+        keep_post_tool_input(turn._pending_tool_inputs, event, permission_request=True)
         # A backend may name the tool only on its permission request; a
         # ``session_send`` it names picks up its delivery receipt on its result.
         from kiro_crew.dashboard import session_send_receipts

@@ -1421,8 +1421,8 @@ def _command_is_read_only(command: str | None) -> bool:
 def _is_spec_write_call(call: ToolCall) -> bool:
     """Whether *call* is a file write of a KAS built-in: on the write plane
     (:func:`is_edit_call`), or kiro-cli's ``fs_write`` among its names, deny-only
-    aliases included (KAS's ``delete_file``)."""
-    if is_edit_call(call.kind, call.diff_path):
+    aliases included (KAS's ``delete_file``); or of a claude one by its stated name."""
+    if is_edit_call(call.kind, call.diff_path) or call.stated_file_write:
         return True
     return "fs_write" in _spec_builtin_names(call) or "fs_write" in policy_aliases(call.mcp_tool)
 

@@ -263,6 +263,12 @@ class ToolCall:
     #: target, and the ``mcp-auto-deny`` tier's reading of a call with no server.
     #: Never a grant: which ``__`` ends the server is a guess.
     stated_mcp_name: str = ""
+    #: Whether the name the harness's own ``tool_call`` frame stated
+    #: (``AcpEvent.harness_tool_id``) is one of claude's file-write built-ins
+    #: (:func:`kiro_crew.agent_sdk.is_claude_file_write`). claude-agent-acp states
+    #: ``NotebookEdit`` as kind ``other`` with no diff block, so only this name puts
+    #: it before the ``spec-write-allowlist`` row. Read by that row alone; never a grant.
+    stated_file_write: bool = False
     #: The ``spawn_run`` target the governance spawn policy judges.
     spawn_target: str = ""
     #: The agent that ACTUALLY ran (``read_effective_agent``), never the slot's
@@ -305,6 +311,7 @@ class ToolCall:
         ``resolved_agent`` the event does not carry). A name that is not a field is
         a ``TypeError`` at the site, never a silently ignored keyword.
         """
+        from kiro_crew.agent_sdk import is_claude_file_write
         from kiro_crew.agent_sdk.kas_tool_view import worker_deny_records
 
         unknown = set(overrides) - set(cls.__dataclass_fields__)
@@ -352,6 +359,9 @@ class ToolCall:
             "fetch_url": proven_fetch_url(event),
             "deepseek_tool_name": getattr(event, "deepseek_tool_name", "") or "",
             "stated_mcp_name": stated_mcp_name(event),
+            "stated_file_write": is_claude_file_write(
+                _plain_str(getattr(event, "harness_tool_id", ""))
+            ),
             "spawn_target": getattr(event, "spawn_target", "") or "",
         }
         values.update(overrides)
@@ -392,6 +402,7 @@ class ToolCall:
             "fetch_url": self.fetch_url,
             "deepseek_tool_name": self.deepseek_tool_name,
             "stated_mcp_name": self.stated_mcp_name,
+            "stated_file_write": self.stated_file_write,
             "spawn_target": self.spawn_target,
         }
 

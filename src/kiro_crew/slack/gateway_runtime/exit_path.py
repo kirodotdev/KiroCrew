@@ -632,17 +632,22 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
                 # Single shot: a repeat signal while the force exit drains must
                 # neither start a second drain nor exit over the unwritten tail.
                 return
-            if sig == signal.SIGTERM:
+            if sig is not None and sig != signal.SIGINT:
                 # A repeat SIGTERM is a stop request for a stop already under
                 # way, not an operator's "force it": a service manager can
                 # deliver two in one stop (an older unit's control-group kill
                 # plus a forwarded one). Force-exiting on it would cut the
                 # graceful shutdown short. The shutdown is bounded on its own,
                 # the manager's stop timeout SIGKILLs past that, and Ctrl-C
-                # (SIGINT) stays the escape.
+                # (SIGINT) stays the escape. A hangup can come twice the same
+                # way: the shell hands it on to its jobs, and the kernel sends
+                # it again once that shell has exited.
                 if not _repeat_term_logged:
                     _repeat_term_logged = True
-                    logger.warning("Repeat SIGTERM ignored: graceful shutdown already running")
+                    logger.warning(
+                        "Repeat %s ignored: graceful shutdown already running",
+                        getattr(sig, "name", sig),
+                    )
                 return
             force_exit_claimed.set()
             # A Ctrl+C that forces a stop already under way (after a SIGTERM, or a
@@ -705,7 +710,15 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
                 self._ctrl_c_marking = marking
         shutdown_event.set()
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    stop_signals = [signal.SIGINT, signal.SIGTERM]
+    # A hangup (the terminal closing, a killed tmux session) stops the gateway
+    # the way SIGTERM does, instead of ending it with no shutdown. Only while it
+    # is at its default: the ignore a gateway started under ``nohup`` inherits
+    # is kept (``inherited_signal_ignores``). Windows has no SIGHUP.
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is not None and signal.getsignal(hangup) is signal.SIG_DFL:
+        stop_signals.append(hangup)
+    for sig in stop_signals:
         try:
             loop.add_signal_handler(sig, _on_signal, sig)
         except NotImplementedError:
