@@ -266,18 +266,23 @@ def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: st
     """Whether *active_agent*'s projected definition in *agents* allows what a run's steps do.
 
     True for a ``"*"`` list, a list matching ``run_workflow``, or one matching both
-    the shell and a write tool, when no ``excludedTools`` entry matches the shell, a
-    write tool or ``run_workflow``; each entry read as Kiro Agent's matcher reads it
-    (:func:`_matches`). False for any other list, for a definition with no list,
-    and when *agents* holds no definition of *active_agent*: such a chat starts with
-    workflows off.
+    the shell and a write tool, when no ``excludedTools`` entry matches the shell or
+    ``run_workflow`` and at least one write tool is left after them (Kiro Agent's
+    filter removes only the tools an exclusion matches); each entry read as Kiro
+    Agent's matcher reads it (:func:`_matches`). False for any other list, for a
+    definition with no list, and when *agents* holds no definition of
+    *active_agent*: such a chat starts with workflows off.
     """
     for definition in agents or ():
         if not isinstance(definition, dict) or definition.get("id") != active_agent:
             continue
         excluded = _entries(definition.get("excludedTools"))
-        taken = (*_STEP_SHELL, *_STEP_WRITES, *_RUN_TOOL)
-        if any(_matches(t, e) for e in excluded for t in taken):
+
+        def dropped(tool: _StepTool) -> bool:
+            return any(_matches(tool, e) for e in excluded)
+
+        writes = tuple(t for t in _STEP_WRITES if not dropped(t))
+        if not writes or any(dropped(t) for t in (*_STEP_SHELL, *_RUN_TOOL)):
             return False
         tools = definition.get("tools")
         if tools == "*":
@@ -287,7 +292,7 @@ def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: st
         def granted(group: tuple[_StepTool, ...]) -> bool:
             return any(_matches(t, e) for e in entries for t in group)
 
-        return granted(_RUN_TOOL) or (granted(_STEP_SHELL) and granted(_STEP_WRITES))
+        return granted(_RUN_TOOL) or (granted(_STEP_SHELL) and granted(writes))
     return False
 
 

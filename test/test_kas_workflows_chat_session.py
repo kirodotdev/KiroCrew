@@ -218,23 +218,20 @@ def test_a_wide_form_that_gives_no_shell_or_writes_gives_no_workflows(tools):
     [
         ["execute_bash"],
         ["execute_pwsh"],
-        ["fs_write"],
-        ["str_replace"],
-        ["fs_append"],
+        ["fs_write", "str_replace", "fs_append", "delete_file", "code"],
         ["@builtin"],
         ["shell"],
         ["write"],
         ["*"],
-        ["fs_*"],
         ["execute_*"],
         ["@built*"],
         ["run_workflow"],
         ["*_workflow"],
     ],
 )
-def test_an_excluded_shell_write_or_run_tool_takes_workflows_away(excluded):
+def test_an_excluded_shell_every_write_tool_or_run_tool_takes_workflows_away(excluded):
     # Given: an agent whose list grants every tool but whose exclusions, read as Kiro
-    # Agent's matcher reads them, take away the shell, a write tool or run_workflow
+    # Agent's matcher reads them, take away the shell, every write tool or run_workflow
     agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
 
     # When / Then: it does not allow a run's steps
@@ -251,15 +248,39 @@ def test_an_excluded_shell_write_or_run_tool_takes_workflows_away(excluded):
         ["@builtin/*"],
         ["@builtin/shell"],
         ["fs_read", "web"],
+        ["fs_write"],
+        ["str_replace"],
+        ["fs_append"],
+        ["delete_file"],
+        ["code"],
+        ["fs_*"],
     ],
 )
-def test_an_exclusion_that_matches_no_shell_or_write_tool_keeps_workflows(excluded):
-    # Given: an agent whose list grants every tool, with exclusions that match no
-    # shell, write or run_workflow tool by id, tag or pattern on Kiro Agent
+def test_an_exclusion_that_leaves_the_shell_a_write_tool_and_the_run_tool_keeps_workflows(
+    excluded,
+):
+    # Given: an agent whose list grants every tool, with exclusions that match no shell
+    # or run_workflow tool and leave at least one write tool on Kiro Agent, whose filter
+    # removes only the tools an exclusion matches
     agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
 
-    # When / Then: it keeps every built-in there, so it allows a run's steps
+    # When / Then: it keeps the shell and file writes there, so it allows a run's steps
     assert chat.agent_allows_workflows([agent], "mine") is True
+
+
+@pytest.mark.parametrize(
+    ("tools", "allowed"),
+    [
+        (["execute_bash", "fs_write"], False),
+        (["execute_bash", "fs_write", "str_replace"], True),
+    ],
+)
+def test_a_listed_write_tool_counts_only_when_no_exclusion_takes_it(tools, allowed):
+    # Given: an agent listing the shell and write tools, with fs_write excluded
+    agent = {"id": "mine", "tools": tools, "excludedTools": ["fs_write"]}
+
+    # When / Then: it allows a run's steps only while another listed write tool is left
+    assert chat.agent_allows_workflows([agent], "mine") is allowed
 
 
 @pytest.mark.asyncio

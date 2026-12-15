@@ -158,7 +158,10 @@ nobody watches.
 - Only a chat agent whose own tools allow what a run's steps do gets the surface
   (`chat.agent_allows_workflows`): a `"*"` list, a list matching `run_workflow`, or
   one matching both the shell and a write tool, with no `excludedTools` entry
-  matching the shell, a write tool or `run_workflow`. The check reads the projected
+  matching the shell or `run_workflow` and at least one write tool still left after
+  `excludedTools`, since Kiro Agent's filter removes only the tools an exclusion
+  matches (`"*"` excluding `code` or `delete_file` keeps workflows; excluding
+  `write` or all five write tools takes them away). The check reads the projected
   list Kiro Agent filters its tools with, so an entry matches exactly as Kiro
   Agent's `matchesPattern`, in Kiro Agent's tool filter, has it: an id (`execute_bash`
   also matches `execute_pwsh`, and the reverse), a tag (`shell`, `write`,
