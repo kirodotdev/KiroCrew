@@ -12173,6 +12173,7 @@
         "replies_count_one": "{{count}} yanıt",
         "replies_count_other": "{{count}} yanıt",
         "reply_after_retry": "İleti dizisini yüklemek için “Yeniden dene” düğmesine basın, ardından yanıtlayın.",
+        "read_only_note": "{{name}} bir ileti dizisinde değişiklik yapamaz, çünkü ileti dizisinde onay istemi yoktur. Bu bir ayar değildir. Değişiklik için ana sohbette isteyin.",
         "reply_in_thread": "İleti dizisinde yanıtla",
         "reply_placeholder": "İleti dizisinde yanıtlayın…",
         "replying": "{{name}} yanıt yazıyor…",

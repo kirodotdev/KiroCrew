@@ -10644,6 +10644,7 @@
         "replying": "{{name}} antwortet…",
         "reply_placeholder": "Im Thread antworten…",
         "reply_after_retry": "Tippe auf „Erneut versuchen“, um den Thread zu laden, und antworte dann.",
+        "read_only_note": "{{name}} kann in einem Thread nichts ändern, weil ein Thread keine Freigabeabfrage hat. Das ist keine Einstellung. Frag im Hauptchat, wenn etwas geändert werden soll.",
         "send_reply": "Antwort senden",
         "err_replying": "{{name}} antwortet noch. Warte auf diese Antwort.",
         "err_parent_gone": "Diese Nachricht ist nicht mehr in diesem Chat.",

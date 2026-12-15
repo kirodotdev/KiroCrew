@@ -5963,6 +5963,7 @@
         "replying": "{{name}} is replying…",
         "reply_placeholder": "Reply in thread…",
         "reply_after_retry": "Press Retry to load the thread, then reply.",
+        "read_only_note": "{{name}} can't make changes in a thread, because a thread has no approval prompt. This isn't a setting. Ask in the main chat to have a change made.",
         "send_reply": "Send reply",
         "err_replying": "{{name}} is still replying. Wait for that reply.",
         "err_parent_gone": "That message is no longer in this chat.",
