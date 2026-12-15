@@ -211,7 +211,9 @@ LICENSE metadata is tolerated). Level-2 caps: at most 5 overlays, 2000 character
 of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 `branding.splashFit` is `"contain"` (the default: the splash art sits in a
 centre box) or `"cover"` (it fills the whole window, cropped to its shape); any
-other value fails the install.
+other value fails the install. `cover` keeps the centre and crops the edges: a
+very wide window loses the top and bottom, a very tall one the sides, so keep
+what must show (a logo, a face, words) near the middle of the art.
 
 ## Validate and install
 
