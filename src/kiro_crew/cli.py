@@ -1305,7 +1305,8 @@ def main() -> None:
             # The desktop app's pid-pinned stop, which it runs before an update and to
             # restart a stuck gateway, and its "Stop and restart" of an older gateway
             # (``--keeps-grants``): not a stop the user chose, so grants are kept.
-            _stop(args.port, expect_pid=args.expect_pid)
+            keeps = bool(getattr(args, "keeps_grants", False))
+            _stop(args.port, expect_pid=args.expect_pid, keeps_grants=keeps)
         else:
             # The mark always lands in this data home: a spurious one ends only this
             # home's kept grants, the safe direction. A --port gateway this home

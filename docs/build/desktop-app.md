@@ -1008,12 +1008,19 @@ The stop proves again that the same pid still holds this home's lock (a port
 that emptied is started into, and a different holder goes back through this
 decision); that check is a snapshot taken right before the stop. For every
 gateway the shell replaces, orphan or not, the stop is `kirocrew stop --port
-<port> --keeps-grants`. The shell does not use `POST /api/shutdown` for it:
+<port> --keeps-grants`, and on Linux `kirocrew stop --port <port> --expect-pid
+<pid> --keeps-grants`. The shell does not send `POST /api/shutdown` itself:
 that request has none of the CLI's refusals (of a gateway another running
 desktop app supervises, and of one with a worktree removal or a cutover in
-progress). The stop has no `--expect-pid`: macOS has no pidfd to pin it to,
-and the CLI treats `--expect-pid` as the owning app's stop and would skip the
-first of those refusals. The CLI still signals only a Kiro Crew listener on
+progress). On Linux the CLI makes those refusals, then ends the checked pid
+only while it is still the port's sole listener and this home's lock holder,
+through a pidfd, or where none opens or its command line is not recognised,
+through the authenticated shutdown on a connection whose peer must be that
+pid. A gateway that took the port after the check is refused, and the shell
+goes back through this decision once; a launch that already rechecked the
+holder fails the start instead. Off Linux the stop has no `--expect-pid`:
+macOS has no pidfd to pin it to, and the pinned stop's shutdown arm has not
+been run there. The CLI still signals only a Kiro Crew listener on
 that port. While that gateway
 reports a worktree removal or a cutover's writes in progress, the CLI stops
 nothing and exits 75 ([cli](../system-specs/modules/cli.md) → Stop Command),
@@ -1031,8 +1038,10 @@ release that found nothing held, or that got no answer. Without
 this replacement, quitting and reopening the app would find the same gateway
 every time, because the app stops only a gateway it spawned.
 Unknown owners, remote tunnels, a service-managed gateway (on Linux, also one
-whose cgroup ends in a `.service` unit or cannot be read, which leaves out a
-gateway started from a shell that itself runs as a user service), a gateway
+whose cgroup ends in a `.service` unit, sits in a subgroup below a `.service`
+unit other than the per-user manager `user@<uid>.service`, or cannot be read,
+which leaves out a gateway started from a shell that itself runs as a user
+service), a gateway
 that holds no lock for this home, same or newer versions, and Windows are
 outside this replacement. A gateway from a moved AppImage is replaced only
 when it holds this home's lock.
