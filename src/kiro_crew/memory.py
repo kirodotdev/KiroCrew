@@ -74,8 +74,20 @@ _DEFAULT_PREFERENCES = "# User Preferences\n\n<!-- Learned from conversations --
 _ADD_PREFERENCE_ATTEMPTS = 5
 _DEFAULT_PROJECTS = "# Active Projects\n\n<!-- Current work context -->\n"
 
-#: A ``#### `` entry heading at a line start, as ``append_history`` writes it.
-_ENTRY_STAMP = re.compile(r"^####[ \t]", re.MULTILINE)
+
+def _entry_starts(content: str) -> list[int]:
+    """Offsets of the ``#### HH:MM %Z`` stamp lines ``append_history`` wrote.
+
+    A ``#### Findings`` line inside an entry is body text, not a boundary.
+    """
+    starts: list[int] = []
+    pos = 0
+    for line in content.splitlines(keepends=True):
+        if is_history_stamp(line.rstrip("\r\n")):
+            starts.append(pos)
+        pos += len(line)
+    return starts
+
 
 # Explicit history readers can stat and read many daily files. The assembled
 # string changes only when a day's history file is written
@@ -465,7 +477,9 @@ class MemoryStore:
     @named_store_operation
     def add_preference(self, preference: str) -> None:
         """Append a preference line, avoiding duplicates."""
-        if not preference.strip():
+        # One line per preference: strip the ends and fold inner line breaks to spaces.
+        preference = " ".join(part.strip() for part in preference.splitlines() if part.strip())
+        if not preference:
             return
         line = f"- {preference}"
         # Compare-and-swap: a writer that lands between our read and write makes the
@@ -841,14 +855,14 @@ class MemoryStore:
             elif i < 61:
                 parts.append(self._summarize_day(content))
             else:
-                n = len(_ENTRY_STAMP.findall(content))
+                n = len(_entry_starts(content))
                 parts.append(f"# {day.strftime('%Y-%m-%d')}\n_{n} conversation(s)_")
         return "\n\n".join(parts)
 
     @staticmethod
     def _summarize_day(content: str) -> str:
         """Extract header + first entry from a daily history file."""
-        starts = [m.start() for m in _ENTRY_STAMP.finditer(content)]
+        starts = _entry_starts(content)
         if not starts:
             return content.strip()
         header = content[: starts[0]].strip()

@@ -122,6 +122,16 @@ class TestMemoryStore:
         store.add_preference(blank)
         assert store.read_preferences() == "# Prefs\n"
 
+    @pytest.mark.parametrize("pref", ["x ", "a\nb", "  a\r\n  b  "])
+    def test_add_preference_twice_gives_one_single_line(self, tmp_path, pref):
+        store = MemoryStore(workspace=tmp_path)
+        store.write_preferences("# Prefs\n")
+        store.add_preference(pref)
+        store.add_preference(pref)
+        added = store.read_preferences().splitlines()[1:]
+        assert len(added) == 1
+        assert added[0].startswith("- ") and added[0] == added[0].strip()
+
     def test_projects(self, tmp_path):
         store = MemoryStore(workspace=tmp_path)
         store.write_projects("Building KiroCrew agent")

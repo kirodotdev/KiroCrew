@@ -194,6 +194,19 @@ class TestRecentHistoryDecay:
         assert "_…1 more entries_" in out
         assert "_2 conversation(s)_" in out
 
+    def test_summary_ignores_a_four_hash_heading_inside_an_entry(self, tmp_path):
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        self._write_day(
+            tmp_path / "memory" / "history",
+            20,
+            "# mid\n\n#### 09:00 UTC\nfirst\n#### Findings\nstill-first\n\n"
+            "#### 10:00 UTC\nsecond\n",
+        )
+        out = store.read_recent_history(days=7)
+        assert "still-first" in out
+        assert "_…1 more entries_" in out
+
     def test_summary_of_day_without_entries_has_no_more_note(self, tmp_path):
         store = MemoryStore(workspace=tmp_path)
         store.init()
@@ -240,7 +253,7 @@ def test_history_retention_is_version_scoped(tmp_path, monkeypatch, version, req
     original = {}
     for age in (0, 20, 100, 400, 2000):
         day = (Clock.now() - timedelta(days=age)).date().isoformat()
-        content = f"# {day}\n#### first\nfirst-{age}\n#### second\nretained-evidence-{age}\n"
+        content = f"# {day}\n#### 09:00 UTC\nfirst-{age}\n#### 10:00 UTC\nretained-evidence-{age}\n"
         if tier is not None:
             with tier.db:
                 tier._write_history(day, content)
