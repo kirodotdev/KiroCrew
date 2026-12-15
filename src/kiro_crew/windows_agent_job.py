@@ -7,16 +7,20 @@ exited first. Job membership does not: every process a member starts joins the
 job and stays in it after its parent exits, and the job sets no
 ``JOB_OBJECT_LIMIT_BREAKAWAY_OK``, so a member cannot start a child outside it.
 
-The job is named per user and data home in this session's namespace
-(:func:`_job_name`), so a restarted gateway opens the same job by name and still finds every agent
-process that outlived the gateway before it. The job is not kill-on-close: a
-gateway exit, restart or crash ends no agent process, and a detached server an
-agent started keeps running, as it does without this job. The gateway creates
-the job with a DACL that gives the user only ``JOB_OBJECT_ASSIGN_PROCESS`` and
-``JOB_OBJECT_QUERY`` and limits the owner's implicit rights to reading it, so no
-process of the user (an agent included) can open the job to change its limits
-or its DACL; a job of that name that allows breakaway is not used. Agent
-runtime roots join while still suspended, before the resource-ceiling job
+The gateway creates the job on first use and keeps its only handle in memory;
+the job has no name, so no other process can open it by name. The job is not
+kill-on-close: a gateway exit, restart or crash ends no agent process, and a
+detached server an agent started keeps running, as it does without this job.
+
+shortcut: an agent process that outlives its gateway is in a job the next
+gateway never sees, so that gateway admits it. Kill-on-close would close this
+but ends every agent-started process at a gateway exit; a name does not help,
+because a job's name goes with its last handle. Upgrade when Windows agents run
+confined (a restricted token or AppContainer), which also closes the
+nominated-parent and other-service paths named in
+``member_memory_auth._windows_host_process``.
+
+Agent runtime roots join while still suspended, before the resource-ceiling job
 (``platform_compat.apply_job_limits``) is applied, so that ceiling job nests
 inside this one. Script cron children, Task Runner test commands and script
 hooks are also created suspended and join before they run
@@ -33,9 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import logging
-import os
 import threading
 from typing import Any, Awaitable, Callable
 
@@ -45,18 +47,7 @@ logger = logging.getLogger(__name__)
 
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
-_JOB_OBJECT_ASSIGN_PROCESS = 0x0001
-_JOB_OBJECT_QUERY = 0x0004
-_SYNCHRONIZE = 0x00100000
-#: What anyone, the gateway after a restart included, may open the job for.
-_REOPEN_ACCESS = _JOB_OBJECT_ASSIGN_PROCESS | _JOB_OBJECT_QUERY | _SYNCHRONIZE
-_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
-_JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
-_ERROR_FILE_NOT_FOUND = 2
-_ERROR_ALREADY_EXISTS = 183
-_SDDL_REVISION_1 = 1
 _JOBOBJECT_BASIC_PROCESS_ID_LIST_CLASS = 3
-_JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 _ERROR_MORE_DATA = 234
 #: Reads of the member list before a job that keeps growing between them refuses.
 _LIST_ATTEMPTS = 4
@@ -74,10 +65,6 @@ def _kernel32() -> (
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.OpenJobObjectW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-    kernel32.OpenJobObjectW.restype = wintypes.HANDLE
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -98,122 +85,17 @@ def _kernel32() -> (
 def _job(
     kernel32: Any, *, create: bool
 ) -> int | None:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
-    """The job handle, opened by name or, with ``create=True``, created under the lock.
-
-    ``None`` when no job of that name exists and *create* is False, so no agent
-    has run for this user in this session. Raises ``OSError`` when a job exists
-    but cannot be used, so membership reads refuse.
-    """
+    """The job handle; created under the lock on the first ``create=True`` call."""
     with _LOCK:
         if _JOB:
             return _JOB[0]
-        name = _job_name()
-        if not name:
-            raise OSError("agent job: the user SID for the job name is unreadable")
-        handle = kernel32.OpenJobObjectW(_REOPEN_ACCESS, False, name)
+        if not create:
+            return None
+        handle = kernel32.CreateJobObjectW(None, None)
         if not handle:
-            error = platform_compat.ctypes.get_last_error()  # type: ignore[attr-defined]
-            if error != _ERROR_FILE_NOT_FOUND:
-                raise OSError(error, "agent job: OpenJobObject failed")
-            if not create:
-                return None
-            handle = _create_named(kernel32, name)
-        elif _allows_breakaway(kernel32, handle):
-            kernel32.CloseHandle(handle)
-            raise OSError("agent job: the job of this name lets members break away")
+            return None
         _JOB.append(int(handle))
         return _JOB[0]
-
-
-#: The job name before the user SID; ``Local\\`` is this session's namespace.
-_JOB_NAME_PREFIX = "Local\\KiroCrewAgentJob-"
-
-
-def _job_name() -> str | None:
-    """The job's name, one per user, session and data home; ``None`` without a user SID.
-
-    The data home tells gateways apart: a restart of the same gateway reopens
-    its own job, while another gateway of the same user (a pod's) never opens
-    it, so neither nests the other's agents under its own jobs.
-    """
-    sid = platform_compat.current_user_sid()
-    if not sid:
-        return None
-    from kiro_crew.config.loader import config_dir
-
-    home = os.path.normcase(os.path.realpath(config_dir()))
-    digest = hashlib.sha256(home.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    return f"{_JOB_NAME_PREFIX}{sid}-{digest}"
-
-
-def _create_named(
-    kernel32: Any, name: str
-) -> int:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
-    """Create the named job with the restrictive DACL; raises ``OSError`` on any failure.
-
-    The creating handle has full access. Every later open, this gateway's own
-    after a restart included, gets only :data:`_REOPEN_ACCESS`, and the OWNER
-    RIGHTS entry stops the owner from rewriting the DACL. A job that appeared
-    under the name between the open and the create was not made here, so it is
-    not used.
-    """
-    from ctypes import wintypes
-
-    ctypes = platform_compat.ctypes
-    sid = platform_compat.current_user_sid()
-    sddl = f"D:P(A;;{hex(_REOPEN_ACCESS)};;;{sid})(A;;RC;;;OW)"
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
-    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        ctypes.POINTER(ctypes.c_void_p),
-        ctypes.POINTER(wintypes.ULONG),
-    ]
-    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
-
-    class _SecurityAttributes(ctypes.Structure):
-        _fields_ = [
-            ("nLength", wintypes.DWORD),
-            ("lpSecurityDescriptor", ctypes.c_void_p),
-            ("bInheritHandle", wintypes.BOOL),
-        ]
-
-    descriptor = ctypes.c_void_p()
-    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        sddl, _SDDL_REVISION_1, ctypes.byref(descriptor), None
-    ):
-        error = ctypes.get_last_error()  # type: ignore[attr-defined]
-        raise OSError(error, "agent job: the DACL could not be built")
-    try:
-        attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
-        handle = kernel32.CreateJobObjectW(ctypes.byref(attributes), name)
-        error = ctypes.get_last_error()  # type: ignore[attr-defined]
-    finally:
-        kernel32.LocalFree(descriptor)
-    if not handle:
-        raise OSError(error, "agent job: CreateJobObject failed")
-    if error == _ERROR_ALREADY_EXISTS:
-        kernel32.CloseHandle(handle)
-        raise OSError(error, "agent job: a job of this name was made by another process")
-    return int(handle)
-
-
-def _allows_breakaway(
-    kernel32: Any, job: int
-) -> bool:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
-    """Whether *job* lets a member start a child outside it; True when unreadable."""
-    ctypes = platform_compat.ctypes
-    info = platform_compat._JobObjectExtendedLimitInformation()
-    if not kernel32.QueryInformationJobObject(
-        job,
-        _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
-        ctypes.byref(info),
-        ctypes.sizeof(info),
-        None,
-    ):
-        return True
-    flags = int(info.BasicLimitInformation.LimitFlags)
-    return bool(flags & (_JOB_OBJECT_LIMIT_BREAKAWAY_OK | _JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK))
 
 
 def may_be_running(pid: object) -> bool:

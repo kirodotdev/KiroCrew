@@ -973,9 +973,9 @@ the drain alone, so reclamation never depends on the ceiling. `KILL_ON_JOB_CLOSE
 stays unset, so a gateway that exits only closes the handle and running agents
 live on. The ceiling Job nests inside the agent job (`windows_agent_job`,
 joined first while the child is suspended), which marks agent processes for the
-owner-token check. It is not kill-on-close either, and it is named per user, so
-a restarted gateway reopens it and still sees the agent processes that outlived
-the gateway before it. Joining it fails closed: a child that cannot join is
+owner-token check. It is not kill-on-close either. Each gateway makes its own
+job, so an agent process that outlived the previous gateway is outside the new
+gateway's job and is not refused by it. Joining it fails closed: a child that cannot join is
 killed before it runs. A Job that no admitted tree pins (the PDF extractor's) is closed before
 `apply_job_limits` returns. A tree with no ceiling to apply gets the same Job from
 `assign_windows_tree_job`, which sets only `BREAKAWAY_OK`; its root is admitted

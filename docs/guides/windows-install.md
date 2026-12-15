@@ -861,9 +861,9 @@ Two details are load-bearing rather than incidental:
   Task Runner test command and each script hook joins one more Job, the agent
   job (`windows_agent_job`), which the owner-token check uses to tell an
   agent's process from the owner's. It sets no limits and is not
-  kill-on-close either, so a gateway exit ends no agent process. It is named
-  per user, so a restarted gateway opens the same job and still refuses an
-  agent process that outlived the gateway before it.
+  kill-on-close either, so a gateway exit ends no agent process. Each gateway
+  makes its own job, so an agent process that outlived the previous gateway is
+  not in the new gateway's job, and that gateway does not refuse it.
 
 ### Sub-agent work as background work (opt-in)
 

@@ -338,9 +338,13 @@ def _windows_host_process(pid: int) -> bool:
     job's member list, the table, the peer's creation time, or the creation
     time of a process in an agent's tree.
 
-    shortcut: this is membership and ancestry, not confinement. A process an
-    agent asks another Windows service to start (WMI, the Task Scheduler) is
-    in neither. Upgrade when Windows agents run under a restricted token.
+    shortcut: this is membership and ancestry, not confinement, so it refuses
+    the ordinary paths and not a deliberate same-user agent. A process an agent
+    asks another Windows service to start (WMI, the Task Scheduler), one it
+    starts under a nominated out-of-job parent
+    (``PROC_THREAD_ATTRIBUTE_PARENT_PROCESS``), and an agent process that
+    outlived the gateway before this one are in neither. Upgrade when Windows
+    agents run confined (a restricted token or AppContainer).
     """
     from kiro_crew import windows_agent_job
 

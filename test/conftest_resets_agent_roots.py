@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
-
 from conftest_guards import per_test_guard
 
 
@@ -21,10 +19,6 @@ def _no_recorded_agent_roots(_floor_monkeypatch):
     # A Windows test that joined a real process to the agent job must not make
     # every later test's peer read as an agent.
     _floor_monkeypatch.setattr(windows_agent_job, "_JOB", [])
-    # The job is named per user, so a test on a Windows machine must not open
-    # (or add test processes to) the job of a gateway running there.
-    prefix = f"Local\\KiroCrewAgentJobTest-{uuid.uuid4().hex}-"
-    _floor_monkeypatch.setattr(windows_agent_job, "_JOB_NAME_PREFIX", prefix)
     # Spawn tests drive ``finish_suspended_spawn`` and the cron spawn with
     # synthetic pids, which no real job accepts; joining is pinned to succeed. A
     # test of the job itself puts ``REAL_JOIN`` back.

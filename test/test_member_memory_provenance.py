@@ -15,7 +15,6 @@ import os
 import subprocess
 import sys
 import threading
-import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -409,11 +408,9 @@ def test_windows_real_gateway_inside_a_job_still_contains_every_agent(monkeypatc
 
     from kiro_crew import windows_agent_job
 
-    stand_in_prefix = f"Local\\KiroCrewAgentJobTest-{uuid.uuid4().hex}-"
     gateway_program = (
         "import subprocess, sys\n"
         "from kiro_crew import platform_compat as pc, windows_agent_job as job\n"
-        f"job._JOB_NAME_PREFIX = {stand_in_prefix!r}\n"
         "results = []\n"
         "for _ in range(2):\n"
         "    child = subprocess.Popen([sys.executable, '-c', 'pass'],"
@@ -457,15 +454,29 @@ def test_windows_real_gateway_inside_a_job_still_contains_every_agent(monkeypatc
     results, sleeper = out.strip().splitlines()
     assert results == "[(True, True, True), (True, True, True)]", (out, err)
     sleeper_pid = int(sleeper)
+    child = None
     try:
-        # The job is not kill-on-close: the agent process outlives its gateway,
-        # and a restarted gateway opening the job by name still finds it.
+        # The job is not kill-on-close: the agent process outlives its gateway.
         assert pc.pid_exists(sleeper_pid), "an agent process ended with its gateway"
+        # The next gateway (this process, with no job yet) makes its own empty
+        # job, which accepts a new agent even one already in another job.
         monkeypatch.setattr(windows_agent_job, "_JOB", [])
-        monkeypatch.setattr(windows_agent_job, "_JOB_NAME_PREFIX", stand_in_prefix)
-        assert windows_agent_job.contains(sleeper_pid) is True
-        assert windows_agent_job.contains(os.getpid()) is False
+        child = subprocess.Popen(
+            [sys.executable, "-c", "pass"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=pc.CREATE_SUSPENDED,
+        )
+        assert pc.apply_job_limits(child.pid, max_procs=64, max_memory_bytes=512 * 1024 * 1024)
+        assert windows_agent_job.join(child.pid) is True
+        assert windows_agent_job.contains(child.pid) is True
+        assert pc.resume_process_main_thread(child.pid)
+        child.wait(timeout=_REAP_SECS)
     finally:
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait(timeout=_REAP_SECS)
         with contextlib.suppress(ProcessLookupError, OSError):
             pc.kill_pid(sleeper_pid)
 
@@ -712,29 +723,6 @@ def test_the_agent_job_is_inert_off_windows(monkeypatch):
     assert REAL_JOIN[0](_AGENT) is False
     assert windows_agent_job.contains(_AGENT) is False
     assert windows_agent_job.suspended_flag() == 0
-
-
-def test_the_agent_job_is_named_per_user_and_data_home(monkeypatch, tmp_path):
-    """A restarted gateway reopens its own job; another gateway's data home names another."""
-    from kiro_crew import windows_agent_job
-    from kiro_crew.config import loader
-
-    monkeypatch.setattr(pc, "current_user_sid", lambda: "S-1-5-21-1")
-    homes = {"home": tmp_path / "home", "pod": tmp_path / "pod"}
-    names = {}
-    for label, home in homes.items():
-        monkeypatch.setattr(loader, "config_dir", lambda home=home: home)
-        names[label] = windows_agent_job._job_name()
-        assert windows_agent_job._job_name() == names[label]
-    assert names["home"] != names["pod"]
-    assert names["home"].startswith(f"{windows_agent_job._JOB_NAME_PREFIX}S-1-5-21-1-")
-
-
-def test_no_user_sid_names_no_agent_job(monkeypatch):
-    from kiro_crew import windows_agent_job
-
-    monkeypatch.setattr(pc, "current_user_sid", lambda: None)
-    assert windows_agent_job._job_name() is None
 
 
 @pytest.mark.parametrize("different", [None, "user", "mnt"])
