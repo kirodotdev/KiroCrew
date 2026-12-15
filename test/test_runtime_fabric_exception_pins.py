@@ -272,7 +272,10 @@ def test_s6_the_rows_are_every_name_main_binds_and_the_tree_lacks():
         .stdout.decode()
         .split("\0")
     )
-    paths = [p for p in changed if p.endswith(".py") and (REPO / p).is_file()]
+    on_main = set(
+        _git_text("ls-tree", "-r", "-z", "--name-only", main.base, "--", "src").split("\0")
+    )
+    paths = [p for p in changed if p.endswith(".py") and (REPO / p).is_file() and p in on_main]
     batch = subprocess.run(
         ["git", "-C", str(REPO), "cat-file", "--batch"],
         input="".join(f"{main.base}:{p}\n" for p in paths).encode(),
@@ -284,8 +287,9 @@ def test_s6_the_rows_are_every_name_main_binds_and_the_tree_lacks():
     found: set[tuple[str, str]] = set()
     for path in paths:
         header, _, batch = batch.partition(b"\n")
-        if header.endswith(b" missing"):
-            continue
+        # Main lists the file, so a ` missing` blob is an unfetched object, never "main
+        # does not have it": fail rather than drop the module.
+        assert not header.endswith(b" missing"), f"{main.base}:{path} is listed but missing"
         size = int(header.split()[2])
         body, batch = batch[:size].decode("utf-8", "replace"), batch[size + 1 :]
         module = path[len("src/kiro_crew/") : -3].replace("/", ".").removesuffix(".__init__")
