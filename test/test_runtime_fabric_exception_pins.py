@@ -771,3 +771,47 @@ def test_watch_agent_turns_off_answers_false_and_opens_no_turn(monkeypatch):
     assert watch_agent_turns(SimpleNamespace(_client=client), callback) is False
     assert getattr(handle, "_on_agent_turn", None) is None and calls == []
     assert client._agent_turn_callback is callback
+
+
+# ── S15: helper memory off (ruled 02:57 PST Dec 15) ──
+
+#: The pure line-cap splits a helper may load off beyond main's set: each holds names
+#: main's parent module held, byte-equal by ``ast.dump`` (int-helper-mem-handover.md §2).
+HELPER_SPLITS = frozenset(
+    {
+        "kiro_crew.config.sections_agent_permissions",
+        "kiro_crew.mcp_shared_dispatch_requests",
+        "kiro_crew.mcp_shared_dispatch_wake",
+        "kiro_crew.sandbox_slice_reclaim",
+        "kiro_crew.runtime_ownership_leases",
+        "kiro_crew.crew_log.session_tree_cycles",
+    }
+)
+HELPER_BASELINE = "test/mcp_helper_after_first_calls_baseline.json"
+
+
+def test_s15_off_a_helper_loads_mains_modules_plus_only_the_ruled_splits():
+    """Main's test_mcp_helper_after_first_calls_budget.py fails a helper that loads a
+    module its baseline does not list. This pins how far our baseline may differ from
+    main's at MAIN_BASE (read live, so a change on main moves both sides): lines added
+    only for the ruled splits, and no fabric module (fabric_fields and fabric_texts
+    included) listed for any helper."""
+    main = _main_guard()
+    if not main.present(main.base, REPO):
+        pytest.skip(main.missing(main.base))
+    ours = json.loads((REPO / HELPER_BASELINE).read_text(encoding="utf-8"))["servers"]
+    mains = json.loads(_git_text("show", f"{main.base}:{HELPER_BASELINE}"))["servers"]
+    added = sorted(
+        f"{server}: {name}"
+        for server, names in ours.items()
+        for name in names
+        if name not in set(mains.get(server, ())) and name not in HELPER_SPLITS
+    )
+    assert added == []
+    fabric = sorted(
+        f"{server}: {name}"
+        for server, names in ours.items()
+        for name in names
+        if name.rsplit(".", 1)[-1].startswith("fabric") or name.endswith("_fabric")
+    )
+    assert fabric == []
