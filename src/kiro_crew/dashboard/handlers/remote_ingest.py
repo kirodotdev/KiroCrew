@@ -220,8 +220,8 @@ async def close_remote_item(
        sent (*owner_turn*, :data:`CLOSE_BY_OWNER`) DELETEs the slot once its crew
        reads connected. Any other turn (:data:`CLOSE_BY_WAKE`) never DELETEs a live
        worker: the slot is closed only when the crew lists it not running and its
-       copy of the item last reported ``done``; until then each sweep past the
-       backoff looks again.
+       copy of the item last reported ``done`` (for an ``accepted`` item, idle is
+       enough); until then each sweep past the backoff looks again.
     """
     item = await settled_item(board, item_id)
     if (
@@ -1187,7 +1187,7 @@ _CLOSE_RETRY: dict[tuple[str, str], tuple[int, float]] = {}
 #: Retire reasons whose slot is closed as soon as its crew reads connected: the
 #: hub's own timeout, the conductor's owner-turn retire and an owner-turn close.
 #: Any other reason, an unknown or missing one included, closes only an idle slot
-#: whose worker reported ``done`` (fail closed).
+#: whose worker reported ``done`` (fail closed); an accepted item's ``item_closed``, any idle one.
 _CLOSE_AT_ONCE_REASONS: frozenset[str] = frozenset(
     {RETIRE_CREW_UNREACHABLE, CLOSE_BY_OWNER, *work_ledger.WORK_CONDUCTOR_RETIRE_REASONS}
 )
@@ -1222,14 +1222,10 @@ def _schedule_closes(
                 continue
             failures = _CLOSE_RETRY.get(key, (0, 0.0))[0]
             _CLOSE_RETRY[key] = (failures, float("inf"))
+            wait = entry.get("reason") not in _CLOSE_AT_ONCE_REASONS
+            accepted = item.state == "accepted" and entry.get("reason") == CLOSE_BY_WAKE
             task = asyncio.ensure_future(
-                _close_retired_slot(
-                    state,
-                    mgr,
-                    board,
-                    *key,
-                    only_if_done=entry.get("reason") not in _CLOSE_AT_ONCE_REASONS,
-                )
+                _close_retired_slot(state, mgr, board, *key, only_if_done=wait, accepted=accepted)
             )
             _CLOSE_TASKS.add(task)
             task.add_done_callback(_CLOSE_TASKS.discard)
@@ -1243,6 +1239,7 @@ async def _close_retired_slot(
     slot: str,
     *,
     only_if_done: bool = False,
+    accepted: bool = False,
 ) -> None:
     """End one retired peer slot's Trust, close it, then mark it ``destroyed``. Never raises.
 
@@ -1254,7 +1251,7 @@ async def _close_retired_slot(
 
     *only_if_done* (an item closed outside an owner turn, :data:`CLOSE_BY_WAKE`, or
     any reason not in :data:`_CLOSE_AT_ONCE_REASONS`):
-    the DELETE is sent only when :func:`_slot_idle_and_done` says so; otherwise
+    the DELETE is sent only when :func:`_slot_idle_and_done`, passed *accepted*, says so; otherwise
     the entry stays ``retired`` and backs off like a failed close.
     """
     routes = _routes()
@@ -1268,7 +1265,7 @@ async def _close_retired_slot(
             except Exception:  # noqa: BLE001 - the DELETE below still ends the grant
                 logger.info("retired slot %s on %s kept its trust", slot, crew, exc_info=True)
             if only_if_done and not await asyncio.wait_for(
-                _slot_idle_and_done(state, mgr, crew, slot), PULL_TIMEOUT_SECS
+                _slot_idle_and_done(state, mgr, crew, slot, accepted=accepted), PULL_TIMEOUT_SECS
             ):
                 logger.info("closed item's slot %s on %s is not idle and done yet", slot, crew)
                 return
@@ -1314,13 +1311,16 @@ async def _resend_revoke(mgr: Any, crew: str, slot: str) -> None:
             logger.info("trust revoke for %s on %s failed again", slot, crew, exc_info=True)
 
 
-async def _slot_idle_and_done(state: "DashboardState", mgr: Any, crew: str, slot: str) -> bool:
+async def _slot_idle_and_done(
+    state: "DashboardState", mgr: Any, crew: str, slot: str, *, accepted: bool = False
+) -> bool:
     """Whether a closed item's peer slot may be closed outside an owner turn. Fail closed.
 
     True when a full read of the crew's slot list shows *slot* neither running nor
     waiting on an approval and the peer's copy of the item last reported ``done``,
     or when that full read does not list the slot (gone: the DELETE only
-    confirms it). Any unread or partial answer is ``False``.
+    confirms it). An *accepted* item needs only the idle slot: its pass verdict met
+    the bar, so a report after it changes nothing. Any unread or partial answer is ``False``.
     """
     listed = await _slot_list(state, crew)
     if listed is None:
@@ -1328,8 +1328,8 @@ async def _slot_idle_and_done(state: "DashboardState", mgr: Any, crew: str, slot
     row = listed.get(slot)
     if row is None:
         return True
-    if not row["idle"]:
-        return False
+    if not row["idle"] or accepted:
+        return row["idle"]
     try:
         status, payload = await _read_peer_item(_routes(), mgr, crew, slot, 1)
     except _routes().CrewCallError:

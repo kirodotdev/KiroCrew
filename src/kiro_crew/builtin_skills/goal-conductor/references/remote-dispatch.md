@@ -89,7 +89,8 @@ closed by the person from that crew's own window. Closing a remote item ends its
 worker's Trust and records its session as pending close (`close_pending` on
 the row). In an owner turn the session is closed for you once its crew is
 connected. On a patrol wake it is closed only once its worker is idle and
-reported `done`; otherwise `session_close(crew=)` it in the next owner turn.
+reported `done` (an item you closed `accepted` needs only the idle worker);
+otherwise `session_close(crew=)` it in the next owner turn.
 `session_read_message(crew=)` takes `since` like the local read: pass the
 `next_since` it returned to get only what is new. A
 `decide` whose forward fails says it "did NOT reach the worker's crew"; record

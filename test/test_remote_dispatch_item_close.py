@@ -8,7 +8,8 @@ pending close the close sweep drains. Pinned here:
 * a close in any other turn (a patrol wake) sends the PATCH and no DELETE while the
   worker is running, or idle without a ``done``; the row counts it ``close_pending``;
 * once the crew lists that slot not running and its copy last reported ``done``,
-  the next sweep past the backoff DELETEs it;
+  the next sweep past the backoff DELETEs it; for an item closed ``accepted`` the
+  idle slot is enough, whatever its worker reported after the accept;
 * after a hub restart (no backoff, no dispatch record in memory) the boot sweep
   drains an owner close, still holds a wake close on a running worker, and the
   owner's ``session_close(crew=)`` may still name the slot;
@@ -36,6 +37,7 @@ from test_remote_dispatch_hub_ingest import (
 from test_remote_dispatch_retire import _closes_done, _no_background_puller, clock
 from work_ledger_projection_helpers import CONDUCTOR
 
+from kiro_crew import remote_dispatch_mailbox as mailbox
 from kiro_crew import work_ledger
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
@@ -368,7 +370,8 @@ def test_an_owner_gate_that_does_not_pass_reads_as_a_wake(recorded, peer, monkey
     asyncio.run(go())
 
 
-def test_an_unknown_retire_reason_never_closes_a_running_worker(recorded, peer):
+@pytest.mark.parametrize("state", ["abandoned", "accepted"])
+def test_an_unknown_retire_reason_never_closes_a_worker_not_done(recorded, peer, state):
     async def go() -> None:
         item_id = await _remote_item(peer)
         work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
@@ -380,7 +383,8 @@ def test_an_unknown_retire_reason_never_closes_a_running_worker(recorded, peer):
             "reason": None,
         }
         item.retired_bindings = [entry]
-        peer.slots = [{"key": PEER_SLOT, "running": True}]
+        item.state = state  # accepted: idle, but its copy never reported ``done``
+        peer.slots = [{"key": PEER_SLOT, "running": state == "abandoned"}]
         remote_ingest._schedule_closes(_state(peer), CONDUCTOR, [item])
         await _closes_done()
         assert _deletes(peer) == []
@@ -400,5 +404,88 @@ def test_a_close_whose_retire_does_not_land_still_ends_the_grant(recorded, peer,
         await _close(peer, item_id)
         assert _calls(peer) == [("PATCH", _PATCH, {"trust": False})]
         assert _item(item_id).worker_session_key == PEER_SLOT
+
+    asyncio.run(go())
+
+
+# ── a closed item frees its crew worker ──────────────────────────────────────
+
+
+def _crew_copy(peer: StubCrew, item_id: str) -> None:
+    """The crew's ``hub:`` copy of *item_id*; a DELETE of its slot closes it (``close_mailbox``)."""
+    request = mailbox.parse_work_item(
+        {"item_id": item_id, "title": "t", "acceptance": {"kind": "manual"}}
+        | {"decision": "", "conductor_key": CONDUCTOR}
+    )
+    mailbox.open_mailbox(request, PEER_SLOT)
+
+    def _delete(method: str, path: str, body: Any) -> None:
+        if method == "DELETE" and path == _DELETE:
+            mailbox.close_mailbox(PEER_SLOT)
+
+    _peer_answers(peer, _delete)
+
+
+async def _done_and_read(peer: StubCrew, *, running: bool) -> None:
+    peer.report("done", "pushed", "2026-11-18T12:00:00+00:00")
+    await _read(peer)
+    peer.slots = [{"key": PEER_SLOT, "running": running}]
+
+
+async def _finish(peer: StubCrew, item_id: str, state: str) -> None:
+    """A patrol wake closes the item: accepted after a pass verdict, or *state*."""
+    if state == "accepted":
+        status, body = await _record_via(
+            peer, {"action": "verdict", "item_id": item_id, "verdict": "pass"}
+        )
+        assert status == 200, body
+    status, body = await _record_via(peer, {"action": "close", "item_id": item_id, "state": state})
+    assert status == 200, body
+    await _closes_done()
+
+
+async def _report_after_close(peer: StubCrew, status: str, **row: Any) -> None:
+    """The worker reports *status* after the close; the crew then lists its slot as *row*."""
+    peer.report(status, "after the close", "2026-11-18T12:10:00+00:00")
+    peer.slots = [{"key": PEER_SLOT, **row}]
+    for _ in range(3):
+        peer.clock.now += remote_ingest.CLOSE_RETRY_MAX_SECS  # type: ignore[attr-defined]
+        await _sweep(peer)
+
+
+@pytest.mark.parametrize("late", ["blocked", "progress", "question"])
+def test_an_accepted_item_frees_its_worker_once_idle_whatever_it_reports_after(
+    recorded, peer, wake_turn, late
+):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        _crew_copy(peer, item_id)
+        assert mailbox.open_mailbox_workers() == 1
+        await _done_and_read(peer, running=True)
+        await _finish(peer, item_id, "accepted")
+        await _report_after_close(peer, late, running=False)
+        assert _deletes(peer) == [_DELETE]
+        assert _entry(item_id)["state"] == "destroyed"
+        assert _row(await _read(peer, "compact=true"), item_id)["close_pending"] == 0
+        assert mailbox.open_mailbox_workers() == 0
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "state, row",  # still in a turn; or idle, with no ``done`` since the close
+    [("accepted", {"running": True}), ("accepted", {"running": False, "pending_approval": True})]
+    + [(state, {"running": False}) for state in ("rejected", "abandoned")],
+)
+def test_a_worker_still_in_a_turn_or_not_done_on_an_unaccepted_item_is_kept(
+    recorded, peer, wake_turn, state, row
+):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        await _done_and_read(peer, running=True)
+        await _finish(peer, item_id, state)
+        await _report_after_close(peer, "blocked", **row)
+        assert _deletes(peer) == []
+        assert _entry(item_id)["state"] == "retired"
 
     asyncio.run(go())
