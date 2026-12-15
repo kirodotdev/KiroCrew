@@ -382,6 +382,24 @@ async def test_with_the_fabric_off_the_latch_reads_false(budget, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_with_the_fabric_off_a_row_an_on_run_latched_starts_and_reads_false(
+    budget, monkeypatch
+):
+    """A queued row stored on carries ``_person_child: true``; off, it starts and the key
+    is read by nothing, as for a main row without it (main's ``spawn`` has no such
+    parameter)."""
+    manager, permits = _manager()
+    async with _turn(budget, permits, _PARENT, _PERSON):
+        prepared = _prepare(manager, "queued on")
+    assert prepared.record.params["_person_child"] is True
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    params = {k: v for k, v in prepared.params.items() if k != "task"}
+    info = await _run(manager, prepared.params["task"], **params, _from_queue=True)
+    assert info is not None and info.person_child is False
+    assert budget.state()["active_keys"] == 0  # the budget held nothing
+
+
+@pytest.mark.asyncio
 async def test_a_retry_keeps_the_latched_class():
     from kiro_crew.dashboard.handlers.messaging import api_spawn_retry
     from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
